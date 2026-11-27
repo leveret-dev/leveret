@@ -4,10 +4,10 @@
 
 Every review bot (Codex reads this section natively) applies these rules to a pull request:
 
-- **Do not review:** `**/*.md` (including `docs/**` and `DESIGN.md`), `.serena/**`,
+- **Do not review:** `**/*.md` (including `docs/**` and `DESIGN.md`),
   benchmark fixtures and results (`bench/results/**`, `bench/work-items/**`, `bench/*.json`),
   `package-lock.json`, `inspect/gradle/wrapper/**`, and generated output (`dist/**`,
-  `**/build/**`, `.codegraph/**`).
+  `**/build/**`).
 - **Read docs on demand only:** open `README.md` or `DESIGN.md` only when a changed line
   depends on a documented contract; never comment on documentation outside the diff.
 - **Focus** on `src/**`, `test/**`, `tests/shell/**`, `inspect/**` (Kotlin), `bench/*.mts`,
