@@ -4,12 +4,91 @@ This directory records a series of experiments run on 2026-12-01 and 2026-12-02.
 an AI code review find more when it is split into several narrow reviews, each looking for one kind of defect,
 than when one reviewer looks for everything?
 
-Short answer so far: yes, clearly, for finding defects. On the same pull requests and with the same model, one
-reviewer per lens found 42 of 61 known findings where a single full review found 19. What is not solved is
-sorting the findings afterwards: telling what is worth fixing from what is merely true.
+Short answer so far: not shown either way. On the same pull requests, one reviewer per lens found 42 of 61
+known findings where a single full review found 19, but that compares twelve to fifteen reviewers with one, so
+it cannot tell the effect of narrow briefs from the effect of running more reviewers. The comparison that
+would tell, one broad reviewer repeated at the same cost, has not been run. What is also not solved is sorting
+the findings afterwards: telling what is worth fixing from what is merely true.
+
+Three models from other vendors reviewed this research on 2026-12-02 and found errors in it. The corrections
+are in [External review](#external-review) and have been applied to the text below.
 
 The lens sets are prompt files that were run by hand through agent sessions. They are not yet part of the
 Leveret engine or runner.
+
+## External review
+
+On 2026-12-02 three models from other vendors (GPT-6.2 Astra, Grok 4.7, Gemini 4 Neon, each at medium effort)
+were given two jobs in separate sessions: judge the findings that no answer key covers, and criticise this
+research. Their full texts and tables are in [`reviews/`](reviews/).
+
+### Findings outside the keys, judged
+
+Each judge got the claim only (no probe evidence, no verdict) and the code at the reviewed commit, and had to
+name the premise the claim rests on and read the code that settles it.
+
+| | pfBlockerNG#3517, 88 findings v8 would report | Andaru, 70 findings of andaru-project/andaru#367 |
+|---|---|---|
+| A real defect at that place, all three judges | 80 (91%) | 62 (89%) |
+| Plainly real, no detail wrong, all three judges | 47 (53%) | 46 (66%) |
+| Wrong or intended, all three judges | 1 wrong | 1 intended |
+| Worth fixing, all three judges | 52 (59%) | 36 (51%) |
+| Worth fixing, at least two judges | 73 (83%) | 63 (90%) |
+
+Per judge, real or real with a detail misread: 81, 84 and 87 of 88; 64, 69 and 65 of 70. The judges differ
+most on details: on pfBlockerNG one called 32 findings real with a detail wrong, the others 4 and 2.
+
+Reading: the findings outside the keys are mostly real by the judgement of three other model families, and a
+half to four fifths are worth fixing depending on how many judges must agree. Limits: the pfBlockerNG set is
+only what the v8 rules would report, not the 107 notes; the judges are models, not maintainers; and "real at
+the reviewed commit" is not "still present" (of four Andaru findings triaged by the maintainers' agent, two had
+already been fixed).
+
+### Errors the critics found, checked and corrected here
+
+- **The headline did not follow from the data.** 42 against 19 compares twelve to fifteen reviewers with one.
+  All three critics raised it independently. The opening and conclusion 1 now say so.
+- **The v8 rules would hide three of four known majors** behind the "intended" question. The earlier text said
+  the rule "leans the right way".
+- **Severity agreement was overstated**: 15 of 36 exactly, not 24 of 36.
+- **The pool's statuses were mislabelled** as the author's actions; they are judges' verdicts.
+- **The claims-only probe was not blind**: a marker in the merged text revealed which claims had two sources.
+- **One pool issue (I47) was credited with another claim's proof**; proven is 34 of 36, not 35. The same join
+  by base entry makes the count of rows outside the pool approximate.
+- **The two v8 runs were called identical**; run B reads files in reverse order.
+- **Smaller errors**: `ui-behaviour` had five sole hits, not six; the single review did find real things
+  outside the key that v5 missed; the 51% precision of the single review used different counts from those
+  printed beside it; a noise-floor row was mislabelled; `lenses/v8/RUN.md` says two reviewers with the same
+  lens agree on "about two findings in three" where the measured overlap is a Jaccard index of 0.45 (the file
+  is left as it was run).
+- **Literature**: [`literature/REPORT.md`](literature/REPORT.md) quotes a recall gain from line-number
+  formatting (30.37% to 42.96%) that disappears under the cited paper's own filter. The report carries a note
+  to that effect and has otherwise not been re-checked against its sources. The
+  repeat-run figure was for an aggregating model call, not a plain union. The metadata attack was an
+  iteratively refined one.
+
+### Weaknesses that stand
+
+- **No equal-cost control.** Nothing here separates narrow lenses from more samples.
+- **The keys and the scorer are models.** Keys come from earlier AI and bot reviews, and the scorer is of the
+  same family as the reviewers and ran nothing. "Found" was not applied the same way in every scoring: R7's
+  12 of 12 includes an inventory note that the definition calls a mention, and v6 and v8 worded the rule
+  differently.
+- **The lens texts were tuned on the pull requests they are scored on.** v5 came from v3's misses and v6 from
+  v5's, on the same pull requests. These are development-set results. The gain from v3 to v6 on R11 is seven
+  cleanup nits that a new lens was written to catch; the shared lenses moved by two.
+- **Each version changes several things at once.**
+- **Cost and volume.** v8 on one 1,870-line change used 76 agent sessions and would hand the author 109
+  findings.
+- **The pre-walk and the lookup rule have no measured effect** and are still in the pipeline.
+
+### What the critics recommend
+
+All three, independently: stop writing lens versions against these pull requests, and run one experiment first.
+Take one broad reviewer, run it several times at the same total cost as the lens fan-out, join the results the
+same way, score both arms blind with a matcher from another model family, on pull requests not used so far.
+Keep a lens only if it finds things that arm does not. Their shared expectation is that repetition explains
+most of the gain; the only clean pattern in this data is that a second run finds what the first missed.
 
 ## The idea in one page
 
@@ -26,7 +105,7 @@ A reviewer gets the shared method (`COMMON.md`) and exactly one lens. It lists t
 against every obligation, writes down a verdict per row, and reports each suspicion as a **candidate**. Fifteen
 reviewers run side by side and never see one another's output.
 
-A full run of the latest set (v6) has four stages:
+A full run of v6 has four stages (v8, the latest set, runs discovery twice and adds a rules stage; see the version table):
 
 | Stage | Who | What it does |
 |---|---|---|
@@ -165,9 +244,14 @@ judges had confirmed. And severity was rated low for issues the judges called ma
 | Majors, of 20 | 14 | 16 | 10 |
 | Share of output that is a key hit or real | 38% of 278 | 31% of 367 | 51% of 89 |
 
-- The single review found nothing that the v5 lenses missed.
+- The single review found no key finding that the v5 lenses missed. Outside the key it found real things the
+  lenses did not: a nested-path test defect on andaru-project/andaru#263 and a mutation-proven test gap on
+  andaru-project/andaru#267. Against v3 it also filed one Major (K5 of #267) that the lenses only mentioned.
+- The 51% for the single review counts 21 key hits (partial matches included) and 24 real findings of 89, not
+  the 19 and 25 printed above it. Without its simplification and proportionality remarks, which hit no key
+  finding, it is 44 of 64 (69%).
 - The lenses produce three to four times as much to read, and a smaller share of it matters.
-- `ui-behaviour` found six key findings that no other v5 lens had. `cleanup` produced 72 candidates and most of
+- `ui-behaviour` found five key findings that no other v5 lens had (the sixth new-lens-only hit was `cleanup`'s). `cleanup` produced 72 candidates and most of
   the drop in precision. The pre-walk produced one key finding.
 - The v5 filter confirmed nothing wrong and never wrongly dropped more than one key finding per PR, but 20 of
   the 42 found key findings ended `suspicious`, mostly because nobody probed them.
@@ -236,13 +320,22 @@ what one v8 run lost, and no more. With one run of each version this cannot sepa
 costs recall" from chance.
 
 **Repeat agreement on everything, not only the pool.** Of the 260 distinct findings, 129 were stated by both
-runs, 59 by run A only and 72 by run B only: half of what a full fifteen-lens run reports is not reported by an
-identical second run. This is the first direct measurement of run-to-run variation with unchanged lens texts.
+runs, 59 by run A only and 72 by run B only. So 31% of run A's findings (59 of 188) and 36% of run B's (72 of
+201) were not stated by the other run. The two runs are not identical: the lens texts are the same, but run B
+reads the files in reverse order. The difference is therefore sampling plus file order.
 
 **The probe proves almost everything.** Of 287 rows: 254 proven, 18 unproven, 15 refuted. Of the 36 pool issues
-found, 35 were proven, one unproven and none refuted, so the probe did not throw away a known issue. It also
+found, 34 were proven, two unproven and none refuted, so the probe did not throw away a known issue. (An earlier
+version of this text said 35: the script credited I47 with the proof of a different claim split from the same
+entry.) It also
 discriminated very little: 88% proven. Findings stated by both runs were proven slightly more often than
 findings stated by one (94% against 83%).
+
+**The probe was not blind to the sources, although the design says it is.** The merge wrote the words "Further
+detail:" into every one of the 129 entries stated by both runs and into none of the other 131, so a probe could
+tell which claims had two sources. The claims list also states that it is ordered by loss, and the probes got it
+in consecutive slices, so each knew whether its slice was the severe head or the cleanup tail. Some entries kept
+the finder's own words about what it had run. The 94% against 83% above may partly be this leak.
 
 **Severity by rule against severity in the pool** (36 found issues; cleanup entries and consequence `D` carry no
 severity and are counted with nit here):
@@ -253,33 +346,52 @@ severity and are counted with nit here):
 | minor (15) | 2 | 11 | 2 |
 | nit (17) | 0 | 6 | 11 |
 
-24 of 36 agree (67%). No pool nit became major.
+Exact agreement is 15 of 36 (42%): 2 major, 11 minor, 2 nit. The 24 of 36 (67%) that an earlier version of this
+text gave counts nine cleanup and no-severity outcomes as agreeing with nit; on that lenient count, answering
+"nit" for everything scores 17 of 36. No pool nit became major.
 
-**Report or note against what the author did** (36 found issues):
+**Report or note against the judges' verdicts** (36 found issues). The pool's statuses are verdicts of two of
+three blind judges in the earlier study, not actions of the author; an earlier version of this text mislabelled
+them:
 
 | Pool status | Reported | Note | Cleanup group |
 |---|---|---|---|
-| confirmed, fixed by the author (26) | 13 | 8 | 5 |
-| valid, declined by the author (10) | 3 | 5 | 2 |
+| confirmed by the judges (26) | 13 | 8 | 5 |
+| valid but declined by the judges (10) | 3 | 5 | 2 |
 
-Of the 16 pool issues the rules would report, 13 were fixed (81%); of the 13 kept as notes, 8 were fixed (62%).
-The rule leans the right way and the numbers are far too small to call it a result. Eight issues the author
-fixed would have been shown only as notes.
+Of the 16 pool issues the rules would report, 13 were confirmed (81%); of the 13 kept as notes, 8 were
+confirmed (62%). That aggregate hides the result that matters: **the rules would report one of the four known
+majors and file the other three as notes.**
+
+| Pool major | v8 entry | Rule severity | Probe's "intended" | Outcome |
+|---|---|---|---|---|
+| I5 | M42 | major | no | report |
+| I12 | M2, M4 | major | yes | note |
+| I4 | M40 | minor | yes | note |
+| I14 | M8 | nit | yes | note |
+
+The cause is the "intended" question. The probe answered with qualified sentences, for example "yes, for the
+global cap and the drop (not for the lack of a per-source share)", where the defect is the part after "not".
+The script reads the first word, and the rule lets any "yes" veto a report whatever the severity. A merged
+entry can be half intended, and an author's own text stating a limit is not a reason to hide a defect in it.
+Across all severities the report would carry 13 of the pool's 32 confirmed issues.
 
 **Findings outside the pool.** 235 of the 287 rows match no pool issue: 91 would be reported (6 major, 48 minor,
 37 nit), 107 are notes, 22 cleanup, 15 refuted. Nobody outside the experiment has judged them, and the probe's
 "proven" is not an independent judgement: it is made by the same model that raised the finding. The only
 outside triage so far covers four findings from andaru-project/andaru#367: all four were read correctly at the
 reviewed commits, two still held on `main` and were fixed (andaru-project/andaru#369), and two had already been
-fixed by the author after the reviewed commit. Four findings say nothing about 235. Until findings outside the
-pool are judged by someone else, their precision is unknown. The triage does show a second cost of replaying an
+fixed by the author after the reviewed commit. Three models from other vendors have since judged the 88 distinct reported findings outside the pool; see
+[External review](#external-review). The triage does show a second cost of replaying an
 old commit: a finding can be true as reviewed and stale by the time it is filed, so each needs a check against
 current code first.
 
 **What v8 supports.** Joining two runs raises recall over one run by four to five issues of 46, at twice the
-cost. Fixed rules give severities that agree with the pool two times in three without any model rating
-importance. Neither the claims-only probe nor the rules measure precision: a probe that proves 88% of its input
-filters little, and nothing here shows whether that is because the findings are true.
+cost. The fixed rules do not work: they agree exactly with the pool's severity in 15 of 36 cases and would keep
+three of four known majors from the author. They also do not remove model judgement of importance; the
+consequence class and the intended answer are judgements the table merely looks up. The probe filters little
+(88% proven) and was not blind. v8 also changed many things at once (both v7 rules, no second pass, two runs,
+reversed file order, the probe, the rules), so its recall cannot be attributed to any one of them.
 
 ### Is the cleanup lens any good? A check against later history
 
@@ -297,12 +409,16 @@ three Andaru PRs were checked against what the project did afterwards
 
 ## What the evidence supports
 
-1. **Narrow reviewers find more than one broad reviewer**, with the same model: 42 against 19 on Andaru.
+1. **A fan-out of narrow reviewers matched more key findings than one broad review**: 42 against 19 on Andaru.
+   This does not show that narrowing is the cause. The lens runs used twelve to fifteen reviewers against one,
+   the single review also spent effort on tests, mutations and fixes, and the two lens runs that both scored 42
+   are different sets (the twelve shared lenses fell from 42 to 36 between them).
 2. **A lens finds what it is told to look for.** Whole classes (UI behaviour, cleanup) were missed until a lens
    owned them.
 3. **A reviewer that declares something fine is where defects get lost.** Many misses were inventory rows judged
    to hold. Whether the second pass fixes that is not yet shown.
-4. **Checking every finding once, in small batches, is safe.** Nothing true was refuted in v6.
+4. **Checking every finding once, in small batches, lost no known issue.** No pool issue was refuted in v6 or
+   v8. That is weaker than "safe": outside the pool only a sample of v6 rows was read, by one scorer.
 5. **Sorting by importance does not work yet.** Impact ratings miss the majors, and about half of the confirmed
    findings are true but not worth an author's time.
 6. **Single runs do not rank versions.** Run-to-run variation is several findings per PR.
@@ -310,13 +426,14 @@ three Andaru PRs were checked against what the project did afterwards
 ## Noise floor
 
 How much two runs differ when nothing meaningful changed was estimated from the runs that already exist
-([`runs/NOISE-FLOOR.md`](runs/NOISE-FLOOR.md)). No identical repeat exists, so each pull request's two lens-set
-versions stand in for a repeat, and the twelve lenses whose text is the same in both are looked at separately.
+([`runs/NOISE-FLOOR.md`](runs/NOISE-FLOOR.md)). When it was written no repeat with unchanged lens texts existed, so each pull request's two lens-set
+versions stand in for a repeat (v8 later supplied one; it showed more variation than this estimate: 9 key issues
+found by one run only, against 4 here for the shared lenses on the same pull request), and the twelve lenses whose text is the same in both are looked at separately.
 
 | Measure | Result |
 |---|---|
 | Overlap of what two runs find in the key | Jaccard 0.61 to 0.71 per pull request, 0.67 overall. 29 of 107 key issues were found by exactly one run of a pair. |
-| Recall of one run against both together | 65% and 74% for the single runs, 83% for the union |
+| Recall against the 107 key issues | 65% and 74% for the single runs, 83% for the union of a pair. As a share of what the pair found together, a single run has 79% and 89%. |
 | The same lens with the same text, run twice | 98 hits in both runs, 48 only in the earlier, 72 only in the later; Jaccard 0.45 |
 | Found again by the other run, by number of lenses that found it | one lens 61%, two lenses 85%, three or more 100% (53 of 53) |
 | Findings outside the key judged real in v3 that recur in v5 (Andaru) | 57 of 62 |
@@ -348,13 +465,13 @@ and no figure was checked again against the source tables. Several papers were r
 excerpts, and a few arXiv identifiers could not be verified; the notes mark each of these. Vendor benchmarks are
 won by their authors. Treat the numbers as direction, not as measurements to quote.
 
-**The field's baseline.** Recall against issues found by human reviewers is 15% to 45% on every benchmark, and
-F1 rarely passes 25%. Answer keys are incomplete: one benchmark nearly quadrupled its key once model findings
+**The field's baseline.** Recall against issues found by human reviewers is 15% to 45% on most benchmarks surveyed (the notes also hold values of 3%, 13% and 47%), and
+F1 is mostly below 30%. Answer keys are incomplete: one benchmark nearly quadrupled its key once model findings
 were adjudicated. No published technique raises precision and recall together.
 
 | Our weak spot | What the survey found |
 |---|---|
-| Recall on minor issues does not move | It is flat for the whole field. The measured levers are independent repeat runs merged by union (recall 13.91% to 30.44% at ten runs on SWR-Bench) and context sliced along dependencies of the changed lines (23.70% to 39.26% in one industrial study). Bulk or similarity-retrieved context was neutral or harmful. |
+| Recall on minor issues does not move | It is flat for the whole field. The measured levers are independent repeat runs joined by an extra aggregating model call (recall 13.91% to 30.44% at ten runs on SWR-Bench, for that benchmark's weakest model; a plain union was not what was measured) and context sliced along dependencies of the changed lines (23.70% to 39.26% in one industrial study, before that study's own filter; 13.33% to 31.11% after it). Bulk or similarity-retrieved context was neutral or harmful. |
 | Severity ratings do not match the judges | Severity is the least reliable judged output measured, and human raters agree weakly with one another (weighted kappa 0.315 in one study). Systems that claim usable severity compute it by rule from facts they checked, not from a label the model picks. |
 | Half of the true findings are not worth fixing | This matches field data: human review comments are acted on 35% to 53% of the time. A truth check cannot fix it. What is reported to work is retiring categories by how often they are acted on, and small filters trained on outcomes. Prompts asking for fewer nitpicks and model-assigned severity both failed where vendors tried them. |
 | Single runs are noisy | In one benchmark only 27 hits were common to five runs of one model. Use the union of runs in the product, and compare versions with several runs per pull request, paired, after measuring the noise between two identical runs. |
@@ -379,7 +496,7 @@ reasoning from it.
   prompt instructions did not undo it. v7 states that a tool's report is a lead and that a clean result or a
   claimed check proves nothing until the code performing it is read.
 - **The author's description.** PR text helps a reviewer decide whether something is wrong at all, and it can
-  also suppress detection: one attack study defeated two review tools through PR metadata in 32 of 33 cases.
+  also suppress detection: one attack study defeated two review tools through PR metadata in 32 of 33 cases, using an attack refined over many rounds (a crude template failed). A much larger study of ordinary pull requests found that the description and issue nearly doubled a model's score at deciding whether a change needs a comment. So the cost of an honest description is not established, and withholding it may itself cost recall.
   v7 gives the PR body and issue only to the lenses that check intent (`claims-vs-code`, `cleanup`,
   `project-rules`) and to the merge and probe stages.
 
@@ -419,6 +536,7 @@ The issue texts are in [`issues/`](issues/).
 | Path | Contents |
 |---|---|
 | [`lenses/`](lenses/) | The eight lens sets. From v5 each also holds the stage files (`PREWALK.md`, `FILTER.md` or `MERGE.md` and `PROBE.md`, `RUN.md`). |
+| [`reviews/`](reviews/) | The three outside critiques of this research, and under `judges/` the task, the claim lists and each judge's verdict table. |
 | [`literature/`](literature/) | The survey of published research and tooling: the report and the notes behind it. |
 | [`briefs/`](briefs/) | The review briefs: target, scope and replay rules for each pull request. |
 | [`runs/pfb3517-v3/`](runs/pfb3517-v3/), [`runs/pfb3517-v6/`](runs/pfb3517-v6/) | R11: every lens report, and for v6 the pre-walk lists, `MERGED.md`, the probe files and `SCORING.md`. |

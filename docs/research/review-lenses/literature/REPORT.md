@@ -1,5 +1,13 @@
 # Independent evidence beats argument in AI review
 
+> **Corrections after external review (2026-12-02).** A reviewer who re-read two of the cited papers found
+> these figures misreported below. Lu et al.: the gain from line-number formatting (30.37% to 42.96%) is from
+> the column before that paper's own filter and disappears after it; the context-slicing figures (23.70% to
+> 39.26%) are also from that column and are 13.33% to 31.11% after the filter. SWR-Bench: the gain from ten
+> runs (13.91% to 30.44%) used an extra aggregating model call on that benchmark's weakest model, not a plain
+> union, and the benchmark has no dedicated severity judge. Statements here that hold for "every" benchmark
+> are stronger than the notes support. The rest of this report has not been re-checked against its sources.
+
 The research says the reader's pipeline has the right skeleton (narrow finders, then a per-finding check) but spends effort in three places the evidence does not back: a model-assigned severity label, a reasoning-only "argue the opposite" pass, and version comparisons made from single runs. Across independent benchmarks, current models and agents find roughly 15-45% of known review issues and repeated runs of the same reviewer hit largely different true issues, so a flat minor-defect recall and a run-to-run difference of several findings are the field's normal condition, not a local defect. The best-supported levers are independent re-runs merged by union (recall more than doubled at ten runs in one benchmark), evidence-bound verification with three verdicts instead of two, severity computed from checkable facts instead of asked for as a label, and a separate "worth reporting" decision controlled per lens by observed outcomes. Truth and usefulness are different properties: human reviewers' own comments are acted on only 35-53% of the time, and industrial systems close the gap by retiring whole categories that are correct but ignored. None of this can be tuned without a corpus and a noise floor, and no public corpus gives per-class coverage for 15 lenses; the practical route is seeded defects in real merged pull requests, scored separately from natural defects, with a sealed split. Most of the supporting numbers come from single papers or vendor reports with no independent replication, and they are marked as such throughout.
 
 ## Recall sits near one third everywhere, and the answer keys are incomplete
