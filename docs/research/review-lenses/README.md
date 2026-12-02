@@ -109,6 +109,7 @@ merged.
 | [v4](lenses/v4/) | 12 | discovery | One change: advice to look up software that lives outside the repository (library, daemon, platform, remote API, format) and to mark what rests on memory. Briefs stopped forbidding network use. Never scored on its own. |
 | [v5](lenses/v5/) | 15 | pre-walk, discovery, filter | New lenses `cleanup`, `ui-behaviour` and `sibling-parity`. A scout hands each reviewer a list of relevant files. A concrete mechanism noticed outside a lens is filed as a candidate, not put on a side list. Lenses stop rating Impact. A filter stage merges, marks what the PR discloses, probes each finding once and rates Impact. A finding that cannot easily be shown false is `suspicious`. |
 | [v6](lenses/v6/) | 15 | pre-walk, discovery, merge, probe | A second pass before a reviewer returns: argue the opposite for at least a third of the rows judged fine, file everything noticed and held back, mark a verdict that rests on unread code as `assumed`. For `external-contracts`, reading the real contract is expected and each verdict says `read` or `from memory`. The filter is split into merge and probe, so every finding gets a check. `declinable` means true with no consequence. Cleanup findings get their own verdict and are not counted with defects. |
+| [v7](lenses/v7/) | 15 | pre-walk, discovery, merge, probe | Two changes taken from the literature survey, not yet run. Output of tools and statements by the author are claims, not evidence: a tool's report is a lead, and a clean result or a claimed check proves nothing until the code is read. The author's account of the change (PR body, issue) goes only to `claims-vs-code`, `cleanup`, `project-rules` and to the merge and probe stages; every other lens gets a brief with one neutral sentence of purpose. |
 
 Why v5 added what it added (from the v3 misses): no lens owned the web UI or generated contract files, there was
 no cleanup lens, findings filed under "outside my lens" were dropped, inventory rows marked "holds" hid defects,
@@ -229,6 +230,63 @@ three Andaru PRs were checked against what the project did afterwards
    findings are true but not worth an author's time.
 6. **Single runs do not rank versions.** Run-to-run variation is several findings per PR.
 
+## What published research says
+
+A literature and tooling survey was run on 2026-12-02: papers, benchmarks, vendor engineering write-ups and
+open review harnesses. The synthesis is [`literature/REPORT.md`](literature/REPORT.md); the notes behind it, one
+file per topic with sources, are in [`literature/notes/`](literature/notes/).
+
+**How far to trust it.** Nearly every figure comes from a single paper or from a vendor reporting on its own
+product, and none has an independent replication. The researchers read pages through a summarising fetch tool,
+and no figure was checked again against the source tables. Several papers were read only as abstracts or search
+excerpts, and a few arXiv identifiers could not be verified; the notes mark each of these. Vendor benchmarks are
+won by their authors. Treat the numbers as direction, not as measurements to quote.
+
+**The field's baseline.** Recall against issues found by human reviewers is 15% to 45% on every benchmark, and
+F1 rarely passes 25%. Answer keys are incomplete: one benchmark nearly quadrupled its key once model findings
+were adjudicated. No published technique raises precision and recall together.
+
+| Our weak spot | What the survey found |
+|---|---|
+| Recall on minor issues does not move | It is flat for the whole field. The measured levers are independent repeat runs merged by union (recall 13.91% to 30.44% at ten runs on SWR-Bench) and context sliced along dependencies of the changed lines (23.70% to 39.26% in one industrial study). Bulk or similarity-retrieved context was neutral or harmful. |
+| Severity ratings do not match the judges | Severity is the least reliable judged output measured, and human raters agree weakly with one another (weighted kappa 0.315 in one study). Systems that claim usable severity compute it by rule from facts they checked, not from a label the model picks. |
+| Half of the true findings are not worth fixing | This matches field data: human review comments are acted on 35% to 53% of the time. A truth check cannot fix it. What is reported to work is retiring categories by how often they are acted on, and small filters trained on outcomes. Prompts asking for fewer nitpicks and model-assigned severity both failed where vendors tried them. |
+| Single runs are noisy | In one benchmark only 27 hits were common to five runs of one model. Use the union of runs in the product, and compare versions with several runs per pull request, paired, after measuring the noise between two identical runs. |
+| "Argue the opposite" showed no gain | The literature agrees: re-arguing without new evidence produces false consensus, and second passes are measured as filters that lose recall. Gains come from changing what the reviewer sees: an independent run, a reordered diff, the author's framing removed, a claim verified in a separate call. |
+| No corpus per lens | None is public either. The practice is to seed defects into real merged pull requests, score seeded and natural defects separately, and keep a sealed split. No study shows that recall on seeded defects predicts recall on real ones. |
+
+**Our design against the survey.** Supported: finding first and checking each finding afterwards, narrow
+single-concern reviewers, a scout before the reviewer. Contradicted: severity assigned by the model, the
+"argue the opposite" pass, ranking versions from single runs. Open: fifteen lenses is untested; published
+systems stop near seven, and one preprint finds a single agent comparable on judged quality (not on recall).
+
+**Changes it ranks highest:** measure the noise floor and compare versions with paired repeat runs; build the
+seeded per-lens corpus; add a "worth reporting" decision separate from truth, tracked per lens; replace the
+severity label with cited yes-or-no questions and a fixed rule; replace the "argue the opposite" pass with a
+second independent run; give the probe three verdicts (proven, refuted, unproven) and hide the proposer's
+reasoning from it.
+
+### Two warnings adopted in v7
+
+- **Tool output as assurance.** One large study found that reviewers defer to tool evidence unevenly: a true
+  report helped slightly, while a false statement that "a check exists" cost up to 19 points of accuracy, and
+  prompt instructions did not undo it. v7 states that a tool's report is a lead and that a clean result or a
+  claimed check proves nothing until the code performing it is read.
+- **The author's description.** PR text helps a reviewer decide whether something is wrong at all, and it can
+  also suppress detection: one attack study defeated two review tools through PR metadata in 32 of 33 cases.
+  v7 gives the PR body and issue only to the lenses that check intent (`claims-vs-code`, `cleanup`,
+  `project-rules`) and to the merge and probe stages.
+
+## Ideas under consideration
+
+**A static-analysis lens.** Leveret has engines that produce a short list of possible defects (static analysis
+and similar tooling). None of the lens experiments has given reviewers that output yet. The current leaning
+(2026-12-02) is not to hand it to every lens but to add one lens, static analysis augmented by a model, and
+make it the only lens that interacts with those tools: it takes the tools' reports as its inventory, reads the
+code behind each one, and files what holds up. Reasons to prefer this over sharing tool output with all lenses:
+the survey's finding that reviewers treat tool output as assurance, and that it keeps the other lenses
+independent of what the tools happened to flag. Not designed or tested yet.
+
 ## Open questions
 
 - A corpus of changes where each lens is known to have something to find, so that a lens can be judged on its
@@ -252,7 +310,8 @@ The issue texts are in [`issues/`](issues/).
 
 | Path | Contents |
 |---|---|
-| [`lenses/`](lenses/) | The six lens sets. From v5 each also holds the stage files (`PREWALK.md`, `FILTER.md` or `MERGE.md` and `PROBE.md`, `RUN.md`). |
+| [`lenses/`](lenses/) | The seven lens sets. From v5 each also holds the stage files (`PREWALK.md`, `FILTER.md` or `MERGE.md` and `PROBE.md`, `RUN.md`). |
+| [`literature/`](literature/) | The survey of published research and tooling: the report and the notes behind it. |
 | [`briefs/`](briefs/) | The review briefs: target, scope and replay rules for each pull request. |
 | [`runs/pfb3517-v3/`](runs/pfb3517-v3/), [`runs/pfb3517-v6/`](runs/pfb3517-v6/) | R11: every lens report, and for v6 the pre-walk lists, `MERGED.md`, the probe files and `SCORING.md`. |
 | [`runs/andaru-v3/`](runs/andaru-v3/), [`runs/andaru-v5/`](runs/andaru-v5/) | Andaru: lens reports, filter output, scoring per PR, the control run and the cleanup check. |
