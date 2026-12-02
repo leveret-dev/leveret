@@ -190,6 +190,7 @@ merged.
 | [v6](lenses/v6/) | 15 | pre-walk, discovery, merge, probe | A second pass before a reviewer returns: argue the opposite for at least a third of the rows judged fine, file everything noticed and held back, mark a verdict that rests on unread code as `assumed`. For `external-contracts`, reading the real contract is expected and each verdict says `read` or `from memory`. The filter is split into merge and probe, so every finding gets a check. `declinable` means true with no consequence. Cleanup findings get their own verdict and are not counted with defects. |
 | [v7](lenses/v7/) | 15 | pre-walk, discovery, merge, probe | Two changes taken from the literature survey; never run on their own, first run as part of v8. Output of tools and statements by the author are claims, not evidence: a tool's report is a lead, and a clean result or a claimed check proves nothing until the code is read. The author's account of the change (PR body, issue) goes only to `claims-vs-code`, `cleanup`, `project-rules` and to the merge and probe stages; every other lens gets a brief with one neutral sentence of purpose. |
 | [v8](lenses/v8/) | 15 | pre-walk, discovery (twice), merge, probe, rules | Every lens is run twice, independently, and the runs are joined. The "argue the opposite" pass of v6 is removed; a reviewer is told instead to file everything noticed and held back. The merge writes the claims apart from their sources, and the probe sees only the claims. The probe answers `proven`, `refuted` or `unproven` and eight factual questions; a fixed table turns the answers into a severity and into report or note. |
+| [v9](lenses/v9/) | 5 areas | pre-walk, discovery (three runs), merge per run | The fifteen lenses are grouped into five areas of related concern, one reviewer per area. Each area file is one description in prose, with no lens names and no numbered obligations, and the reviewer walks the change place by place (function, shared thing, boundary, statement, test) instead of property by property; the table of one verdict per obligation is gone. No probe or rules stage: v9 tests discovery only. |
 
 Why v5 added what it added (from the v3 misses): no lens owned the web UI or generated contract files, there was
 no cleanup lens, findings filed under "outside my lens" were dropped, inventory rows marked "holds" hid defects,
@@ -393,6 +394,58 @@ consequence class and the intended answer are judgements the table merely looks 
 (88% proven) and was not blind. v8 also changed many things at once (both v7 rules, no second pass, two runs,
 reversed file order, the probe, the rules), so its recall cannot be attributed to any one of them.
 
+### v9 on R11: five areas instead of fifteen lenses
+
+After the external review, v9 tests a cheaper arrangement: the fifteen lenses grouped into five areas
+(`runtime`, `limits`, `boundaries`, `intent`, `tests-ui`; [`lenses/v9/RUN.md`](lenses/v9/RUN.md) lists which
+lenses each covers), one reviewer per area, run three times. Three runs use fifteen reviewers, the number one
+run of v8 used. The area files are written as prose walked by place in the code, because a list of lenses or
+obligations invites a reviewer to tick items off one at a time; so v9 changes two things at once, the grouping
+and the form. Files: [`runs/pfb3517-v9/`](runs/pfb3517-v9/).
+
+Two scorers matched the findings to the 46-issue pool. One is the same model family and method as the v8
+scoring. The other is GPT-6.2 Astra, which scored the two v8 runs and the three v9 runs in one session with one
+fixed standard and without seeing any earlier scoring.
+
+| Setup | Reviewers | Found, same method as v8 | Found, GPT-6.2 Astra |
+|---|---|---|---|
+| v8, one run | 15 | 32 and 31 | 34 and 34 |
+| v8, two runs joined | 30 | 36 | 39 |
+| v9, one run | 5 | 26, 27, 24 | 25, 25, 23 |
+| v9, two runs joined | 10 | 34, 31, 30 | 32, 30, 29 |
+| v9, three runs joined | 15 | 36 | 35 |
+
+- **At the same number of reviewers, the two arrangements tie.** By the one-standard scorer it is 35 for five
+  areas run three times against 34 for fifteen lenses run once. The first scorer's 36 against 32 looked like a
+  gain for v9; that gap came from the two scorings applying "found" differently, which is the drift the
+  critics warned about. The two scorers agree on the v9 runs to within one or two issues per run.
+- **Fifteen lenses run twice still found more** (39 against 35 by the one-standard scorer), at twice the
+  reviewers. Six pool issues were found only by the lens runs and two only by the area runs.
+- **One run of five area reviewers finds about three quarters** of what one run of fifteen lens reviewers
+  finds (23 to 25 against 34).
+- **All four majors were found by every single run** of both arrangements.
+- **Runs differ more when they are smaller**: the found sets of two v9 runs overlap with a Jaccard index of
+  0.56 to 0.66, against 0.74 for the two v8 runs.
+
+Per area, by the first scorer, with what the same lenses found as separate reviewers in v8:
+
+| Area | v9, three runs (3 reviewers) | Same lenses in v8, two runs (6 reviewers) | Found by no other area in v9 |
+|---|---|---|---|
+| runtime | 14 | 12 | 1 |
+| limits | 10 | 12 | 2 |
+| boundaries | 9 | 16 | 2 |
+| intent | 15 | 17 | 8 |
+| tests-ui | 12 | 15 | 9 |
+
+`boundaries` lost most, and it is the area whose three lenses each need long reading of code outside the
+change. `intent` and `tests-ui` carry nearly all the findings no other area makes, in v9 as in v8 and v6.
+
+**What v9 supports.** Giving one reviewer three related lenses as a single brief costs little per reviewer:
+fifteen reviewers arranged as five areas times three runs find as much as fifteen arranged as one lens each.
+So a dedicated reviewer per lens is not what produced the recall; the number of independent reviewers is the
+better explanation so far. This is still the pull request the lenses were tuned on, there is still no arm
+with no area brief at all, and it is one trial.
+
 ### Is the cleanup lens any good? A check against later history
 
 A key made of defects cannot judge a lens that looks for unused and duplicated code. So its 67 candidates on the
@@ -535,7 +588,8 @@ The issue texts are in [`issues/`](issues/).
 
 | Path | Contents |
 |---|---|
-| [`lenses/`](lenses/) | The eight lens sets. From v5 each also holds the stage files (`PREWALK.md`, `FILTER.md` or `MERGE.md` and `PROBE.md`, `RUN.md`). |
+| [`lenses/`](lenses/) | The nine lens sets. From v5 each also holds the stage files (`PREWALK.md`, `FILTER.md` or `MERGE.md` and `PROBE.md`, `RUN.md`). |
+| [`runs/pfb3517-v9/`](runs/pfb3517-v9/) | R11 with v9: `1/`, `2/`, `3/` hold the three runs' area reports and pre-walk lists; `MERGED-<run>.md`, and the two scorings `SCORING-recall.*` (same method as v8) and `SCORING-gpt.*` (GPT-6.2 Astra, one standard for v8 and v9). |
 | [`reviews/`](reviews/) | The three outside critiques of this research, and under `judges/` the task, the claim lists and each judge's verdict table. |
 | [`literature/`](literature/) | The survey of published research and tooling: the report and the notes behind it. |
 | [`briefs/`](briefs/) | The review briefs: target, scope and replay rules for each pull request. |
