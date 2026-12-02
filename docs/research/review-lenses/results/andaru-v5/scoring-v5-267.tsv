@@ -1,0 +1,109 @@
+filter_id	key_id	v5_result	filter_verdict	filter_impact	reach	lenses	own_judgement	in_v3	cr_severity	title
+F1	K14	found	confirmed	High	default	inter C1,sib C1,t-snd C2,t-hon C2,rules C2	real	D01,D02	Major	Layout 3 audit database refused by the probe before the migration
+F2	K5	found	confirmed	High	default	ext C1	real	mention only (SE outside-lens)	Major	Admit mark is a packet mark; only the first packet of a connection carries it
+F3	K3	found	confirmed	Medium	supported	claims C10,conc C7,ext C3,fail C6,inter C2,local C4,sec C10,state SC-2	real	D03 (D12 folded in)	Major	Changed listen address does not restart miniupnpd
+F4	-	-	confirmed	Medium	supported	ext C7,fail C7,inter C3,local C5,sec C11,state SC-1	real	D11 (unsettled there)	-	Mapping rules match the uplink by interface index; a re-created uplink leaves them dead
+F5	K10	found	confirmed	Medium	supported	ext C2,local C3,sec C8	real	D05	Major	STUN mode makes miniupnpd disable port forwarding behind the input policy
+F6	-	-	confirmed	Medium	supported	cleanup 1,rules C1,state SC-3	real	D13 (valid-decline there)	-	ACL description is rendered into miniupnpd.conf; a cosmetic edit restarts miniupnpd
+F7	-	-	confirmed	Medium	supported	ext C5,local C2,sec C6	real	D26 (unsettled there)	-	Long non-BMP description exceeds miniupnpd's 1024-byte line; config refused
+F8	K9	found	confirmed	Medium	supported	claims C1	real	-	Minor	Listen segment with a public address accepted; miniupnpd refuses to start
+F9	-	-	confirmed	Medium	supported	claims C4,local C9,ui 10	valid-decline	D51	-	Allow-rule check ignores rule order and pools the listen subnets
+F10	-	-	confirmed	Medium	supported	claims C5,inter C4,local C12,sec C9	real	D45	-	Port-less any-zone accept rule denies every mapping; PR text and warning say otherwise
+F11	-	-	confirmed	Medium	supported	conc C2,C3,C9,fail C1,C2,res C7,state SC-5,t-hon C20	real	D15	-	Clear answers 502 and audits failure although every mapping was dropped
+F12	-	-	confirmed	Medium	default	sec C3,res C5,state SC-7	valid-decline	D10	-	Clear, tightened ACL or disable leaves established flows alive
+F13	-	-	confirmed	Medium	default	sec C1,sib C5,rules C9	valid-decline	D41	-	miniupnpd unit has no sandbox directive
+F14	-	-	confirmed	Medium	supported	sec C4	valid-decline	D40	-	UPnP forward accept precedes every user rule
+F15	-	-	confirmed	Medium	supported	ui 2,state SC-9	real	new	-	Refused stale save tells the user to close a panel that does not exist and reloads nothing
+F16	-	-	confirmed	Medium	supported	ui 3	real	new	-	Clear button needs a successful status read; the server allows clear when status is unreadable
+F17	K12	found	confirmed	Medium	supported	ui 1	real	-	Minor	Remote delete while dirty hides the form and loses the edits
+F18	K2	found	confirmed	Medium	default	conc C10,t-hon C1,t-snd C1	real	D07	Minor	Unchanged-file assertion cannot fail for a start or restart
+F19	-	-	confirmed	Medium	default	claims C2,t-snd C5	valid-decline	D46	-	Namespace test cannot detect removal of Andaru's own fib guard
+F20	-	-	confirmed	Medium	latent	claims C11,ext C6,local C10	valid-decline	D52 (unsettled there)	-	publicIPv4 accepts four /24 ranges miniupnpd treats as reserved
+F21	-	-	confirmed	Medium	latent	local C1	real	D30	-	strings.Fields(rest + " ")[0] panics on a bare header line
+F29	-	-	confirmed	Medium	default	res C3	valid-decline	D22	-	No rule cleanup rendered; a permanent mapping outlives its client
+F22	K4	found	confirmed	Low	supported	fail C3,C4,ui 4,rules C6,claims C12	real	D08	Minor	Every state other than active, an is-active error included, is shown as not running
+F23	-	-	confirmed	Low	supported	fail C5	valid-decline	D31	-	Running does not mean mapping: runtime disable of port forwarding not surfaced
+F24	-	-	confirmed	Low	default	claims C12,rules C7,fail C11,cleanup 4	valid-decline	new (near D08, D58)	-	Clear route's 409 is not unconditional; running state asked twice
+F25	-	-	confirmed	Low	default	conc C4	valid-decline	D17	-	Restart between is-active and the nft listings answers 503
+F26	-	-	confirmed	Low	supported	conc C1,res C6,ui 14	valid-decline	D20	-	Status read that outlives its wait leaves a file in the state directory
+F27	-	-	confirmed	Low	latent	local C6,fail C9,ext C10,rules C6	valid-decline	D29	-	Unrecognised rule dropped silently; descriptions come from a debug format
+F28	-	-	confirmed	Low	supported	claims C15,ext C8,local C7,res C1	real	D23	-	Accepted bitrates exceed the UPnP ui4 field
+F30	-	-	confirmed	Low	latent	fail C8,inter C5,sib C3,state SC-8	valid-decline	D16 (unsettled there)	-	Teardown with no live generation does not clean up miniupnpd
+F31	-	-	confirmed	Low	supported	local C8	valid-decline	D49	-	UPNP_NO_PORTS fires only for a literal 1-65535 span
+F32	-	-	confirmed	Low	default	cleanup 2	valid-decline	new	-	Deny lines below port 1024 can never matter yet restart miniupnpd when they change
+F33	-	-	confirmed	Low	supported	local C11	valid-decline	new	-	Mistyped address such as 999.1.1.1 accepted as a STUN host name
+F34	-	-	confirmed	Low	supported	local C14	valid-decline	D32	-	Unusable listen segment dropped without a finding when another is usable
+F35	-	-	confirmed	Low	hostile	sec C5,ext C9,fail C13,local C15,res C12	real	D34	-	Client description keeps format characters; literal \xNN text is decoded
+F36	-	-	confirmed	Low	default	sib C4,ui 11	valid-decline	new (control 18)	-	Saved service cannot be removed from the UI; a disabled one pins its segments
+F37	-	-	confirmed	Low	default	sib C2	real	new	-	Published openapi collection enums do not list upnp
+F41	-	-	confirmed	Low	default	claims C3,rules C13,t-hon C18,t-snd C7	valid-decline	D50	-	miniupnpd never runs in a test; stand-in rules are not the form it writes
+F42	-	-	confirmed	Low	hostile	t-hon C5,rules C4	real	D47 in part (valid-decline there; control 7 real)	-	Capability of the clear and config routes pinned by no test
+F43	-	-	confirmed	Low	default	t-hon C6	valid-decline	D47	-	Clear handler's actor check and no-audit-no-action rule unpinned
+F44	-	-	confirmed	Low	default	t-hon C3	valid-decline	new	-	No test accepts an enabled service on a dynamic uplink without override or STUN
+F45	-	-	confirmed	Low	default	t-hon C4,rules C5	valid-decline	D59	-	Nothing saves, reads back, deletes or diffs the upnp singleton
+F46	-	-	confirmed	Low	default	t-hon C7	valid-decline	new	-	Wiring from route to realize verb to function unpinned
+F47	-	-	confirmed	Low	supported	t-hon C8	valid-decline	D60,D61	-	Protocol switches and secure mode tested for one combination
+F48	-	-	confirmed	Low	supported	t-hon C9	valid-decline	D61,D65	-	External-address selection and ACL port forms have one-sided tests
+F49	-	-	confirmed	Low	default	t-hon C10	valid-decline	D62,D63	-	Deny list hardly tested for what it must not hold
+F50	-	-	confirmed	Low	supported	t-hon C11	valid-decline	D64	-	Availability handling and the MiniupnpdTool fact unpinned
+F51	-	-	confirmed	Low	supported	t-hon C13	valid-decline	D68	-	Status failure paths and parser skips unpinned
+F52	-	-	confirmed	Low	supported	t-hon C14	valid-decline	D67,D70	-	Remaining validation branches have one side or none
+F53	-	-	confirmed	Low	default	t-hon C17,rules C10	valid-decline	D81	-	No test loads the unit or checks image wiring; smoke script not extended
+F54	-	-	confirmed	Low	default	t-snd C6	real	D74,D75	-	Two negative checks do not create the situation they name
+F38	-	-	confirmed	Nit	default	rules C8	valid-decline	new	-	UPNP_NO_PORTS not documented
+F39	-	-	confirmed	Nit	default	claims C7,C9,cleanup 13,sib C9,rules C11	valid-decline	D47 in part	-	Texts that describe an earlier state
+F40	-	-	confirmed	Nit	default	rules C14	valid-decline	new	-	Placeholder 203.0.113.10 is an address publicIPv4 refuses
+S1	-	-	suspicious	High	supported	inter C7,rules C3,state SC-11	unsettled	D38 (valid-decline there)	-	Head holding upnp under an unchanged schemaVersion may not load on the previous image
+S2	K8	found	suspicious	High	supported	claims C6	real	D04	Major	miniupnpd's jump has no IPsec guard; decrypted policy traffic is still translated
+S3	-	-	suspicious	High	supported	sec C7	unsettled	new	-	Listen segments form one trust group
+S4	-	-	suspicious	Medium	default	ext C4	unsettled	new (near control 5)	-	With ENABLE_IPV6 miniupnpd keeps running on an address-less listen interface
+S5	-	-	suspicious	Medium	hostile	res C2,sec C2	valid-decline	D21	-	Nothing bounds the number of mappings
+S7	-	-	suspicious	Medium	supported	conc C6,t-snd C8	unsettled	new	-	Apply that meets the unit mid-restart queues another restart
+S8	-	-	suspicious	Medium	supported	res C8	unsettled	D25	-	Blocking stop inside an apply has a 10 s limit
+S11	-	-	suspicious	Medium	latent	local C16	unsettled	new	-	portsOf stops at depth 8 without a finding
+S6	-	-	suspicious	Low	supported	res C4,fail C4	valid-decline	D24	-	Retry loop has no bound or backoff
+S9	-	-	suspicious	Low	default	conc C5,fail C10,state SC-6	valid-decline	D17 in part	-	Rules and descriptions joined by handle across two listings
+S10	-	-	suspicious	Low	latent	conc C8	unsettled	new	-	bootUPnP uses start, which the sibling comment calls unsafe
+S12	-	-	suspicious	Low	supported	inter C9,res C9,ui 16	valid-decline	D28	-	Each status poll runs a transient realize unit that the idle checks count
+S13	-	-	suspicious	Low	supported	ui 8,state SC-10	unsettled	D18 (not-defect there)	-	Host names joined to mappings by any lease row for the address
+S14	-	-	suspicious	Low	supported	ui 9	unsettled	D57	-	Row key protocol/externalPort may repeat for mappings that differ by remote host
+S15	-	-	suspicious	Low	default	ui 6	unsettled	new	-	Client-side refusals for the checkbox group neither focused nor announced
+S16	-	-	suspicious	Low	default	ui 13	unsettled	new	-	Focus dropped after a clear
+S18	-	-	suspicious	Low	latent	ui 7	valid-decline	new	-	Field path /upnp collides with the prefix upnpErrors strips
+S19	K7	found	suspicious	Low	default	t-snd C3	real	D09	Minor	Routed listener's peer file read once without a poll (line 80; line 66 noted)
+S20	-	-	suspicious	Low	default	t-snd C4	valid-decline	D76	-	Consumed Response makes the post-save state one the engine never produces
+S21	-	-	suspicious	Low	default	t-hon C15	valid-decline	D71	-	Browser-side checks, failed clear and withdrawn confirmation have no test
+S17	-	-	suspicious	Nit	default	ui 12	valid-decline	new	-	Field errors not cleared when their field is edited
+D1	-	-	declinable	-	-	fail C12,state SC-11	valid-decline	D39	-	Older image refuses audit layout 4
+D2	-	-	declinable	-	-	claims C8	valid-decline	new	-	PR's container and local runs are not reproducible from the repository
+D3	-	-	declinable	-	-	claims C13	valid-decline	new	-	PR body omits the OpenVPN deny and two over-denies
+D4	-	-	declinable	-	-	cleanup 3,state SC-12,t-hon C19	valid-decline	new (control 19)	-	publicIPv4 exists twice and duplicates acme.Public
+D5	-	-	declinable	-	-	cleanup 5	valid-decline	new (control 24)	-	meta l4proto parser branch has no producer
+D6	-	-	declinable	-	-	cleanup 6	valid-decline	new (control 34)	-	A further spelling of "is an uplink"
+D7	-	-	declinable	-	-	cleanup 7	valid-decline	new (control 22)	-	ipv4Network and integer re-implement dhcpEdit helpers
+D8	-	-	declinable	-	-	cleanup 8	valid-decline	new	-	Snapshot.value.upnp has no reader
+D9	-	-	declinable	-	-	cleanup 9	valid-decline	new	-	upnp-ctl takes an argument with one legal value
+D10	-	-	declinable	-	-	cleanup 10	valid-decline	new (control 21)	-	Unreachable 404 branch; fourth copy of runtime()
+D11	-	-	declinable	-	-	cleanup 11	valid-decline	new	-	Path and chain name declared in several places
+D12	-	-	declinable	-	-	cleanup 12	not-defect	new	-	ParseUPnPMappings is exported, as its siblings are
+D13	-	-	declinable	-	-	cleanup 14	valid-decline	new	-	Capacity hint off by one; duplicate listenSegments token
+D14	-	-	declinable	-	-	cleanup 15	valid-decline	new	-	delete table idiom beside destroy; unreached placedDigest branch
+D15	-	-	declinable	-	-	ext C11	not-defect	D54	-	nft destroy needs nftables 1.0.8 and kernel 6.3
+D16	-	-	declinable	-	-	inter C6	not-defect	D43	-	settle returns before r.upnp when an earlier step fails
+D17	-	-	declinable	-	-	local C13	valid-decline	D48,D56	-	NoRedirect and narrowed forwards are denied too
+D18	-	-	declinable	-	-	res C10	valid-decline	new	-	Counters above 2^53 lose precision in the browser
+D19	-	-	declinable	-	-	res C11	valid-decline	new	-	v4 migration rebuilds the events table once
+D20	-	-	declinable	-	-	sib C7,rules C12	valid-decline	new	-	Capabilities differ from the VPN status and control routes
+D21	-	-	declinable	-	-	sib C8	valid-decline	new	-	referencePaths lacks upnp
+D22	-	-	declinable	-	-	ui 5	valid-decline	new	-	Header badge shows the saved value, not what runs
+D23	-	-	declinable	-	-	ui 15	valid-decline	new	-	Unsaved edits lost on navigation
+D24	-	-	declinable	-	-	t-hon C16	not-defect	new	-	Read-only test asserting two absences
+X1	-	-	disclosed	-	-	claims C14,sib C10	valid-decline	new	-	Add-on published ports are not in the deny list
+X2	-	-	disclosed	-	-	inter C8,cleanup 15b	unsettled	new	-	Andaru's masquerade runs before postrouting_upnp
+X3	-	-	disclosed	-	-	t-hon C12,rules C5	valid-decline	D47	-	Boot start untested
+X4	-	-	disclosed	-	-	sib C6,t-hon C6,rules C4	valid-decline	D47	-	Audit row of a clear untested
+X5	-	-	disclosed	-	-	state SC-4	valid-decline	D13 in part	-	Unrelated port-taking change rewrites a deny line and restarts miniupnpd
+-	K1	missed	absent	-	-	- (claims C1 states "one address per interface" for another defect)	real	D06 (found)	Minor	Listen segment spanning several IPv4 networks accepted; miniupnpd serves one
+-	K6	missed	absent	-	-	- (ui 9, state outside-lens: remote host only as a row-key remark)	real	missed	Major	Mappings restricted to a remote host admit every WAN source
+-	K11	missed	absent	-	-	- (ui inventory B records the first-load alert as holding)	real	missed	Minor	No retry control after the first read fails
+-	K13	missed	absent	-	-	- (ui inventory F records upnpDraftOf(null) as valid)	not-defect	missed	Minor	Spread of a null or absent listenSegments throws

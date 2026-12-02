@@ -1,0 +1,133 @@
+pr	control_id	key_id	result	own_judgement	control_verdict	control_severity	cr_severity	in_lenses	title
+286	1	K2	found	real	fixed	High	Major	found	forceAfter + Unchanged answer re-sends on every pass
+286	2	non-key	-	real	fixed	High	-	N02	Add-on deny lists lack ddns-update / ddns-result
+286	3	K1	found	real	fixed	High	Major	found	Audit probe refuses a layout-4 database
+286	4	non-key	-	real	fixed	High	-	N56	KeptDeclaration keeps ddns entries; reset fails validation
+286	5	K6	found	real	fixed	Medium	Major	found	Custom sends an empty value for a family with no address
+286	6	non-key	-	real	deferred	Medium	-	N01,N25	Durable job writes credentials to bus.db
+286	7	non-key	-	real	fixed	Medium	-	N64 (redirect); N70 (line break, judged valid-decline there)	No test for header line-break check, redirect refusal, topic/entry match
+286	8	non-key	-	real	deferred	Low	-	N51,N63,N64,N69	Twelve other surviving mutations (test gaps)
+286	9	K14	found	real	fixed	Low	Minor	found	Redaction misses escaped secrets; prefix secret leaves a tail
+286	10	K24	found	real	fixed	Low	Minor	found	Mixed-case TSIG key name stops the entry
+286	11	non-key	-	real	fixed	Low	-	N05	Clock skew (dns.ErrTime) is a stop answer
+286	12	K8	found	real	fixed	Low	Major	found	Unsigned NOERROR answer counts as success
+286	13	K29	found	real	fixed	Low	Minor	found	resolveReferences has no ddns case
+286	14	non-key	-	valid-decline	deferred	Low	-	N15	Retry after a failed check sends an unchanged address
+286	15	non-key	-	real	deferred	Low	-	N06	TSIG key not checked as base64 at save
+286	16	K12	found	real	deferred	Low	Minor	found	ttl range wider than some providers accept
+286	17	non-key	-	valid-decline	rejected	Low	-	N19	No trigger on andaru-prefixes.path
+286	18a	K10	found	real	deferred	Low	Major	found	Tentative IPv6 addresses taken (second half of finding 18)
+286	18b	non-key	-	real	deferred	Low	-	N04	IPv6 pick can flap between two addresses (first half of finding 18)
+286	19	K9	partial	real	deferred	Low	Major	found	Unanswered check job waits 5 minutes (check-source effect of the K9 mechanism only)
+286	20	non-key	-	valid-decline	fixed	Low	-	new	Loops repeating the each helper
+286	21	non-key	-	valid-decline	fixed	Low	-	new	ipv6Uplink and ddnsName repeat existing helpers
+286	22	non-key	-	valid-decline	rejected	Low	-	new	Families() refuses nothing in this slice
+286	23	non-key	-	not-defect	rejected	Low	-	new	PR size
+286	24	non-key	-	not-defect	rejected	Low	-	new	cmp.Or defaults, variadic tell, shared text GET (style)
+286	25	non-key	-	real	fixed	Nit	-	N07	State file written on every pass
+286	26	non-key	-	valid-decline	fixed	Nit	-	new	No-op min(next, ddnsJobFor); second DNS client for TCP
+286	27	non-key	-	valid-decline	rejected	Nit	-	new	Bundle of small duplications (ddnsClient, zoneErr, ID pattern, family maps)
+286	28	non-key	-	valid-decline	rejected	Nit	-	N54	ovp added to objectIDPattern unmentioned
+286	-	K3	missed	real	-	-	Major	missed	Hetzner 201 with a running action reported as published
+286	-	K4	missed	real	-	-	Major	partial	Porkbun editByNameType rewrites every record of the name
+286	-	K5	missed	real	-	-	Major	missed	Combined Custom template naming one family reports the other published
+286	-	K7	missed	real	-	-	Major	found	TCP fallback resends without TSIG (control names the fallback only as untested, finding 8)
+286	-	K11	missed	real	-	-	Minor	missed	DDNS_UNAVAILABLE missing from the error-code enum
+286	-	K13	missed	valid-decline	-	-	Minor	missed	Body escaping chosen from the unexpanded Content-Type
+286	-	K15	missed	real	-	-	Minor	found	Hetzner set_records drops the comment
+286	-	K16	missed	real	-	-	Minor	found	Failed notification publish not retried
+286	-	K17	missed	real	-	-	Minor	found	handle applies a result without comparing the hash
+286	-	K18	missed	real	-	-	Minor	found	LastCheck set before the job is published
+286	-	K19	missed	real	-	-	Minor	missed	Ethernet uplink with absent MAC falls back to the link name
+286	-	K20	missed	real	-	-	Minor	found	Changed entry starts a second job while the first is in flight
+286	-	K21	missed	real	-	-	Minor	found	One family's success resets entry-wide Failures
+286	-	K22	missed	real	-	-	Minor	found	Test indexes jobs[0] before guarding
+286	-	K23	missed	real	-	-	Minor	found	createDDNSEntry carries OpenVPN's description
+286	-	K25	missed	real	-	-	Major	found	Answer cut to 200 bytes before redaction leaves a secret's prefix
+286	-	K26	n/a	n/a-later-code	-	-	Major	n/a	pathEscape form of a secret not redacted
+286	-	K27	missed	real	-	-	Minor	missed	Delegated ULA /64 builds a published host address
+286	-	K28	n/a	n/a-later-code	-	-	Minor	n/a	Waiting check source asked again after five minutes
+267	1	K14	found	real	fixed	High	Major	found	Audit probe refuses a layout-3 database
+267	2	K5	found	real	fixed	High	Major	mention	UPnP mark is a packet mark; only the first packet is admitted
+267	3	K10	found	real	fixed	Medium	Major	found	STUN turns port forwarding off behind the input chain
+267	4	K3	found	real	fixed	Medium	Major	found	Listen segment address change does not restart miniupnpd
+267	5	non-key	-	unsettled	deferred	Medium	-	new	One address-less listen segment keeps miniupnpd down for all
+267	6	non-key	-	real	fixed	Medium	-	new	No test fails when a disabled service renders its filter rules
+267	7	non-key	-	real	fixed	Medium	-	D47 (TH-14; judged valid-decline there)	Clear route capability unpinned
+267	8	non-key	-	real	fixed	Low	-	D26 (unsettled there)	256-character ACL description exceeds miniupnpd's 1024-byte line
+267	9	non-key	-	valid-decline	deferred	Low	-	D41	miniupnpd runs as unconfined root
+267	10	K2	found	real	fixed	Low	Minor	found	Unchanged-file assertion matches no command the code runs
+267	11	non-key	-	real	fixed	Low	-	D30	upnpDescriptions panics on a header without a handle
+267	12	non-key	-	real	fixed	Low	-	D34	Client descriptions keep bidi and zero-width characters
+267	13	non-key	-	valid-decline	fixed	Low	-	D47	Clear audit record and actor check untested (PR body discloses)
+267	14	non-key	-	valid-decline	fixed in part	Low	-	D62,D63	Untested deny-list branches
+267	15	non-key	-	valid-decline	fixed in part; rest deferred	Low	-	D66,D67,D70	Untested validation and lifecycle branches
+267	16	non-key	-	valid-decline	rejected	Low	-	D51	No-allow-rule check ignores rule order
+267	17	non-key	-	valid-decline	deferred	Low	-	new	No conflict check of UPnP ports against other listeners
+267	18	non-key	-	valid-decline	deferred	Low	-	new	UI cannot delete the saved service
+267	19	non-key	-	valid-decline	fixed (config); rejected (render)	Low	-	new	publicIPv4 duplicated
+267	20	non-key	-	valid-decline	fixed	Low	-	new	Recursive alias resolution for nesting that cannot exist
+267	21	non-key	-	valid-decline	rejected	Low	-	new	Fourth copy of the status-file round trip
+267	22	non-key	-	valid-decline	deferred	Low	-	new	ipv4Network and integer duplicate existing parsers
+267	23	non-key	-	unsettled	rejected	Medium	-	new	ext_ip for a static public address said to be unneeded
+267	24	non-key	-	valid-decline	fixed	Low	-	new	Speculative meta l4proto parser branch
+267	25	non-key	-	real	fixed	Nit	-	D23	Bitrates above UPnP ui4
+267	26	non-key	-	valid-decline	rejected	Nit	-	D49	UPNP_NO_PORTS only for the exact span 1-65535
+267	27	non-key	-	not-defect	rejected	Nit	-	new	Redundant id == ExternalSegment case
+267	28	non-key	-	valid-decline	rejected	Nit	-	D34 (the \xNN half; row judged real there)	Literal \x41 in a description shows as A
+267	29	non-key	-	not-defect	rejected	Nit	-	new	Unreachable Mappings == nil guard
+267	30	non-key	-	valid-decline	fixed	Nit	-	new	map[bool]string instead of yesNo; shadowed ext
+267	31	non-key	-	valid-decline	fixed	Nit	-	new	args built twice
+267	32	non-key	-	valid-decline	fixed	Nit	-	new	IndexFunc where neighbours use ContainsFunc
+267	33	non-key	-	not-defect	rejected	Nit	-	new	Nested ternary for the badge (house style)
+267	34	non-key	-	valid-decline	rejected	Nit	-	new	Uplink predicates repeated from trafficFlow.ts
+267	-	K1	missed	real	-	-	Minor	found	Listen segment spanning several IPv4 networks accepted
+267	-	K4	missed	real	-	-	Minor	found	systemctl failure reported as an inactive service
+267	-	K6	missed	real	-	-	Major	missed	Remote-host restricted mappings admit every WAN source
+267	-	K7	missed	real	-	-	Minor	found	Peer files read once without polling
+267	-	K8	missed	real	-	-	Major	found	Decrypted policy-based IPsec traffic reaches miniupnpd DNAT
+267	-	K9	missed	real	-	-	Minor	missed	Listen segment with a public IPv4 address accepted
+267	-	K11	missed	real	-	-	Minor	missed	No retry control after the first read fails
+267	-	K12	missed	real	-	-	Minor	missed	Form hidden while dirty after a remote delete
+267	-	K13	missed	not-defect	-	-	Minor	missed	Spread of a null listenSegments throws
+263	1	non-key	-	real	fixed	High	-	D17	presharedKeyRef can name the private-key secret; PSK export returns it
+263	2	non-key	-	real	fixed	High	-	D18	Netdev gate refuses every edit of a live WireGuard interface
+263	3	K6	partial	real	fixed	Medium	Major	found	Routed /0 allowed IPs render a default route on the tunnel (the /0 case only)
+263	4	K4	found	real	fixed	Medium	Minor	found	Exported Address lists routed networks
+263	5	non-key	-	real	fixed	Medium	-	D15	Retried rollback skips the WireGuard recreate
+263	6	non-key	-	real	fixed	Medium	-	D45 (unsettled there)	WireGuard route capabilities unpinned
+263	7	non-key	-	unsettled	deferred	Medium	-	new	Delete-before-reload may be unnecessary on systemd 257+
+263	8	K1	found	real	fixed	Low	Minor	found	Refusals name the peer's sorted position
+263	9	K2	found	real	fixed	Low	Major	found	Swapped pre-shared keys read as the same realization
+263	10	non-key	-	real	rejected	Low	-	D16	Failed networkctl delete of a changed device is only logged
+263	11	non-key	-	real	fixed	Low	-	new	wg-status nested-path test case passes for the wrong reason
+263	12	non-key	-	real	partly fixed; rest deferred	Low	-	D35,D84	Five surviving mutations (untested guards)
+263	13	K19	found	real	deferred	Low	Trivial	found	QR tests pin no table beyond version 1
+263	14	non-key	-	real	deferred	Low	-	D28 (endpoints); D66 (listen port, valid-decline there)	Multicast/unspecified endpoints, ports 22 and 53, prefix length 0 accepted
+263	15	non-key	-	real	deferred	Low	-	D25	PSK export audit names the interface, not the peer
+263	16	non-key	-	valid-decline	rejected	Low	-	new	Exported AllowedIPs is only the interface's subnets
+263	17	non-key	-	valid-decline	fixed	Low	-	D28 (dead branch)	Duplicate endpoint grammar; dead ParseAddr branch
+263	18	non-key	-	valid-decline	fixed	Low	-	new	changedWireGuard and wireguardOwner longer than needed
+263	19	non-key	-	valid-decline	partly fixed	Low	-	new	File-name pattern and Lstat check guard no boundary
+263	20	non-key	-	valid-decline	deferred	Low	-	new	Web helpers duplicate AcmePanel and interfaceEdit
+263	21	non-key	-	valid-decline	rejected	Low	-	new	Save-error block written three times
+263	22	non-key	-	valid-decline	rejected	Low	-	new	run closure repeats the realizer's
+263	23	non-key	-	real	fixed	Nit	-	D20	RenderedFile schema lacks mode 0640 and owner
+263	24	non-key	-	valid-decline	fixed	Nit	-	new	secretFile sorts a one-element slice
+263	25	K14	found	real	deferred	Nit	Minor	found	QR shown with the <PRIVATE_KEY> placeholder
+263	26	non-key	-	valid-decline	deferred	Nit	-	new	Small duplications in the QR encoder and key map
+263	27	non-key	-	valid-decline	rejected	Nit	-	new	wireguards() computed three times; adjacent guards
+263	-	K3	missed	real	-	-	Minor	found	Peer export reads public key and PSK from two snapshots
+263	-	K5	missed	real	-	-	Minor	mention	Future handshake timestamp counts as online
+263	-	K7	missed	real	-	-	Minor	missed	IPv6-only uplinks missing from @uplinks
+263	-	K8	missed	real	-	-	Minor	found	Test mock serves a stale version after the PUT
+263	-	K9	missed	real	-	-	Major	missed	Generated client private keys lost on navigation
+263	-	K10	missed	real	-	-	Minor	found	After 412 the dialog retries with a stale target
+263	-	K11	missed	real	-	-	Minor	found	Not applied shown when status never loaded
+263	-	K12	missed	real	-	-	Minor	missed	Status-only card shows only a peer count
+263	-	K13	missed	real	-	-	Minor	found	Pending key generation overwrites newer input
+263	-	K15	missed	real	-	-	Minor	found	Generated export not cleared when options change
+263	-	K16	missed	real	-	-	Minor	missed	ErrorEnvelope enum lacks three codes
+263	-	K17	missed	valid-decline	-	-	Minor	missed	QR byte mode without UTF-8 ECI
+263	-	K18	missed	valid-decline	-	-	Minor	found	N3 penalty matches only the 11-module window
+263	-	K20	missed	real	-	-	Trivial	found	Routes screen WireGuard target untested

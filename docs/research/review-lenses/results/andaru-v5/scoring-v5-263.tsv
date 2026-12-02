@@ -1,0 +1,140 @@
+filter_id	key_id	v5_result	filter_verdict	filter_impact	reach	lenses	own_judgement	in_v3	cr_severity	title
+A1	-	-	confirmed	High	default	CLN C2,INT C1	real	D18	-	NETDEV_CHANGE_UNSUPPORTED gate refuses every apply that changes a live WireGuard .netdev
+A2	-	-	confirmed	High	hostile	SEC C1	real	D17	-	presharedKeyRef can bind the interface private-key secret; PSK export returns it
+A3	-	-	confirmed	High	supported	CON C2,FAIL C1,INT C6,LOG C4,RES C5,SEC C2,STATE C3,CVC 4b	real	D16	-	Failed networkctl delete of a changed device is only logged
+A4	-	-	confirmed	High	supported	CON C1,FAIL C2,LOG C3,STATE C2	real	D15	-	changedWireGuard compares disk with target; a retry skips the recreate
+A7	-	-	confirmed	Medium	default	LOG C17,UI C15	real	new	-	Saving with "allow listen port" off drops the stored allowListenSegments
+A9	-	-	confirmed	Medium	default	CVC 2,SEC C5	valid-decline	D70	-	UI says the client private key is never sent to the appliance, yet the appliance generates it
+A10	-	-	confirmed	Medium	default	FAIL C19,LOG C18,SEC C4	real	D25	-	PSK export audit record names the interface, not the peer
+A12	-	-	confirmed	Medium	default	RULE C1,TH C14,TS C1,CVC 5b	real	D23	-	CI never runs TestWireGuardFilterLoads or the networkd proof additions
+A14	-	-	confirmed	Medium	default	UI C13	valid-decline	D76	-	"Generate client keys" on an existing peer also replaces the pre-shared key
+A15	K14	found	confirmed	Medium	default	CVC 9,LOG C13,UI C5	real	D10 (found)	Minor	Export, download and QR carry <ENDPOINT> and <PRIVATE_KEY> placeholders
+A5	K2	found	confirmed	Medium	supported	CVC 3,INT C4,LOG C7,STATE C5	real	D02 (found)	Major	SameRealization blind to swapped PSK references
+A6	K4	found	confirmed	Medium	supported	CVC 7,EXT C5,LOG C1,STATE C13,UI C4	real	D04 (found)	Minor	Exported client Address is the peer's whole allowedIps list
+A13	-	-	confirmed	Medium	supported	CVC 1	real	D28	-	Endpoint validation accepts unspecified, multicast, broadcast, loopback and all-numeric hosts
+A8	-	-	confirmed	Medium	supported/hostile	RULE C2,CLN C22	real	D21	-	decodeBody accepts nulls and duplicate keys; third strict decoder
+A16	-	-	confirmed	Medium	latent	INT C5,SEC C8	valid-decline	new	-	Foreign kernel WireGuard device with the same name is not a collision
+A17	-	-	confirmed	Low	default	CON C4,FAIL C10,RES C1,RES C2,SIB C4,STATE C10,INT C10,SEC C3	real	D26	-	wg-status files can be left in the state directory; helper re-creates a removed file
+A18	-	-	confirmed	Low	default/hostile	CON C5,EXT C10,INT C10,RES C4,SEC C3	valid-decline	D50	-	Every status GET starts its own root transient unit
+A19	K1	found	confirmed	Low	default	LOG C6,SIB C1	real	D01 (found)	Minor	Key errors after normalisation report the sorted peer index
+A25	-	-	confirmed	Low	default	SIB C2	real	new	-	Zones screen does not count a WireGuard interface as a use of its zone
+A26	-	-	confirmed	Low	default	INT C8,SIB C3	valid-decline	D63	-	Review screen shows raw IDs for WireGuard references
+A20	-	-	confirmed	Low	default	CVC 6,TS C6	real	D22	-	TestWireGuardReferences zone and segment subtests pass without a WireGuard interface
+A21	-	-	confirmed	Low	default	TH C1,CON C8	real	D31	-	Recreate tests pin only a .key content change
+A22	-	-	confirmed	Low	supported	TH C2	valid-decline	new	-	No test tells the interface listenPort from the literal 51820
+A23	-	-	confirmed	Low	default	TH C6	valid-decline	D82	-	Generated PSK asserted by length only
+A24	-	-	confirmed	Low	default	CVC 14,TS C11	valid-decline	new	-	Segment-scoped listen rule asserted without its iifname scope
+A27	-	-	confirmed	Low	default	RULE C3	valid-decline	D65	-	Image smoke package list not extended with wireguard-tools
+A28	-	-	confirmed	Low	default	RULE C4	valid-decline	D79	-	SECRET_UNAVAILABLE not in the documented findings table
+A29	-	-	confirmed	Nit	default	CVC 16,CLN C1,INT C3	valid-decline	D73 (part)	-	File.Owner written and never read; comment says the realizer applies it
+B6	-	-	suspicious	Medium	supported	CVC 12,STATE C6	real	D27	-	Export "key unresolved" guard tests PublicKey == "", which a restore does not clear
+B8	-	-	suspicious	Medium	default	INT C2	real	D20	-	OpenAPI RenderedFile schema forbids mode 0640 and owner
+B9	-	-	suspicious	Medium	default	CON C6,STATE C8,UI C2	real	D24 (+D51 merged in)	-	Status joined against the saved head, not the applied generation
+B10	-	-	suspicious	Medium	supported	FAIL C7,INT C9	unsettled	new	-	Route to a disabled or colliding WireGuard interface renders nowhere, no finding
+B31	-	-	suspicious	Low	latent	LOG C15	unsettled	new	-	On restore a resolved key with empty stored publicKey is refused as a mismatch
+B55	-	-	suspicious	Low	hostile	TH C4	real	D45 (unsettled there)	-	vpn.control on keypair and export routes pinned by no test
+B1	-	-	suspicious	High	supported	CON C3,EXT C3,FAIL C4,STATE C4	unsettled	D39	-	networkctl delete then reload may race inside networkd
+B2	-	-	suspicious	High	supported	CVC 4,EXT C4,TS C4	unsettled	D43 (+D39)	-	Recreate premise unproven on the image's systemd; test fake grants it
+B3	-	-	suspicious	High	supported	FAIL C3,STATE C1	unsettled	D40	-	Device only in "from" deleted after the reload; moved listen port collides
+B4	K6	found	suspicious	High	supported	EXT C2,LOG C9,SEC C9,STATE C12	real	D05 (found)	Major	Peer with 0.0.0.0/0 or a prefix covering its endpoint installs a looping main-table route
+B5	-	-	suspicious	High	latent	FAIL C5,INT C7,STATE C9	unsettled	D42	-	Failed systemd-network group lookup fails files() for every generation
+B7	-	-	suspicious	High	supported	EXT C9	unsettled	D41	-	Older engine may refuse a saved head holding vpn after an image rollback
+B13	K15	found	suspicious	Medium	default	FAIL C15,UI C16	real	D11 (found)	Minor	Failed or outdated regeneration leaves the previous config, QR and download
+B14	-	-	suspicious	Medium	default	EXT C6,SIB C6,RULE C8	unsettled	new	-	WireGuard .network lacks RequiredForOnline=no and IPv6AcceptRA=no
+B15	K7	found	suspicious	Medium	supported	CVC 11	real	missed	Minor	@uplinks holds only IPv4-upstream segments; default listen rule skips IPv6-only WAN
+B19	-	-	suspicious	Medium	supported	SEC C6,UI C19	valid-decline	new	-	Pasted client private key substituted with no validation
+B20	-	-	suspicious	Medium	latent	SEC C7	unsettled	new	-	Kept document relabels any secret a WireGuard reference names
+B35	-	-	suspicious	Medium	default	UI C10	valid-decline	new	-	New interface preselected into the alphabetically first zone
+B33	K9	found	suspicious	Medium	default	UI C7	real	missed	Major	Generated client private key lost when the screen unmounts
+B11	K11	found	suspicious	Medium	default	UI C1	real	D08 (found)	Minor	Loading or failed status shown as "Not applied" and "0/N peers online"
+B12	-	-	suspicious	Low	supported	FAIL C16	valid-decline	new	-	After a failed poll the last badges stay, marked only by a banner
+B16	-	-	suspicious	Low	supported	EXT C7	valid-decline	new	-	Host-name endpoints resolved once at device set-up
+B17	-	-	suspicious	Low	latent	EXT C11	valid-decline	D78	-	All-zero PSK or peer public key accepted
+B18	-	-	suspicious	Low	default	EXT C1,UI C6	real	D19	-	Download name exceeds wg-quick's 15-character interface-name limit
+B21	-	-	suspicious	Low	latent	FAIL C8	valid-decline	D59	-	Missing referenced secret treated as an empty value
+B22	-	-	suspicious	Low	supported	RULE C5	valid-decline	new	-	Status read may hold a request 20 s against a 5 s read budget
+B23	-	-	suspicious	Low	supported	RES C3,RULE C6	valid-decline	D54	-	Helper output unbounded; 4 MiB read cap truncates into a 503
+B24	K5	found	suspicious	Low	supported	FAIL C14,LOG C16	real	mention	Minor	Handshake time later than now counts as online
+B25	-	-	suspicious	Low	supported	RES C6	valid-decline	new	-	180 s can be exceeded briefly on a working tunnel
+B27	-	-	suspicious	Low	supported	LOG C8	valid-decline	new	-	Interface addresses checked with validUnicast only
+B28	-	-	suspicious	Low	supported	LOG C10	valid-decline	D66	-	Listen port not compared with other UDP listeners
+B29	-	-	suspicious	Low	supported	LOG C11	real	D37	-	Peer form field-error pattern drops the peer index
+B30	-	-	suspicious	Low	latent	LOG C14	valid-decline	new	-	State directory not in clean form fails every status request
+B32	-	-	suspicious	Low	default	UI C3	valid-decline	new	-	Allowed IP entered as a host address is silently stored masked
+B34	K10	found	suspicious	Low	supported	UI C9	real	D07 (found)	Minor	After a 412 the peer and delete modals keep a stale interface snapshot
+B36	-	-	suspicious	Low	default	UI C11	unsettled	new	-	"Add interface" works before the configuration loads
+B37	-	-	suspicious	Low	supported	UI C12	real	new	-	Unresolved private key labelled as stored
+B38	K12	found	suspicious	Low	supported	UI C22	real	missed	Minor	Status-only view shows none of the per-peer data
+B39	-	-	suspicious	Low	default	UI C20	valid-decline	new	-	Full peer public key reachable only through a hover title
+B40	-	-	suspicious	Low	default	UI C21	valid-decline	new	-	Endpoint column shows the live roaming endpoint
+B41	-	-	suspicious	Low	default	UI C25	valid-decline	new	-	Switching the route target kind discards gateway and target
+B26	-	-	suspicious	Nit	supported	FAIL C13	valid-decline	new	-	Bad number reported as "unexpected N fields"
+B42	-	-	suspicious	Nit	default	UI C17	real	D36	-	Clipboard failure titled as a generation failure
+B43	-	-	suspicious	Nit	default	UI C23	valid-decline	new	-	Delete dialog changes title while closing
+B44	-	-	suspicious	Nit	latent	UI C24	valid-decline	new	-	Delete guard uses state, not a ref
+B45	-	-	suspicious	Low	supported	TS C2	valid-decline	D89	-	As root the wg-status test depends on umask and TMPDIR
+B46	-	-	suspicious	Low	supported	TS C3	valid-decline	D83	-	Group test branch depends on the runner's uid, gid and CAP_CHOWN
+B47	-	-	suspicious	Low	default	TS C5	valid-decline	D88	-	Fake reports wg* as an Ethernet VLAN
+B48	-	-	suspicious	Low	latent	TS C7	valid-decline	D90	-	Shallow copies of savedState across subtests
+B49	-	-	suspicious	Low	supported	TS C8	unsettled	D44	-	Networkd proof runs as root and needs a literal log line
+B50	-	-	suspicious	Low	latent	TS C9	valid-decline	D86	-	Status stand-in shares nothing with the real helper
+B51	-	-	suspicious	Low	default	TS C10	unsettled	new	-	Web test steps wait on the captured request body, not the UI
+B52	-	-	suspicious	Low	hostile	TH C3	real	D34	-	Unpinned: PSK export audit gate
+B53	-	-	suspicious	Low	default	TH C5	real	D32	-	Unpinned: active, applied, live override and enabled filter of the status join
+B54	-	-	suspicious	Low	default	TH C7,UI C27	real	D30	-	Unpinned: rewrite body that keeps other peers' PSKs; screen failure paths
+B56	-	-	suspicious	Low	supported	TH C8	valid-decline	D84	-	Unpinned: publicKey copied only while the key reference is unchanged
+B57	-	-	suspicious	Low	supported	TH C9	real	D35	-	Unpinned: restore mismatch check and re-derivation
+B58	-	-	suspicious	Low	default	TH C10	real	D29	-	Unpinned: an enabled peer's PSK enters the realization input
+B59	-	-	suspicious	Low	supported	TH C11	valid-decline	D85	-	Unpinned: unusable named listen segments yield no rule
+B60	-	-	suspicious	Low	default	TH C12	valid-decline	D86	-	Unpinned: wg-status runs outside the generations lock
+B61	-	-	suspicious	Low	default	TH C13	valid-decline	D85	-	Unpinned: the 180 s threshold
+B62	K20	found	suspicious	Low	default	TH C15,SIB C5	real	D14 (found)	Trivial	Routes screen WireGuard target untested
+B63	-	-	suspicious	Low	supported	TH C16	real	D35	-	Unpinned: "A WireGuard key must be set or exist."
+B64	K19	found	suspicious	Low	default	CVC 13	real	D13 (found)	Trivial	QR decode round trip covers version 1 only
+B65	-	-	suspicious	Nit	default	CLN C20	unsettled	new	-	idPrefixes gains vpn.wireguard.peers, not a collection
+B66	-	-	suspicious	Nit	default	CLN C21	not-defect	new	-	Second "online" threshold beside the OPNsense driver's
+D1	-	-	declinable	-	-	CVC 8,LOG C2	valid-decline	new (control 16)	-	Client AllowedIPs is only the interface's subnets
+D2	K3	found	declinable	-	-	CON C7,FAIL C12,STATE C7	real	D03 (found)	Minor	peerConfig reads the head twice
+D3	-	-	declinable	-	-	CVC 10,RULE C7	valid-decline	D71	-	ifname uniqueness checked only among WireGuard interfaces
+D4	-	-	declinable	-	-	EXT C8	valid-decline	D65	-	No finding when the kernel module or wg is missing
+D5	-	-	declinable	-	-	FAIL C6	valid-decline	new	-	No finding when no named listen segment is usable
+D6	-	-	declinable	-	-	FAIL C9	valid-decline	D60	-	Any helper failure turns the whole status into 503
+D7	-	-	declinable	-	-	FAIL C11	valid-decline	new	-	Audit finished as success before the response is written
+D8	-	-	declinable	-	-	FAIL C17	valid-decline	D75	-	Kept copy would drop other keys under vpn
+D9	-	-	declinable	-	-	FAIL C18	valid-decline	new	-	realized() falls back silently on decode errors
+D10	-	-	declinable	-	-	CVC 5	valid-decline	D72	-	PR verification names a test that does not exist
+D11	-	-	declinable	-	-	CVC 15,CLN C13,LOG C5	valid-decline	D58	-	wireguardOwner accepts any wg prefix
+D12	-	-	declinable	-	-	CLN C3	valid-decline	new	-	changedWireGuard in Teardown always returns nil
+D13	-	-	declinable	-	-	CLN C4	valid-decline	new	-	Runtime AllowedIPs parsed and never read
+D14	-	-	declinable	-	-	CLN C5	valid-decline	new	-	Four exported view fields never read
+D15	-	-	declinable	-	-	CLN C6	valid-decline	new (control 17)	-	Endpoint grammar written twice
+D16	-	-	declinable	-	-	CLN C7	valid-decline	D28 (part)	-	Unreachable branches in validEndpointHost
+D17	-	-	declinable	-	-	CLN C8	valid-decline	new	-	formatClientEndpoint called twice per export
+D18	-	-	declinable	-	-	CLN C9	valid-decline	D80	-	Geteuid guard around CheckAncestors exists for the test
+D19	-	-	declinable	-	-	CLN C10	valid-decline	new (control 22)	-	Runner closure copied from newRealizer
+D20	-	-	declinable	-	-	CLN C11	valid-decline	new (control 19)	-	Path check repeated
+D21	-	-	declinable	-	-	CLN C12	valid-decline	new	-	networkGID test seam
+D22	-	-	declinable	-	-	CLN C14	not-defect	new	-	acmeSecrets and acmeView serve WireGuard under ACME names
+D23	-	-	declinable	-	-	CLN C15,UI C26	valid-decline	new	-	ipsec branch and editor state for kinds that cannot be created
+D24	-	-	declinable	-	-	CLN C16	valid-decline	new (control 20)	-	newSecretName copied from AcmePanel.tsx
+D25	-	-	declinable	-	-	CLN C17	valid-decline	new	-	Test key helper duplicated; slicesIndex
+D26	-	-	declinable	-	-	CLN C18	not-defect	new	-	Exported names with no production user outside their package
+D27	-	-	declinable	-	-	CLN C19	valid-decline	new	-	ifname pattern restated in the client
+D28	-	-	declinable	-	-	CLN C23	valid-decline	new	-	Second {Secret, Unresolved} type in render
+D29	-	-	declinable	-	-	CLN C24	not-defect	new	-	416-line QR encoder for one modal
+D30	-	-	declinable	-	-	RULE C9	valid-decline	D73	-	Wire-contract resource table not extended
+D31	-	-	declinable	-	-	RES C7	valid-decline	D56	-	Byte counters lose precision above 2^53
+D32	-	-	declinable	-	-	RES C8	valid-decline	new	-	Schema maxima cannot all be saved together
+D33	-	-	declinable	-	-	SIB C7	valid-decline	new	-	vpn.wireguard writes need only configuration.write
+D34	-	-	declinable	-	-	SIB C8	valid-decline	D38 (comment angle, real there)	-	Kept recovery copy holds WireGuard keys
+D35	-	-	declinable	-	-	STATE C11	valid-decline	new	-	Peer IDs unique per interface only
+D36	-	-	declinable	-	-	LOG C12	valid-decline	new	-	nextIfname/nextListenPort fall back to taken values when exhausted
+D37	-	-	declinable	-	-	UI C8	valid-decline	new	-	Modals close on outside click or Escape
+D38	-	-	declinable	-	-	UI C14	valid-decline	new	-	"Generate keypair" on an existing interface has no confirmation
+D39	-	-	declinable	-	-	UI C18	not-defect	new	-	Exported config shows the key in clear
+D40	-	-	declinable	-	-	TS C12	valid-decline	D91	-	Nine small test faults with no wrong verdict
+-	K8	missed	absent	-	-	-	real	D06 (found)	Minor	Test mock serves version 2 after the PUT answered 7
+-	K13	missed	absent	-	-	-	real	D09 (found)	Minor	Pending key generation overwrites newer manual input
+-	K16	missed	absent	-	-	-	real	missed	Minor	ErrorEnvelope enum lacks three codes
+-	K17	mention	absent	-	-	EXT inventory row 17	valid-decline	missed	Minor	QR byte mode without UTF-8 ECI
+-	K18	missed	absent	-	-	-	valid-decline	D12 (found)	Minor	N3 penalty matches only the 11-module window

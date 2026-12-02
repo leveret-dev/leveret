@@ -1,0 +1,141 @@
+filter_id	key_id	v5_result	filter_verdict	filter_impact	reach	lenses	own_judgement	in_v3	cr_severity	title
+F01	K1	found	confirmed	High	default	EXT1, II1, CLN-O2, PR12, TS7	key hit	D09	Major	The audit store refuses an existing layout 4 database, so the v4 to v5 migration never runs
+F02	-	-	confirmed	High	default	SIB1, PR2	real	N56	-	The recovery copy carries ddns in view form and KeptDeclaration does not rewrite or drop it, so the copy is refused
+F03	K2	found	confirmed	High	supported	CVC1, FP1, II4, LL1, PR4, TH1	key hit	D01	Major	A forceAfter refresh answered "unchanged" never moves PublishedAt: the entry is due again at once, without end
+F04	K6	found	confirmed	High	supported	CVC2, CLN-O4, EXT18, FP4, LL2, PR5, SIB4, ST1	key hit	D02	Major	A placeholder for a family with no address in this job expands to the empty string and the request is still sent
+F05	-	-	confirmed	High	hostile	II2, PR1, SEC1	real	N02	-	ddns-update and ddns-result are missing from both add-on bus deny lists
+F06	K8	found	confirmed	High	hostile	CVC6, EXT2, FP6, SEC2	key hit	D17	Major	An unsigned reply to a signed UPDATE is taken as authentic
+F07	K14,K25	found	confirmed	High	supported/hostile	CVC4, EXT16, FP20, LL11, PR15, RES7, SEC6, SIB14, TH14 (leak path)	key hit	D18	Minor,Major	Redaction misses a secret that is cut, encoded, short or a prefix of another
+F08	-	-	confirmed	Medium	default	FP2, II5, RES5	real	N03	-	From the third failure on, every failure raises the notice again with a new detail, and each is delivered to the channels
+F09	K9	found	confirmed	Medium	supported	CVC18, CON9, FP12, II8, LL10, RES9, ST5, UI2, UI3	key hit	D04	Major	A job that times out is counted but no family is marked failed: a lost Update now is never sent again, failures sticks, and the cause is not in the status
+F10	K29	found	confirmed	Medium	supported	CLN-O1, PR3, SIB11	key hit	D10	Minor	resolveReferences has no ddns case, so ipv4.segment / ipv6.segment written as @label are not resolved
+F11	-	-	confirmed	Medium	supported	FP5	valid-decline	-	-	One family's stop answer holds the whole entry, so the healthy family stops following its address
+F12	-	-	confirmed	Medium	supported	CVC5, EXT4, FP3, LL3	real	N05	-	A TSIG time error is a stop answer, although a retry fixes it
+F13	-	-	confirmed	Medium	supported	CON5, ST6	valid-decline	-	-	The engine's timeout and the job's own deadline are the same instant, so a result produced at the deadline is dropped
+F14	-	-	confirmed	Medium	supported	CON1, CON6, CVC19, FP18, RES4	valid-decline	N11	-	Expiry is checked before the wait for one of 4 global slots and not after it; queued jobs of healthy entries expire and are blamed on andaru-outbound
+F15	-	-	confirmed	Medium	supported	CVC8, LL7, PR6, SIB10	valid-decline	N48	-	Validation accepts any static /64; the engine uses only a non-private one, so the entry saves and then waits forever
+F16	K4	partial	confirmed	Medium	supported	EXT13, SIB7, ST11	key hit	D20	Major	"Unchanged" when any one record matches, otherwise only the first is patched: a stale record stays published and status says published
+F17	-	-	confirmed	Medium	supported	CVC3 (URL part), EXT7	real	N20	-	Every URL placeholder is query-escaped, also in the path, where + is a literal plus
+F18	-	-	confirmed	Low	default	PR7, UI7	real	N18	-	safePointer's field list gained the DDNS names but not secrets, so the path of a schema error stops before /secrets/...
+F19	-	-	confirmed	Low	default	RES1, LL16, ST14, RES2 (cost part)	real	N07	-	Each pass spawns ip, reads the store and rewrites ddns-state.json with an fsync, changed or not
+F20	-	-	confirmed	Low	default	TS1	real	N74	-	TestDDNSClientDialsTheFamily fails intermittently: the stand-in server answers before it reads the request
+F21	-	-	confirmed	Low	supported	CVC17, II9, LL13, PR19, ST3, UI13	real	N16	-	A changed entry starts over but its raised notice is not cleared; the text also says the hold ends only when "the entry changes"
+F22	K18	found	confirmed	Low	supported	CON8, FP11, LL9, RES14, ST7	key hit	D07	Minor	LastCheck is stamped before the job is published; a failed publish spends the check for 5 minutes
+F23	-	-	confirmed	Low	supported	CON10, CON11, CLN-O5, RES10, ST17, UI6, FP14 (unresolved-secret part)	valid-decline	N14	-	forced is cleared only when a job is published and asked never: a force can fire days later, and a hold is lifted with no attempt
+F24	-	-	confirmed	Low	default	FP15	real	N31	-	Link and prefix read errors are never logged, and a links failure on a delegated host source reads "the segment has no prefix yet"
+F25	-	-	confirmed	Low	default	FP10, EXT14 (part c)	valid-decline	-	-	A provider's error body is discarded: every failure reads "status N"
+F26	-	-	confirmed	Low	supported	UI10, UI11	real	-	-	A check source keeps its last current beside a waiting reason, and shows nothing before its first result
+F27	-	-	confirmed	Low	supported	EXT10	valid-decline	N21	-	A Host entry in headers is silently ignored by net/http
+F28	-	-	confirmed	Low	supported	CVC16	valid-decline	N55	-	"Dials tcp4 or tcp6 from the uplink's address" holds only for checks and Custom perFamily with an interface or check source
+F29	-	-	confirmed	Low	supported	UI4	real	-	-	A held entry reports a nextTry that never happens
+T1	-	-	confirmed	Low	supported	TH18, PR14, CVC11 (RFC part), SIB16 (RFC part), TS3, TS6	real	N51,N76	-	RFC 2136: TCP fallback, REFUSED, NOTZONE, a reply that fails TSIG, the four other algorithms and the defaults are untested; the stand-in answers a bad key with no TSIG record
+T2	-	-	confirmed	Low	default	TH12, PR13	real	N51	-	Nothing asserts that Update now is audited as ddns.update
+T3	-	-	confirmed	Low	supported	TH14	real	N65	-	Two "no secret in the error" assertions cannot fail, and unwrapURL has no test
+T4	-	-	confirmed	Low	default	TH2	real	N62	-	The config-to-engine resolution of a family (link, MAC, Delegated, Static64, ForceAfterDays) is asserted nowhere
+T5	-	-	confirmed	Low	default	TH4	real	N69	-	No test has a disabled entry, an unresolved secret or a waiting uplink
+T6	-	-	confirmed	Low	default	TH26	real	N60	-	ParseLinks' new fields are asserted by no fixture
+T7	-	-	confirmed	Low	supported	TH19, TH20, SIB16 (API part), CVC11 (API part)	valid-decline	N68	-	API providers are not tested alike: "left alone" is pinned for Cloudflare only, a bad-credential stop only at the zone lookup of Cloudflare and DigitalOcean
+T8	-	-	confirmed	Low	supported	TH15	real	N63	-	Regex quoting in success.regex is claimed and not pinned
+S01	-	-	suspicious	High	hostile	SEC4, ST15	unsettled	-	-	A secret kept with {} survives any other change, so a replace can repoint it at another server through a Custom template
+S02	K24	found	suspicious	Medium	supported	CVC7, EXT3, LL4, SIB15	key hit	D13	Minor	The TSIG key name is validated lower-cased but used as written; a server answering in canonical case gives ErrSecret, a stop answer, though the update was applied
+S03	-	-	suspicious	Medium	supported	LL5, ST2	real	N04	-	The IPv6 pick is the longest remaining lifetime with no preference for the published address, so the record can flip between two addresses
+S04	K10	found	suspicious	Medium	supported	EXT6, LL6	key hit	D14	Major	Only temporary and deprecated are read, so a tentative or DAD-failed address can be published
+S05	-	-	suspicious	Medium	supported	LL8, ST9, TH27	unsettled	-	-	Delegated /64s are keyed by interface alone (last WAN wins) and assumed to carry the kernel name; validity is not consulted; untested
+S06	-	-	suspicious	Medium	supported	II6, ST8, UI15	unsettled	N08	-	Entries resolve their segment, link and static /64 from the saved head while addresses come from the live system
+S07	K19	found	suspicious	Medium	supported	CLN18, CLN-O3, TH3	key hit	-	Minor	A fourth copy of "link to kernel name" that takes the last MAC match and falls back to the configured name; the Ethernet branch has no test
+S08	K20	found	suspicious	Medium	supported/latent	CON2, CON3, CON4, ST12	key hit	D03	Minor	Nothing serialises jobs per entry: a hash change drops Pending, redelivery replays a completed job, and find-then-create is not atomic
+S09	-	-	suspicious	Low	latent	FP16, SIB2	unsettled	N33	-	A reference that is not marked unresolved but has no value resolves to "" and the job is sent with an empty credential
+S10	-	-	suspicious	Low	supported	RES15, UI9	valid-decline	-	-	The placeholder pattern admits _ and 64 characters; the schema's secret names admit neither
+S11	-	-	suspicious	Low	default (CI under load)	TS2	valid-decline	N75	-	TestDDNSJobs proves "acked" and "nothing more arrives" with fixed 300 ms waits
+S12	-	-	suspicious	Low	default	TH11	valid-decline	-	-	SQLite persistence of the ddns collection is exercised by no test
+S13	-	-	suspicious	Medium	supported	EXT5, EXT15, FP8, FP9, SEC8, SIB6	unsettled	N30,N44	-	Answers that can be transient are made permanent stops: NOTAUTH/REFUSED during a reload, Porkbun's 400 on lookup, DuckDNS KO, one WAF 403
+S14	K3,K15,K4	found (K3, K15); partial (K4)	suspicious	Medium	supported	EXT12, CVC9	key hit	D16 (K15),N42	Major,Minor,Major	Hetzner actions may be asynchronous or refused while the zone is locked; set_records and Porkbun's editByNameType may not keep "the other fields" the PR promises
+S15	K12	found	suspicious	Low	supported	CVC22, EXT11, SIB8	key hit	D15	Minor	One TTL range for four providers with different minimums; a refused create is retried forever
+S16	-	-	suspicious	Low	supported	CVC23, EXT14	unsettled	-	-	Cloudflare answers a malformed token with 400, which is not a stop; the name= filter may not be exact
+S17	-	-	suspicious	Low	supported	LL15, PR18, SIB12	real	N06	-	A tsigKey that is not base64, or an empty secret, is accepted at save and fails only at run time, retried forever
+S18	K21	found	suspicious	Low	supported	ST13, CON15, TH28	key hit	D06	Minor	A job that left a family out resets the entry's failure count while that family is still failed; a failed family that turns waiting keeps count and notice; no two-family failure test
+S19	-	-	suspicious	Low	latent	CON12, FP13	valid-decline	N10	-	All timing is persisted wall-clock time; a backward step freezes Pending, NextTry and the Update now limit
+S20	-	-	suspicious	Low	supported	RES2 (volume part), RES3	real	N25	-	Jobs nobody consumes pile up in the durable log for 7 days; a check source costs 288 durable jobs and results a day
+S21	-	-	suspicious	Low	supported	RES8	valid-decline	N27	-	The check answer is read through a 1,024-byte limit although JSON answers are accepted
+S22	-	-	suspicious	Low	hostile	SEC9	valid-decline	N45	-	The public-only guard passes fec0::/10 and the box's own WAN address (moved code, new callers)
+S23	-	-	suspicious	Low	latent	II12, PR11	unsettled	N40	-	A ddns collection and audit layout 5 are written with no configuration schema-version change, so a rollback meets documents it refuses
+S24	-	-	suspicious	Low	default	II13	unsettled	-	-	The new typed fields fail the whole link inventory if ip -j prints them in another form
+S25	-	-	suspicious	Nit	default	PR16	real	N57	-	The handlers refuse a query string and a body with a status the OpenAPI operations do not list
+S26	-	-	suspicious	Nit	default	UI12	real	-	-	A transport failure of ddns update prints the "save response unavailable" text
+S27	-	-	suspicious	Low	default	TS4, CVC10	real	N49	-	The fake client ignores family, local address and the private flag and compares only the headers an exchange names; no test joins Run to the real ddnsClient
+S28	-	-	suspicious	Low	latent	TS5	valid-decline	N78	-	TestCustomRefusesHTTPWithoutAllowInsecureHTTP hands the code http.DefaultClient and http://example.com
+S29	-	-	suspicious	Low	supported/hostile	TH16, TH17, TS8	real	N64	-	The real client's local bind, TLS, no-redirect and no-proxy rules are unpinned; the IPv6 case accepts any error
+S30	-	-	suspicious	Low	default	TH5	real	N69	-	A deleted entry's state and notice cleanup has no test
+S31	-	-	suspicious	Low	default	TH6	real	N66	-	The hash's dependence on the entry itself is not asserted
+S32	-	-	suspicious	Low	default	TH7	real	N69	-	Update now: the limit's release and the hold's release are untested
+S33	-	-	suspicious	Low	supported	TH8	valid-decline	-	-	"Check again when the uplink's address changes" is untested
+S34	-	-	suspicious	Low	default	TH9	valid-decline	-	-	No test asserts a job's Hostname, Provider or Settings
+S35	-	-	suspicious	Low	default	TH10	real	N59	-	The coordinator's wiring (result consumer, declare, nudges, grants, route) is exercised by no test
+S36	-	-	suspicious	Low	hostile	TH13	unsettled	-	-	Nothing asserts that the update route needs configuration.write
+S37	-	-	suspicious	Low	default	TH21	valid-decline	N68	-	Create with default settings (Cloudflare ttl 1, no proxied, and the other providers' defaults) is untested
+S38	-	-	suspicious	Low	supported	TH22	valid-decline	N71	-	Run: unknown provider, wrong-family address, a check's second service and its failure paths are untested
+S39	-	-	suspicious	Low	supported	TH23, CVC11 (Custom part), SIB16 (Custom part)	valid-decline	N70	-	Custom: PUT/PATCH, +json and raw bodies, the header line-break refusal, contains mismatch, allowInsecureHttp sending, allowPrivateAddress, and several CheckCustom cases are untested
+S40	-	-	suspicious	Low	supported	TH24	real	N50	-	"A secret left out of a replace is removed" is asserted only as a validation error
+S41	-	-	suspicious	Low	supported	TH25	valid-decline	N73	-	Validation branches with no case; the "provider supports the family" branch cannot be reached
+S42	-	-	suspicious	Low	supported/hostile	TH29, CON13	real	N24	-	The limit of 4, the job deadline, a malformed job and the gap ack are untested; no test forces any overlap
+S43	-	-	suspicious	Nit	-	CLN1	valid-decline	-	-	acme.Public kept as a wrapper for one test; internal/dnsapi has no test of its own
+S44	-	-	suspicious	Nit	-	CLN2	valid-decline	-	-	call/zones/relative kept as package-variable aliases
+S45	-	-	suspicious	Nit	-	CLN3	valid-decline	-	-	Families() and its validation branch serve no provider
+S46	-	-	suspicious	Nit	-	CLN5	valid-decline	-	-	DDNSFamily.Segment is never read
+S47	-	-	suspicious	Nit	-	CLN8	valid-decline	-	-	TSIGAlgorithms exported for no outside user; unreachable "unknown algorithm" branch
+S48	-	-	suspicious	Nit	-	CLN9	valid-decline	-	-	decodeSettings repeats what the schema enforces
+S49	-	-	suspicious	Nit	-	CLN12	valid-decline	-	-	ddnsClient rebuilds dnsapi.Client by hand
+S50	-	-	suspicious	Nit	-	CLN13	valid-decline	-	-	The send, unwrap and bounded-read sequence exists four times with three limits
+S51	-	-	suspicious	Nit	-	CLN15	not-defect	-	-	Net.Endpoints and Service.DDNS exist only for tests (house pattern)
+S52	-	-	suspicious	Nit	-	CLN16	valid-decline	-	-	DuckDNS's base URL lives in a map built on every call
+S53	-	-	suspicious	Nit	-	CLN19	valid-decline	-	-	ipv6Uplink duplicates the expression inline in anyUplink
+S54	-	-	suspicious	Nit	-	CLN21	valid-decline	-	-	ddnsBackoff restates outbound's formula with another index base
+S55	-	-	suspicious	Nit	-	CLN22	valid-decline	-	-	DDNS publish failures travel on the channel aliasFailed
+S56	-	-	suspicious	Nit	-	CLN25	valid-decline	-	-	migrateAuditV2 and migrate_v2_test.go now handle v5
+S57	-	-	suspicious	Nit	-	CLN26	valid-decline	-	-	The map size hint is stale
+S58	-	-	suspicious	Nit	-	CLN28	valid-decline	-	-	cmpErr turns a nil error into "refused", which is never a stop
+D01	-	-	declinable	-	-	CVC21, CON14, EXT17, FP19, II3, RES2 credential part, SEC3, SIB3, ST4	real	N01	-	credentials in the durable bus log
+D02	-	-	declinable	-	-	CVC15, SIB9, UI16	valid-decline	-	-	IPv4 interface publishes an RFC 1918 or CGNAT address
+D03	-	-	declinable	-	-	CVC3 body part, EXT8, LL12, SEC10	real	N20	-	a non-JSON body gets raw values, form-encoded included
+D04	-	-	declinable	-	-	CVC24, FP14, UI5, RES13	valid-decline	N13	-	a throttled Update now answers 202 and is audited as success, one audit row per request
+D05	-	-	declinable	-	-	CON7, II10, RES12	valid-decline	N23	-	c.mu held across the store read, ip, publishes and the fsync
+D06	-	-	declinable	-	-	RES6	valid-decline	N12	-	one cloned transport per client call, never closed
+D07	-	-	declinable	-	-	CVC20, PR9, UI1	valid-decline	N17	-	the notice links to /services/ddns, a page that arrives with 1b
+D08	-	-	declinable	-	-	PR8	valid-decline	-	-	knownNotificationSources in the web UI lacks ddns
+D09	-	-	declinable	-	-	ST10, UI14	valid-decline	N09	-	the hash covers name, description and forceAfter, so a cosmetic edit restarts the entry
+D10	-	-	declinable	-	-	CVC13, PR10	valid-decline	N19	-	addresses are not re-read on andaru-prefixes.path's change, and the IPv6 pick is not the design's "oldest"
+D11	-	-	declinable	-	-	CVC12, CLN24	valid-decline	N54	-	objectIDPattern also gains ovp
+D12	-	-	declinable	-	-	CLN17	valid-decline	-	-	zoneErr decides a stop by matching "status 401"/"status 403" in an error text
+D13	-	-	declinable	-	-	UI8	not-defect	-	-	an unknown {…} is sent literally
+D14	-	-	declinable	-	-	EXT9, ran url.Parse	valid-decline	-	-	a placeholder in the URL's host is refused with the generic "Expected an https URL with a host."
+D15	-	-	declinable	-	-	SEC7	valid-decline	N46	-	the engine stores result fields from andaru-outbound unchecked
+D16	-	-	declinable	-	-	FP17	valid-decline	-	-	apiSettings discards its decode error
+D17	-	-	declinable	-	-	LL14	valid-decline	N36	-	handle decides success by failure == ""
+D18	-	-	declinable	-	-	RES11	valid-decline	-	-	handle returns the store's error and the bus retries the same result
+D19	-	-	declinable	-	-	ST16	valid-decline	-	-	an unreadable state file forgets deleted entries' notices
+D20	-	-	declinable	-	-	II11	valid-decline	-	-	andaru-outbound's session now needs the ddns consumer, so an engine without the grants stops every outbound job
+D21	-	-	declinable	-	-	PR17	valid-decline	N58	-	the Build section of core-api.md does not name miekg/dns
+D22	-	-	declinable	-	-	SIB13	valid-decline	-	-	RFC 2136 binds no family or source address and never reports "unchanged"
+D23	-	-	declinable	-	-	CLN10, SIB17	valid-decline	-	-	no IPv6 check source, while the code for it is generic
+D24	-	-	declinable	-	-	CLN4	valid-decline	-	-	Result.At is written and never read
+D25	-	-	declinable	-	-	CLN6	valid-decline	-	-	ddnsInterfaceID's address is discarded and the engine parses the string again
+D26	-	-	declinable	-	-	CLN7	valid-decline	-	-	DDNSEntry.Unresolved is a list of paths of which only the length is read
+D27	-	-	declinable	-	-	CLN11	valid-decline	-	-	customSend re-checks the scheme and recompiles the regex at run time
+D28	-	-	declinable	-	-	CLN14	valid-decline	-	-	the "one outcome for every family in all" loop is written twice beside each
+D29	-	-	declinable	-	-	CLN20	valid-decline	-	-	the handler repeats the ddn_<uuid> pattern
+D30	-	-	declinable	-	-	CLN23	valid-decline	-	-	topic prefixes are literals beside ddns.Topic/ResultTopic, with one redundant prefix test
+D31	-	-	declinable	-	-	CLN27	not-defect	-	-	checkOne accepts a JSON {"ip": …} answer
+X1	-	-	disclosed	-	-	FP7, SIB5	valid-decline	N35	-	Custom never returns a stop answer, so a 401 is retried every 5 minutes
+X2	-	-	disclosed	-	-	II7, SEC5	valid-decline	-	-	RFC 2136 skips the public-only guard with no opt-in
+X3	-	-	disclosed	-	-	CVC14	valid-decline	N19	-	forceAfter has no per-provider default, against the design
+-	K5	missed	absent	-	-	-	real	missed	Major	Combined Custom template naming one family reports the other published
+-	K7	mention	absent	-	-	SIB (outside-lens note)	real	found	Major	TCP fallback resends without TSIG
+-	K11	missed	absent	-	-	-	real	missed	Minor	DDNS_UNAVAILABLE missing from the error-code enum
+-	K13	missed	absent	-	-	-	valid-decline	missed	Minor	Body escaping chosen from the unexpanded Content-Type
+-	K16	mention	absent	-	-	FP (inventory E13, judged to hold)	real	found	Minor	Failed notification publish not retried
+-	K17	mention	absent	-	-	FP (inventory E10, not filed)	real	found	Minor	handle applies a result without comparing the hash
+-	K22	missed	absent	-	-	-	real	found	Minor	Test indexes jobs[0] before guarding
+-	K23	missed	absent	-	-	-	real	found	Minor	createDDNSEntry carries OpenVPN description
+-	K27	mention	absent	-	-	SIB10 (one sentence)	real	missed	Minor	Delegated ULA /64 builds a published host address
+-	K26	n/a	absent	-	-	-	n/a-later-code	n/a	Major	pathEscape form of a secret not redacted (later code)
+-	K28	n/a	absent	-	-	-	n/a-later-code	n/a	Minor	Waiting check source asked again after five minutes (later code)

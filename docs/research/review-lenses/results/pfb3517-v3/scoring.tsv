@@ -1,0 +1,122 @@
+id	lenses	candidate_refs	pool_id	judgement	impact_given	reach_given	pool_severity	title
+P-I1	security	SE4	I1	pool-partial (confirmed)	Medium	hostile	minor	Buffered TCP/DoT frames block the event loop
+P-I2	security	SE11	I2	pool-found (valid-declined)	Low	latent	minor	Observer reports can be forged by same-UID processes
+P-I4	local-logic,internal-interactions	LL4,II10	I4	pool-found (confirmed)	Low	supported	major	Truncated upstream replies lose TC and are replaced by baked answers
+P-I5	local-logic,internal-interactions,external-contracts,resources	LL4,II10,EC9,RS12	I5	pool-found (confirmed)	Low	supported|latent	major	Module-built UDP replies ignore the client's UDP size limit
+P-I6	failure-paths,external-contracts,local-logic	FP4,EC2,LL3	I6	pool-found (confirmed)	Medium	supported|latent	minor	DoT temporary-key I/O errors bypass DotConfigError
+P-I7	project-rules,test-soundness,resources,concurrency	PR2,PR3,PR4,TS5,TS6,RS17,CC18,CC19,CC20	I7	pool-found (confirmed)	Medium|Low	default	minor	Tests rely on wall-clock ceilings and fixed sleeps
+P-I8	project-rules	PR13	I8	pool-partial (confirmed)	Nit	latent	nit	Unused exports, dead code and injected names in unbound_shim.py
+P-I11	claims-vs-code	CL11	I11	pool-found (valid-declined)	Low	hostile	minor	Unbound access control bypassed by DNSBL decision order
+P-I12	security,concurrency,resources	SE1,SE2,CC4,CC5,RS2,RS6	I12	pool-found (confirmed)	High|Medium|Low	hostile	major	In-flight caps are global with no per-source fairness
+P-I13	resources	RS14	I13	pool-found (confirmed)	Low	hostile	minor	DoT transport lingers after the connection slot is freed
+P-I14	resources,failure-paths,security,claims-vs-code	RS1,FP5,SE3,CL7,RS18	I14	pool-found (confirmed)	High|Medium|Low-Medium	default|hostile	major	No-reply warning is logged per query without rate limit
+P-I15	test-soundness	TS20	I15	pool-partial (confirmed)	Nit	latent	minor	Clause-shape test depends on PHP file and private helpers
+P-I16	test-honesty,claims-vs-code	TH3,CL5	I16	pool-found (confirmed)	Medium|Low	default	minor	Fresh-connection retry rule is unpinned
+P-I19	security,concurrency	SE10,CC16	I19	pool-found (valid-declined)	Low	latent|hostile	nit	Observer socket permissions set after bind
+P-I20	concurrency,resources	CC7,RS7	I20	pool-partial (valid-declined)	Medium	supported	nit	Observer report flood runs callback on the event loop
+P-I21	concurrency	CC11	I21	pool-found (valid-declined)	Low	latent	nit	Frontend.stop does not cancel TCP handler tasks
+P-I24	local-logic	LL4	I24	pool-found (confirmed)	Low	supported	minor	SafeSearch chase drops CD and EDNS context
+P-I29	test-honesty	TH16	I29	pool-found (confirmed)	Low	latent	minor	Upstream socket closes are untested
+P-I30	test-honesty	TH2	I30	pool-found (confirmed)	High	latent	minor	Observer non-blocking send is untested
+P-I31	test-honesty	TH12,TH21	I31	pool-found (confirmed)	Low|Nit	default	minor	Proxy-built reply flag bits are unpinned
+P-I32	test-honesty	TH14	I32	pool-found (confirmed)	Low	hostile	minor	CNAME rdata trailing bytes accepted and untested
+P-I33	test-honesty,project-rules	TH17,PR10	I33	pool-found (confirmed)	Low	default	minor	Observer init_standard failure path is untested
+P-I35	claims-vs-code	CL14	I35	pool-found (confirmed)	Nit	hostile	nit	dnswire pointer-loop comment is inaccurate
+P-I36	claims-vs-code,external-contracts,local-logic	CL4,EC12,LL12	I36	pool-found (confirmed)	Low|Nit	default|supported	nit	Supplementary-groups doc contradicts drop_privileges
+P-I37	internal-interactions,claims-vs-code,failure-paths	II4,CL1,CL2,FP3	I37	pool-found (confirmed)	High|Medium	default|supported|latent	minor	rc launch never passes --no-module
+P-I38	claims-vs-code	CL1	I38	pool-found (confirmed)	Medium	default	nit	PR description places checkbox under the superseded design
+P-I40	test-honesty	TH5	I40	pool-found (confirmed)	Medium	default	minor	Cap defaults are unpinned by tests
+P-I41	test-honesty	TH16	I41	pool-found (confirmed)	Low	latent	minor	bind() descriptor cleanup is unpinned
+P-I42	test-soundness	TS7	I42	pool-found (confirmed)	Low	default	minor	busy_port test flakes under parallel load
+P-I44	concurrency,failure-paths,claims-vs-code	CC15,FP9,CL8	I44	pool-found (valid-declined)	Low	default	nit	Overload log flags reset only at zero in-flight
+P-I45	local-logic,failure-paths	LL8,FP11	I45	pool-found (valid-declined)	Low	latent	nit	Oversized --port produces OverflowError, not ListenError
+P-I46	internal-interactions,security,claims-vs-code,local-logic	II14,SE7,CL6,LL10	I46	pool-found (valid-declined)	Low|Nit	default|hostile	nit	labels_to_text escapes fewer characters than Unbound
+N01	state-consistency,concurrency,failure-paths,external-contracts	SC1,CC1,FP1,EC1	-	real	High	supported	-	Listen address skipped at start is never bound later
+N02	state-consistency	SC2	-	real	Medium	supported	-	Changed DoT port or certificate never reaches a running proxy
+N03	state-consistency,concurrency	SC3,CC2	-	real	Medium	default	-	'Running' means a live pidfile, not a serving proxy
+N04	state-consistency,concurrency	SC4,CC8	-	valid-decline	Medium	latent	-	Observer socket is replaced and removed by path with no ownership check
+N05	state-consistency	SC5	-	valid-decline	Low	latent	-	DnsMsg holds a reply twice; an in-place edit of rep is lost
+N06	state-consistency	SC6	-	valid-decline	Low	latent	-	RRset grouping depends on record order
+N07	state-consistency	SC7	-	valid-decline	Low	latent	-	uninstall() leaves pfb_dnsbl_regex_rules in sys.modules
+N08	state-consistency	SC8	-	valid-decline	Low	supported	-	Upstream-block reports lost while the proxy boots
+N09	concurrency,resources,external-contracts,internal-interactions	CC7,RS7,RS8,EC3,II11	-	unsettled	Medium	supported	-	Observer reports silently lost under burst or above the Unix datagram size
+N10	failure-paths	FP14	-	valid-decline	Low	supported	-	Observer swallows a permanent OSError with no log
+N11	state-consistency	SC9	-	valid-decline	Nit	default	-	udp_inflight not decremented for a task cancelled before its first step
+N12	state-consistency	SC10	-	unsettled	Low	supported	-	Forwarding toggle on the Resolver page leaves observer and proxy stale
+N13	concurrency,resources,external-contracts,claims-vs-code	CC3,RS9,EC6,CL9	-	valid-decline	Medium	default	-	Boot and restart window: 'none is lost while the module boots' is overstated
+N14	concurrency	CC6	-	unsettled	Medium	default	-	List rebuild in the watcher thread competes for the GIL with every query
+N15	concurrency,resources,failure-paths	CC9,RS10,FP12	-	real	Low	default	-	Shutdown can outlast the rc script's 5 s TERM-to-KILL budget
+N16	concurrency,failure-paths	CC10,FP16	-	valid-decline	Low	default	-	SIGTERM handlers installed only after boot and listener start
+N17	concurrency,resources	CC12,RS4	-	valid-decline	Low	supported	-	One slow query blocks every query pipelined behind it on a connection
+N18	concurrency,resources,failure-paths,claims-vs-code,local-logic	CC12,RS3,FP10,CL5,LL1	-	real	Low	default	-	Timeout on a reused upstream TCP connection is retried, against the comment; --timeout is not the TCP bound
+N19	concurrency,security	CC13,SE13	-	valid-decline	Low	latent	-	Upstream TCP drain() has no timeout
+N20	concurrency,external-contracts	CC14,EC10	-	valid-decline	Low	latent	-	Synchronous print to the daemon(8) pipe on the event loop
+N21	concurrency,external-contracts	CC17,EC7	-	valid-decline	Low	latent	-	DoT upgrade relies on undocumented asyncio callback order
+N22	concurrency,resources,test-soundness	CC21,RS16,TS17	-	real	Low	latent	-	Hang alarm raises TimeoutError, which the code under test catches
+N23	concurrency	CC22	-	valid-decline	Low	default	-	No test forces any lifecycle overlap
+N24	resources,local-logic,test-soundness	RS15,LL14,TS8	-	real	Low	default	-	running_proxy watchdog stays armed for the whole test body
+N25	resources,internal-interactions,external-contracts,security	RS5,II9,EC5,SE14	-	unsettled	Low	supported	-	128-client cap exceeds Unbound's incoming-num-tcp
+N26	resources,failure-paths	RS11,FP2	-	valid-decline	High	supported	-	Any other startup failure is a traceback and an endless 5 s relaunch
+N27	failure-paths	FP3	-	unsettled	High	supported	-	Proxy may be started with no pfb_unbound.py to boot
+N28	failure-paths	FP6	-	valid-decline	Medium	default	-	Unbound restart turns into instant SERVFAIL
+N29	failure-paths,internal-interactions,security	FP7,II2,SE5	-	real	Medium	supported	-	Unbound's silent drop (ACL deny, rate limit) becomes a SERVFAIL after 5 s
+N30	failure-paths	FP8	-	valid-decline	Medium	supported	-	DoT silently off, only the log says so
+N31	failure-paths,external-contracts,local-logic	FP11,EC8,LL7	-	valid-decline	Low	latent	-	Wrong reason text for a --listen value that fails name resolution
+N32	failure-paths	FP13	-	valid-decline	Low	latent	-	A failing socket unlink in stop() skips module shutdown
+N33	failure-paths,internal-interactions	FP15,II8	-	unsettled	Low	supported	-	MODDONE pass skipped when Unbound is silent; SafeSearch redirect lost
+N34	failure-paths	FP17	-	valid-decline	Nit	latent	-	Failed chdir leaves the shim installed
+N35	failure-paths	FP18	-	valid-decline	Low	n/a	-	Failure paths above have no test (omnibus)
+N36	internal-interactions	II1	-	real	High	supported	-	DNSBL now decides before Unbound's local data and cache
+N37	internal-interactions	II3	-	valid-decline	Medium	default	-	A lookup that takes Unbound over 5 s is now SERVFAIL
+N38	internal-interactions,local-logic	II5,LL2	-	real	Medium	default	-	SERVFAIL relayed from Unbound is logged and counted twice
+N39	internal-interactions	II6	-	valid-decline	Low	default	-	cache and local rows vanish from dns_reply.log
+N40	internal-interactions,local-logic	II7,LL9	-	real	Low	default	-	Type names missing from the table log as TYPEnn
+N41	internal-interactions	II12	-	valid-decline	Low	latent	-	ensure_stderr_sink() leaves a root logging handler behind
+N42	internal-interactions,external-contracts,local-logic	II13,EC14,LL11	-	valid-decline	Low	latent	-	TXT rdata goes through shlex.split
+N43	external-contracts	EC4	-	unsettled	Low	supported	-	DoT queries reach Unbound as plain TCP, so EDNS padding is lost
+N44	external-contracts,claims-vs-code	EC11,CL15	-	unsettled	Nit	latent	-	sec_status_secure = 4 may not match Unbound
+N45	external-contracts,local-logic	EC13,LL13	-	valid-decline	Low	latent	-	UDP socket lacks IPV6_V6ONLY and SO_REUSEADDR
+N46	security	SE6	-	valid-decline	Medium	hostile	-	Any local process can speak PROXYv2 to Unbound on 5353 or skip DNSBL on 5354
+N47	security	SE8	-	valid-decline	Low	default	-	Module and new parser run outside Unbound's chroot
+N48	security	SE9	-	valid-decline	Low	latent	-	Without --user the proxy imports from an unbound-writable directory as root
+N49	security	SE12	-	unsettled	Low	hostile	-	IPv4-mapped sources are folded to IPv4 before the module's checks
+N50	security	SE15	-	valid-decline	Low	hostile	-	A test makes the module directory world-writable
+N51	claims-vs-code	CL3	-	unsettled	Medium	default	-	PR evidence cites other commits than the reviewed head
+N52	claims-vs-code	CL10	-	valid-decline	Low	default	-	'Silence is a SERVFAIL' is false for non-QUERY opcodes
+N53	claims-vs-code	CL12	-	valid-decline	Low	default	-	The only real privilege-drop tests skip unless run as root
+N54	claims-vs-code	CL13	-	not-defect	Low	default	-	'Cache ... sees the client' has no evidence
+N55	claims-vs-code	CL16	-	valid-decline	Nit	-	-	Small wording mismatches
+N56	project-rules,test-honesty,test-soundness	PR1,TH7,TS1	-	real	Medium	default	-	Two skipping test ids are missing from the skip allowlist
+N57	project-rules,test-soundness	PR5,TS18	-	valid-decline	Low	default	-	The watchdog is the test's only verdict; stuck paths report nothing useful
+N58	project-rules	PR6	-	valid-decline	Low	default	-	Tests with no assertion
+N59	project-rules	PR7	-	real	Low	supported	-	Observer lacks `from __future__ import annotations` and type hints
+N60	project-rules	PR8	-	unsettled	Medium	default	-	Strict mypy override `tests.*` probably does not bind these files
+N61	project-rules,test-soundness	PR9,TS3	-	valid-decline	Medium	supported	-	Default suite hard-fails without Docker, network and openssl
+N62	test-soundness,project-rules	TS4,PR9	-	real	Medium	default	-	Test image is unpinned and cached by tag forever
+N63	project-rules,test-honesty	PR10,TH16	-	valid-decline	Low	latent	-	Further branches with no test (boot init false, _task_done, error_received, install twice, unparseable chase reply)
+N64	project-rules	PR11,PR12,PR14	-	valid-decline	Nit	default	-	Repeated derivations, bare-string modes, small convention misses
+N65	test-honesty	TH1	-	real	High	latent	-	No test fails if the UDP in-flight counter is never decremented
+N66	test-honesty	TH4	-	real	Medium	hostile	-	Idle timeout on the message body is unpinned
+N67	test-honesty	TH6	-	real	Medium	default	-	No test binds or serves an IPv6 address
+N68	test-honesty	TH8	-	real	Medium	default	-	The rule for Unbound's error rcodes is unpinned
+N69	test-honesty	TH9	-	real	Low	default	-	'Warn once' is asserted after a single call
+N70	test-honesty	TH10	-	valid-decline	Low	latent	-	Reset of udp_overloaded is unpinned
+N71	test-honesty	TH11	-	valid-decline	Low	default	-	--timeout default and its hand-off to Frontend are unpinned
+N72	test-honesty	TH13	-	valid-decline	Low	default	-	Rrset grouping tested only with one RR per set
+N73	test-honesty	TH15	-	valid-decline	Low	default	-	Record-count limit tested through arcount only
+N74	test-honesty	TH18	-	valid-decline	Medium	default	-	No in-scope test asserts the module's watcher threads work inside the proxy
+N75	test-honesty	TH19	-	valid-decline	Low	default	-	No test lets the proxy write a real module log file
+N76	test-honesty	TH20	-	valid-decline	Nit	default	-	`"127.0.0.1" not in row` cannot fail
+N77	test-soundness	TS2	-	real	Medium	default	-	Docker image build runs inside the 60 s alarm
+N78	test-soundness	TS9	-	unsettled	Low	default	-	10 s container-start bound under xdist load
+N79	test-soundness	TS10	-	valid-decline	Low	latent	-	Host-network containers leak on interruption
+N80	test-soundness	TS11	-	valid-decline	Low	supported	-	Absolute AF_UNIX paths under tmp_path
+N81	test-soundness	TS12	-	valid-decline	Low	supported	-	Docker host assumptions
+N82	test-soundness	TS13	-	unsettled	Low	latent	-	Tests can touch the real /var/log/pfblockerng
+N83	test-soundness	TS14	-	valid-decline	Low	latent	-	Whole-stderr equality assertions
+N84	test-soundness	TS15	-	valid-decline	Low	supported	-	Root-only tests swap the interpreter silently
+N85	test-soundness	TS16	-	valid-decline	Low	latent	-	Stand-in server threads die silently
+N86	test-soundness	TS19	-	valid-decline	Low	latent	-	Nested pytest inherits the parent's environment
+N87	resources,local-logic	RS12,LL6	-	valid-decline	Medium	latent	-	Re-encoded reply over 65,535 bytes raises struct.error; _answer drops rcode bits
+N88	resources	RS13	-	valid-decline	Low	latent	-	Private key can stay on disk if the process is killed during server_context()
+N89	local-logic	LL5	-	valid-decline	Medium	latent	-	Stale relay survives _chase_cname
