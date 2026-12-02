@@ -109,7 +109,8 @@ merged.
 | [v4](lenses/v4/) | 12 | discovery | One change: advice to look up software that lives outside the repository (library, daemon, platform, remote API, format) and to mark what rests on memory. Briefs stopped forbidding network use. Never scored on its own. |
 | [v5](lenses/v5/) | 15 | pre-walk, discovery, filter | New lenses `cleanup`, `ui-behaviour` and `sibling-parity`. A scout hands each reviewer a list of relevant files. A concrete mechanism noticed outside a lens is filed as a candidate, not put on a side list. Lenses stop rating Impact. A filter stage merges, marks what the PR discloses, probes each finding once and rates Impact. A finding that cannot easily be shown false is `suspicious`. |
 | [v6](lenses/v6/) | 15 | pre-walk, discovery, merge, probe | A second pass before a reviewer returns: argue the opposite for at least a third of the rows judged fine, file everything noticed and held back, mark a verdict that rests on unread code as `assumed`. For `external-contracts`, reading the real contract is expected and each verdict says `read` or `from memory`. The filter is split into merge and probe, so every finding gets a check. `declinable` means true with no consequence. Cleanup findings get their own verdict and are not counted with defects. |
-| [v7](lenses/v7/) | 15 | pre-walk, discovery, merge, probe | Two changes taken from the literature survey, not yet run. Output of tools and statements by the author are claims, not evidence: a tool's report is a lead, and a clean result or a claimed check proves nothing until the code is read. The author's account of the change (PR body, issue) goes only to `claims-vs-code`, `cleanup`, `project-rules` and to the merge and probe stages; every other lens gets a brief with one neutral sentence of purpose. |
+| [v7](lenses/v7/) | 15 | pre-walk, discovery, merge, probe | Two changes taken from the literature survey; never run on their own, first run as part of v8. Output of tools and statements by the author are claims, not evidence: a tool's report is a lead, and a clean result or a claimed check proves nothing until the code is read. The author's account of the change (PR body, issue) goes only to `claims-vs-code`, `cleanup`, `project-rules` and to the merge and probe stages; every other lens gets a brief with one neutral sentence of purpose. |
+| [v8](lenses/v8/) | 15 | pre-walk, discovery (twice), merge, probe, rules | Every lens is run twice, independently, and the runs are joined. The "argue the opposite" pass of v6 is removed; a reviewer is told instead to file everything noticed and held back. The merge writes the claims apart from their sources, and the probe sees only the claims. The probe answers `proven`, `refuted` or `unproven` and eight factual questions; a fixed table turns the answers into a severity and into report or note. |
 
 Why v5 added what it added (from the v3 misses): no lens owned the web UI or generated contract files, there was
 no cleanup lens, findings filed under "outside my lens" were dropped, inventory rows marked "holds" hid defects,
@@ -203,6 +204,80 @@ Details: [`runs/andaru-v5/`](runs/andaru-v5/) (`SCORING-v5-286.md`, `SCORING-v5-
 Details, including a per-lens table and the issue-by-issue comparison:
 [`runs/pfb3517-v6/SCORING.md`](runs/pfb3517-v6/SCORING.md) and
 [`runs/pfb3517-v3/SCORING.md`](runs/pfb3517-v3/SCORING.md).
+
+### v8 on R11: two runs per lens, a claims-only probe, fixed rules
+
+v8 applies three changes proposed after the literature survey: every lens is run twice by reviewers who do not
+see each other and the two runs are joined; the probe sees only the claim, not who reported it or how sure they
+were; and severity and the report-or-note decision come from a fixed table applied by a script to eight factual
+answers from the probe. The "argue the opposite" pass of v6 is removed. v8 also carries the two v7 changes,
+which were never run on their own. Files: [`runs/pfb3517-v8/`](runs/pfb3517-v8/).
+
+One departure from `RUN.md`: the thirty reports held about 1 MB of text, too much for one merge reviewer, so each
+run was merged first (`MERGED-A.md`, `MERGED-B.md`) and the two lists were merged after that.
+
+**Volume.** 658 raw candidates (run A 307, run B 351) became 188 and 205 entries per run and 260 distinct
+findings. The probe split some of them, giving 287 rows.
+
+**Recall against the 46-issue pool.**
+
+| | Found | Of 46 |
+|---|---|---|
+| v3 | 28 | 61% |
+| v6 | 37 | 80% |
+| v8, run A alone | 32 | 70% |
+| v8, run B alone | 31 | 67% |
+| v8, both runs joined | 36 | 78% |
+
+The joined result also has 3 partial, 5 mentioned in passing and 2 missed. The two runs' found sets overlap with
+a Jaccard index of 0.75 (27 shared of 36). Joined v8 equals v6 within the noise floor of about four issues. Each
+single v8 run found five or six fewer than v6, which is at the edge of that floor: the second run bought back
+what one v8 run lost, and no more. With one run of each version this cannot separate "removing the second pass
+costs recall" from chance.
+
+**Repeat agreement on everything, not only the pool.** Of the 260 distinct findings, 129 were stated by both
+runs, 59 by run A only and 72 by run B only: half of what a full fifteen-lens run reports is not reported by an
+identical second run. This is the first direct measurement of run-to-run variation with unchanged lens texts.
+
+**The probe proves almost everything.** Of 287 rows: 254 proven, 18 unproven, 15 refuted. Of the 36 pool issues
+found, 35 were proven, one unproven and none refuted, so the probe did not throw away a known issue. It also
+discriminated very little: 88% proven. Findings stated by both runs were proven slightly more often than
+findings stated by one (94% against 83%).
+
+**Severity by rule against severity in the pool** (36 found issues; cleanup entries and consequence `D` carry no
+severity and are counted with nit here):
+
+| Pool severity | Rule: major | Rule: minor | Rule: nit, cleanup or none |
+|---|---|---|---|
+| major (4) | 2 | 1 | 1 |
+| minor (15) | 2 | 11 | 2 |
+| nit (17) | 0 | 6 | 11 |
+
+24 of 36 agree (67%). No pool nit became major.
+
+**Report or note against what the author did** (36 found issues):
+
+| Pool status | Reported | Note | Cleanup group |
+|---|---|---|---|
+| confirmed, fixed by the author (26) | 13 | 8 | 5 |
+| valid, declined by the author (10) | 3 | 5 | 2 |
+
+Of the 16 pool issues the rules would report, 13 were fixed (81%); of the 13 kept as notes, 8 were fixed (62%).
+The rule leans the right way and the numbers are far too small to call it a result. Eight issues the author
+fixed would have been shown only as notes.
+
+**Findings outside the pool.** 235 of the 287 rows match no pool issue: 91 would be reported (6 major, 48 minor,
+37 nit), 107 are notes, 22 cleanup, 15 refuted. Nobody outside the experiment has judged them, and the probe's
+"proven" is not an independent judgement: it is made by the same model that raised the finding. The maintainers'
+agent working through andaru-project/andaru#367 reported that almost all findings exclusive to the lenses there
+rested on a small misreading, for example taking an event to carry a secret when it carried a reference to one.
+Until findings outside the pool are judged by someone else, their precision is unknown and should be assumed
+low.
+
+**What v8 supports.** Joining two runs raises recall over one run by four to five issues of 46, at twice the
+cost. Fixed rules give severities that agree with the pool two times in three without any model rating
+importance. Neither the claims-only probe nor the rules solve precision: the probe confirms the mechanism of a
+claim and does not test the premise the claim rests on.
 
 ### Is the cleanup lens any good? A check against later history
 
@@ -321,7 +396,9 @@ independent of what the tools happened to flag. Not designed or tested yet.
 - A corpus of changes where each lens is known to have something to find, so that a lens can be judged on its
   own target. Deliberately seeded defects are an option for lenses with no known targets.
 - Recall on minor issues has not moved between v3 and v6.
-- A step after the probe that separates "worth fixing" from "true".
+- A step after the probe that separates "worth fixing" from "true". The fixed rules of v8 are a first attempt.
+- An outside judgement of findings that are not in an answer key. The probe does not provide one: it proves 88% of what it is given, and the first outside triage (Andaru) found most exclusive findings subtly wrong.
+- A probe step that names each premise a claim rests on (what a value holds, who can reach a path) and reads the code that settles it.
 - For the `cleanup` lens, search for duplicates by what a helper computes, not by its name.
 - Whether the pre-walk and the lookup rule earn their cost; neither has a measured effect so far.
 
@@ -339,10 +416,11 @@ The issue texts are in [`issues/`](issues/).
 
 | Path | Contents |
 |---|---|
-| [`lenses/`](lenses/) | The seven lens sets. From v5 each also holds the stage files (`PREWALK.md`, `FILTER.md` or `MERGE.md` and `PROBE.md`, `RUN.md`). |
+| [`lenses/`](lenses/) | The eight lens sets. From v5 each also holds the stage files (`PREWALK.md`, `FILTER.md` or `MERGE.md` and `PROBE.md`, `RUN.md`). |
 | [`literature/`](literature/) | The survey of published research and tooling: the report and the notes behind it. |
 | [`briefs/`](briefs/) | The review briefs: target, scope and replay rules for each pull request. |
 | [`runs/pfb3517-v3/`](runs/pfb3517-v3/), [`runs/pfb3517-v6/`](runs/pfb3517-v6/) | R11: every lens report, and for v6 the pre-walk lists, `MERGED.md`, the probe files and `SCORING.md`. |
+| [`runs/pfb3517-v8/`](runs/pfb3517-v8/) | R11 with v8: `A/` and `B/` hold the two runs' lens reports and pre-walk lists; `MERGED-A.md`, `MERGED-B.md`, `CLAIMS.md`, `SOURCES.md`, the probe files, `RULES-applied.tsv` with the script `rules8.py` that produced it, and `SCORING-recall.md`. |
 | [`runs/andaru-v3/`](runs/andaru-v3/), [`runs/andaru-v5/`](runs/andaru-v5/) | Andaru: lens reports, filter output, scoring per PR, the control run and the cleanup check. |
 | [`runs/r7/`](runs/r7/) | Scoring rows of the v3 run on R7. |
 | [`issues/`](issues/) | The text of the two issues filed. |
