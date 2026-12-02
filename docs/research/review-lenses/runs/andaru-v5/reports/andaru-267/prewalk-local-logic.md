@@ -1,0 +1,52 @@
+> Pre-walk by a quick scout. Not complete, possibly wrong, and no limit on where the reviewer looks.
+
+Checkout: `/tmp/claude-0/-root-git-leveret/4181ce68-c09e-4c36-8160-aa6101022445/scratchpad/andaru-267` (branch `pr`, diff against `base`).
+
+1. `internal/generation/upnp.go` `upnpDescriptions` (~L183-200): `strings.Fields(rest + " ")[0]` indexes an empty slice when the header line is `inet miniupnpd prerouting_upnp ` with nothing after it. Boundary of the debug-listing parser.
+2. `internal/generation/upnp.go` `ParseUPnPMappings` (~L97-180): per-expression switch. Protocol map `{6,17}[n]` returns "" for other protocols (row skipped). `dport` whose right side is not an int (range object) is silently dropped (`continue`), so ExternalPort stays 0 and the mapping vanishes. `InternalPort` defaults to ExternalPort. Check every boundary.
+3. `internal/generation/upnp.go` `unescapeUserdata` (~L204-222): `\xNN` branch bound `i+3 < len(s)`, `ParseUint(s[i+2:i+4], 16, 8)`. Off-by-one check at end of string. Then `ToValidUTF8` plus control-char map.
+4. `internal/generation/upnp.go` `upnp` (~L23-47): action decision (`!want`, `!had`, digest compare, `!r.active`). Stop path omits `--no-block`. Compare with `bootUPnP` (~L49) and the restart-not-start comment.
+5. `internal/generation/upnp.go` `ReadUPnPStatus` (~L76-93): `ServiceActive` set before the nft calls. Error returned with partial status. Caller behaviour is in `internal/engine/upnp_api.go`.
+6. `internal/engine/upnp_api.go` `clearMappings` (~L56-86) and `runtime` (~L87): clear proceeds when runtime status errors (`err == nil && !ServiceActive` guard). Intentional per comment; check the guard for error vs inactive paths.
+7. `cmd/andaru/upnpstatus.go` `writeUPnPStatus` (~L28): output path validated only in `cmd/andaru/realize.go` (`filepath.IsAbs`, `Clean`). Check `writeStatusFile` for `upnpStatusFilename` boundary.
+8. `cmd/andaru/realize.go` (diff ~L91-190): `"upnp-status": 1`, `"upnp-ctl": 1` in arg-count map, `upnp-ctl` requires `rest[0] == "clear"`, factory-reset list at ~L165 adds both. Count and order of cases.
+9. `internal/config/upnp.go` `validateUPnP` (~L55-153): listen loop switch order (duplicate, `!ok`, `!u.Enabled`, external, uplink, no own address). `!ok` fires even when disabled. `allows` only from ACL allow rules that overlap a listen prefix. `!allows && len(listen) > 0` error. Empty `ListenSegments` only checked when enabled.
+10. `internal/config/upnp.go` STUN host check (~L128-131): `err == nil && !a.Is4() || err != nil && !searchDomain.MatchString(host)`. Correct by precedence; confirm `searchDomain` regex boundaries.
+11. `internal/config/upnp.go` external-segment private-address check (~L81-85): `ownAddresses` returns nil for non-static, so the check only runs on static uplinks. Confirm `len(own) > 0` boundary.
+12. `internal/config/upnp.go` `ipv4Uplink` / `anyUplink` (~L42-52): mixed `||`/`&&` chain with PPPoE clause (`Mode != "none"`). Precedence check.
+13. `internal/config/upnp.go` `canonicalizeUPnP` (~L168-180): sorts `ListenSegments` in place, defaults `SecureMode` to true, STUN port 3478 only when STUN is set. Caller `internal/config/canonical.go:171`: check the nil guard there.
+14. `internal/config/upnp.go` `publicIPv4` (~L155-165) and `internal/render/upnp.go` `publicIPv4` (~L273-283): duplicated reserved-prefix list. Same list today; drift risk, check both branches for every boundary (`IsPrivate`, `IsGlobalUnicast`).
+15. `internal/config/changes.go` `prepareChangesWithCatalog` upnp branch (~L832-842): mirrors `dns`, `deleted` vs `writes` precedence. `objects()` adds `listKey("upnp")` only when `d.UPnP != nil` (~L294). Check the delete-then-absent round trip.
+16. `internal/config/changes.go` `resolveReferences` `case "upnp"` (~L1104-1105): `resolve` for `externalSegment`, `resolveAll` for `listenSegments`. Compare with the `dns` case directly above.
+17. `internal/config/changes.go` `owner()` (~L1158): `"upnp"` added to the singleton path case. `rest(1)` returns the subpath; boundary with empty path.
+18. `internal/config/changes.go` `singletons` and `collections` (~L193-195): `"upnp"` added to singletons, so it is also in `collections`. Check ordering and versioning assumptions.
+19. `internal/config/sqlite.go` `upnpDDL` (~L83-88), `changeTables` (~L116), `changeTable` (~L150): new `upnp_changes` table and its unique creation index. `additiveDDL` ordering. Mirrors `ipsecDDL`.
+20. `internal/config/schema.go` (~L48-52, ~L111): `"upnp": "upnpService#"` whole-object kind and `fields` token list. Map capacity bumped to 26. Check `#` suffix handling (`CutSuffix`).
+21. `internal/config/schema.json` upnp `$defs` (~L4495-4545): `downloadKbps`/`uploadKbps` min 1, max 1e8 (Go guard is `> 0`). ACL `action` enum allow/deny (render treats anything not `deny` as allow-range). `ports` pattern versus Go `portSpan`. Boundaries of description length.
+22. `internal/render/upnp.go` `upnpInterfaces` (~L45-66): returns not-ok when `!r.usable` or `!filtered()`, and when listen set is empty after `Compact`. `ext` taken from `r.name[s.Link]`; missing name gives empty `ext`.
+23. `internal/render/upnp.go` `upnpFilter` (~L69-89): guard `meta mark & ipsecPolicyInMark == 0` only when `policies`. Forward rule `ct status dnat` with `upnpMark`. Prerouting mark on `fib daddr . iif type local`. Input rules gated on `UPnP` and `NATPMP` flags separately.
+24. `internal/render/upnp.go` `upnp` (~L91-180): `slices.Contains(taken, "1-65535")` is string equality. A static port forward spanning 1-65535 also triggers the `UPNP_NO_PORTS` warning, whose text says "a rule". `ports` without dash expanded to `N-N`. Inside the ACL loop, `ext :=` shadows the outer `ext`.
+25. `internal/render/upnp.go` `upnp` UUID (~L118-124): byte masks `sum[6]&0x0f|0x40`, `sum[8]&0x3f|0x80`, and the `%x` slices. Check every boundary of the 16-byte slice.
+26. `internal/render/upnp.go` `upnpTaken` (~L183-257): `spanOf` on malformed text returns 0,0 (see entry 27), giving a `deny 0 ...` line. `portsOf` depth guard (`depth > 8`) and member recursion. `slices.Compact` removes exact duplicates only. Rules with empty `Ports` add `1-65535`. IPsec NAT-T branch: `NATTraversal == nil || *c.NATTraversal` (default on).
+27. `internal/render/nat.go` `spanOf` (~L227-235): ignores `Atoi` errors and returns 0,0. Shared by `upnpTaken`; check whether any caller relies on validation having run first.
+28. `internal/render/upnp.go` `upnpPublicAddress` (~L259-270): ignores prefix length, returns the first public static address. `ext` is zero-valued if the segment is missing (called only after `upnpInterfaces` succeeds).
+29. `internal/render/nft.go` `filterChains` (diff hunks ~L73-80, ~L222-230, ~L262, ~L287, ~L343): `MANAGEMENT_REQUIRED` check for `d.UPnP.Enabled`. `upnpInput` appended before `openvpnListeners`. `upnpMarkLine` appended to `prerouting` after port-forward DNAT. `upnpForward` appended after `boundForward`. `nftSources` gets `/upnp` only when `upnpForward` is non-empty. Ordering of rules matters.
+30. `internal/render/render.go` (+1) and `internal/render/model.go` (+1): where `UPnP` enters the renderer declaration. Check nil path and the call site of `r.upnp()`.
+31. `internal/generation/store.go` `allowed` (~L105-108): `path == upnpConf` added. Check `modeFor` for `upnpConf` mode (0644 expected by renderer `r.file`).
+32. `internal/generation/realize.go` and `internal/generation/boot.go` (+3 each): where `upnp` and `bootUPnP` are called. Check order against other service apply steps and error propagation.
+33. `internal/host/realizer_linux.go` (+3): host-side hook for miniupnpd. Check it does not run on non-UPnP generations.
+34. `internal/audit/model.go` (`LayoutVersion` 3 to 4, `actionRules`, `validTarget` empty-target list ~L327-330) and `internal/audit/sqlite.go` `migrateAuditV2` (~L188-198, CHECK list at L27). Migration from v3 must keep events. `validTarget` boundary for empty target.
+35. `internal/audit/migrate_v2_test.go` (diff): test expectations for v3 to v4 rebuild. Check it asserts the rebuilt CHECK, not only the version number.
+36. `internal/engine/upnp_api.go` `ServeHTTP` (~L32-54): method switch with GET/HEAD and POST branches, 405 `Allow` headers, 404 default. Boundary of path matches (trailing slash).
+37. `internal/engine/security.go` (+4) and `internal/engine/socket_linux.go` (+3): new paths and permissions for the UPnP endpoints. Compare with the existing VPN endpoints.
+38. `web/src/upnpEdit.ts` `ipv4Network` (~L44-54): regex allows 1-3 digit octets and leading zeros, `length` 0..32 via `\d{1,2}`, `2 ** (32 - length)` masking. Check `/0` and `/32` edges.
+39. `web/src/upnpEdit.ts` `upnpDraftOf` (~L58-84): with a saved value, `listenSegments` keeps the full array. With no saved value, only the first listen segment is chosen. Check round-trip of multiple listen segments.
+40. `web/src/upnpEdit.ts` `upnpPayload` (~L86-110) and `checkUpnp` (~L112-133) and `integer` (~L112): `Number(draft.downloadKbps)` relies on `checkUpnp` having run. Check `stunPort` only validated in `stun` mode, while payload only sets it in `stun` mode. `ports` trimmed in payload but not in `checkUpnp`.
+41. `web/src/screens/UpnpScreen.tsx` (+470) and `web/src/screens/UpnpScreen.test.tsx` (+192): state after apply and clear, the draft-to-payload path, and error mapping via `upnpErrors`. Test assertions may be vacuous.
+42. `web/src/types.ts` (+37): TypeScript shapes against Go json tags (`secureMode` optional vs `*bool`, `stun`, `downloadKbps` omitzero, `acl` omitempty).
+43. `internal/engine/openapi.json` (+399) and `internal/config/schema.json` (+141): both must agree with Go types and with each other on required fields and bounds.
+44. Tests with boundary value coverage: `internal/config/upnp_test.go` (+126), `internal/generation/upnp_test.go` (+175), `internal/render/upnp_test.go` (+94), `internal/render/upnp_integration_linux_test.go` (+91), `internal/engine/upnp_api_test.go` (+67), `cmd/andaru/upnpstatus_test.go` (+33). Check which boundaries (entries 1-3, 9, 24, 26) they exercise.
+45. `internal/render/testdata/upnp.golden` (+182) and `upnp.json` (+336): golden output for the renderer. Check its expected deny/allow ordering against `upnp()` and `upnpTaken`.
+46. `packaging/miniupnpd/upnp.nft` (+23): nft table and chain names that `upnpChain`, `upnpMark` and the render strings must match (`prerouting_upnp`, `postrouting_upnp`, `0x40000000`).
+
+Likely defect (one line): entry 1, `upnpDescriptions` panics on an nft header line with no text after the chain name.
