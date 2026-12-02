@@ -268,16 +268,18 @@ fixed would have been shown only as notes.
 
 **Findings outside the pool.** 235 of the 287 rows match no pool issue: 91 would be reported (6 major, 48 minor,
 37 nit), 107 are notes, 22 cleanup, 15 refuted. Nobody outside the experiment has judged them, and the probe's
-"proven" is not an independent judgement: it is made by the same model that raised the finding. The maintainers'
-agent working through andaru-project/andaru#367 reported that almost all findings exclusive to the lenses there
-rested on a small misreading, for example taking an event to carry a secret when it carried a reference to one.
-Until findings outside the pool are judged by someone else, their precision is unknown and should be assumed
-low.
+"proven" is not an independent judgement: it is made by the same model that raised the finding. The only
+outside triage so far covers four findings from andaru-project/andaru#367: all four were read correctly at the
+reviewed commits, two still held on `main` and were fixed (andaru-project/andaru#369), and two had already been
+fixed by the author after the reviewed commit. Four findings say nothing about 235. Until findings outside the
+pool are judged by someone else, their precision is unknown. The triage does show a second cost of replaying an
+old commit: a finding can be true as reviewed and stale by the time it is filed, so each needs a check against
+current code first.
 
 **What v8 supports.** Joining two runs raises recall over one run by four to five issues of 46, at twice the
 cost. Fixed rules give severities that agree with the pool two times in three without any model rating
-importance. Neither the claims-only probe nor the rules solve precision: the probe confirms the mechanism of a
-claim and does not test the premise the claim rests on.
+importance. Neither the claims-only probe nor the rules measure precision: a probe that proves 88% of its input
+filters little, and nothing here shows whether that is because the findings are true.
 
 ### Is the cleanup lens any good? A check against later history
 
@@ -397,7 +399,7 @@ independent of what the tools happened to flag. Not designed or tested yet.
   own target. Deliberately seeded defects are an option for lenses with no known targets.
 - Recall on minor issues has not moved between v3 and v6.
 - A step after the probe that separates "worth fixing" from "true". The fixed rules of v8 are a first attempt.
-- An outside judgement of findings that are not in an answer key. The probe does not provide one: it proves 88% of what it is given, and the first outside triage (Andaru) found most exclusive findings subtly wrong.
+- An outside judgement of findings that are not in an answer key. The probe does not provide one: it proves 88% of what it is given, and only four findings outside a key have been triaged by anyone else.
 - A probe step that names each premise a claim rests on (what a value holds, who can reach a path) and reads the code that settles it.
 - For the `cleanup` lens, search for duplicates by what a helper computes, not by its name.
 - Whether the pre-walk and the lookup rule earn their cost; neither has a measured effect so far.
