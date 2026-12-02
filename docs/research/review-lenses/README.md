@@ -446,6 +446,15 @@ So a dedicated reviewer per lens is not what produced the recall; the number of 
 better explanation so far. This is still the pull request the lenses were tuned on, there is still no arm
 with no area brief at all, and it is one trial.
 
+Two cautions on reading it. The review scope of R11 is the Python proxy; the UI was out of scope and the pool
+holds no UI issue, so `ui-behaviour` had nothing to find in any R11 run, and its counts there say nothing about
+the lens. A lens should be run, and judged, only on a change that touches its subject. And the tie does not
+show that any lens is redundant. The highest overlap between two lenses in v8 was 31% of their findings
+(`failure-paths` and `local-logic`), on one pull request.
+
+**Decision (2026-12-02).** All fifteen lenses are kept. Two lenses are combined into a broader one only if
+their overlap, measured over several pull requests where both have something to find, proves large.
+
 ### Is the cleanup lens any good? A check against later history
 
 A key made of defects cannot judge a lens that looks for unused and duplicated code. So its 67 candidates on the
