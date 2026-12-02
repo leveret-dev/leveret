@@ -29,7 +29,7 @@ pfBlockerNG/pfBlockerNG. R7 and R11 are the two rounds the lens experiments repl
 ## `coderabbit-labels.tsv`
 
 One row per review comment that CodeRabbit posted on pull requests of nineteen repositories. Only the labels are
-published here, not the comments: one of the repositories cannot be reached any more. The numbers 40 to 47 are
+published here, not the comments: one of the repositories was public then and has since been deleted. The numbers 40 to 47 are
 not used.
 
 | Column | Meaning |
