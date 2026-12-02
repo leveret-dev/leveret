@@ -230,6 +230,35 @@ three Andaru PRs were checked against what the project did afterwards
    findings are true but not worth an author's time.
 6. **Single runs do not rank versions.** Run-to-run variation is several findings per PR.
 
+## Noise floor
+
+How much two runs differ when nothing meaningful changed was estimated from the runs that already exist
+([`runs/NOISE-FLOOR.md`](runs/NOISE-FLOOR.md)). No identical repeat exists, so each pull request's two lens-set
+versions stand in for a repeat, and the twelve lenses whose text is the same in both are looked at separately.
+
+| Measure | Result |
+|---|---|
+| Overlap of what two runs find in the key | Jaccard 0.61 to 0.71 per pull request, 0.67 overall. 29 of 107 key issues were found by exactly one run of a pair. |
+| Recall of one run against both together | 65% and 74% for the single runs, 83% for the union |
+| The same lens with the same text, run twice | 98 hits in both runs, 48 only in the earlier, 72 only in the later; Jaccard 0.45 |
+| Found again by the other run, by number of lenses that found it | one lens 61%, two lenses 85%, three or more 100% (53 of 53) |
+| Findings outside the key judged real in v3 that recur in v5 (Andaru) | 57 of 62 |
+| Difference to treat as noise (95%) | about 4 key issues on one pull request; about 8 over the 61 Andaru findings; 3 over its 20 majors |
+
+What this does to the comparisons above:
+
+- **v3 against v6 on R11 (28 against 37)** is above the floor, and only because of the `cleanup` lens. Counting
+  the twelve shared lenses alone the difference is +2, which is noise.
+- **v3 against v5 on Andaru (42 against 42), its majors (14 against 16) and every per-PR difference** are within
+  noise. Counting the shared lenses alone, v5 found 36 where v3 found 42; thirteen key issues were found in a
+  later run only through one of the three new lenses.
+- One pair of runs can detect a true difference of about 11 key issues in 61. Detecting a difference of 5 needs
+  about ten runs per version on the three Andaru pull requests, or fewer repeats on more pull requests.
+
+Limits: the pairs are versions, not repeats, so the floor mixes version effect with noise and is overstated on
+that count; scoring that was not blind to the version pushes the other way. Five identical repeats of one
+version would measure the variance directly and have not been run.
+
 ## What published research says
 
 A literature and tooling survey was run on 2026-12-02: papers, benchmarks, vendor engineering write-ups and
