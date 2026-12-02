@@ -39,14 +39,6 @@ finding	class	scope	outcome
 37	sec-input	L	unk
 38	logic-edge	X	unk
 39	logic-edge	L	acc
-40	err-path	L	rej
-41	err-path	L	rej
-42	err-path	L	rej
-43	err-path	L	rej
-44	err-path	L	rej
-45	err-path	L	rej
-46	err-path	L	rej
-47	err-path	L	rej
 48	logic-edge	X	acc
 49	sec-input	X	acc
 50	data-loss	X	acc
