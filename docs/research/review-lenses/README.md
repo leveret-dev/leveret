@@ -607,7 +607,7 @@ The issue texts are in [`issues/`](issues/).
 | [`runs/andaru-v3/`](runs/andaru-v3/), [`runs/andaru-v5/`](runs/andaru-v5/) | Andaru: lens reports, filter output, scoring per PR, the control run and the cleanup check. |
 | [`runs/r7/`](runs/r7/) | Scoring rows of the v3 run on R7. |
 | [`issues/`](issues/) | The text of the two issues filed. |
-| [`classification/`](classification/) | The taxonomy used to sort earlier review findings by root cause, from which the first lens split was drawn. |
+| [`classification/`](classification/) | The taxonomy used to sort earlier review findings by root cause, from which the first lens split was drawn, with the data behind it: the 300-issue pool of the earlier study and the class of each of 2,035 CodeRabbit comments. Its own README explains the columns. |
 
 Files under `runs/` and `briefs/` are kept as they were produced. They contain absolute paths of the machine
 they ran on and refer to the earlier study by its internal run names.

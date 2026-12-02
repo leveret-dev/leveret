@@ -1,0 +1,301 @@
+round	issue	verdict	severity	reports	title	location
+R2	I1	confirmed	minor	6	Status JSON output can exceed the 2500-byte outbuf with 31-char names	httpd/page_impl.c:1077-1084
+R2	I2	confirmed	minor	5	t_status_fc searches are not bounded to each port's object	test/test_page_json.c:212-214
+R2	I3	confirmed	minor	5	French Ports header reuses bw_fc, which translates as Limiter	html/index.html:244
+R2	I4	valid_declined	nit	3	TX/RX pause bit meaning not verified against hardware	httpd/page_impl.c
+R2	I5	confirmed	nit	1	Simulator fc pattern never shows TX/RX on linked ports	tools/httpd_sim.c:169
+R2	I6	confirmed	nit	1	test/README.md coverage line omits negotiated pause	test/README.md:49
+R2	I7	valid_declined	minor	1	Test fixtures miss worst-case SFP sizes and non-identity port maps	test/env_tables.c:60-67; test/test_page_json.c:205-218
+R2	I8	valid_declined	nit	1	Pause-bit decode duplicates port_media_show logic	httpd/page_impl.c:1077-1084
+R2	I9	false_positive	?	1	Untracked test/build/ directory in working tree	test/build/
+R3	I1	confirmed	minor	2	Pause column header reuses EEE label that reads as low power in French	html/index.html:380; html/app.js:547
+R3	I2	confirmed	minor	5	PHY write path lacks automated tests and docs do not say so	test/Makefile:37; test/env_tables.c:107-110
+R3	I3	confirmed	minor	3	t_flowctrl fixture omits asymmetric local bit, SFP branch and high TX byte	test/test_page_json.c:224-233
+R3	I4	valid_declined	nit	3	Pause module placement: separate file and BANK3 versus BANK2	rtl837x_pause.c; rtl837x_pause.h; Makefile; test/Makefile
+R3	I5	confirmed	nit	1	Claimed 582-byte BANK1 overflow figure not reproduced	rtl837x_pause.c; change description bank claim
+R3	I6	confirmed	nit	1	CHANGELOG wording covers copper ports only; page also lists SFP ports	CHANGELOG.md:12
+R3	I7	valid_declined	nit	1	Pause bit extraction uses literals rather than named constants	rtl837x_pause.c:59-61
+R3	I8	confirmed	nit	1	Usage text marks mandatory on|off as optional	cmd_parser.c:1560
+R3	I9	unadjudicated	?	1	Doc states boot-time pause default without qualification	doc/flow_control.md:3
+R3	I10	confirmed	major	1	phy_pause_off initialisation before startup config replay	rtl837x_phy.c:30; rtl837x_phy.c:335; rtlplayground.c:1835
+R3	I11	valid_declined	nit	1	TX/RX status decode duplicated and register read once per port	rtl837x_pause.c:58-67; rtl837x_port.c:495-505
+R3	I12	valid_declined	nit	2	port_pause_set resets PHY even when the value is unchanged	rtl837x_pause.c
+R3	I13	valid_declined	nit	4	Simulator does not handle the all-ports flowctrl form	tools/httpd_sim.c
+R3	I14	valid_declined	nit	1	Double blank lines and mixed indentation in new code	cmd_parser.c; httpd/page_impl.c; tools/httpd_sim.c
+R3	I15	confirmed	nit	1	UI badge labels differ from CLI output and doc	html/app.js:1968; doc/flow_control.md (Negotiated bullet); r
+R3	I16	confirmed	minor	1	Trailing word accepted by flowctrl parser, dropped on save	cmd_parser.c:1564-1572; html/app.js:2313-2316
+R3	I17	valid_declined	nit	1	Web port validator looser than firmware parser (port 10)	html/app.js:831 (CONF_CMDS); mergeConf
+R4	ISS1	confirmed	major	9	Host harness tests copies of production flash, SFP, temperature and STP getters	test/env_tables.c:148-194; test/Makefile:64-69
+R4	ISS2	confirmed	blocker	3	Size-guard CI step runs in a container without git	.github/workflows/build.yml:33-35
+R4	ISS3	confirmed	minor	2	test_startup_crlf.py no longer compiles and is not run	test/test_startup_crlf.py; cmd_parser.c execute_config
+R4	ISS4	confirmed	minor	2	PHY advertisement golden fixtures do not detect bit-order reversal	test/test_golden.c:169; rtl837x_port.c:921
+R4	ISS5	confirmed	minor	1	regset golden does not verify the register write	test/test_golden.c:542; rtl837x_cli.c:117
+R4	ISS6	confirmed	minor	1	Full-width LAG hash bytes not pinned by fixtures	test/test_golden.c:208; rtl837x_port.c:1048-1051
+R4	ISS7	valid_declined	minor	5	sfp_pins_last bit layout written from shared code across the seam	platform.h:237; cmd_parser.c:1111
+R4	ISS8	confirmed	minor	3	platform.h contract diverges from shared-file includes and calls	cmd_parser.c; httpd/page_impl.c; test/platform_mock.c:254-28
+R4	ISS9	valid_declined	minor	2	Implemented interfaces differ from plan signatures	platform.h:310-316,385-395
+R4	ISS10	valid_declined	minor	2	EXTERNAL RAM growth accepted against plan's no-increase constraint	tools/size_guard.sh
+R4	ISS11	valid_declined	minor	2	Size guard does not see HOME/CSEG code-area growth	tools/size_guard.sh
+R4	ISS12	valid_declined	nit	1	Stack check is static headroom, not runtime call depth	cmd_parser.c -> platform_cmd -> parse_*; send_stp; send_stat
+R4	ISS13	valid_declined	minor	2	Commit series needs squashing; intermediate commit fails stack gate	commit series 6d1380f..9a7944e
+R4	ISS14	valid_declined	?	1	Golden fixtures committed with the code they pin	commits 0cab355, 4b3ce2b, bd7a6a0, 5686d2d
+R4	ISS15	valid_declined	nit	1	platform.h mixes unrelated declarations	platform.h
+R4	ISS16	valid_declined	nit	1	Moved code rewritten beyond verbatim move	rtl837x_cli.c hexvalue_u16; rtl837x_bandwidth.c bandwidth_st
+R4	ISS17	valid_declined	nit	2	bits_to_html loops forever on zero input	httpd/page_impl.c:184-192
+R4	ISS18	confirmed	nit	2	PLATFORM_HAS_STATUS_REFRESH branches unused on 8051	platform.h
+R4	ISS19	confirmed	minor	3	rtl837x_cli.c redeclares parser state instead of cmd_parser.h	rtl837x_cli.c:33-43
+R4	ISS20	valid_declined	nit	1	Two static-assert styles in use	rtl837x_trap.c:11-13; rtl837x_port.h
+R4	ISS21	valid_declined	nit	1	__banked on HOME-segment functions adds trampoline cost	rtlplayground.c:1148; rtl837x_flash.c:366,382
+R4	ISS22	valid_declined	nit	1	flash_read_bulk read pattern change on /config undisclosed	httpd/page_impl.c:953-987; rtl837x_flash.c:250-261
+R4	ISS23	valid_declined	nit	1	port_counter_get performs extra HIGH and LOW reads	rtl837x_port.c port_counter_get
+R4	ISS24	valid_declined	nit	3	CHANGELOG has no entry for CI size guard and seam check	CHANGELOG.md
+R4	ISS25	confirmed	minor	4	seam_check regex omits rtl837x_pins.h and rtl837x_leds.h	test/Makefile:96
+R4	ISS26	confirmed	nit	2	stp_port_state_get docstring names a nonexistent STP-entity parameter	platform.h:213
+R4	ISS27	valid_declined	nit	1	RMA_LLDP exposes raw register offset in platform.h	platform.h:392
+R5	I1	confirmed	major	2	First-password persistence overflows configuration buffer	platform/linux/config.c:393-395
+R5	I2	confirmed	major	4	Restart keeps unsaved PVID, MTU and port state	platform/linux/bridge.c:434-435, platform/linux/main.c:77-85
+R5	I3	confirmed	major	3	Board ports not enabled at daemon startup	platform/linux/bridge.c:369-394
+R5	I4	confirmed	major	2	HTTP authorization not rechecked before request execution	platform/linux/http.c:364,556-592
+R5	I5	confirmed	major	2	HTTP listener not restricted to management interface	platform/linux/http.c:807-829
+R5	I6	confirmed	major	3	VLAN create and delete not atomic on netlink failure	platform/linux/bridge.c:584-588
+R5	I7	confirmed	major	2	DHCP start removes static management address before spawn succeeds	platform/linux/mgmt.c:379-386
+R5	I8	confirmed	minor	1	Speed selection ignores non-copper speed modes	platform/linux/portlogic.h:27-38,89-108
+R5	I9	confirmed	major	1	Config directory trusted when owned by another user	platform/linux/config.c:216-221
+R5	I10	confirmed	major	1	Bench teardown deletes unowned run directory	platform/linux/bench/setup.sh:8-14, platform/linux/bench/tea
+R5	I11	confirmed	minor	1	No restart test for VLAN 1 reset after unsaved deletion	platform/linux/bench/t_restart.sh, platform/linux/bench/t_vl
+R5	I12	confirmed	minor	4	L2 pagination performs repeated full FDB dumps	platform/linux/fdb.c:268-285
+R5	I13	confirmed	minor	4	Startup-config size limit documented incorrectly	doc/linux.md
+R5	I14	confirmed	minor	2	Duplicated connection-handling code in http.c and cli_sock.c	platform/linux/http.c:715-903, platform/linux/cli_sock.c:60-
+R5	I15	valid_declined	nit	1	Config save rename sequence needs recovery branch	platform/linux/config.c:405-423, platform/linux/config.c:222
+R5	I16	valid_declined	nit	1	/cmd body limit differs from upload limit, undocumented	platform/linux/http.c:473
+R5	I17	confirmed	nit	1	BusyBox DHCP lease lifetimes ignored, undocumented	platform/linux/udhcpc.script:15, doc/linux.md:19
+R5	I18	confirmed	minor	3	Plaintext password retained in config view despite doc	platform/linux/config.c:449, doc/linux.md:132-133
+R5	I19	confirmed	minor	1	libcrypt runtime dependency outside stated constraint	platform/linux/Makefile:50, doc/linux.md:17-18
+R5	I20	confirmed	nit	1	MAC-set failure reported with wrong message	platform/linux/mgmt.c:532
+R5	I21	confirmed	minor	1	Blank-line config comment wrong; default silently dropped	platform/linux/config.c:305-306
+R5	I22	confirmed	nit	1	Bridge snapshot comment does not match drop behavior	platform/linux/bridge.c:13
+R5	I23	confirmed	minor	1	accept4 under EMFILE causes poll busy loop	platform/linux/http.c:889
+R5	I24	confirmed	minor	3	Test-only hooks and empty tick in production daemon	platform/linux/main.c:40, platform/linux/config.c, platform/
+R5	I25	valid_declined	nit	1	Status line built by overwriting literal bytes	platform/linux/http.c:443
+R5	I26	confirmed	nit	1	Empty POST with Content-Length 0 returns 411	platform/linux/http.c (body_complete)
+R5	I27	valid_declined	nit	1	Unknown carrier speed labelled 1000M	platform/linux/linkcode.h
+R5	I28	confirmed	minor	1	Second daemon steals CLI socket from running daemon	platform/linux/cli_sock.c:56-62
+R5	I29	confirmed	minor	1	Console test mutates caller's network namespace	test/console_test.sh:24-26
+R5	I30	confirmed	minor	1	Bridge multicast snooping left at kernel default	platform/linux/bridge.c:386-388
+R5	I31	confirmed	minor	1	save_text reports failure after config is installed	platform/linux/config.c:453-456
+R5	I32	confirmed	minor	1	Stored password hash accepts unbounded crypt rounds	platform/linux/auth.c:245-248
+R5	I33	confirmed	nit	1	Management VLAN removal is silent; test pins empty output	platform/linux/bench/t_vlan.sh:152
+R5	I34	valid_declined	nit	1	Console EOF stops the daemon	platform/linux/main.c:124
+R5	I35	confirmed	nit	1	Production Makefile uses -Werror and host-test define	platform/linux/Makefile:25
+R5	I36	confirmed	minor	1	CLI socket mode not asserted by tests	platform/linux/cli_sock.c:68
+R5	I37	confirmed	minor	1	HTTP connection lifetime cap untested	platform/linux/http.c:764-765
+R5	I38	unadjudicated	?	1	swbr is a member of every VLAN, flooding the CPU	platform/linux/bridge.c:544-545
+R5	I39	unadjudicated	?	1	t_vlan intermittent failure with unknown cause	platform/linux/bench/t_vlan.sh
+R5	I40	confirmed	nit	1	Daemon process name changes to exe after reset	platform/linux/main.c:116
+R5	I41	confirmed	minor	1	Poll loop blocks on udhcpc stop and spawn; doc says it never blocks	doc/linux.md:94, platform/linux/main.c:3, platform/linux/mgm
+R5	I42	confirmed	minor	1	Route guard misses whitespace before request call parenthesis	platform/linux/bench/t_ui.sh:44-45
+R6	I1	confirmed	minor	3	Rows without a stored vector keep full keyword score; embedded rows are blended	packages/mnemopi/src/core/beam/recall.ts:734
+R6	I2	confirmed	minor	2	PR description does not describe the scoring change or is out of date	packages/mnemopi/src/core/beam/recall.ts:736-737
+R6	I3	confirmed	minor	2	Embedded flag only covers the newest 10,000 rows of the tier	packages/mnemopi/src/core/beam/recall.ts:55-56
+R6	I4	confirmed	minor	1	PR claims working tier trimmed to 1,000 rows; consolidated rows are not trimmed	packages/mnemopi/src/core/beam/recall.ts:637; packages/mnemo
+R6	I5	confirmed	major	2	Synchronous vector decoding stalls main thread; depends on unmerged PR 15730	packages/mnemopi/src/core/beam/recall.ts:141
+R6	I6	valid_declined	nit	1	CHANGELOG classification of the blend-weight change	packages/mnemopi/CHANGELOG.md:7-8
+R6	I7	confirmed	nit	1	No test asserts the unembedded-row keep-score behavior	packages/mnemopi/src/core/beam/recall.ts:736
+R6	I8	valid_declined	nit	2	Dense-limit test exercises only the working tier	packages/mnemopi/test/dense-candidate-limit.test.ts:18
+R6	I9	valid_declined	nit	1	Blend share value not pinned by tests	packages/mnemopi/test/working-dense-weight.test.ts:3-5,15-16
+R6	I10	confirmed	nit	1	explain() omits dense term when dense score is zero	packages/mnemopi/src/core/beam/recall.ts:803
+R6	X1	confirmed	minor	ext:H4vC	Even with the #15730 cache, the first (cold) recall per session still pays the full 10k-row decode (auto-recall runs once on turn 1); PR body's with-cache laten	
+R7	I1	confirmed	major	6	Bound-triggered cache clear does not re-seed the current call's hits	packages/mnemopi/src/core/beam/embedding-cache.ts:75-76
+R7	I2	confirmed	major	3	Other connections' recalls invalidate this session's embedding cache	packages/mnemopi/src/core/beam/embedding-cache.ts:55-57
+R7	I3	confirmed	minor	2	Invalidation call sites lack regression tests	packages/mnemopi/src/core/beam/store.ts:205; packages/mnemop
+R7	I4	confirmed	minor	1	Capacity clearing and float32 storage lack regression tests	packages/mnemopi/test/embedding-cache.test.ts
+R7	I5	confirmed	major	1	Cache hit/miss insertion order changes dense candidate tie-breaking	packages/mnemopi/src/core/beam/embedding-cache.ts:68-89
+R7	I6	confirmed	major	1	Outer-transaction rollback leaves uncommitted embeddings cached	packages/mnemopi/src/core/beam/embedding-cache.ts:53-59; pac
+R7	I7	valid_declined	minor	1	Raw SQL writes to memory_embeddings bypass cache invalidation	packages/mnemopi/src/core/beam/embedding-cache.ts:54-57
+R7	I8	confirmed	nit	1	Cache bound constant not derived from DENSE_CANDIDATE_LIMIT	packages/mnemopi/src/core/beam/embedding-cache.ts:31
+R7	I9	valid_declined	nit	1	Polyphonic recall path does not use the embedding cache	packages/mnemopi/src/core/polyphonic-recall.ts:361-405
+R7	I10	valid_declined	nit	3	Duplicated placeholder and SELECT-IN decode code across modules	packages/mnemopi/src/core/beam/embedding-cache.ts:78; shmr.t
+R7	I11	valid_declined	nit	1	float32 'loses nothing' claim boundary	PR body (float32 claim); embeddings.ts:300,401
+R7	I12	confirmed	nit	1	Test gate uses non-standard Promise construction	packages/mnemopi/test/embedding-cache.test.ts:19-22
+R7	I13	valid_declined	nit	1	Speedup figures not reconciled between PR body and CHANGELOG	packages/mnemopi/CHANGELOG.md
+R7	I14	valid_declined	nit	1	Dead reconcile cache clear	packages/mnemopi/src/core/beam/embedding-cache.ts:100; packa
+R7	I15	confirmed	nit	1	PR body cache-ceiling reasoning inaccurate	PR body (ceiling reasoning); packages/mnemopi/src/core/beam/
+R7	I16	false_positive	?	1	Forced episodic import skips cache invalidation	packages/mnemopi/src/core/beam/store.ts:990
+R7	X1	confirmed	major	ext:chatgpt-codex-connector	Cache is bounded by entry count only: 20,000 vectors of a 3,072/3,584-dim model hold ~234/273 MiB per connection, contradicting the stated ~82 MiB ceiling	
+R7	X2	confirmed	minor	ext:chatgpt-codex-connector	Decoded vectors are not released when BeamMemory/connection closes (WeakMap frees only when the Database wrapper is unreachable)	
+R7	X3	confirmed	minor	ext:H4vC	Cross-connection cache tests clean up with a direct fs.rm and fail with EBUSY on Windows	
+R8	I1	confirmed	major	2	Vector voice reads and parses all embedding rows on every recall	packages/mnemopi/src/core/polyphonic-recall.ts (vectorVoice)
+R8	I2	confirmed	major	1	Temporal voice keyword match pulls unrelated recent memories into results	packages/mnemopi/src/core/polyphonic-recall.ts:271-276
+R8	I3	confirmed	minor	1	Near-duplicate filter collapses memories that differ in a value	packages/mnemopi/src/core/polyphonic-recall.ts:593
+R8	I4	confirmed	minor	5	Polyphonic write path and first-recall backfill are undisclosed	packages/mnemopi/src/core/beam/consolidate.ts:371; packages/
+R8	I5	confirmed	minor	4	Env var parser enables polyphonic recall only for the value 1	packages/mnemopi/src/config.ts:304
+R8	I6	confirmed	minor	7	No test pins the polyphonicRecall default	packages/coding-agent/src/mnemopi/settings.ts:131; packages/
+R8	I7	confirmed	nit	2	Rank-rescaled score changes the recall confidence label	packages/coding-agent/src/mnemopi/state.ts:427-428; packages
+R8	I8	false_positive	nit	1	Per-bank rank scores interleave cross-bank merges	packages/coding-agent/src/mnemopi/state.ts:1173-1177
+R8	I9	confirmed	minor	5	PR body '+0.143 against omp today' baseline mismatch	PR description, Scores: 'Against omp today, BEAM 500K'
+R8	I10	confirmed	minor	6	PR body latency range omits the 132 ms p95 delta	PR description, Speed section
+R8	I11	confirmed	minor	1	Recall weights docs wrong for the polyphonic default	docs/mnemosyne-memory-backend.md:95-112
+R8	I12	valid_declined	minor	1	CHANGELOG credits voices and query shapes not measured	packages/coding-agent/CHANGELOG.md:5-8
+R8	I13	confirmed	nit	1	PR body k value does not match the omp recall call	PR body
+R8	I14	confirmed	nit	1	PR body commit count mismatch	PR body
+R8	I15	confirmed	nit	1	CHANGELOG omits the environment variable override	packages/coding-agent/CHANGELOG.md:7
+R9	I1	confirmed	minor	3	Diff CLI bootstrap cluster wiring is not asserted by any test	bench/memory-eval/run.ts:193,203; test/memory-eval/run-diff.
+R9	I2	confirmed	minor	1	Mnemopi adapter is not exercised by any test	bench/memory-eval/engines/mnemopi.ts:79,157-165
+R9	I3	confirmed	major	2	Polyphonic and ablation result rows cannot be reproduced from merged code	bench/memory-eval/engines/mnemosyne.ts:60; bench/memory-eval
+R9	I4	confirmed	minor	3	PR body results, intervals and test count predate head	PR body (Results)
+R9	I5	confirmed	minor	1	Mnemosyne fts-only environment setting is untested	bench/memory-eval/engines/mnemosyne.ts:62
+R9	I6	unadjudicated	?	1	PR claims lack committed checks for random engine and calibration	PR body; bench/memory-eval/README.md (calibration-check)
+R9	I7	unadjudicated	?	1	vectorCount check applied only to the first case	bench/memory-eval/runner.ts:150
+R9	I8	confirmed	minor	3	Mnemosyne top_k widening changes its candidate pools and ranking	bench/memory-eval/py/mnemosyne_engine.py (widening loop)
+R9	I9	confirmed	minor	2	Bootstrap degenerates with one or very few clusters	bench/memory-eval/stats.ts
+R9	I10	valid_declined	nit	1	goldSessionIds is computed but never read	bench/memory-eval/datasets.ts:103-113,145
+R9	I11	valid_declined	nit	1	Blank-message and blank-gold paths are reachable only by fixtures	bench/memory-eval/datasets.ts
+R9	I12	confirmed	nit	3	Mnemopi describe() MNEMOPI_* spread is dead code	bench/memory-eval/engines/mnemopi.ts (describe)
+R9	I13	confirmed	nit	1	Existing dataset files accepted without completeness check	bench/memory-eval/py/prepare_datasets.py
+R9	I14	unadjudicated	nit	1	PythonProcess calls have no timeout	bench/memory-eval/engines/python-process.ts
+R9	I15	unadjudicated	?	1	lme-s-dev dataset test cannot detect a wrong filter	test/memory-eval/datasets.test.ts
+R9	I16	unadjudicated	?	1	Embed parity does not cover Mnemosyne embedding paths	bench/memory-eval/embed-parity.ts; bench/memory-eval/py/embe
+R9	I17	false_positive	nit	2	Determinism claim covers recall but not full rankings or MRR	PR body / bench/memory-eval/README.md (determinism claim)
+R9	I18	valid_declined	nit	2	Calibration subsystem and debug hook are removable	bench/memory-eval/compat.ts; bench/memory-eval/py/upstream_r
+R9	I19	valid_declined	nit	1	LongMemEval support is separable from the BEAM change	bench/memory-eval/lme-dev-subset.json; bench/memory-eval/py/
+R9	I20	confirmed	nit	2	Unused RSS and bookkeeping accounting	bench/memory-eval (rssScope, baselineRssBytes, storeBytesMea
+R9	I21	false_positive	?	1	Python failure path keeps first error and drops exit or stderr details	bench/memory-eval/engines/python-process.ts:60-63,97-106
+R9	I22	valid_declined	nit	2	CHANGELOG entry for bench-only changes unresolved	CHANGELOG.md
+R9	I23	confirmed	minor	1	Stdout EOF leaves pending requests until the child exits	bench/memory-eval/engines/python-process.ts:101-103
+R9	I24	confirmed	major	1	Case ID '..' lets cleanup remove the store root's parent	bench/memory-eval/runner.ts:160,217; bench/memory-eval/datas
+R9	I25	confirmed	major	1	Fixed 50-hit LongMemEval request truncates session widening	bench/memory-eval/run.ts:74; bench/memory-eval/runner.ts:192
+R9	I26	confirmed	minor	1	Unmapped LongMemEval hits drop rank slots	bench/memory-eval/runner.ts:134-140
+R9	I27	confirmed	minor	1	LongMemEval @5 session cutoff regression not caught by tests	test/memory-eval/score.test.ts:56-72
+R9	I28	confirmed	minor	1	Oracle recall ceiling unreachable when gold exceeds k	bench/memory-eval/engines/sanity.ts:1,27; bench/memory-eval/
+R9	I29	confirmed	minor	2	Mnemopi working-memory limit 0 differs from production default	bench/memory-eval/engines/mnemopi.ts:128-130
+R9	I30	confirmed	minor	2	Cached datasets not checked against the pinned revision	bench/memory-eval/py/prepare_datasets.py:50-51,79-80; bench/
+R9	I31	confirmed	major	1	with-sleep recall credits all of a summary's messages in one slot	bench/memory-eval/runner.ts:106; bench/memory-eval/score.ts:
+R9	I32	confirmed	minor	1	Content-prefix fallback credits short messages in unmapped hits	bench/memory-eval/runner.ts:107-111
+R9	I33	confirmed	nit	1	Latency percentiles not comparable across engines	bench/memory-eval/runner.ts:170-172; bench/memory-eval/READM
+R9	I34	confirmed	minor	1	run-env-guard test does not isolate HOME	test/memory-eval/run-env-guard.test.ts:11-15
+R9	I35	confirmed	nit	1	Widening loop stop condition has no test	bench/memory-eval/py/mnemosyne_engine.py:93
+R9	I36	valid_declined	nit	1	dropped_tier_rows duplicates droppedRows	bench/memory-eval/py/mnemosyne_engine.py; bench/memory-eval/
+R9	X1	confirmed	major	ext:H4vC	Harness/tests not portable to Windows: 11 default-suite tests hard-require python3 on PATH; HOME-based cache isolation ignored on win32 (os.homedir); venv/bin/p	
+R9	X2	confirmed	minor	ext:chatgpt-codex-connector	LongMemEval with-sleep: a hit mapping to several message ids appends each as a separate corpus rank, so a top summary can push gold out of @5	
+R9	X3	confirmed	minor	ext:chatgpt-codex-connector	Result gitCommit read after the run finishes, no dirty-checkout flag; HEAD can change mid-run and a result claims a commit that never produced it	
+R9	X4	confirmed	minor	ext:chatgpt-codex-connector	fallbackRate counts unmapped hits: mapHit sets viaFallback:true even when content fallback maps nothing	
+R9	X5	confirmed	minor	ext:chatgpt-codex-connector	diff pairs questions by id but takes caseId/category from file A only; mismatching files give order-dependent CIs/verdicts	
+R10	I1	confirmed	major	2	Resolver move to lo0 removes IPv6 LAN access-control entries	src/usr/local/pkg/pfblockerng/pfblockerng.inc:12271-12274
+R10	I2	confirmed	major	2	Unbounded cache_calls recorder in production SafeSearch shim	src/usr/local/pkg/pfblockerng/dns_proxy/unbound_shim.py:75,1
+R10	I3	confirmed	major	1	Restore proceeds after a proxy stop that did not confirm exit	src/usr/local/pkg/pfblockerng/pfblockerng.inc:12230-12239
+R10	I4	confirmed	minor	1	Quiet apply keeps stale listener addresses while proxy is live	src/usr/local/pkg/pfblockerng/pfblockerng.inc:4107-4112
+R10	I5	confirmed	minor	5	Refused toggle-on move leaves DNSBL off without operator notice	pfblockerng.inc:12291-12295
+R10	I6	valid_declined	nit	1	Boot start gate ignores Resolver service enabled state	pfblockerng.inc:4028-4032
+R10	I7	valid_declined	nit	1	Stop guard heuristic matches any argv containing pfb_dns_proxy	pfblockerng.inc:4072-4076
+R10	I8	valid_declined	nit	1	Duplicate --upstream validation in parse_args and serve()	dns_proxy/ (--upstream parse_args and serve())
+R10	I9	confirmed	major	2	Port move drops localhost resolver from resolv.conf on regeneration	pfblockerng.inc:12271-12275
+R10	I10	confirmed	minor	1	Apply ledger false not-converged entry after proxy restart	pfblockerng.inc:13307-13321
+R10	I11	confirmed	minor	1	writeSection can overwrite proxy snapshot marker from stale read	pfblockerng_dnsbl.php:30 and :1022
+R10	I12	confirmed	minor	1	Proxy supervisor relaunches every 5 s on configuration failure	pfblockerng.inc (rc start); dns_proxy/pfb_dns_proxy.py
+R10	I13	unadjudicated	?	1	Tier-B ToggleFlow leaves proxy enabled on shared UI VM	tests/smoke/ui/test_functional.py:260
+R10	I14	confirmed	nit	2	Rewrite-only-if-changed check and bool return in service writer	pfblockerng.inc:4087-4093
+R10	I15	confirmed	nit	3	Test-only proxy helpers shipped in production module	dns_proxy/pfb_dns_proxy.py:209-210,399-405
+R10	I16	confirmed	nit	1	Install-only service_sync wrapper could be inlined	pfblockerng_install.inc (pfb_dns_proxy_service_sync)
+R10	I17	confirmed	minor	1	Uninstall leaves proxy rc script in rc.d	pfblockerng.inc:21776
+R10	I18	valid_declined	minor	2	Proxy service registered and listed even when toggle is off	pfblockerng_install.inc:246; pfblockerng.xml
+R10	I19	confirmed	minor	1	Toggle-off notice keyed to signature user PROXYv2 setups share	pfblockerng.inc (pfb_dns_proxy_resolver(FALSE) notice)
+R10	I20	confirmed	minor	1	TCP/DoT idle timeout not pinned by tests	dns_proxy/pfb_dns_proxy.py:66
+R10	I21	valid_declined	minor	1	DoT certificate renewals not applied until proxy restart	dns_proxy/pfsense_dot.py
+R10	I22	valid_declined	minor	1	Link-local-only IPv6 resolver addresses dropped from listen set	pfblockerng.inc (pfb_dns_proxy_listen)
+R10	I23	unadjudicated	?	1	Invalid snapshot message logged repeatedly per apply	pfblockerng.inc (pfb_dns_proxy_saved)
+R10	I24	confirmed	nit	1	config-gateway.md marker reader description incomplete	docs/misc/config-gateway.md
+R10	I25	confirmed	nit	1	Skip-allowlist root/non-root reasons misdescribe real-drop tests	tests/skip-allowlist.txt
+R10	I26	false_positive	?	1	Lost-marker notice branch possibly unrequested	pfblockerng.inc (pfb_dns_proxy_resolver, lost-marker file_no
+R10	I27	valid_declined	nit	2	Unused dnswire type constants and opcode field	dns_proxy/dnswire.py
+R10	I28	confirmed	major	4	Synced Resolver section moves HA peer without local toggle or snapshot	pfblockerng_extra.inc (registry sync => local); help text
+R10	I29	confirmed	minor	1	Custom-options edits kept by re-apply contradict documented limit	pfblockerng.inc:12283
+R10	I30	valid_declined	minor	1	Unassigned tunnel addresses excluded from proxy listen set	pfblockerng.inc:3963-3970; docs/misc/architecture-notes.md
+R10	I31	confirmed	nit	1	VIP handling duplicated; test double diverges from pfSense	tests/php/pfsense_doubles.php (get_configured_ip_addresses)
+R10	I32	false_positive	?	1	Unguarded signal handler registration in serve()	src/usr/local/pkg/pfblockerng/dns_proxy/pfb_dns_proxy.py:657
+R10	X1	confirmed	major	ext:chatgpt-codex-connector	Proxy mode silently disables upstream-block (EDE) detection/logging in forwarding mode: Unbound no longer hosts pfb_unbound.py and the proxy never fires query_r	
+R10	X2	confirmed	minor	ext:chatgpt-codex-connector	Proxy hard-codes --port 53 instead of the Resolver's configured Listen Port; clients on a non-53 port get nothing and a service already on 53 makes the proxy fa	
+R10	X3	confirmed	minor	ext:coderabbitai	Installer restarts the proxy before 'dnsbl_cache stage' copies the Python modules into /var/unbound (stale or missing files on upgrade/fresh RAM disk)	
+R10	X4	confirmed	minor	ext:coderabbitai	Smoke test polls (dns_probe_client_until 60 s) for the first client answer after a confirmed zero-downtime swap; a stale decision clearing within 60 s would pas	
+R11	I1	confirmed	minor	1	Buffered TCP/DoT frames block the event loop	pfb_dns_proxy.py:539
+R11	I2	valid_declined	minor	2	Observer reports can be forged by same-UID processes	pfb_dns_proxy.py:448
+R11	I3	valid_declined	nit	1	Module docstring duplicates argparse help	module docstring (file not stated)
+R11	I4	confirmed	major	3	Truncated upstream replies lose TC and are replaced by baked answers	pfb_dns_proxy.py:247-260,399-402
+R11	I5	confirmed	major	2	Module-built UDP replies ignore the client's UDP size limit	pfb_dns_proxy.py:247,256-260,584
+R11	I6	confirmed	minor	2	DoT temporary-key I/O errors bypass DotConfigError	pfsense_dot.py:102-113; pfb_dns_proxy.py:701-702
+R11	I7	confirmed	minor	1	Tests rely on wall-clock ceilings and fixed sleeps	tests/dns_proxy/test_hostile.py:93,113,167,292; test_integra
+R11	I8	confirmed	nit	5	Unused exports, dead code, and injected names in unbound_shim.py	unbound_shim.py; dnswire.py
+R11	I9	confirmed	nit	1	Unused TYPE_SRV and Message.opcode in dnswire.py	dnswire.py (TYPE_SRV, Message.opcode)
+R11	I10	confirmed	nit	1	Duplicate _free_port helper in integration test	tests/dns_proxy/test_integration_unbound.py:149-154
+R11	I11	valid_declined	minor	2	Unbound access control bypassed by DNSBL decision order	pfb_dns_proxy.py:327-358
+R11	I12	confirmed	major	3	In-flight caps are global with no per-source fairness	pfb_dns_proxy.py:565-570 (UDP); pfb_dns_proxy.py:523 (TCP/Do
+R11	I13	confirmed	minor	1	DoT transport lingers after the connection slot is freed	pfb_dns_proxy.py:536
+R11	I14	confirmed	major	3	No-reply warning is logged per query without rate limit	pfb_dns_proxy.py:350,362
+R11	I15	confirmed	minor	1	Clause-shape test depends on PHP file and private helpers	test_unbound_clause_shape.py:42-46
+R11	I16	confirmed	minor	2	Fresh-connection retry rule is unpinned	pfb_dns_proxy.py:657
+R11	I17	valid_declined	nit	1	TLS minimum-version line is unpinned	pfsense_dot.py:101
+R11	I18	confirmed	minor	2	No-module mode relays zero-length upstream reply	pfb_dns_proxy.py:348-352
+R11	I19	valid_declined	nit	1	Observer socket permissions set after bind	pfb_dns_proxy.py:447-448
+R11	I20	valid_declined	nit	2	Observer report flood runs callback on the event loop	observer report handler (file not stated)
+R11	I21	valid_declined	nit	1	Frontend.stop does not cancel TCP handler tasks	pfb_dns_proxy.py (Frontend.stop)
+R11	I22	unadjudicated	?	1	Traceback meta-tests and hang-guard self-test are removable	tests/dns_proxy (files not stated)
+R11	I23	valid_declined	nit	1	Frontend.resolve re-parses the DNS header	pfb_dns_proxy.py (Frontend.resolve)
+R11	I24	confirmed	minor	2	SafeSearch chase drops CD and EDNS context	pfb_dns_proxy.py:399
+R11	I25	valid_declined	nit	1	proxyv2 family check duplicates proxy_endpoints guarantee	proxyv2.py (header family check)
+R11	I26	confirmed	nit	1	Boot and serve scaffolding duplicated across test files	test files (six and three files; not named)
+R11	I27	valid_declined	nit	1	test_no_module cap tests duplicate connection-limit tests	test_no_module.py
+R11	I28	confirmed	nit	1	Test-only seams shipped in production code	pfb_dns_proxy.py:710-711, :752-753, :303-304, :309-310
+R11	I29	confirmed	minor	1	Upstream socket closes are untested	pfb_dns_proxy.py:639, :547
+R11	I30	confirmed	minor	2	Observer non-blocking send is untested	pfb_upstream_observer.py:52
+R11	I31	confirmed	minor	2	Proxy-built reply flag bits are unpinned	pfb_dns_proxy.py (_error, _answer)
+R11	I32	confirmed	minor	1	CNAME rdata trailing bytes accepted and untested	dnswire.py (_expand_rdata)
+R11	I33	confirmed	minor	1	Observer init_standard failure path is untested	pfb_upstream_observer.py (init_standard)
+R11	I34	confirmed	minor	1	uninstall() callback clearing is untested	uninstall() (file not stated)
+R11	I35	confirmed	nit	1	dnswire pointer-loop comment is inaccurate	dnswire.py:184
+R11	I36	confirmed	nit	1	Supplementary-groups doc contradicts drop_privileges	pfb_dns_proxy.py:21
+R11	I37	confirmed	minor	3	rc launch never passes --no-module	pfblockerng.inc:4061
+R11	I38	confirmed	nit	2	PR description places checkbox under the superseded design	PR #3517 description
+R11	I39	valid_declined	nit	1	Resolver clause port 5354 conflicts with issue's 5353	pfblockerng.inc:12320-12324
+R11	I40	confirmed	minor	1	Cap defaults are unpinned by tests	pfb_dns_proxy.py (MAX_UDP_INFLIGHT, MAX_TCP_CLIENTS)
+R11	I41	confirmed	nit	1	bind() descriptor cleanup is unpinned	bind() cleanup loop (file not stated)
+R11	I42	confirmed	minor	1	busy_port test flakes under parallel load	test_listen_errors.py:38-42
+R11	I43	confirmed	nit	1	Empty qname guard mutant survives	_upstream_report (file not stated)
+R11	I44	valid_declined	nit	1	Overload log flags reset only at zero in-flight	pfb_dns_proxy.py (udp_overloaded, tcp_overloaded)
+R11	I45	valid_declined	nit	1	Oversized --port produces OverflowError, not ListenError	bind() (file not stated)
+R11	I46	valid_declined	nit	1	labels_to_text escapes fewer characters than Unbound	labels_to_text (file not stated)
+R11	I47	valid_declined	nit	1	Chroot documentation not exercised by Docker test	pfb_upstream_observer.py:18-19; pfb_dns_proxy.py:12-14
+R11	I48	confirmed	minor	1	Loopback-only assertion hides wildcard listeners	test_unbound_clause_shape.py:74
+R12	I1	confirmed	major	2	Custom Unbound bindings on reserved ports not isolated from proxy listeners	src/usr/local/pkg/pfblockerng/pfblockerng.inc:12564
+R12	I2	confirmed	major	3	Keep-off uninstall deletes Resolver snapshot after failed restore	src/usr/local/pkg/pfblockerng/pfblockerng.inc:22005
+R12	I3	confirmed	major	4	DNSBL settings save writes stale config without pfB-DNS lock	src/usr/local/www/pfblockerng/pfblockerng_dnsbl.php:1018
+R12	I4	confirmed	minor	2	UI render test expects one checkbox but page renders two	tests/smoke/ui/test_render_smoke.py:2013
+R12	I5	confirmed	minor	1	Fabricated DNSSEC AD flag not caught by consumer tests	not specified (consumer tests)
+R12	I6	confirmed	minor	2	Port-0 test bind helper fails with EADDRINUSE on UDP	tests/dns_proxy/frontend_helpers.py:75-84
+R12	I7	confirmed	minor	4	IPv4 DNS redirect retarget to interface IP on stale loopback premise	src/usr/local/pkg/pfblockerng/pfblockerng.inc:885-900; src/u
+R12	I8	valid_declined	nit	2	await asyncio.sleep(0) in TCP client unpinned on Python 3.11	src/usr/local/pkg/pfblockerng/dns_proxy/pfb_dns_proxy.py:744
+R12	I9	confirmed	nit	2	Proxy refuse notice wording ignores DNSBL-off mode	src/usr/local/pkg/pfblockerng/pfblockerng.inc:12402
+R12	I10	confirmed	nit	1	Malformed Resolver snapshot logs on every saved-state check	src/usr/local/pkg/pfblockerng/pfblockerng.inc:12277
+R12	I11	confirmed	minor	1	First enable restarts Unbound before observer script is staged	src/usr/local/pkg/pfblockerng/pfblockerng.inc:~12690-12780 (
+R12	I12	confirmed	nit	2	Lock comments and docblocks claim DNSBL save takes pfB-DNS lock	src/usr/local/pkg/pfblockerng/pfblockerng.inc:~3568 (PFB_DNS
+R12	I13	confirmed	minor	1	Stale-block regex deletes custom options when end marker removed	pfb_dns_proxy_resolver_locked() ($stale regex; file not stat
+R12	I14	confirmed	minor	1	rc script start has no mutual exclusion	rc script start path (file not stated)
+R12	I15	confirmed	minor	1	DNS Reply suppress controls gated on DNSBL being on	src/usr/local/www/pfblockerng/pfblockerng_alerts.php:3669
+R12	I16	confirmed	major	1	Refused Resolver move leaves no proxy, module or observer running	src/usr/local/pkg/pfblockerng/pfblockerng.inc:12655-12658
+R12	I17	confirmed	minor	1	Silent reused upstream connection re-sent on fresh connection	src/usr/local/pkg/pfblockerng/dns_proxy/pfb_dns_proxy.py:848
+R12	I18	confirmed	minor	1	Toggle-off restore overwrites Network Interfaces edits made while moved	src/usr/local/pkg/pfblockerng/pfblockerng.inc:12538-12546
+R12	I19	unadjudicated	?	1	Standalone mode creates empty dns_reply.log	src/usr/local/pkg/pfblockerng/pfblockerng.inc:12663-12670
+R12	I20	confirmed	nit	1	Two predicates gate the same DNSBL module	src/usr/local/pkg/pfblockerng/pfblockerng.inc:9926; src/usr/
+R12	I21	valid_declined	nit	1	RCODES table duplicates pfb_unbound.py rcodeDB	src/usr/local/pkg/pfblockerng/dns_proxy/dns_reply_log.py (RC
+R12	I22	valid_declined	minor	1	Two client addresses can exhaust TCP and DoT slots	src/usr/local/pkg/pfblockerng/dns_proxy/pfb_dns_proxy.py:83-
+R12	I23	confirmed	minor	1	No functional test for reply-logging save on pfB-DNS page	tests/smoke/ui/test_functional.py; src/usr/local/www/pfblock
+R12	I24	confirmed	nit	1	NXDOMAIN plus CNAME reply row untested	src/usr/local/pkg/pfblockerng/dns_proxy/dns_reply_log.py:118
+R12	X1	confirmed	major	ext:BBcan177	DoT/TCP client evicted or stopped during TLS handshake on CPython 3.11: _hang_up closes raw transport while start_tls pending -> AttributeError tracebacks in ha	
+R12	X2	confirmed	minor	ext:BBcan177	UDP fair-share at the global cap cancels a young, answerable query of the busiest (NAT/forwarder) address for a lighter newcomer	
+R12	X3	confirmed	minor	ext:BBcan177	TCP/DoT client mid-frame (length prefix read, body pending) is not marked busy and is hung up as idle by admission	
+R12	X4	confirmed	major	ext:BBcan177	Empty/invalid Resolver snapshot with our marked block still present is treated as 'never moved': false status, module injected into moved Resolver, deinstall/wi	
+R12	X5	confirmed	major	ext:BBcan177	Resolver move sets active_interface=lo0, so automatic EDNS buffer becomes lo0 MTU-68 = 16316 instead of e.g. 1432 (fragmentation risk)	
+R12	X6	confirmed	major	ext:BBcan177	Disabling the DNS Resolver (or switching to Forwarder) while pfB-DNS is On leaves the proxy holding the client port and answering SERVFAIL for all allowed names	
+R12	X7	confirmed	major	ext:BBcan177+chatgpt-codex-connector	Unsafe settings introduced after takeover (Custom Options interface/port/include line, or Listen Port edited to 5353/5354) are only refused: snapshot/toggle sta	
+R12	X8	valid_declined	minor	ext:BBcan177	TCP/DoT queries on one connection are answered strictly serially (head-of-line blocking for pipelining clients)	
+R12	X9	confirmed	minor	ext:BBcan177	dnswire.rr_from_text accepts CNAME rdata with trailing junk (extra labels)	
+R12	X10	confirmed	minor	ext:BBcan177	Admin text inside our marked Custom Options block is silently deleted when the block is rewritten on apply	
+R12	X11	confirmed	nit	ext:BBcan177	Queries with EDNS version!=0 / multiple OPT / non-root OPT owner for blocked names get a NOERROR block answer with v0 OPT instead of Unbound's BADVERS/FORMERR	
