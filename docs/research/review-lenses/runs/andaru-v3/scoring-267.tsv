@@ -1,0 +1,85 @@
+id	lenses	candidate_refs	key_id	judgement	impact_given	reach_given	cr_severity	title
+D01	state-consistency,internal-interactions	SC-C1,II-C1	K14	real	SC-C1=High,II-C1=High	SC-C1=default,II-C1=default	Major	Layout 3 audit database refused by the probe; migration unreachable
+D02	test-honesty,project-rules	TH-3,PR-C1	K14 (partial)	real	TH-3=High,PR-C1=Medium	TH-3=default,PR-C1=default	Major	v3 to v4 audit migration has no test or fixture (bug itself not seen)
+D03	state-consistency,concurrency,failure-paths,internal-interactions,external-contracts,local-logic	SC-C2,CC-C1,FP-C1,II-C4,EC-C3,LL-C2	K3	real	SC-C2=Medium,CC-C1=Medium,FP-C1=Medium,II-C4=Medium,EC-C3=Medium,LL-C2=Medium	SC-C2=supported,CC-C1=supported,FP-C1=supported,II-C4=supported,EC-C3=supported,LL-C2=supported	Major	No restart when a listen segment address changes
+D04	internal-interactions,claims-vs-code	II-C2,CV-3	K8	real	II-C2=Medium,CV-3=Medium	II-C2=supported,CV-3=supported	Major	miniupnpd jump has no policy-IPsec guard
+D05	internal-interactions,external-contracts	II-C5,EC-C1	K10	real	II-C5=Medium,EC-C1=Medium	II-C5=supported,EC-C1=supported	Major	STUN test replies dropped by the input chain
+D06	external-contracts	EC-C4	K1	real	EC-C4=Medium	EC-C4=supported	Minor	Only the first address of a listen interface is served
+D07	test-honesty,test-soundness,claims-vs-code	TH-1,TS-C1,CV-4	K2	real	TH-1=Medium,TS-C1=Medium,CV-4=Low	TH-1=default,TS-C1=default,CV-4=default	Minor	Unchanged-file assertion cannot fire for start or restart
+D08	failure-paths,concurrency,claims-vs-code	FP-C6,CC-C5,CV-11	K4	real	FP-C6=Low,CC-C5=Low,CV-11=Low	FP-C6=supported,CC-C5=default,CV-11=supported	Minor	is-active failure, restarting and failed all read as stopped
+D09	concurrency,test-soundness	CC-C7,TS-C2	K7	real	CC-C7=Low,TS-C2=Medium	CC-C7=default,TS-C2=default	Minor	Namespace test reads peer files without waiting
+D10	state-consistency,resources,internal-interactions	SC-C3,RS-R3,II-C7	-	valid-decline	SC-C3=Medium,RS-R3=Medium,II-C7=Low	SC-C3=default,RS-R3=default,II-C7=supported	-	Clear, stop and disable leave established mapped flows in conntrack
+D11	state-consistency,concurrency,external-contracts,claims-vs-code	SC-C4,CC-C3,EC-C2,CV-6	-	unsettled	SC-C4=Medium,CC-C3=Medium,EC-C2=Medium,CV-6=Low	SC-C4=supported,CC-C3=supported,EC-C2=supported,CV-6=supported	-	Mapping rules match the uplink by interface index; a PPPoE reconnect leaves them dead but listed
+D12	concurrency	CC-C2	-	valid-decline	CC-C2=Medium	CC-C2=supported	-	Queued restart races networkd; miniupnpd can start on the old address
+D13	state-consistency	SC-C5	-	valid-decline	SC-C5=Low	SC-C5=default	-	Description comments and deny-list changes restart miniupnpd and drop all mappings
+D14	state-consistency,failure-paths	SC-C6,FP-C8	-	valid-decline	SC-C6=Low,FP-C8=Low	SC-C6=supported,FP-C8=supported	-	Failed activation restore restarts miniupnpd it never touched
+D15	state-consistency,failure-paths,concurrency,resources,external-contracts	SC-C7,FP-C2,FP-C3,CC-C4,RS-R8,EC-C10	-	real	SC-C7=Low,FP-C2=Medium,FP-C3=Medium,CC-C4=Medium,RS-R8=Low,EC-C10=Low	SC-C7=default,FP-C2=default,FP-C3=default,CC-C4=default,RS-R8=hostile,EC-C10=supported	-	Clear is audited and answered as failed although the mappings were dropped
+D16	state-consistency,concurrency,failure-paths,internal-interactions,claims-vs-code	SC-C9,CC-C10,FP-C4,II-C8,CV-8	-	unsettled	SC-C9=Low,CC-C10=Low,FP-C4=Medium,II-C8=Low,CV-8=Low	SC-C9=latent,CC-C10=supported,FP-C4=latent,II-C8=latent,CV-8=latent	-	No "if present" cleanup of miniupnpd when no generation names its file
+D17	state-consistency,concurrency,failure-paths,security	SC-C8,CC-C6,FP-C12,SE-S8	-	valid-decline	SC-C8=Low,CC-C6=Low,FP-C12=Low,SE-S8=Low	SC-C8=default,CC-C6=default,FP-C12=supported,SE-S8=supported	-	Status is three unsynchronised reads: 503 during a restart, description joined by handle
+D18	state-consistency	SC-C10	-	not-defect	SC-C10=Low	SC-C10=default	-	Host names joined to mappings by address from the lease list
+D19	state-consistency	SC-C11	-	valid-decline	SC-C11=Nit	SC-C11=default	-	File sources omit /links and /management
+D20	concurrency,resources	CC-C9,RS-R2	-	valid-decline	CC-C9=Low,RS-R2=Medium	CC-C9=latent,RS-R2=default	-	Status temp file re-created after the engine gave up
+D21	resources,security	RS-R1,SE-S1,RS-R9	-	valid-decline	RS-R1=Medium,SE-S1=Medium,RS-R9=Low	RS-R1=hostile,SE-S1=hostile,RS-R9=hostile	-	Mapping count unbounded against a 4 MiB status cap and unbounded nft output
+D22	resources,security	RS-R4,SE-S6	-	valid-decline	RS-R4=Medium,SE-S6=Low	RS-R4=default,SE-S6=supported	-	No lifetime or cleanup options: lease-0 mappings never expire
+D23	resources,claims-vs-code,local-logic	RS-R5,CV-10,LL-C7	-	real	RS-R5=Medium,CV-10=Low,LL-C7=Low	RS-R5=supported,CV-10=supported,LL-C7=supported	-	Bitrate range exceeds the UPnP ui4 field
+D24	resources,failure-paths	RS-R6,FP-C7	-	valid-decline	RS-R6=Low,FP-C7=Low	RS-R6=supported,FP-C7=supported	-	Restart loop every 5 s without limit
+D25	resources,failure-paths	RS-R7,FP-C9	-	unsettled	RS-R7=Medium,FP-C9=Low	RS-R7=supported,FP-C9=supported	-	Blocking systemctl stop under the realizer 10 s limit can fail an apply
+D26	resources,external-contracts,security	RS-R10,EC-C6,SE-S9	-	unsettled	RS-R10=Low,EC-C6=Low,SE-S9=Low	RS-R10=supported,EC-C6=latent,SE-S9=hostile	-	256-code-point ACL description can exceed miniupnpd config line buffer
+D27	resources	RS-R11	-	valid-decline	RS-R11=Low	RS-R11=default	-	Mappings table has no cap or paging
+D28	resources,security	RS-R12,SE-S10	-	valid-decline	RS-R12=Nit,SE-S10=Low	RS-R12=default,SE-S10=supported	-	Every status GET or HEAD runs a root realize and two nft dumps, no coalescing
+D29	failure-paths,local-logic,external-contracts	FP-C5,LL-C6,EC-C8	-	valid-decline	FP-C5=Medium,LL-C6=Low,EC-C8=Low	FP-C5=latent,LL-C6=latent,EC-C8=latent	-	Rules the parser cannot read are skipped silently; depends on unpromised nft output forms
+D30	failure-paths,security,local-logic	FP-C10,SE-S7,LL-C3	-	real	FP-C10=Low,SE-S7=Low,LL-C3=Low	FP-C10=latent,SE-S7=latent,LL-C3=latent	-	strings.Fields(rest + " ")[0] panics on a header without a handle
+D31	failure-paths	FP-C11	-	valid-decline	FP-C11=Low	FP-C11=supported	-	"Running" hides a miniupnpd that turned mapping off (private dynamic address)
+D32	failure-paths,local-logic	FP-C13,LL-C13	-	valid-decline	FP-C13=Low,LL-C13=Low	FP-C13=supported,LL-C13=supported	-	An unusable listen segment is dropped without a finding while another remains
+D33	failure-paths	FP-C14	-	valid-decline	FP-C14=Low	FP-C14=latent	-	Failing ExecStopPost leaves rules while status reads stopped
+D34	failure-paths,security,external-contracts,local-logic	FP-C15,SE-S3,EC-C7,LL-C5	-	real	FP-C15=Nit,SE-S3=Low,EC-C7=Low,LL-C5=Low	FP-C15=supported,SE-S3=hostile,EC-C7=hostile,LL-C5=hostile	-	Client descriptions keep Unicode format characters; literal \xNN text is re-decoded
+D35	internal-interactions	II-C3	-	unsettled	II-C3=Medium	II-C3=latent	-	UPnP packet mark may be inherited by a decrypted inner packet
+D36	internal-interactions	II-C6	-	unsettled	II-C6=Medium	II-C6=supported	-	externalAddress on a virtual address (andaru-vip) yields mappings that never match
+D37	internal-interactions	II-C9	-	valid-decline	II-C9=Low	II-C9=latent	-	Boot-time interface renaming rewrites the filter, not miniupnpd.conf
+D38	internal-interactions,project-rules	II-C10,PR-C6	-	valid-decline	II-C10=Low,PR-C6=Medium	II-C10=supported,PR-C6=supported	-	Config schema version not raised for the new singleton; an older image cannot read it
+D39	security	SE-S11	-	valid-decline	SE-S11=Medium	SE-S11=supported	-	Audit layout 4 refused by an older image after rollback
+D40	security	SE-S2	-	valid-decline	SE-S2=Medium	SE-S2=supported	-	UPnP forward accept precedes every user forward rule
+D41	security	SE-S4	-	valid-decline	SE-S4=Low	SE-S4=hostile	-	miniupnpd unit has no sandboxing
+D42	security	SE-S5	-	valid-decline	SE-S5=Low	SE-S5=hostile	-	NAT-PMP source can be spoofed by a neighbour on the segment
+D43	security	SE-S12	-	not-defect	SE-S12=Low	SE-S12=supported	-	settle returns before the UPnP step when an earlier step fails
+D44	security	SE-S13	-	valid-decline	SE-S13=Low	SE-S13=hostile	-	STUN answer is trusted; private-uplink check skipped with STUN
+D45	claims-vs-code,local-logic	CV-1,LL-C1	-	real	CV-1=Medium,LL-C1=Medium	CV-1=supported,LL-C1=supported	-	Source-narrowed any-zone rule denies every port; warning advises naming sources, PR body says the opposite
+D46	claims-vs-code,test-honesty,test-soundness	CV-2,TH-2,TS-C6	-	valid-decline	CV-2=Medium,TH-2=Medium,TS-C6=Low	CV-2=default,TH-2=default,TS-C6=default	-	"Removing either fib guard fails the test" is false for the mark-line guard
+D47	claims-vs-code,project-rules,test-honesty,test-soundness	CV-5,PR-C2,TH-13,TH-14,TS-C14	-	valid-decline	CV-5=Low,PR-C2=Low,TH-13=Medium,TH-14=Medium,TS-C14=Nit	CV-5=default,PR-C2=default,TH-13=default,TH-14=default,TS-C14=latent	-	Boot start and clear audit untested; design Testing section overstates
+D48	claims-vs-code	CV-7	-	not-defect	CV-7=Low	CV-7=supported	-	No-redirect forwards end the NAT chain without translating
+D49	claims-vs-code,local-logic	CV-9,LL-C11	-	valid-decline	CV-9=Low,LL-C11=Low	CV-9=supported,LL-C11=supported	-	UPNP_NO_PORTS fires only on the exact span 1-65535
+D50	claims-vs-code,external-contracts,test-soundness	CV-12,EC-C12,TS-C12,TS-C10	-	valid-decline	CV-12=Nit,EC-C12=Nit,TS-C12=Nit,TS-C10=Low	CV-12=default,EC-C12=default,TS-C12=default,TS-C10=supported	-	Test comment says raw protocol byte but rule uses meta l4proto; "recorded" fixture is abridged
+D51	claims-vs-code,local-logic	CV-13,LL-C9	-	valid-decline	CV-13=Nit,LL-C9=Low	CV-13=supported,LL-C9=supported	-	Validation accepts configs where nothing can map (allow shadowed by an earlier deny)
+D52	external-contracts,local-logic	EC-C5,LL-C8	-	unsettled	EC-C5=Low,LL-C8=Low	EC-C5=latent,LL-C8=supported	-	publicIPv4 narrower than miniupnpd reserved list
+D53	external-contracts	EC-C9	-	unsettled	EC-C9=Low	EC-C9=hostile	-	nft parses rule user data as TLV; miniupnpd stores raw text
+D54	external-contracts	EC-C11	-	not-defect	EC-C11=Low	EC-C11=latent	-	nft destroy needs nftables 1.0.8 and kernel 6.3
+D55	local-logic	LL-C4	-	unsettled	LL-C4=Low	LL-C4=latent	-	Description handle not reset by other chains; foreign userdata could attach
+D56	local-logic	LL-C10	-	valid-decline	LL-C10=Low	LL-C10=supported	-	upnpTaken over-denies (specific destinations, nested groups, IPv6-only rules)
+D57	local-logic	LL-C12	-	unsettled	LL-C12=Low	LL-C12=supported	-	Two mappings on one protocol and port would collide in the table key
+D58	local-logic	LL-C14	-	valid-decline	LL-C14=Nit	LL-C14=default	-	409 "not running" answered before the actor check
+D59	test-honesty	TH-4	-	valid-decline	TH-4=Medium	TH-4=default	-	Singleton save, read, replace, delete path untested for upnp
+D60	test-honesty	TH-5	-	valid-decline	TH-5=Medium	TH-5=supported	-	One-protocol-off render branches unpinned
+D61	test-honesty	TH-6	-	valid-decline	TH-6=Medium	TH-6=supported	-	secure_mode=no and ext_ip override never rendered by a test
+D62	test-honesty	TH-7	-	valid-decline	TH-7=High	TH-7=supported	-	Rule filters of the taken-ports scan unpinned
+D63	test-honesty	TH-8	-	valid-decline	TH-8=Medium	TH-8=supported	-	IPv6-forward exclusion, NAT-T off, single-port ACL form unpinned
+D64	test-honesty	TH-9	-	valid-decline	TH-9=Medium	TH-9=supported	-	TOOL_MISSING, DEPENDENCY_UNAVAILABLE, unusable external link unpinned
+D65	test-honesty	TH-10	-	valid-decline	TH-10=Medium	TH-10=supported	-	STUN precedence over a static public address unpinned
+D66	test-honesty	TH-11	-	valid-decline	TH-11=Medium	TH-11=supported	-	STUN half of the private-uplink exemption unpinned
+D67	test-honesty	TH-12	-	valid-decline	TH-12=Medium	TH-12=supported	-	"An uplink cannot listen" never reached by a test
+D68	test-honesty	TH-15	-	valid-decline	TH-15=Low	TH-15=default	-	Status read: nft failure while active and non-mapping skip unpinned
+D69	test-honesty	TH-16	-	valid-decline	TH-16=Low	TH-16=default	-	Web "shows refused fields" passes when the error is not on its field
+D70	test-honesty	TH-17	-	valid-decline	TH-17=Low	TH-17=default	-	Canonical ordering of listen segments unpinned
+D71	test-honesty,concurrency	TH-18,CC-C8	-	valid-decline	TH-18=Low,CC-C8=Low	TH-18=default,CC-C8=default	-	Large parts of the UI logic untested, including the read-versus-save interleaving
+D72	test-honesty	TH-19	-	valid-decline	TH-19=Low	TH-19=supported	-	upnp-status verb tested only with miniupnpd stopped
+D73	test-soundness	TS-C3	-	valid-decline	TS-C3=Low	TS-C3=default	-	Static-forward block misreports; its last check cannot see what it names
+D74	test-soundness	TS-C4	-	real	TS-C4=Low	TS-C4=default	-	"Unmapped port" negative can never fail
+D75	test-soundness	TS-C5	-	valid-decline	TS-C5=Low	TS-C5=default	-	Port 3000 negative has no positive control
+D76	test-soundness	TS-C7	-	valid-decline	TS-C7=Low	TS-C7=default	-	Fetch stand-in answers the post-save reload with a consumed 404
+D77	test-soundness	TS-C8,TS-C9	-	valid-decline	TS-C8=Low,TS-C9=Low	TS-C8=latent,TS-C9=latent	-	Validation tests pass on a non-validation error and inspect only ve[0]
+D78	test-soundness	TS-C11	-	not-defect	TS-C11=Low	TS-C11=default	-	Lab declaration would not pass config validation
+D79	test-soundness	TS-C13	-	valid-decline	TS-C13=Nit	TS-C13=default	-	Failure output that does not name the cause
+D80	project-rules	PR-C3	-	valid-decline	PR-C3=Low	PR-C3=default	-	No CI check that miniupnpd accepts the rendered file
+D81	project-rules	PR-C4	-	valid-decline	PR-C4=Low	PR-C4=default	-	Image smoke check not extended
+D82	project-rules	PR-C5	-	real	PR-C5=Low	PR-C5=supported	-	realized() keeps a disabled UPnP service, so saving one shows unapplied changes
+D83	project-rules	PR-C7	-	valid-decline	PR-C7=Nit	PR-C7=default	-	No navigation test for the new entry
+D84	project-rules	PR-C8	-	valid-decline	PR-C8=Nit	PR-C8=default	-	Audit operation ID of a UPnP clear is prefixed pki-

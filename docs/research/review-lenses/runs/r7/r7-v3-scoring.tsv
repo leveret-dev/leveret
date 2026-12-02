@@ -1,0 +1,49 @@
+id	candidate	verdict	impact	reach	pool	evidence
+1	clear at bound drops served hits; thrash at two full windows	real	Medium	supported	I1	run (v1 lenses)
+2	any peer commit drops whole cache; recall itself commits	real	Medium	supported	I2	run (v1 lenses)
+3	result order depends on cache history; ties at cutoff	real	Medium	default-with-ties	I5	code-read here; run by Sol/Astra rounds
+4	rollback leaves uncommitted state cached	real	High	latent	I6	run (v1, 4 lenses)
+5	ceiling wrong for 1536/3072/3584-dim models	real	Medium	supported	X1	run (RSS +299 MB)
+6	close() does not release cache	real	Low	default	X2	run (v1)
+7	Windows EBUSY on temp dir removal	unsettled-likely	Low	supported	X3	code-read; cannot run
+8	3 invalidation sites untested	real	Low	default	I3	run (mutants)
+9	bound and float32 untested	real	Low	default	I4	run (mutants)
+10	warm path/purpose untested (zero vector on hit passes)	real	Medium	default	none	run (mutants M18/M20/M24/M8)
+11	batch forget of only first item survives tests	real	Low	default	none	run (v1 M20)
+12	decode failure paths unpinned	real-preexisting	Low	default	none	run (mutants)
+13	absent marker not asserted cached	real	Nit	default	none	run (M9)
+14	bound literal not derived from DENSE_CANDIDATE_LIMIT	real	Nit	latent	I8	code-read
+15	new Promise vs Promise.withResolvers	real	Nit	default	I12	rule AGENTS.md:50
+16	body: reaches bound only past ~19,000 rows	real	Nit	default	I15	code-read
+17	body: cleared and refilled with rows recall scores	real	Low	default	I1-doc	code-read
+18	body: working tier trimmed to 1,000	real	Low	supported	R6.I4	code-read
+19	speed figures disagree	real	Nit	default	I13	recomputed
+20	alternating filters thrash the bound	real	Low	supported-unknown-frequency	none	run (v1)
+21	ceiling per connection; up to 64 legacy banks	real	Low	supported	none	code-read (LEGACY_BANK_SCAN_LIMIT=64)
+22	MCP opens connection per call: no benefit there	real	Low	supported	none	code-read (createBeam)
+23	changelog claim rests on synthetic working-tier case	real	Low	default	none	code-read
+24	changelog carries implementation detail	real	Nit	default	none	rule AGENTS.md:332
+25	placeholders() third copy	real	Nit	default	I10	code-read
+26	temp dir created before try; hand-rolled vs TempDir	real	Nit	default	none	code-read
+27	body says "Cache memory results"	real	Nit	default	none	code-read
+28	same-connection unhooked writes	valid-decline	High	latent	I7	run; documented design
+29	float32 narrowing of foreign rows	valid-decline	Low	latent	I11	run; own writes exact
+30	polyphonic/shmr readers uncached	valid-decline	Low	supported	I9	code-read; out of scope
+31	decoder duplicates shmr parseEmbeddingJson	valid-decline	Low	default	I10	rule AGENTS.md:67-69
+32	absence markers count toward bound	valid-decline	Nit	supported	none	code-read
+33	single call >20,000 ids exceeds bound	valid-decline	Nit	latent	I4-basis	run; caller caps at 10,000
+34	callers receive cached arrays	valid-decline	Nit	latent	none	code-read
+35	ceiling excludes per-entry overhead	valid-decline	Nit	default	none	estimate
+36	verification is a throwaway script	valid-decline	Low	default	none	process
+37	?? 0 fallback	not-a-defect	-	-	none	unreachable
+38	malformed rows cached silently	not-a-defect	-	-	none	unchanged from base
+39	one prepared statement per chunk size	not-a-defect	-	-	none	unchanged from base
+40	vectors of superseded memories retained	not-a-defect	-	-	none	bounded by cap
+41	mixed snapshot within one recall	not-a-defect	-	-	none	self-healing, pre-existing
+42	non-string memory_id cached as absent	not-a-defect	-	-	none	schema prevents
+43	second data_version probe duplicates databaseWriteToken	not-a-defect	-	-	none	different semantics on purpose
+44	test writes internal table with raw SQL	not-a-defect	-	-	none	simulates a foreign writer on purpose
+45	sqlite-vec "would add" overstated	not-a-defect	-	-	none	arguable wording
+46	float32 Infinity gives NaN cosine (test-honesty note)	wrong	-	-	none	cosineSimilarity zeroes non-finite
+47	test 1 gate unresolved if first expect fails	unsettled	Nit	latent	none	needs Mnemopi.close read
+48	base PR commit count in body	unsettled	Nit	default	none	two lenses disagree

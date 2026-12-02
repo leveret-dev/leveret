@@ -1,0 +1,134 @@
+id	lenses	candidate_refs	pool_id	judgement	impact_given	reach_given	pool_severity	title	merged_entry	probe_verdict
+P-I1	resources,security	sec:C11, res:C10	I1	pool-partial (confirmed)	Medium	supported	minor	Buffered TCP/DoT frames block the event loop	M47	confirmed
+P-I2	local-logic,security	sec:C8(b), ll:C19	I2	pool-found (valid-declined)		hostile:	minor	Observer reports can be forged by same-UID processes	M42b	declinable
+P-I3	cleanup	cln:C14	I3	pool-found (valid-declined)	n/a	n/a	nit	Module docstring duplicates argparse help	M168	cleanup
+P-I4	local-logic,sibling-parity,state-consistency	ll:C3, st:C10, sib:7	I4	pool-found (confirmed)	Medium	supported:	major	Truncated upstream replies lose TC and are replaced by baked answers	M35	confirmed
+P-I5	local-logic,resources,security,state-consistency	ll:C10, res:C8, st:C16, sec:C10	I5	pool-found (confirmed)	Medium	supported	major	Module-built UDP replies ignore the client's UDP size limit	M37	confirmed
+P-I6	claims-vs-code,external-contracts,failure-paths,ui-behaviour	cvc:C4, ext:5, fp:C1, ui:13	I6	pool-found (confirmed)	High		minor	DoT temporary-key I/O errors bypass DotConfigError	M4	confirmed
+P-I7	concurrency,project-rules,test-soundness	pr:2-6, ts:C8, ts:C9, con:C16	I7	pool-found (confirmed)	Low	default	minor	Tests rely on wall-clock ceilings and fixed sleeps	M131,M132,M133,M135,M134	confirmed,confirmed,confirmed,confirmed,declinable
+P-I8	cleanup	cln:C6, cln:C7	I8	pool-found (confirmed)	n/a	n/a	nit	Unused exports, dead code, and injected names in unbound_shim.py	M161,M162	cleanup,cleanup
+P-I9	cleanup	cln:C8	I9	pool-found (confirmed)	n/a	n/a	nit	Unused TYPE_SRV and Message.opcode in dnswire.py	M163	cleanup
+P-I10	cleanup	cln:C15	I10	pool-found (confirmed)	n/a	n/a	nit	Duplicate _free_port helper in integration test	M169	cleanup
+P-I11	claims-vs-code,internal-interactions,security	sec:C5, ii:C11, cvc:C9	I11	pool-found (valid-declined)		hostile	minor	Unbound access control bypassed by DNSBL decision order	M50b	disclosed
+P-I12	concurrency,external-contracts,resources,security	sec:C1, sec:C2, res:C2, res:C3, ext:4, con:C9	I12	pool-found (confirmed)	High	hostile	major	In-flight caps are global with no per-source fairness	M1,M6	confirmed,confirmed
+P-I13	resources	res:C14	I13	pool-found (confirmed)	High	hostile	minor	DoT transport lingers after the connection slot is freed	M2	confirmed
+P-I14	concurrency,failure-paths,local-logic,resources,security,sibling-parity,ui-behaviour	con:C4, fp:C3, res:C4, sec:C3, sib:4, ll:C18, ui:12	I14	pool-found (confirmed)	Medium	default	major	No-reply warning is logged per query without rate limit	M5	confirmed
+P-I15	cleanup	cln:C15	I15	pool-partial (confirmed)	n/a	n/a	minor	Clause-shape test depends on PHP file and private helpers	M169	cleanup
+P-I16	test-honesty	th:16	I16	pool-found (confirmed)	Low	supported	minor	Fresh-connection retry rule is unpinned	M100	confirmed
+P-I17	test-honesty	th:§2 bullet	I17	pool-mention (valid-declined)	Low	default	nit	TLS minimum-version line is unpinned	M125	confirmed
+P-I18	local-logic	ll:C14	I18	pool-found (confirmed)	Medium	latent:	minor	No-module mode relays zero-length upstream reply	M75	confirmed
+P-I19	local-logic,security	sec:C8(a), ll:C19	I19	pool-found (valid-declined)	Low	latent:	nit	Observer socket permissions set after bind	M42a	suspicious
+P-I20	concurrency,resources	res:C7, con:C13	I20	pool-found (valid-declined)	-	supported	nit	Observer report flood runs callback on the event loop	M40	disclosed
+P-I21	concurrency,resources,sibling-parity	con:C8, res:C11, sib:8	I21	pool-found (valid-declined)	Medium	latent	nit	Frontend.stop does not cancel TCP handler tasks	M52	confirmed
+P-I23	cleanup	cln:C8	I23	pool-found (valid-declined)	n/a	n/a	nit	Frontend.resolve re-parses the DNS header	M163	cleanup
+P-I24	local-logic,state-consistency	ll:C3, st:C10	I24	pool-found (confirmed)	Medium	supported:	minor	SafeSearch chase drops CD and EDNS context	M35	confirmed
+P-I25	-	-	I25	pool-mention (valid-declined)	-	-	nit	proxyv2 family check duplicates proxy_endpoints guarantee	-	-
+P-I26	cleanup	cln:C15	I26	pool-found (confirmed)	n/a	n/a	nit	Boot and serve scaffolding duplicated across test files	M169	cleanup
+P-I27	-	-	I27	pool-missed (valid-declined)	-	-	nit	test_no_module cap tests duplicate connection-limit tests	-	-
+P-I28	cleanup	cln:C3, cln:C4	I28	pool-found (confirmed)	-	n/a	nit	Test-only seams shipped in production code	M158,M159	cleanup,cleanup
+P-I29	test-honesty	th:2	I29	pool-found (confirmed)	High	default	minor	Upstream socket closes are untested	M94	confirmed
+P-I30	test-honesty	th:18	I30	pool-found (confirmed)	Medium	default	minor	Observer non-blocking send is untested	M103	confirmed
+P-I31	test-honesty	th:12	I31	pool-found (confirmed)	Medium	default	minor	Proxy-built reply flag bits are unpinned	M111	confirmed
+P-I32	-	-	I32	pool-missed (confirmed)	-	-	minor	CNAME rdata trailing bytes accepted and untested	-	-
+P-I33	test-honesty	th:19	I33	pool-found (confirmed)	High	latent	minor	Observer init_standard failure path is untested	M104	confirmed
+P-I34	test-honesty	th:§2 bullet	I34	pool-mention (confirmed)	Low	default	minor	uninstall() callback clearing is untested	M125	confirmed
+P-I35	claims-vs-code	cvc:C12	I35	pool-found (confirmed)	Nit	hostile	nit	dnswire pointer-loop comment is inaccurate	M90	confirmed
+P-I36	claims-vs-code,external-contracts,failure-paths,internal-interactions,local-logic	cvc:C6, ext:13, fp:C21, ii:C10, ll:C8	I36	pool-found (confirmed)	Low	default	nit	Supplementary-groups doc contradicts drop_privileges	M55	confirmed
+P-I37	cleanup,claims-vs-code,sibling-parity	cvc:C1, cln:C1, sib:12	I37	pool-found (confirmed)	Medium	default:	minor	rc launch never passes --no-module	M14a	confirmed
+P-I38	claims-vs-code	cvc:C1	I38	pool-found (confirmed)	Medium	default:	nit	PR description places checkbox under the superseded design	M14a	confirmed
+P-I40	test-honesty	th:10	I40	pool-found (confirmed)	Medium	default	minor	Cap defaults are unpinned by tests	M108	confirmed
+P-I41	claims-vs-code,sibling-parity,test-honesty	th:23, cvc:C16, sib:11f	I41	pool-found (confirmed)	Low	supported	minor	bind() descriptor cleanup is unpinned	M116	confirmed
+P-I42	test-soundness	ts:C6	I42	pool-found (confirmed)	Low	default	minor	busy_port test flakes under parallel load	M138	confirmed
+P-I43	test-honesty	th:21	I43	pool-found (confirmed)	Medium	supported	nit	Empty qname guard mutant survives	M115	confirmed
+P-I44	concurrency,failure-paths,resources,sibling-parity,state-consistency,ui-behaviour	con:C11, fp:C2, res:C16, sib:5, st:C11, ui:11	I44	pool-found (valid-declined)	Low	supported:	nit	Overload log flags reset only at zero in-flight	M24	confirmed
+P-I45	claims-vs-code,external-contracts,failure-paths,local-logic,sibling-parity,ui-behaviour	ll:C7, cvc:C14, ext:9, ui:6, fp:C7, sib:10	I45	pool-found (valid-declined)	Low	latent:	nit	Oversized --port produces OverflowError, not ListenError	M62	confirmed
+P-I46	external-contracts,internal-interactions,local-logic,security,state-consistency	ext:7, ii:C5, ll:C5, sec:C15, st:C15	I46	pool-found (valid-declined)	Low	hostile	nit	labels_to_text escapes fewer characters than Unbound	M33a	confirmed
+P-I47	-	-	I47	pool-mention (valid-declined)	-	-	nit	Chroot documentation not exercised by Docker test	-	-
+P-I48	-	-	I48	pool-missed (confirmed)	-	-	minor	Loopback-only assertion hides wildcard listeners	-	-
+N-M3	con:C2, ext:2, fp:C17, st:C1, sib:§3a	con:C2, ext:2, fp:C17, st:C1, sib:§3a	-	real	High	supported:	-	A listen address that cannot be bound at start is skipped for the life of the process; nothing retries	M3	confirmed
+N-M7	sec:C4, fp:C4, res:C18, cvc:C9 (ext:4, sib:4)	sec:C4, fp:C4, res:C18, cvc:C9 (ext:4, sib:4)	-	real	Medium	supported:	-	Silence that Unbound intends (ACL `deny`) becomes a SERVFAIL from the proxy after the timeout	M7	confirmed
+N-M8	con:C3, ext:3	con:C3, ext:3	-	valid-decline	Medium	default	-	While Unbound is down, every forwarded query gets an immediate SERVFAIL instead of silence	M8	confirmed
+N-M9	con:C12, ii:C12, st:C2, ui:1	con:C12, ii:C12, st:C2, ui:1	-	real	Medium	default	-	"Proxy running" is the `daemon -p` child pidfile, valid before the proxy serves	M9	confirmed
+N-M10	fp:C8	fp:C8	-	valid-decline	Low	supported:	-	A startup failure that cannot heal relaunches every 5 s for ever	M10	confirmed
+N-M11	cvc:C5	cvc:C5	-	valid-decline	High	supported	-	A failed module boot is a third, uncaught way out; "exits 1 only when no address binds UDP+TCP" is false	M11	confirmed
+N-M12	ii:C1, ll:C17	ii:C1, ll:C17	-	real	High	supported:	-	The module now decides before Unbound's local zones: host overrides and local names can be sinkholed	M12	confirmed
+N-M13	ext:1	ext:1	-	wrong	-	-	-	The proxy admits 128 TCP/DoT clients, each with its own upstream TCP connection; Unbound accepts 10 per thread	M13	refuted
+N-M15	sec:C7	sec:C7	-	wrong	-	-	-	`_unmapped()` turns `::ffff:127.0.0.1` into `127.0.0.1`, which the module treats as the firewall itself	M15	refuted
+N-M16	sec:C6	sec:C6	-	valid-decline	High	latent	-	The proxy trusts whatever listens on unprivileged `127.0.0.1:5353`	M16	confirmed
+N-M17	sec:C14	sec:C14	-	unsettled	High	supported	-	Unbound's PROXYv2 listener is put on port 5353, the mDNS port	M17	suspicious
+N-M18	sec:C13	sec:C13	-	valid-decline	High	latent:	-	Without `--user` (the default) the proxy keeps root and imports the module from `unbound`-owned `/var/unbound`	M18	confirmed
+N-M19	con:C1, ii:C7, res:C12	con:C1, ii:C7, res:C12	-	unsettled	Medium	supported	-	Module `deinit` can outlast the rc script's 5 s KILL: queued counter and log writes are lost on restart	M19	suspicious
+N-M20	con:C6	con:C6	-	valid-decline	Medium	supported:	-	The UDP in-flight cap is checked before the module decides, so a stalled Unbound drops queries the module could answer alone	M20	confirmed
+N-M21	cvc:C2, con:C7, fp:C5, ll:C2, sib:3, st:C13	cvc:C2, con:C7, fp:C5, ll:C2, sib:3, st:C13	-	real	Medium	default:	-	Timeout on a reused upstream TCP connection is retried: double wait, duplicate query, contrary to the comment at `:657`	M21	confirmed
+N-M22	res:C9, sib:3, fp:C5	res:C9, sib:3, fp:C5	-	valid-decline	Medium	supported:	-	`--timeout` does not bound the wait it documents	M22	confirmed
+N-M23	ii:C6, st:C14, ii:§3a, res:§3a	ii:C6, st:C14, ii:§3a, res:§3a	-	real	Medium	supported:	-	No reply from Unbound is a SERVFAIL before the module's MODDONE pass, so the baked SafeSearch fallback never runs	M23	confirmed
+N-M28	sec:C12	sec:C12	-	valid-decline	-	supported	-	DoT failure leaves plain DNS serving with one log line	M28	disclosed
+N-M30	ii:C2, ll:C1	ii:C2, ll:C1	-	real	Medium	default:	-	A SERVFAIL from Unbound is counted and logged twice per client	M30	confirmed
+N-M32	cvc:C10, ii:C3	cvc:C10, ii:C3	-	valid-decline	Low	default	-	`reply_cache` / `reply_local` never fire: every forwarded answer is logged as `reply`	M32	confirmed
+N-M34	ii:C4, ll:C4	ii:C4, ll:C4	-	real	Low	default:	-	Type and class names differ from Unbound's	M34	confirmed
+N-M36	fp:C9	fp:C9	-	valid-decline	Low	supported:	-	A failed chase falls back to the baked address with no log line	M36	confirmed
+N-M38	fp:C16, sib:9, res:C8 (part), th:§4c	fp:C16, sib:9, res:C8 (part), th:§4c	-	valid-decline	Medium	latent:	-	A re-encoded chased reply over 65,535 octets raises in the TCP handler and the reply is lost	M38	confirmed
+N-M39a	cvc:C8, ext:6, fp:C19, ii:C8, ll:C12, res:C6, sib:13, st:C6	cvc:C8, ext:6, fp:C19, ii:C8, ll:C12, res:C6, sib:13, st:C6	-	real	Medium	supported	-	An observer report larger than the Unix datagram limit is lost with no log line; the proxy's caps allow about 66 KiB	M39a	confirmed
+N-M41	`fp:C11`, `st:C5`, `sib:§3b`, `ll:C19` (part)	`fp:C11`, `st:C5`, `sib:§3b`, `ll:C19` (part)	-	valid-decline	Medium	latent:	-	The observer swallows permanent `sendto` errors: upstream-block detection can be dead with nothing in any log	M41	confirmed
+N-M43	`con:C14`, `st:C4`	`con:C14`, `st:C4`	-	valid-decline	Medium	latent:	-	`stop()` unlinks whatever is at the observer path and `serve_observer` replaces it unprotected: a second instance orphans the survivor's socket	M43	confirmed
+N-M44	`st:C7`	`st:C7`	-	unsettled	Medium	supported	-	The observer report format is a two-process contract; after an upgrade Unbound keeps the old observer loaded	M44	suspicious
+N-M45	`cvc:C13`, `fp:C10`, `ll:C6`, `sib:2`, `st:§3b`, `th:§2`	`cvc:C13`, `fp:C10`, `ll:C6`, `sib:2`, `st:§3b`, `th:§2`	-	valid-decline	Low	supported:	-	A non-QUERY opcode with no reply from Unbound gets no answer and no log line	M45	confirmed
+N-M46	`con:C5`	`con:C5`	-	valid-decline	Low	supported:	-	TCP and DoT queries on one connection are answered strictly one at a time	M46	confirmed
+N-M48	`con:C15`, `st:§3a`	`con:C15`, `st:§3a`	-	unsettled	Low	default:	-	GIL sharing with the reload thread slows every query during a list rebuild	M48	suspicious
+N-M49	`st:C12`	`st:C12`	-	valid-decline	Low	default:	-	Every reload restart cancels accepted in-flight queries and closes clients without draining	M49	confirmed
+N-M50a	`sec:C5`	`sec:C5`	-	valid-decline	Low	hostile:	-	Header-only FORMERR is sent to any source before Unbound's ACL, with no rate limit	M50a	confirmed
+N-M51	`res:C13`, `sec:§3c`	`res:C13`, `sec:§3c`	-	unsettled	Low	supported:	-	The descriptor total the caps allow is never compared with the process limit	M51	suspicious
+N-M53	`con:C10`, `ts:C18`	`con:C10`, `ts:C18`	-	valid-decline	Low	supported:	-	SIGTERM before the handlers are installed ends the process by default action, without `deinit`	M53	confirmed
+N-M54	`cvc:C11`, `ext:16`, `res:C5`, `con:C17`	`cvc:C11`, `ext:16`, `res:C5`, `con:C17`	-	valid-decline	Medium	default:	-	"None is lost while the module boots" holds only up to the socket buffer; what is kept is answered late	M54	confirmed
+N-M56	`fp:C6`	`fp:C6`	-	valid-decline	Low	default:	-	"no reply from Unbound" is logged for failures that are the proxy's own	M56	confirmed
+N-M58	`fp:C13`	`fp:C13`	-	valid-decline	Medium	latent:	-	A failure in `Frontend.stop()` skips the module's `deinit` and the stderr restore	M58	confirmed
+N-M60	`fp:C15`, `ll:C9`	`fp:C15`, `ll:C9`	-	valid-decline	Low	latent:	-	`install()` is not undone when `os.chdir` fails	M60	confirmed
+N-M61	`ext:8`, `ui:5`, `cvc:C14`, `fp:C7`, `ll:C7`, `sib:10`	`ext:8`, `ui:5`, `cvc:C14`, `fp:C7`, `ll:C7`, `sib:10`	-	valid-decline	Low	latent:	-	`bind()` reports a wrong reason for a name-resolution failure	M61	confirmed
+N-M63	`ui:8`, `sib:10`	`ui:8`, `sib:10`	-	valid-decline	High	latent:	-	`--timeout` accepts `0`, negative, `nan` and `inf`	M63	confirmed
+N-M65	`ui:9`	`ui:9`	-	valid-decline	Medium	latent	-	`--listen ''` is accepted and binds the IPv4 wildcard	M65	confirmed
+N-M66	`ui:10`	`ui:10`	-	real	Low	default:	-	IPv6 addresses are displayed as `host:port` without brackets	M66	confirmed
+N-M67	`ui:16`	`ui:16`	-	valid-decline	High	latent:	-	`parse_hostport` checks the port only: a wrong `--upstream` host starts and answers SERVFAIL to everything	M67	confirmed
+N-M70	`ext:§3b`	`ext:§3b`	-	unsettled	High	supported	-	Unbound options keyed on the incoming interface stop matching in proxy mode	M70	confirmed
+N-M71	`sec:C9`, `ll:§3b`, `cln:§3c`, `con:§3b`, `res:§3b`	`sec:C9`, `ll:§3b`, `cln:§3c`, `con:§3b`, `res:§3b`	-	valid-decline	High	latent:	-	Upstream replies are matched by position only (TCP) or by 16-bit id only (UDP); id and question are never compared	M71	confirmed
+N-M72	`cvc:C18`	`cvc:C18`	-	valid-decline	Medium	latent:	-	`_answer` keeps only AA from `msg.rep.flags`: rcode bits are dropped	M72	confirmed
+N-M79	`ext:12`	`ext:12`	-	real	Nit	latent	-	`sec_status_secure = 4` in the shim; in Unbound it is 5	M79	confirmed
+N-M81	`ext:18`	`ext:18`	-	valid-decline	Medium	latent	-	DoT depends on asyncio internals not promised by the documentation	M81	confirmed
+N-M82	`res:C15`	`res:C15`	-	valid-decline	-	latent	-	The DoT private key outlives its use	M82	declinable
+N-M83	`res:C19`	`res:C19`	-	wrong	-	-	-	The observer's `deinit` closes `_sock` but leaves the global set	M83	refuted
+N-M84	`sib:14`	`sib:14`	-	wrong	-	-	-	The proxy drops an observer report whose `client` is not an IP literal	M84	refuted
+N-M85	`con:§3c`	`con:§3c`	-	valid-decline	Medium	supported	-	SIGHUP keeps its default action	M85	confirmed
+N-M86	`fp:§3a`	`fp:§3a`	-	wrong	-	-	-	The proxy is not chrooted while the module inside Unbound sees paths under the chroot	M86	refuted
+N-M88	`sib:§3c`	`sib:§3c`	-	not-defect	-	latent	-	`_tcp_client` builds the PROXYv2 header before its `try`	M88	declinable
+N-M92	`pr:1`, `ts:C1`, `th:§4a`	`pr:1`, `ts:C1`, `th:§4a`	-	real	Medium	default	-	Two of the four new root-gated skips are missing from the skip allowlist	M92	confirmed
+N-M93	`th:1`	`th:1`	-	real	High	default	-	Release of the UDP in-flight slot is never asserted	M93	confirmed
+N-M95	`th:5`, `sib:11d`	`th:5`, `sib:11d`	-	real	High	default	-	No test binds or serves an IPv6 listener	M95	confirmed
+N-M101	`res:C17`, `sib:11b`	`res:C17`, `sib:11b`	-	real	Medium	default	-	Test for "a TCP client that stops reading loses its connection" fakes `drain`, has no assertion, plain TCP only	M101	confirmed
+N-M110	`th:13`	`th:13`	-	real	Medium	default	-	"NXDOMAIN stays in the reply flags" and the rcode given to the reply callback are unasserted	M110	confirmed
+N-M114	`th:20`	`th:20`	-	real	Low	default	-	The observer's "warn once" is asserted with a single call; the `reply_list is None` branch is unreached	M114	confirmed
+N-M121	`sib:11g`	`sib:11g`	-	valid-decline	-	n/a	-	Without a module the cap is pinned for plain TCP and UDP, not DoT; idle timeout and handshake deadline not pinned in that mode	M121	declinable
+N-M123	`pr:11`	`pr:11`	-	valid-decline	Low	default	-	Two tests have no assertion	M123	confirmed
+N-M124	`cvc:C15`	`cvc:C15`	-	valid-decline	Nit	default	-	A test name says the block answer "clears rd"; the code copies RD from the query	M124	confirmed
+N-M126	`pr:17`, `ts:C12`	`pr:17`, `ts:C12`	-	valid-decline	High	hostile:	-	Root test runs import `pfb_unbound.py` as root from a `0777` directory under the system temp dir	M126	confirmed
+N-M127	`ext:14`, `fp:C18`, `ll:C16`, `ts:C13`	`ext:14`, `fp:C18`, `ll:C16`, `ts:C13`	-	real	Low	latent:	-	The hang guard raises `TimeoutError` (an `OSError`) one-shot; the code under test and asyncio can swallow it	M127	confirmed
+N-M129	`pr:10`, `ts:C4`, `cln:§3b`	`pr:10`, `ts:C4`, `cln:§3b`	-	real	Low	default	-	The default unit suite depends on an unpinned Docker image and unpinned apt packages	M129	confirmed
+N-M130	`ts:C3`	`ts:C3`	-	real	Low	cold	-	The clause-shape tests build the Docker image inside the test body, under the 60 s per-test alarm	M130	suspicious
+N-M140	`ll:C15`; `ts:C19` (bullet)	`ll:C15`; `ts:C19` (bullet)	-	real	Low	supported	-	`running_proxy`'s 10 s kill timer stays armed for the whole test body; the child's stderr is not read after the "listening" line	M140	confirmed
+N-M141	`ts:C2`	`ts:C2`	-	real	Low	default	-	The stand-in's empty datagram is never sent on Python 3.11	M141	confirmed
+N-M145	`ts:C16`	`ts:C16`	-	wrong	-	-	-	`FakeUnbound.answer` gives NODATA/NXDOMAIN without an SOA and without echoing OPT	M145	refuted
+N-M147	`ii:C9`; `ts:C19` (bullet)	`ii:C9`; `ts:C19` (bullet)	-	valid-decline	-	latent	-	`boot()` changes process-global logging and `shutdown()` does not undo it; the conftest prepends `dns_proxy/` to `sys.path` for the session	M147	declinable
+N-M149	`cln:§3a`	`cln:§3a`	-	not-defect	-	n/a	-	`ALLOWED_CLIENT` is the same address as `BYPASSED_CLIENT` (`127.0.0.5`)	M149	declinable
+N-M150b	`ts:C19`	`ts:C19`	-	valid-decline	-	paths	-	Clean-up missing on paths that already fail	M150b	declinable
+N-M150d	`ts:C19`	`ts:C19`	-	wrong	-	-	-	`module.CWD == str(tmp_path)` fails when `--basetemp` goes through a symlink	M150d	refuted
+N-M150e	`ts:C19`	`ts:C19`	-	valid-decline	-	n/a	-	`shim.callbacks == {}` reads a process-wide dict	M150e	declinable
+N-M150h	`ts:C19`	`ts:C19`	-	not-defect	-	n/a	-	Any `log_warn` sets the `dropped` barrier, not only the drop line	M150h	declinable
+N-M151	`pr:8`	`pr:8`	-	real	Nit	default	-	`pfb_upstream_observer.py` lacks `from __future__ import annotations` and type hints	M151	confirmed
+N-M156	`pr:16`	`pr:16`	-	valid-decline	-	n/a	-	`# noqa: BLE001` suppresses a rule the project does not run	M156	declinable
+N-M157	`cln:C2`	`cln:C2`	-	valid-decline	-	n/a	-	Four CLI options are always given their default or never given	M157	cleanup
+N-M160a	`cln:C5` (part)	`cln:C5` (part)	-	valid-decline	-	n/a	-	The shim's undo of the install (`_Saved`, `uninstall()` restoring builtins, `sys.modules`, `sys.path`) has no production observer	M160a	cleanup
+N-M160b	`cln:C5` (part)	`cln:C5` (part)	-	wrong	-	-	-	The `sys.stderr` restore (`_stderr_before_boot`) has no production observer	M160b	refuted
+N-M164	`cln:C10`	`cln:C10`	-	valid-decline	n/a	n/a	-	Small duplicates inside the new production code	M164	cleanup
+N-M165	`cln:C11`	`cln:C11`	-	valid-decline	n/a	n/a	-	Size and shape limits on the observer report guard a channel only the project's own observer writes to	M165	cleanup
+N-M166a	`cln:C12`	`cln:C12`	-	valid-decline	n/a	n/a	-	IPv4-mapped peers and the dual-stack wildcard are handled, and the appliance launcher never produces either	M166a	cleanup
+N-M166b	`cln:C12`	`cln:C12`	-	wrong	n/a	n/a	-	`ensure_stderr_sink()` handles an unwritable `/var/log/pfblockerng`, said not to occur on the appliance	M166b	refuted
+N-M167	`cln:C13`	`cln:C13`	-	real	n/a	n/a	-	Text and names left from the prototype and the unfixed state	M167	cleanup
+N-M170	`cln:C16`	`cln:C16`	-	valid-decline	n/a	n/a	-	A hand-written per-test alarm duplicates `pytest-timeout`, which the project already pins	M170	cleanup

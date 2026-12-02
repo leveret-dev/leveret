@@ -1,0 +1,104 @@
+id	lenses	candidate_refs	key_id	judgement	impact_given	reach_given	cr_severity	title
+D01	state-consistency,resources,failure-paths,claims-vs-code,test-honesty,local-logic	state-consistency:C1,resources:C1,failure-paths:C1,claims-vs-code:C1,test-honesty:C1,local-logic:C1	K2	real	High	supported	Major	forceAfter + Unchanged answer loops without backoff
+D02	state-consistency,failure-paths,claims-vs-code,local-logic	state-consistency:C2,failure-paths:C2,claims-vs-code:C2,local-logic:C3	K6	real	High|Medium	supported	Major	Custom sends an empty address placeholder
+D03	state-consistency,concurrency	state-consistency:C3,concurrency:C1	K20	real	High	supported	Minor	Entry change puts two jobs for one entry in flight
+D04	state-consistency,concurrency,failure-paths,claims-vs-code,local-logic	state-consistency:C7,concurrency:C2,failure-paths:C9,claims-vs-code:C4,local-logic:C5	K9	real	Low|Medium	supported|default	Major	Unanswered job is not retried; Update now lost; failure count stuck
+D05	concurrency	concurrency:C8	K17	real	Low	supported	Minor	`handle` applies a stale result without a hash check
+D06	state-consistency,failure-paths,claims-vs-code,local-logic	state-consistency:C13,failure-paths:C7,claims-vs-code:C14,local-logic:C7	K21	real	Low|Medium	supported	Minor	One family's success clears the other family's failure state
+D07	state-consistency,concurrency,failure-paths,local-logic	state-consistency:C11,concurrency:C7,failure-paths:C11,local-logic:C11	K18	real	Low	latent|supported	Minor	`LastCheck` advanced before the job is published
+D08	state-consistency,failure-paths	state-consistency:C15,failure-paths:C8	K16	real	Low|Medium	latent	Minor	Failed notification publish never retried
+D09	internal-interactions	internal-interactions:C1	K1	real	High	default	Major	Audit layout 5 locks out a layout-4 database
+D10	internal-interactions	internal-interactions:C4	K29	real	Medium	supported	Minor	`@label` segment references in ddns entries never resolved
+D11	internal-interactions	internal-interactions:C12	K23	real	Nit	default	Minor	`createDDNSEntry` description is OpenVPN's
+D12	external-contracts,local-logic	external-contracts:C1,local-logic:C2	K7	real	Medium|High	latent	Major	RFC 2136 TCP fallback unsigned
+D13	external-contracts,local-logic	external-contracts:C2,local-logic:C6	K24	real	Medium	supported	Minor	Mixed-case TSIG key name
+D14	external-contracts,local-logic	external-contracts:C7,local-logic:C16	K10	real	Medium|Low	supported	Major	Tentative / DAD-failed addresses eligible
+D15	resources,external-contracts,local-logic	resources:C8,external-contracts:C5,local-logic:C17	K12	real	Medium|Low	supported	Minor	Schema admits TTLs the providers refuse
+D16	external-contracts,claims-vs-code	external-contracts:C8,claims-vs-code:C9	K15	real	Low	supported	Minor	Hetzner `set_records` drops comment (and other records)
+D17	security,claims-vs-code	security:C2,claims-vs-code:C12	K8	real	High|Low	hostile	Major	Unsigned DNS reply accepted; forged bad-signature reply holds the entry
+D18	security,claims-vs-code,local-logic	security:C3,claims-vs-code:C7,local-logic:C9	K14,K25	real	Medium|Low	supported|hostile	Minor,Major	Redaction misses encoded, truncated, overlapping and short secrets
+D19	test-soundness	test-soundness:C5	K22	real	Low	latent	Minor	A missing job panics the test binary
+D20	state-consistency,local-logic	state-consistency:C9,local-logic:C15	K4 (partial)	real	Medium|Low	supported	Major	Several records of one name and type: only the first updated, any match is `Unchanged`, Hetzner replaces the set, Porkbun edits all
+N01	resources,external-contracts,security,claims-vs-code	resources:C3,external-contracts:C17,security:C5,claims-vs-code:C5	-	real	Medium|Low	default	-	Jobs with resolved secrets published durable into bus.db
+N02	internal-interactions,security,project-rules	internal-interactions:C2,security:C1,project-rules:C1	-	real	High	hostile	-	Add-on bus deny lists do not cover `ddns-update` / `ddns-result`
+N03	state-consistency,internal-interactions	state-consistency:C5,internal-interactions:C5	-	real	Medium	default	-	Notification re-sent on every failure from the third on
+N04	state-consistency,concurrency,claims-vs-code,local-logic	state-consistency:C6,concurrency:C5,claims-vs-code:C6,local-logic:C8	-	real	Medium|Low	supported	-	IPv6 pick by longest valid lifetime can alternate between two stable addresses
+N05	failure-paths,external-contracts,claims-vs-code,local-logic	failure-paths:C3,external-contracts:C3,claims-vs-code:C3,local-logic:C4	-	real	Medium	supported	-	Clock skew (`dns.ErrTime`, BADTIME as NOTAUTH) is a stop answer
+N06	external-contracts,claims-vs-code	external-contracts:C6,claims-vs-code:C11	-	real	Low	supported	-	`tsigKey` never checked as base64; decode error retried for ever
+N07	state-consistency,resources	state-consistency:C14,resources:C7	-	real	Low	default	-	State file rewritten and fsynced on every pass, changed or not
+N08	state-consistency,internal-interactions	state-consistency:C4,internal-interactions:C6	-	unsettled	Medium	supported	-	Topology read from the saved head, addresses from the live kernel
+N09	state-consistency,internal-interactions	state-consistency:C8,internal-interactions:C9	-	valid-decline	Low	default	-	Any edit (rename, description, enabled) resets state and lifts a hold
+N10	state-consistency,concurrency,external-contracts	state-consistency:C12,concurrency:C4,external-contracts:C4	-	valid-decline	Medium	latent|supported	-	Persisted wall-clock times have no clamp after a backward clock step
+N11	concurrency,resources,security,failure-paths	concurrency:C3,resources:C2,security:C4,failure-paths:C15	-	valid-decline	Medium|Low	supported|hostile	-	Four slots shared by all entries; expiry not re-checked after the slot wait
+N12	resources,external-contracts,security	resources:C6,external-contracts:C13,security:C9	-	valid-decline	Low	default	-	New `http.Transport` per client call, never closed
+N13	resources,failure-paths,security,local-logic	resources:C9,failure-paths:C10,security:C10,local-logic:C10	-	valid-decline	Low|Nit	default|hostile	-	Update now inside the 10 s limit answers 202 and audits success
+N14	state-consistency,concurrency,resources,local-logic	state-consistency:C16,concurrency:C11,resources:C10,local-logic:C13	-	valid-decline	Low|Nit	latent|supported	-	`forced` / `asked` never pruned; a forced send fires much later
+N15	state-consistency,failure-paths	state-consistency:C10,failure-paths:C12	-	valid-decline	Low	default|supported	-	A retried check sends to the provider although the address is unchanged
+N16	failure-paths,internal-interactions,local-logic	failure-paths:C6,internal-interactions:C10,local-logic:C12	-	real	Low	supported	-	Raised notice survives an entry change or a lifted hold, with stale text
+N17	internal-interactions,claims-vs-code	internal-interactions:C7,claims-vs-code:C13	-	valid-decline	Low	default	-	Notice links to `/services/ddns`, a route the web UI lacks
+N18	internal-interactions,project-rules,claims-vs-code	internal-interactions:C8,project-rules:C3,claims-vs-code:C24	-	real	Low	supported|default	-	`secrets` missing from `safePointer`'s field list
+N19	concurrency,claims-vs-code,project-rules	concurrency:C9,claims-vs-code:C19,project-rules:C6	-	valid-decline	Low	default|supported	-	Spec's prefix-change trigger (and per-provider forceAfter default) not implemented
+N20	claims-vs-code,local-logic	claims-vs-code:C8,local-logic:C14	-	real	Low	supported	-	Form bodies not escaped; path placeholders query-escaped
+N21	external-contracts	external-contracts:C12	-	valid-decline	Low	supported	-	A Custom `Host` / `Content-Length` header is silently not sent
+N22	security,claims-vs-code	security:C8,claims-vs-code:C15	-	valid-decline	Low	default|supported	-	Provider error text needs `status.read` in the status, `configuration.read` in the notice
+N23	concurrency	concurrency:C6	-	valid-decline	Low	default	-	Coordinator lock held across store read, `ip` and publishes
+N24	concurrency,test-honesty	concurrency:C10,test-honesty:C17	-	real	Medium|Low	default|supported	-	Outbound consumer's promises (4 at once, ordered acks, skips, deadline) have no test
+N25	resources	resources:C4	-	real	Low	supported	-	Durable jobs pile up in the bus log while andaru-outbound is away
+N26	resources	resources:C5	-	unsettled	Medium	supported	-	Porkbun: whole zone downloaded per job; a zone over 1 MiB cannot be updated
+N27	resources	resources:C11	-	valid-decline	Low	latent	-	Answer caps turn a long answer into a wrong verdict
+N28	resources	resources:C12	-	valid-decline	Low	supported	-	In-order acks: a slow job makes finished jobs run again after a session end
+N29	resources	resources:C13	-	not-defect	Nit	latent	-	Entry hash is 64 bits of SHA-256
+N30	failure-paths	failure-paths:C4	-	unsettled	Medium	supported	-	Porkbun: a transient 400 on the domain lookup becomes a stop answer
+N31	failure-paths	failure-paths:C5	-	real	Medium	latent	-	Link and prefix read failures are never logged; wrong cause shown for a delegated host
+N32	failure-paths	failure-paths:C13	-	valid-decline	Low	supported	-	A dead first check service is hidden by the fallback
+N33	failure-paths	failure-paths:C14	-	unsettled	Medium	latent	-	A secret missing from the store is sent as an empty credential
+N34	failure-paths	failure-paths:C16	-	not-defect	High	latent	-	No panic containment for a job goroutine
+N35	failure-paths	failure-paths:C17	-	valid-decline	Low	supported	-	Custom never produces a stop answer; permanent errors retried on the 5-minute backoff
+N36	state-consistency	state-consistency:C17	-	valid-decline	Nit	latent	-	A failed outcome with an empty error counts as a success
+N37	state-consistency	state-consistency:C18	-	valid-decline	Nit	latent	-	Unresolved-secret paths use the entry ID, not the index
+N38	internal-interactions	internal-interactions:C3	-	wrong	Medium	supported	-	Restored entry with an unresolved secret cannot be saved again
+N39	internal-interactions	internal-interactions:C11	-	valid-decline	Low	supported	-	Ethernet match omits `LinkType == "ether"`
+N40	internal-interactions	internal-interactions:C13	-	unsettled	Low	supported	-	New top-level `ddns` key with no schema-version bump (rollback)
+N41	external-contracts	external-contracts:C9	-	not-defect	Low	supported	-	Cloudflare PATCH sent with `content` alone
+N42	external-contracts	external-contracts:C10	-	unsettled	Low	supported	-	Porkbun edit sent without `notes` / `prio`
+N43	external-contracts	external-contracts:C11	-	not-defect	Low	supported	-	DigitalOcean `name` filter given the FQDN
+N44	external-contracts	external-contracts:C14,external-contracts:C15	-	valid-decline	Low	supported	-	403 and DuckDNS `KO` are always stop answers
+N45	external-contracts	external-contracts:C16	-	valid-decline	Low	default	-	`Public` misses some reserved ranges and rejects 6to4 / Teredo
+N46	security	security:C6	-	valid-decline	Low	latent|hostile	-	Engine stores a result's address and error unchecked and unbounded
+N47	security	security:C7	-	valid-decline	Low	hostile	-	A rogue RA can choose the published AAAA
+N48	claims-vs-code	claims-vs-code:C10	-	valid-decline	Low	supported	-	Validation accepts a host segment the engine never publishes from
+N49	claims-vs-code,project-rules	claims-vs-code:C16,project-rules:C5	-	real	Low	default	-	Provider tests compare only the headers an exchange names, against 'exactly'
+N50	claims-vs-code,test-honesty	claims-vs-code:C17,test-honesty:C10	-	real	Low|Medium	supported	-	'A secret left out of a replace is removed' has no test
+N51	claims-vs-code,test-honesty	claims-vs-code:C18,test-honesty:C12,test-honesty:C13,test-honesty:C14	-	real	Low|Medium	supported|default	-	Stated behaviours with no test: RFC 2136 TCP fallback, stops and defaults; API stop answers; audit in the handler
+N52	claims-vs-code	claims-vs-code:C20	-	valid-decline	Nit	-	-	PR body: '`status.read`, as every status route' is not true of ACME and VPN status
+N53	claims-vs-code	claims-vs-code:C21	-	valid-decline	Nit	-	-	PR body omits that Update now lifts a hold
+N54	claims-vs-code	claims-vs-code:C22	-	valid-decline	Nit	-	-	`objectIDPattern` gains `ovp`, undisclosed
+N55	claims-vs-code	claims-vs-code:C23	-	valid-decline	Nit	supported	-	PR body: perFamily 'from the uplink's address' does not hold for a host source
+N56	project-rules	project-rules:C2	-	real	High	supported	-	Recovery copy (`KeptDeclaration`) is refused once a ddns entry has a secret
+N57	project-rules	project-rules:C4	-	real	Low	default	-	OpenAPI omits the 400 both new routes return
+N58	project-rules	project-rules:C7	-	valid-decline	Nit	default	-	Build paragraph in core-api.md not updated for miekg/dns
+N59	test-honesty	test-honesty:C2	-	real	High	default	-	No test covers the engine wiring (consumer, run loop, nudges, grants)
+N60	test-honesty,test-soundness	test-honesty:C3,test-soundness:C8	-	real	High|Low	default	-	`ParseLinks` new fields have no parser test
+N61	test-honesty	test-honesty:C4	-	real	High	default	-	Scope and family filters of the address pick are unpinned
+N62	test-honesty	test-honesty:C5	-	real	Medium	default	-	Ethernet link mapping and `ddnsEntriesOf` family resolution untested
+N63	test-honesty	test-honesty:C6	-	real	Medium	supported	-	Regex quoting in `success.regex` is unpinned
+N64	test-honesty	test-honesty:C7	-	real	Medium	hostile	-	`ddnsClient` no-redirect, local bind and proxy-off are unpinned
+N65	test-honesty	test-honesty:C8	-	real	Medium	hostile	-	`unwrapURL` untested; the 'no secret in the error' assertions cannot fail
+N66	test-honesty	test-honesty:C9	-	real	Medium	default	-	The entry half of the hash is unpinned
+N67	test-honesty,test-soundness	test-honesty:C11,test-soundness:C2	-	real	Medium|Low	supported|default	-	`refusedAt` matches the path only: several validation cases cannot fail alone
+N68	test-honesty	test-honesty:C15	-	valid-decline	Low	default	-	'Left alone' tested for Cloudflare only; provider defaults unpinned
+N69	test-honesty	test-honesty:C16	-	real	Medium	default	-	Coordinator decisions with no test (retry term, hold lift, disabled, deleted, waiting, unresolved)
+N70	test-honesty	test-honesty:C18	-	valid-decline	Low	supported	-	Custom branches untested (`contains` mismatch, http allowed, CheckCustom cases)
+N71	test-honesty	test-honesty:C19	-	valid-decline	Low	latent	-	`Run` branches untested (unknown provider, bad address, forced check)
+N72	test-honesty	test-honesty:C20	-	valid-decline	Low	supported	-	`validEnvelope` ddns cases only fed valid bodies
+N73	test-honesty	test-honesty:C21	-	valid-decline	Low	supported	-	Validation branches untested (duplicates, service, interface ID, RFC 2136 shape)
+N74	test-soundness	test-soundness:C1	-	real	Medium	default	-	`TestDDNSClientDialsTheFamily` is flaky
+N75	test-soundness	test-soundness:C3	-	valid-decline	Low	default	-	`TestDDNSJobs` synchronises with 300 ms sleeps
+N76	test-soundness	test-soundness:C4	-	real	Low	latent	-	RFC 2136 stand-in accepts unsigned updates and answers a bad key unlike a real server
+N77	test-soundness	test-soundness:C6	-	valid-decline	Low	latent	-	`fake.net` client treats redirects unlike the real clients
+N78	test-soundness	test-soundness:C7	-	valid-decline	Low	latent	-	Refusal test holds `http.DefaultClient` and a real host name
+N79	test-soundness	test-soundness:C9	-	real	Low	latent	-	Delegated-prefix test bypasses `ddnsCoordinator.read`
+N80	test-soundness	test-soundness:C10	-	valid-decline	Nit	latent	-	`<-ready` blocks if the test DNS server never starts
+N81	test-soundness	test-soundness:C11	-	valid-decline	Nit	default	-	`TestCtlDDNS` shares four variables with the handler without a lock
+N82	test-soundness	test-soundness:C12	-	valid-decline	Nit	default	-	Response bodies not closed; second assertion accepts any error
+N83	local-logic	local-logic:C18	-	valid-decline	Nit	supported	-	Header JSON pointer not escaped; a regex can pass the check and fail at run time
