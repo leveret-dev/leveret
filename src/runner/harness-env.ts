@@ -8,6 +8,14 @@ export const HARNESS_LOGIN_VARS: Record<Harness["id"], readonly string[]> = {
   antigravity: ["GEMINI_API_KEY"],
 };
 
+/** Each harness's settings and login directory in the per-run home (CLAUDE_CONFIG_DIR, CODEX_HOME, GROK_HOME, --gemini-dir). */
+export const HARNESS_SETTINGS_DIR: Record<Harness["id"], string> = {
+  claude: ".claude",
+  codex: ".codex",
+  grok: ".grok",
+  antigravity: ".gemini",
+};
+
 const PASSED = ["PATH", "LANG", "TZ"];
 
 /**

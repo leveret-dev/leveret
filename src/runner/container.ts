@@ -6,7 +6,7 @@ import { delimiter, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import type { ProcessLauncher } from "./harness.js";
-import { CONTAINER_RUN_DIR, type RunDir, type Sandbox } from "./run-dir.js";
+import { CONTAINER_HOME, CONTAINER_MCP_DIR, type RunDir, type Sandbox } from "./run-dir.js";
 
 export type ContainerRuntime = "docker" | "podman";
 const RUNTIMES: readonly ContainerRuntime[] = ["podman", "docker"];
@@ -56,7 +56,7 @@ export interface ContainerSpec {
   keepId?: boolean;
   run: RunDir;
   packageDir: string;
-  /** Login files, such as the host's Codex `auth.json`, mounted into the per-run home. */
+  /** Login files, such as the host's Codex `auth.json`, mounted into the per-run home (under `CONTAINER_HOME`). */
   mounts?: ContainerMount[];
 }
 
@@ -74,12 +74,14 @@ export function runArgs(spec: ContainerSpec): string[] {
     "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--user", spec.user,
     ...(spec.keepId ? ["--userns", "keep-id"] : []),
     "--read-only", "--tmpfs", "/tmp",
-    // The run directory is read-only: the harness can neither rewrite Leveret's AGENTS.md nor replace the socket.
-    // Connecting to a Unix socket needs write permission on the socket, which a read-only mount does not remove.
-    ...volume(run.dir, CONTAINER_RUN_DIR, true),
-    ...volume(run.checkout, `${CONTAINER_RUN_DIR}/project`, true),
-    ...volume(run.home, `${CONTAINER_RUN_DIR}/home`, false),
-    ...Object.entries(run.docs).flatMap(([name, path]) => volume(path, `${CONTAINER_RUN_DIR}/docs/${name}`, true)),
+    // The home is writable; the working directory beneath it is not, so the harness can neither rewrite
+    // Leveret's instructions nor the checkout. The socket's directory is read-only so it cannot be replaced;
+    // connecting to a Unix socket needs write permission on the socket, which a read-only mount does not remove.
+    ...volume(run.home, CONTAINER_HOME, false),
+    ...volume(run.work, `${CONTAINER_HOME}/work`, true),
+    ...volume(run.checkout, `${CONTAINER_HOME}/work/project`, true),
+    ...Object.entries(run.docs).flatMap(([name, path]) => volume(path, `${CONTAINER_HOME}/work/docs/${name}`, true)),
+    ...volume(run.mcpDir, CONTAINER_MCP_DIR, true),
     ...volume(spec.packageDir, LEVERET_PACKAGE_MOUNT, true),
     ...(spec.mounts ?? []).flatMap((m) => volume(m.source, m.target, m.readOnly ?? false)),
     spec.image, "sleep", "infinity",

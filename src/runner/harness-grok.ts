@@ -1,4 +1,5 @@
 import { join } from "node:path";
+import { HARNESS_SETTINGS_DIR } from "./harness-env.js";
 import { AcpHarness, type AcpFlavor } from "./harness-acp.js";
 import { localLauncher, type ProcessLauncher } from "./harness.js";
 
@@ -31,7 +32,7 @@ export const grokFlavor: AcpFlavor = {
   env: (o) => ({
     ...o.env,
     HOME: o.home,
-    GROK_HOME: join(o.home, ".grok"),
+    GROK_HOME: join(o.home, HARNESS_SETTINGS_DIR.grok),
     GROK_DISABLE_AUTOUPDATER: "1",
     GROK_SUBAGENTS: "0",
     GROK_MEMORY: "0",

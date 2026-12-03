@@ -1,4 +1,4 @@
-import { lstat, mkdtemp, readFile, readlink, stat } from "node:fs/promises";
+import { lstat, mkdtemp, readdir, readFile, readlink, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
@@ -38,36 +38,40 @@ describe("harnessEnv", () => {
 });
 
 describe("prepareRun", () => {
-  it("creates a private run directory with Leveret's AGENTS.md, a home and mount points, without copying the checkout", async () => {
+  it("creates a private run directory: a home with the harness's settings directory, and a sister work/ with mount points", async () => {
     const checkout = await mkdtemp(join(tmpdir(), "leveret-checkout-"));
     const docs = await mkdtemp(join(tmpdir(), "leveret-docs-"));
-    const run = await prepareRun({ checkout, agentsMd: "# Leveret\n", docs: { node: docs }, sandbox: "container" });
+    const run = await prepareRun({ harness: "codex", checkout, docs: { node: docs }, sandbox: "container" });
     runs.push(run);
     expect((await stat(run.dir)).mode & 0o777).toBe(0o700);
     expect((await stat(run.home)).mode & 0o777).toBe(0o700);
-    expect(await readFile(join(run.dir, "AGENTS.md"), "utf8")).toBe("# Leveret\n");
-    expect((await lstat(join(run.dir, "project"))).isDirectory()).toBe(true);
-    expect((await lstat(join(run.dir, "docs", "node"))).isDirectory()).toBe(true);
-    expect(run).toMatchObject({ checkout, docs: { node: docs }, socketPath: join(run.dir, "mcp.sock") });
-    expect(run.harness).toEqual({ cwd: "/run/leveret", home: "/run/leveret/home", socketPath: "/run/leveret/mcp.sock" });
+    expect((await stat(run.mcpDir)).mode & 0o777).toBe(0o700);
+    expect(run).toMatchObject({ home: join(run.dir, "home"), work: join(run.dir, "work"), checkout, docs: { node: docs }, socketPath: join(run.dir, "mcp", "mcp.sock") });
+    // Only this harness's settings directory, outside work/; work/ holds the mount points.
+    expect((await readdir(run.home)).sort()).toEqual([".codex", "work"]);
+    expect((await readdir(run.work)).sort()).toEqual(["docs", "project"]);
+    expect((await lstat(join(run.work, "project"))).isDirectory()).toBe(true);
+    expect((await lstat(join(run.work, "docs", "node"))).isDirectory()).toBe(true);
+    expect(run.harness).toEqual({ cwd: "/home/leveret/work", home: "/home/leveret", socketPath: "/run/leveret/mcp.sock" });
   });
 
-  it("links project/ and docs to the host paths with --sandbox=none", async () => {
+  it("links project/ and docs to the host paths with --sandbox=none, work/ a sister of home/", async () => {
     const checkout = await mkdtemp(join(tmpdir(), "leveret-checkout-"));
     const docs = await mkdtemp(join(tmpdir(), "leveret-docs-"));
-    const run = await prepareRun({ checkout, agentsMd: "x", docs: { node: docs }, sandbox: "none" });
+    const run = await prepareRun({ harness: "grok", checkout, docs: { node: docs }, sandbox: "none" });
     runs.push(run);
-    expect(await readlink(join(run.dir, "project"))).toBe(checkout);
-    expect(await readlink(join(run.dir, "docs", "node"))).toBe(docs);
-    expect(run.harness).toEqual({ cwd: run.dir, home: run.home, socketPath: run.socketPath });
+    expect(await readlink(join(run.work, "project"))).toBe(checkout);
+    expect(await readlink(join(run.work, "docs", "node"))).toBe(docs);
+    expect(await readdir(run.home)).toEqual([".grok"]);
+    expect(run.harness).toEqual({ cwd: join(run.dir, "work"), home: join(run.dir, "home"), socketPath: run.socketPath });
   });
 
   it("rejects a docs name that would leave docs/ and a checkout that is not a directory", async () => {
     const checkout = await mkdtemp(join(tmpdir(), "leveret-checkout-"));
     for (const name of ["..", ".", "a/b", "../x", ""]) {
-      await expect(prepareRun({ checkout, agentsMd: "x", docs: { [name]: checkout }, sandbox: "container" })).rejects.toThrow(/invalid docs name/);
+      await expect(prepareRun({ harness: "claude", checkout, docs: { [name]: checkout }, sandbox: "container" })).rejects.toThrow(/invalid docs name/);
     }
-    await expect(prepareRun({ checkout: join(checkout, "missing"), agentsMd: "x", sandbox: "container" })).rejects.toThrow(/not a directory/);
+    await expect(prepareRun({ harness: "claude", checkout: join(checkout, "missing"), sandbox: "container" })).rejects.toThrow(/not a directory/);
   });
 });
 
@@ -90,13 +94,14 @@ describe("resolveSandbox", () => {
 
 describe("container argv", () => {
   const run = {
-    dir: "/tmp/leveret-run-1", checkout: "/src/repo", home: "/tmp/leveret-run-1/home", docs: { node: "/docs/node" },
-    socketPath: "/tmp/leveret-run-1/mcp.sock", harness: { cwd: "/run/leveret", home: "/run/leveret/home", socketPath: "/run/leveret/mcp.sock" },
+    dir: "/tmp/leveret-run-1", home: "/tmp/leveret-run-1/home", work: "/tmp/leveret-run-1/work", checkout: "/src/repo", docs: { node: "/docs/node" },
+    mcpDir: "/tmp/leveret-run-1/mcp", socketPath: "/tmp/leveret-run-1/mcp/mcp.sock",
+    harness: { cwd: "/home/leveret/work", home: "/home/leveret", socketPath: "/run/leveret/mcp.sock" },
     remove: async () => {},
   };
   const spec: ContainerSpec = {
     runtime: "docker", name: "leveret-abc", image: "leveret-harness:1", user: "1000:1000", run, packageDir: "/opt/pkg",
-    mounts: [{ source: "/home/u/.codex/auth.json", target: "/run/leveret/home/.codex/auth.json" }],
+    mounts: [{ source: "/home/u/.codex/auth.json", target: "/home/leveret/.codex/auth.json" }],
   };
 
   it("runs the harness container without capabilities, read-only, with only the run's mounts", () => {
@@ -104,12 +109,13 @@ describe("container argv", () => {
       "run", "-d", "--rm", "--init", "--pull", "never", "--name", "leveret-abc",
       "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--user", "1000:1000",
       "--read-only", "--tmpfs", "/tmp",
-      "-v", "/tmp/leveret-run-1:/run/leveret:ro",
-      "-v", "/src/repo:/run/leveret/project:ro",
-      "-v", "/tmp/leveret-run-1/home:/run/leveret/home",
-      "-v", "/docs/node:/run/leveret/docs/node:ro",
+      "-v", "/tmp/leveret-run-1/home:/home/leveret",
+      "-v", "/tmp/leveret-run-1/work:/home/leveret/work:ro",
+      "-v", "/src/repo:/home/leveret/work/project:ro",
+      "-v", "/docs/node:/home/leveret/work/docs/node:ro",
+      "-v", "/tmp/leveret-run-1/mcp:/run/leveret:ro",
       "-v", "/opt/pkg:/opt/leveret:ro",
-      "-v", "/home/u/.codex/auth.json:/run/leveret/home/.codex/auth.json",
+      "-v", "/home/u/.codex/auth.json:/home/leveret/.codex/auth.json",
       "leveret-harness:1", "sleep", "infinity",
     ]);
     expect(runArgs({ ...spec, runtime: "podman", keepId: true })).toContain("keep-id");
@@ -128,11 +134,11 @@ describe("container argv", () => {
   });
 
   it("execs with variable names only, never their values, and keeps the image's PATH", () => {
-    const env = { PATH: "/host/bin", HOME: "/run/leveret/home", ANTHROPIC_API_KEY: "sk-secret", LEVERET_MCP_TOKEN: "tok" };
-    const { argv, env: clientEnv } = execArgs(spec, "claude", ["--print"], { cwd: "/run/leveret", env }, "/tmp/p.pid");
+    const env = { PATH: "/host/bin", HOME: "/home/leveret", ANTHROPIC_API_KEY: "sk-secret", LEVERET_MCP_TOKEN: "tok" };
+    const { argv, env: clientEnv } = execArgs(spec, "claude", ["--print"], { cwd: "/home/leveret/work", env }, "/tmp/p.pid");
     expect(argv).toEqual([
-      "exec", "-i", "--user", "1000:1000", "-w", "/run/leveret",
-      "-e", "HOME=/run/leveret/home", "-e", "ANTHROPIC_API_KEY", "-e", "LEVERET_MCP_TOKEN",
+      "exec", "-i", "--user", "1000:1000", "-w", "/home/leveret/work",
+      "-e", "HOME=/home/leveret", "-e", "ANTHROPIC_API_KEY", "-e", "LEVERET_MCP_TOKEN",
       "leveret-abc", "sh", "-c", 'echo $$ > "$0" && exec "$@"', "/tmp/p.pid", "claude", "--print",
     ]);
     expect(argv.join(" ")).not.toMatch(/sk-secret|tok\b|\/host\/bin/);

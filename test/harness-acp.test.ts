@@ -13,11 +13,11 @@ afterAll(() => { delete process.env.LEVERET_TEST_SENTINEL; });
 const TOKEN = "secret-bearer-token";
 const open: HarnessOpenOptions = {
   cwd: dir,
-  home: "/run/1-home",
+  home: "/home/leveret",
   model: "m-1",
   effort: "high",
   systemPrompt: "You review code.",
-  mcp: { command: "/usr/bin/node", args: ["/opt/leveret/mcp-stdio.js"], env: { LEVERET_MCP_SOCKET: "/run/1/mcp.sock", LEVERET_MCP_TOKEN: TOKEN } },
+  mcp: { command: "/usr/bin/node", args: ["/opt/leveret/mcp-stdio.js"], env: { LEVERET_MCP_SOCKET: "/run/leveret/mcp.sock", LEVERET_MCP_TOKEN: TOKEN } },
   env: { PATH: "/usr/bin:/bin" },
 };
 
@@ -81,7 +81,7 @@ const isAlive = (pid: number) => { try { process.kill(pid, 0); return true; } ca
 
 const mcpServers = [{
   name: "leveret", command: "/usr/bin/node", args: ["/opt/leveret/mcp-stdio.js"],
-  env: [{ name: "LEVERET_MCP_SOCKET", value: "/run/1/mcp.sock" }, { name: "LEVERET_MCP_TOKEN", value: TOKEN }],
+  env: [{ name: "LEVERET_MCP_SOCKET", value: "/run/leveret/mcp.sock" }, { name: "LEVERET_MCP_TOKEN", value: TOKEN }],
 }];
 
 describe("GrokHarness", () => {
@@ -97,7 +97,7 @@ describe("GrokHarness", () => {
     ]);
     expect(rec.cwd).toBe(dir);
     expect(rec.env).toEqual({
-      PATH: "/usr/bin:/bin", XAI_API_KEY: "k", HOME: "/run/1-home", GROK_HOME: "/run/1-home/.grok",
+      PATH: "/usr/bin:/bin", XAI_API_KEY: "k", HOME: "/home/leveret", GROK_HOME: "/home/leveret/.grok",
       GROK_DISABLE_AUTOUPDATER: "1", GROK_SUBAGENTS: "0", GROK_MEMORY: "0", GROK_WRITE_FILE: "0", GROK_WEB_FETCH: "1",
       GROK_CURSOR_SKILLS_ENABLED: "0", GROK_CURSOR_RULES_ENABLED: "0", GROK_CURSOR_AGENTS_ENABLED: "0", GROK_CURSOR_MCPS_ENABLED: "0", GROK_CURSOR_HOOKS_ENABLED: "0",
       GROK_CLAUDE_SKILLS_ENABLED: "0", GROK_CLAUDE_RULES_ENABLED: "0", GROK_CLAUDE_AGENTS_ENABLED: "0", GROK_CLAUDE_MCPS_ENABLED: "0", GROK_CLAUDE_HOOKS_ENABLED: "0",
@@ -176,11 +176,11 @@ handlers["session/new"] = (m) => reply(m.id, { sessionId: "s-1", configOptions: 
     expect(await collect(session.runTurn("review this", never))).toEqual([{ type: "terminal", status: "completed", usage: ZERO }]);
     const rec = fake.record();
     expect(rec.argv).toEqual([
-      "acp", "--gemini-dir", "/run/1-home/.gemini", "--app-data-dir", "antigravity-acp", "--disable-telemetry", "--include-default-customizations=false", "--sandbox",
+      "acp", "--gemini-dir", "/home/leveret/.gemini", "--app-data-dir", "antigravity-acp", "--disable-telemetry", "--include-default-customizations=false", "--sandbox",
     ]);
     expect(rec.env).toEqual({
-      PATH: "/usr/bin:/bin", GEMINI_API_KEY: "g", HOME: "/run/1-home", GEMINI_HOME: "/run/1-home/.gemini",
-      TMPDIR: "/run/1-home/.gemini/antigravity-acp/tmp", AGY_ACP_FORCE_FILE_STORAGE: "1", SSH_CONNECTION: "127.0.0.1 0 127.0.0.1 0",
+      PATH: "/usr/bin:/bin", GEMINI_API_KEY: "g", HOME: "/home/leveret", GEMINI_HOME: "/home/leveret/.gemini",
+      TMPDIR: "/home/leveret/.gemini/antigravity-acp/tmp", AGY_ACP_FORCE_FILE_STORAGE: "1", SSH_CONNECTION: "127.0.0.1 0 127.0.0.1 0",
       AGY_CLI_DISABLE_AUTO_UPDATE: "1", BROWSER: "true",
     });
     expect(methods(rec)).toEqual(["initialize", "authenticate", "session/new", "session/set_config_option", "session/set_config_option", "session/prompt"]);

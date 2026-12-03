@@ -43,7 +43,7 @@ describe.skipIf(!runtime)("harness container", () => {
   beforeAll(async () => {
     const checkout = await mkdtemp(join(tmpdir(), "leveret-checkout-"));
     await writeFile(join(checkout, "README.md"), "hello\n");
-    run = await prepareRun({ checkout, agentsMd: "# Leveret\n", sandbox: "container" });
+    run = await prepareRun({ harness: "claude", checkout, sandbox: "container" });
     const ping = { name: "leveret_ping", label: "Ping", description: "Returns pong.", inputSchema: { type: "object", properties: {} }, async execute() { return { content: [{ type: "text" as const, text: "pong" }], details: {} }; } };
     mcp = await startLeveretMcp({ tools: [ping], socketPath: run.socketPath });
     container = await startContainer({ runtime: runtime as "docker" | "podman", run });
@@ -118,14 +118,19 @@ describe.skipIf(!runtime)("harness container", () => {
     expect(responses.get(3)!.result!.content!.map((c) => c.text)).toContain("pong");
   });
 
-  it("mounts project/, the run directory and /opt/leveret read-only and the home writable", async () => {
+  it("starts in work/ under the home, mounts work/, project/, the socket directory and /opt/leveret read-only and the home writable", async () => {
     const write = (path: string) => inContainer("sh", ["-c", 'echo x > "$1"', "sh", path]);
+    expect((await inContainer("sh", ["-c", 'pwd; echo "$HOME"'])).stdout).toBe("/home/leveret/work\n/home/leveret\n");
     expect((await inContainer("cat", ["project/README.md"])).stdout).toBe("hello\n");
-    expect((await write("/run/leveret/project/README.md")).code).not.toBe(0);
-    expect((await write("/run/leveret/AGENTS.md")).code).not.toBe(0);
+    expect((await inContainer("ls", ["-A"])).stdout.split("\n").filter(Boolean)).toEqual(["project"]);
+    expect((await write("/home/leveret/work/project/README.md")).code).not.toBe(0);
+    expect((await write("/home/leveret/work/new")).code).not.toBe(0);
+    expect((await write("/run/leveret/new")).code).not.toBe(0);
     expect((await write("/opt/leveret/package.json")).code).not.toBe(0);
     expect((await write("/usr/local/bin/x")).code).not.toBe(0);
-    expect((await write("/run/leveret/home/note")).code).toBe(0);
+    expect((await write("/home/leveret/note")).code).toBe(0);
+    // Only this harness's settings directory is in the home.
+    expect((await inContainer("ls", ["-A", "/home/leveret"])).stdout.split("\n").filter((name) => name.startsWith("."))).toEqual([".claude"]);
   });
 
   it("stops the process inside the container when the launched process is killed", async () => {

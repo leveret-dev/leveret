@@ -1,5 +1,6 @@
 import { BUILTIN_TOOL_NAMES, query as sdkQuery, type EffortLevel, type ModelUsage, type Options, type SDKResultMessage } from "@anthropic-ai/claude-agent-sdk";
 import { join } from "node:path";
+import { HARNESS_SETTINGS_DIR } from "./harness-env.js";
 import type { Harness, HarnessEvent, HarnessOpenOptions, HarnessSession, ProcessLauncher, Usage } from "./harness.js";
 
 /** Read-only built-ins the reviewer may use; lenses look things up online, so the web tools stay. */
@@ -46,7 +47,7 @@ export function claudeQueryOptions(o: HarnessOpenOptions, abortController: Abort
     env: {
       ...o.env,
       HOME: o.home,
-      CLAUDE_CONFIG_DIR: join(o.home, ".claude"),
+      CLAUDE_CONFIG_DIR: join(o.home, HARNESS_SETTINGS_DIR.claude),
       CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1",
       ENABLE_CLAUDEAI_MCP_SERVERS: "false",
     },

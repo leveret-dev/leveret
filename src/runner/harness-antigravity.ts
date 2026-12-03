@@ -1,4 +1,5 @@
 import { join } from "node:path";
+import { HARNESS_SETTINGS_DIR } from "./harness-env.js";
 import { AcpHarness, type AcpFlavor } from "./harness-acp.js";
 import { localLauncher, type ProcessLauncher } from "./harness.js";
 
@@ -14,7 +15,7 @@ export const antigravityFlavor: AcpFlavor = {
   id: "antigravity",
   args: (o, contained) => [
     "acp",
-    "--gemini-dir", join(o.home, ".gemini"),
+    "--gemini-dir", join(o.home, HARNESS_SETTINGS_DIR.antigravity),
     // The CLI joins this beneath --gemini-dir.
     "--app-data-dir", ANTIGRAVITY_APP_DIR,
     "--disable-telemetry",
@@ -24,8 +25,8 @@ export const antigravityFlavor: AcpFlavor = {
   env: (o) => ({
     ...o.env,
     HOME: o.home,
-    GEMINI_HOME: join(o.home, ".gemini"),
-    TMPDIR: join(o.home, ".gemini", ANTIGRAVITY_APP_DIR, "tmp"),
+    GEMINI_HOME: join(o.home, HARNESS_SETTINGS_DIR.antigravity),
+    TMPDIR: join(o.home, HARNESS_SETTINGS_DIR.antigravity, ANTIGRAVITY_APP_DIR, "tmp"),
     // Keep the Google login in the profile's file, not an OS keyring: the 1.5 CLI does so only when it believes it runs over SSH.
     AGY_ACP_FORCE_FILE_STORAGE: "1",
     SSH_CONNECTION: "127.0.0.1 0 127.0.0.1 0",

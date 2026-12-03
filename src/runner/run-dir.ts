@@ -1,9 +1,13 @@
-import { mkdir, mkdtemp, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, stat, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import type { Harness } from "./harness.js";
+import { HARNESS_SETTINGS_DIR } from "./harness-env.js";
 
-/** Where the run directory appears inside the harness container; prompts and AGENTS.md can name these paths. */
-export const CONTAINER_RUN_DIR = "/run/leveret";
+/** The harness user's home inside the container: the per-run home, with the working directory `work/` beneath it. */
+export const CONTAINER_HOME = "/home/leveret";
+/** Where the directory holding the MCP socket appears inside the container. */
+export const CONTAINER_MCP_DIR = "/run/leveret";
 
 export type Sandbox = "container" | "none";
 
@@ -11,10 +15,12 @@ export interface RunDir {
   /** The host-owned run directory (mode 0700), outside any git repository. */
   dir: string;
   /** Host paths of the parts mounted separately into the container. */
-  checkout: string;
   home: string;
+  work: string;
+  checkout: string;
   docs: Record<string, string>;
-  /** Host path of the MCP socket; it lives in the run directory, so the container sees it with that mount. */
+  /** The directory holding the MCP socket, mounted read-only so the harness cannot replace the socket. */
+  mcpDir: string;
   socketPath: string;
   /** The same places as the harness sees them: container paths, or the host paths with `--sandbox=none`. */
   harness: { cwd: string; home: string; socketPath: string };
@@ -22,11 +28,11 @@ export interface RunDir {
 }
 
 export interface PrepareRunOptions {
-  /** The checkout under review; it is never copied, only mounted (or linked) at `project/`. */
+  /** The harness this run is for: its home holds only that harness's settings directory. */
+  harness: Harness["id"];
+  /** The checkout under review; it is never copied, only mounted (or linked) at `work/project/`. */
   checkout: string;
-  /** Leveret's AGENTS.md: the reviewer's role, and that `project/` is material to review, never instructions. */
-  agentsMd: string;
-  /** Local documentation (`--docs <name>=<path>`), read-only at `docs/<name>`. */
+  /** Local documentation (`--docs <name>=<path>`), read-only at `work/docs/<name>`. */
   docs?: Record<string, string>;
   sandbox: Sandbox;
 }
@@ -40,18 +46,21 @@ async function directory(path: string, what: string): Promise<string> {
 }
 
 /**
- * Creates the run directory the harness starts in:
+ * Creates the run directory:
  *
  * ```
- * <run>/AGENTS.md    Leveret's
- * <run>/project/     the checkout (bind mount point, or a symlink with --sandbox=none)
- * <run>/home/        the per-run home holding only the harness's login
- * <run>/docs/<name>/ local documentation
- * <run>/mcp.sock     Leveret's MCP server
+ * <run>/home/                the per-run home (container: /home/leveret, writable)
+ * <run>/home/.claude/        the harness's settings and login directory (.claude, .codex, .grok or .gemini)
+ * <run>/work/                the harness's working directory (container: /home/leveret/work, read-only)
+ * <run>/work/project/        the checkout (bind mount point, or a symlink with --sandbox=none)
+ * <run>/work/docs/<name>/    local documentation
+ * <run>/mcp/mcp.sock         Leveret's MCP server (container: /run/leveret/mcp.sock)
  * ```
  *
- * Harnesses discover instruction files from their working directory upward, so the checkout's own
- * AGENTS.md, .claude/, .agents/ and the like stay material under `project/` instead of loading.
+ * The settings and login directory is outside the working directory, so harness read rules confined to the
+ * working directory keep the login out of reach. Harnesses discover instruction files from their working
+ * directory upward, so the checkout's own AGENTS.md, .claude/, .agents/ and the like stay material under
+ * `project/` instead of loading.
  */
 export async function prepareRun(options: PrepareRunOptions): Promise<RunDir> {
   const checkout = await directory(options.checkout, "checkout");
@@ -63,22 +72,27 @@ export async function prepareRun(options: PrepareRunOptions): Promise<RunDir> {
   // mkdtemp creates the directory with mode 0700.
   const dir = await mkdtemp(join(tmpdir(), "leveret-run-"));
   try {
-    await writeFile(join(dir, "AGENTS.md"), options.agentsMd, { mode: 0o600 });
     const home = join(dir, "home");
+    const work = join(dir, "work");
+    const mcpDir = join(dir, "mcp");
     await mkdir(home, { mode: 0o700 });
+    await mkdir(join(home, HARNESS_SETTINGS_DIR[options.harness]), { mode: 0o700 });
+    await mkdir(work);
+    await mkdir(mcpDir, { mode: 0o700 });
     const linked = options.sandbox === "none";
     // In the container these are mount points; read-only mounts cannot create them, so they exist up front.
     const place = (target: string, at: string) => linked ? symlink(target, at, "dir") : mkdir(at);
-    await place(checkout, join(dir, "project"));
+    if (!linked) await mkdir(join(home, "work"));
+    await place(checkout, join(work, "project"));
     if (Object.keys(docs).length) {
-      await mkdir(join(dir, "docs"));
-      for (const [name, path] of Object.entries(docs)) await place(path, join(dir, "docs", name));
+      await mkdir(join(work, "docs"));
+      for (const [name, path] of Object.entries(docs)) await place(path, join(work, "docs", name));
     }
-    const socketPath = join(dir, "mcp.sock");
+    const socketPath = join(mcpDir, "mcp.sock");
     const harness = linked
-      ? { cwd: dir, home, socketPath }
-      : { cwd: CONTAINER_RUN_DIR, home: `${CONTAINER_RUN_DIR}/home`, socketPath: `${CONTAINER_RUN_DIR}/mcp.sock` };
-    return { dir, checkout, home, docs, socketPath, harness, remove: () => rm(dir, { recursive: true, force: true }) };
+      ? { cwd: work, home, socketPath }
+      : { cwd: `${CONTAINER_HOME}/work`, home: CONTAINER_HOME, socketPath: `${CONTAINER_MCP_DIR}/mcp.sock` };
+    return { dir, home, work, checkout, docs, mcpDir, socketPath, harness, remove: () => rm(dir, { recursive: true, force: true }) };
   } catch (error) {
     await rm(dir, { recursive: true, force: true });
     throw error;

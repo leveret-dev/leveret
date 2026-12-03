@@ -5,12 +5,12 @@ import type { HarnessEvent, HarnessOpenOptions, ProcessLauncher } from "../src/r
 import { ClaudeHarness, claudeQueryOptions } from "../src/runner/harness-claude.js";
 
 const open: HarnessOpenOptions = {
-  cwd: "/run/1",
-  home: "/run/1-home",
+  cwd: "/home/leveret/work",
+  home: "/home/leveret",
   model: "claude-haiku-5-5",
   effort: "low",
   systemPrompt: "You review code.",
-  mcp: { command: "/usr/bin/node", args: ["/opt/leveret/mcp-stdio.js"], env: { LEVERET_MCP_SOCKET: "/run/1/mcp.sock", LEVERET_MCP_TOKEN: "t" } },
+  mcp: { command: "/usr/bin/node", args: ["/opt/leveret/mcp-stdio.js"], env: { LEVERET_MCP_SOCKET: "/run/leveret/mcp.sock", LEVERET_MCP_TOKEN: "t" } },
   env: { PATH: "/usr/bin", ANTHROPIC_API_KEY: "k" },
 };
 
@@ -52,7 +52,7 @@ describe("ClaudeHarness", () => {
     expect(abortController).toBeInstanceOf(AbortController);
     expect(typeof stderr).toBe("function");
     expect(rest).toEqual({
-      cwd: "/run/1",
+      cwd: "/home/leveret/work",
       model: "claude-haiku-5-5",
       effort: "low",
       systemPrompt: "You review code.",
@@ -60,13 +60,13 @@ describe("ClaudeHarness", () => {
       strictMcpConfig: true,
       persistSession: false,
       permissionMode: "dontAsk",
-      mcpServers: { leveret: { type: "stdio", command: "/usr/bin/node", args: ["/opt/leveret/mcp-stdio.js"], env: { LEVERET_MCP_SOCKET: "/run/1/mcp.sock", LEVERET_MCP_TOKEN: "t" } } },
+      mcpServers: { leveret: { type: "stdio", command: "/usr/bin/node", args: ["/opt/leveret/mcp-stdio.js"], env: { LEVERET_MCP_SOCKET: "/run/leveret/mcp.sock", LEVERET_MCP_TOKEN: "t" } } },
       allowedTools: ["Read", "Grep", "Glob", "WebFetch", "WebSearch", "mcp__leveret__*"],
       env: {
         PATH: "/usr/bin",
         ANTHROPIC_API_KEY: "k",
-        HOME: "/run/1-home",
-        CLAUDE_CONFIG_DIR: "/run/1-home/.claude",
+        HOME: "/home/leveret",
+        CLAUDE_CONFIG_DIR: "/home/leveret/.claude",
         CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1",
         ENABLE_CLAUDEAI_MCP_SERVERS: "false",
       },
@@ -151,8 +151,8 @@ describe("ClaudeHarness", () => {
     expect(options.pathToClaudeCodeExecutable).toBe("claude");
     const seen: string[] = [];
     const wrapped = claudeQueryOptions(open, new AbortController(), (data) => seen.push(data), launcher);
-    expect(wrapped.spawnClaudeCodeProcess!({ command: "claude", args: ["--print"], cwd: "/run/1", env: { A: "1", B: undefined }, signal: new AbortController().signal })).toBe(child);
-    expect(spawned).toEqual([{ command: "claude", args: ["--print"], cwd: "/run/1", env: { A: "1" } }]);
+    expect(wrapped.spawnClaudeCodeProcess!({ command: "claude", args: ["--print"], cwd: "/home/leveret/work", env: { A: "1", B: undefined }, signal: new AbortController().signal })).toBe(child);
+    expect(spawned).toEqual([{ command: "claude", args: ["--print"], cwd: "/home/leveret/work", env: { A: "1" } }]);
     stderr.write("boom");
     await new Promise((resolve) => setImmediate(resolve));
     expect(seen).toEqual(["boom"]);

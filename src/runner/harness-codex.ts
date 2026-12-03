@@ -1,4 +1,5 @@
 import { join } from "node:path";
+import { HARNESS_SETTINGS_DIR } from "./harness-env.js";
 import { createInterface } from "node:readline";
 import { localLauncher, type Harness, type HarnessEvent, type HarnessOpenOptions, type HarnessSession, type ProcessLauncher, type Usage } from "./harness.js";
 
@@ -37,7 +38,7 @@ export function codexArgs(o: HarnessOpenOptions, contained = false): string[] {
     // container, its read-only mounts, dropped capabilities and network lock are the sandbox instead.
     "-c", `sandbox_mode=${contained ? '"danger-full-access"' : '"read-only"'}`,
     "-c", 'approval_policy="never"',
-    // Instruction discovery stops at the cwd: the run directory's AGENTS.md loads, `project/` and parents do not.
+    // Instruction discovery stops at the cwd: an AGENTS.md in work/ would load, `project/` and parents do not.
     "-c", "project_root_markers=[]",
     "-c", 'history.persistence="none"',
     "-c", "skills.bundled.enabled=false",
@@ -50,7 +51,7 @@ export function codexArgs(o: HarnessOpenOptions, contained = false): string[] {
 
 /** The child environment: exactly the caller's allowlist, the MCP server's variables and the per-run home; `process.env` is not inherited. */
 export function codexEnv(o: HarnessOpenOptions): Record<string, string> {
-  return { ...o.env, ...o.mcp.env, HOME: o.home, CODEX_HOME: join(o.home, ".codex") };
+  return { ...o.env, ...o.mcp.env, HOME: o.home, CODEX_HOME: join(o.home, HARNESS_SETTINGS_DIR.codex) };
 }
 
 interface CodexUsage {

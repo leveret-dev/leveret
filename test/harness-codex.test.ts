@@ -11,11 +11,11 @@ afterAll(() => { delete process.env.LEVERET_TEST_SENTINEL; });
 
 const open: HarnessOpenOptions = {
   cwd: dir,
-  home: "/run/1-home",
+  home: "/home/leveret",
   model: "gpt-6-luna",
   effort: "low",
   systemPrompt: 'You review "code".\nBe brief.',
-  mcp: { command: "/usr/bin/node", args: ["/opt/leveret/mcp-stdio.js"], env: { LEVERET_MCP_SOCKET: "/run/1/mcp.sock", LEVERET_MCP_TOKEN: "t" } },
+  mcp: { command: "/usr/bin/node", args: ["/opt/leveret/mcp-stdio.js"], env: { LEVERET_MCP_SOCKET: "/run/leveret/mcp.sock", LEVERET_MCP_TOKEN: "t" } },
   env: { PATH: "/usr/bin:/bin", CODEX_API_KEY: "k" },
 };
 
@@ -68,7 +68,7 @@ describe("CodexHarness", () => {
     ]);
     expect(rec.stdin).toBe("review this");
     expect(rec.cwd).toBe(dir);
-    expect(rec.env).toEqual({ PATH: "/usr/bin:/bin", CODEX_API_KEY: "k", LEVERET_MCP_SOCKET: "/run/1/mcp.sock", LEVERET_MCP_TOKEN: "t", HOME: "/run/1-home", CODEX_HOME: "/run/1-home/.codex" });
+    expect(rec.env).toEqual({ PATH: "/usr/bin:/bin", CODEX_API_KEY: "k", LEVERET_MCP_SOCKET: "/run/leveret/mcp.sock", LEVERET_MCP_TOKEN: "t", HOME: "/home/leveret", CODEX_HOME: "/home/leveret/.codex" });
     expect(rec.argv.join(" ")).not.toContain('"t"');
   });
 
