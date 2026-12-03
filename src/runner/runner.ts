@@ -39,7 +39,7 @@ import {
   postWalkLeadHandoff,
   type PostWalkLeadAccounting,
 } from "./post-walk-leads.js";
-import { pathIsInside } from "../path.js";
+import { isEntryPoint, pathIsInside } from "../path.js";
 import { readWorkItem, type WorkItem } from "../work-item.js";
 import { cacheRunSchema } from "../review-cache.js";
 import {
@@ -1452,7 +1452,7 @@ export async function main(): Promise<void> {
   }
 }
 
-if (process.argv[1]?.endsWith("runner.js")) {
+if (isEntryPoint(import.meta.url)) {
   main().catch((error) => {
     console.error(error);
     process.exit(1);

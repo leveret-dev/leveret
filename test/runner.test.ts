@@ -1,4 +1,5 @@
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -118,6 +119,25 @@ describe("runner configuration and tools", () => {
     expect(() => runtimeConfig({}, { LEVERET_RUNNER_PROVIDER: "openai" })).toThrow(/LEVERET_RUNNER_PROVIDER was removed/);
     expect(() => cliParams(["--model"])).toThrow(/needs a value/);
     expect(() => cliParams(["--bogus"])).toThrow(/unknown runner argument/);
+  });
+
+  it("runs each command-line entry point when started through a symlink, as npm installs its bins", () => {
+    const bin = mkdtempSync(join(tmpdir(), "leveret-bin-"));
+    try {
+      for (const [module, args, expected] of [
+        ["runner/runner.ts", [], /LEVERET_REPO and LEVERET_BASE are required/],
+        ["audit-inspect.ts", [], /usage: leveret-audit/],
+        ["runner/prefetch-serena.ts", ["--bogus"], /unknown prefetch argument: --bogus/],
+      ] as const) {
+        const link = join(bin, `leveret-${module.replace(/\W/g, "-")}.ts`);
+        symlinkSync(join(import.meta.dirname, "../src", module), link);
+        const result = spawnSync(process.execPath, ["--import", "tsx", link, ...args], { cwd: join(import.meta.dirname, ".."), env: { PATH: process.env.PATH, TMPDIR: bin }, encoding: "utf8" });
+        expect(result.status, module).toBe(1);
+        expect(result.stderr, module).toMatch(expected);
+      }
+    } finally {
+      rmSync(bin, { recursive: true, force: true });
+    }
   });
 
   it("fails closed before model work when required indexes are unavailable", () => {

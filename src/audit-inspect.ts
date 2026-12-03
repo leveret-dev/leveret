@@ -2,6 +2,7 @@
 import { readFile, readdir, stat } from "node:fs/promises";
 import { basename, isAbsolute, join } from "node:path";
 import { AUDIT_SCHEMA_VERSION, validateAuditEvent, verifyChecksums } from "./audit.js";
+import { isEntryPoint } from "./path.js";
 
 export interface EventRecord {
   schema: number;
@@ -185,7 +186,7 @@ export async function inspectAudit(argv: string[], write: (line: string) => void
   throw new Error(`unknown audit command: ${basename(command)}`);
 }
 
-if (process.argv[1]?.endsWith("audit-inspect.js")) {
+if (isEntryPoint(import.meta.url)) {
   inspectAudit(process.argv.slice(2)).catch((error) => {
     console.error(error instanceof Error ? error.message : error);
     process.exit(1);
