@@ -342,23 +342,33 @@ export function loginFile(harness: HarnessId, env: Record<string, string | undef
   return existsSync(source) ? { source, target: spec.target } : undefined;
 }
 
+/** The `chatgpt_account_id` claim of a JWT as Codex issues it, or undefined when it is no such JWT. */
+function chatgptAccount(jwt: string): unknown {
+  try {
+    const claims = JSON.parse(Buffer.from(jwt.split(".")[1] ?? "", "base64url").toString("utf8")) as Record<string, { chatgpt_account_id?: unknown } | undefined>;
+    return claims["https://api.openai.com/auth"]?.chatgpt_account_id;
+  } catch {
+    return undefined;
+  }
+}
+
 /**
- * The account a login file names, when Leveret can tell: Codex's `tokens.account_id`, which the id_token's
- * `chatgpt_account_id` claim must match. Grok's and Antigravity's login files name none that Leveret knows
- * of, so their copies are never written back.
+ * The account a login file names, when Leveret can tell: Codex's `tokens.account_id`, with all three tokens
+ * present, the id_token's `chatgpt_account_id` claim equal to it, and so the access_token's when it is a JWT
+ * carrying that claim. Grok's and Antigravity's login files name none that Leveret knows of, so their copies
+ * are never written back.
  */
 export function loginAccount(harness: HarnessId, text: string): string | undefined {
   if (harness !== "codex") return undefined;
   try {
-    const tokens = (JSON.parse(text) as { tokens?: { account_id?: unknown; id_token?: unknown } }).tokens;
+    const tokens = (JSON.parse(text) as { tokens?: Record<string, unknown> }).tokens;
     const account = tokens?.account_id;
     if (typeof account !== "string" || !account) return undefined;
-    if (typeof tokens!.id_token === "string") {
-      const claims = JSON.parse(Buffer.from(tokens!.id_token.split(".")[1] ?? "", "base64url").toString("utf8")) as Record<string, { chatgpt_account_id?: unknown } | undefined>;
-      const claimed = claims["https://api.openai.com/auth"]?.chatgpt_account_id;
-      if (claimed !== undefined && claimed !== account) return undefined;
-    }
-    return account;
+    const { access_token: access, refresh_token: refresh, id_token: id } = tokens!;
+    if (![access, refresh, id].every((token) => typeof token === "string" && token)) return undefined;
+    if (chatgptAccount(id as string) !== account) return undefined;
+    const accessAccount = chatgptAccount(access as string);
+    return accessAccount === undefined || accessAccount === account ? account : undefined;
   } catch {
     return undefined;
   }

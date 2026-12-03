@@ -253,7 +253,7 @@ describe("harness pool and logins", () => {
   it("writes a rotated login back to the host only when it still names the same account", async () => {
     const checkout = scratch("leveret-pool-checkout-");
     const jwt = (account: string) => `h.${Buffer.from(JSON.stringify({ "https://api.openai.com/auth": { chatgpt_account_id: account } })).toString("base64url")}.s`;
-    const login = (account: string, access: string, claim = account) => JSON.stringify({ tokens: { account_id: account, id_token: jwt(claim), access_token: access } });
+    const login = (account: string, access: string, claim = account) => JSON.stringify({ tokens: { account_id: account, id_token: jwt(claim), access_token: access, refresh_token: "r" } });
     const before = login("acct-1", "old");
     const cases: Array<[HarnessId, string, boolean]> = [
       ["codex", login("acct-1", "rotated"), true],
@@ -335,6 +335,28 @@ describe("harness pool and logins", () => {
         expect(readFileSync(auth, "utf8"), after).toBe(before);
         expect(notices.join(""), after).toMatch(/not written back.*more than its tokens/);
       }
+    });
+
+    it("writes back only a login with all three tokens, whose id_token and any JWT access_token claim its account", async () => {
+      const withTokens = (tokens: Record<string, unknown>) => {
+        const login = JSON.parse(codexLogin("new")) as { tokens: Record<string, unknown> };
+        Object.assign(login.tokens, tokens);
+        for (const [key, value] of Object.entries(tokens)) if (value === undefined) delete login.tokens[key];
+        return JSON.stringify(login);
+      };
+      const claimless = `h.${Buffer.from(JSON.stringify({ sub: "u" })).toString("base64url")}.s`;
+      for (const after of [
+        withTokens({ refresh_token: undefined }),
+        withTokens({ refresh_token: "" }),
+        withTokens({ id_token: claimless }),
+        withTokens({ access_token: jwt("acct-2") }),
+      ]) {
+        const { auth, notices } = await rotate(after);
+        expect(readFileSync(auth, "utf8"), after).toBe(before);
+        expect(notices.join(""), after).toMatch(/not written back.*same account/);
+      }
+      const { auth } = await rotate(withTokens({ access_token: jwt("acct-1") }));
+      expect(readFileSync(auth, "utf8")).toBe(withTokens({ access_token: jwt("acct-1") }));
     });
 
     it("writes the rotation back even when stopping the container fails", async () => {
