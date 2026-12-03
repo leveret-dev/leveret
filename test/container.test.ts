@@ -370,6 +370,19 @@ esac
   });
 
   const built = existsSync(join(LEVERET_PACKAGE_DIR, "dist", "runner", "mcp-stdio-proxy.js"));
+  it.skipIf(!built)("starts a second container for a harness's agents without web access, and points only their harness at the proxy", async () => {
+    const checkout = await mkdtemp(join(tmpdir(), "leveret-checkout-"));
+    chmodSync(checkout, 0o755);
+    const pool = new HarnessPool({ checkout, docs: {}, sandbox: { sandbox: "container", runtime: "docker" }, env: { PATH: "/bin" }, factory: (id) => new ScriptedHarness(async () => {}, undefined, id) });
+    const [on, off] = await Promise.all([pool.get("claude", "on"), pool.get("claude", "off")]);
+    expect(off.container!.name).not.toBe(on.container!.name);
+    expect(calls().filter((line) => line.startsWith("run -d") && !line.includes("egress-proxy"))).toHaveLength(2);
+    expect(calls().filter((line) => line.includes("egress-proxy"))).toHaveLength(1);
+    expect(off.env).toMatchObject(EGRESS_PROXY_ENV);
+    expect(on.env).not.toHaveProperty("HTTPS_PROXY");
+    await pool.close();
+  });
+
   it.skipIf(!built)("stops the container on close, and when the harness fails to start after it", async () => {
     const checkout = await mkdtemp(join(tmpdir(), "leveret-checkout-"));
     chmodSync(checkout, 0o755);

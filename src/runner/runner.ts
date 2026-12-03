@@ -49,7 +49,9 @@ import {
   stableSha256,
   type DiscoveryScheduler,
   type ModelRoute,
+  type RoutedPhase,
 } from "./experiment.js";
+import { narrowWeb, operatorWeb, WEB_AGENTS, type Web, type WebPolicy } from "./web.js";
 import {
   SPECIALIZED_DISCOVERY,
   SPECIALIZED_LEG_DEFINITIONS,
@@ -67,12 +69,12 @@ import {
   type SpecializedDiscoveryResult,
 } from "./discovery-legs.js";
 import { addUsage, HARNESS_IDS, ZERO_USAGE, type Harness, type HarnessEvent, type ProcessLauncher, type Usage } from "./harness.js";
-import { checkEffort, DEFAULT_HARNESS, DEFAULT_MODELS, HARNESS_LOGIN_VARS, HARNESS_SETTINGS_DIR, harnessEnv } from "./harness-env.js";
+import { checkEffort, DEFAULT_HARNESS, DEFAULT_MODELS, HARNESS_LOGIN_VARS, HARNESS_PROVIDER_HOSTS, HARNESS_SETTINGS_DIR, harnessEnv } from "./harness-env.js";
 import { ClaudeHarness } from "./harness-claude.js";
 import { CodexHarness } from "./harness-codex.js";
 import { GrokHarness } from "./harness-grok.js";
 import { AntigravityHarness, ANTIGRAVITY_APP_DIR } from "./harness-antigravity.js";
-import { CONTAINER_MCP_COMMAND, LEVERET_IMAGES, onPath, onSignal, resolveSandbox, startContainer, type Container, type SandboxChoice } from "./container.js";
+import { CONTAINER_MCP_COMMAND, EGRESS_PROXY_ENV, LEVERET_IMAGES, onPath, onSignal, resolveSandbox, startContainer, type Container, type SandboxChoice } from "./container.js";
 import { prepareRun, type RunDir, type Sandbox } from "./run-dir.js";
 
 export type HarnessId = Harness["id"];
@@ -89,6 +91,10 @@ export interface RunnerParams {
   discoveryConcurrency?: string;
   /** `--docs name=path`, repeatable. */
   docs?: string[];
+  /** `--web on|off`. */
+  web?: string;
+  /** `--web-agent name=on|off`, repeatable. */
+  webAgents?: string[];
 }
 
 export interface RuntimeConfig {
@@ -101,6 +107,8 @@ export interface RuntimeConfig {
   sandbox: Sandbox;
   containerRuntime?: string;
   docs: Record<string, string>;
+  /** The operator's web policy, before the trusted `.leveret.yml` narrows it. */
+  web: WebPolicy;
 }
 
 const EFFORTS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
@@ -164,6 +172,7 @@ export function runtimeConfig(params: RunnerParams, env: Record<string, string |
     sandbox,
     ...(containerRuntime ? { containerRuntime } : {}),
     docs: parseDocs(params.docs ?? [], cwd),
+    web: operatorWeb(params, env),
   };
 }
 
@@ -449,6 +458,8 @@ export interface HarnessRuntime {
   login?: LoginCopy;
   /** The harness process's environment allowlist. */
   env: Record<string, string>;
+  /** Without web access, the container reaches only the egress proxy's allowlist and the harness's web tools are off. */
+  web: Web;
 }
 
 export type HarnessFactory = (id: HarnessId, launcher: ProcessLauncher | undefined) => Harness;
@@ -472,31 +483,33 @@ export interface HarnessPoolOptions {
 
 /**
  * Starts each harness's run directory and container on first use and reuses them for every phase and leg that
- * harness runs in this review; `close` stops them all.
+ * harness runs under the same web policy in this review, so mixed policies run a harness twice; `close` stops
+ * them all.
  */
 export class HarnessPool {
-  private readonly started = new Map<HarnessId, Promise<HarnessRuntime>>();
+  private readonly started = new Map<string, Promise<HarnessRuntime>>();
   private closed = false;
   private closing?: Promise<void>;
   /** A signal closes the pool too: the login write-back and the run directories are not left behind. */
   private unhookSignals?: () => void;
   constructor(private readonly options: HarnessPoolOptions) {}
 
-  get(id: HarnessId): Promise<HarnessRuntime> {
+  get(id: HarnessId, web: Web = "on"): Promise<HarnessRuntime> {
     if (this.closed) return Promise.reject(new Error("harness pool is closed"));
-    let runtime = this.started.get(id);
+    const key = `${id}/${web}`;
+    let runtime = this.started.get(key);
     if (!runtime) {
       this.unhookSignals ??= onSignal(() => this.close());
-      runtime = this.start(id);
-      this.started.set(id, runtime);
+      runtime = this.start(id, web);
+      this.started.set(key, runtime);
     }
     return runtime;
   }
 
-  private async start(id: HarnessId): Promise<HarnessRuntime> {
+  private async start(id: HarnessId, web: Web): Promise<HarnessRuntime> {
     const { options } = this;
     const env = options.env ?? process.env;
-    const run = await prepareRun({ harness: id, checkout: options.checkout, docs: options.docs, sandbox: options.sandbox.sandbox });
+    const run = await prepareRun({ harness: id, checkout: options.checkout, docs: options.docs, sandbox: options.sandbox.sandbox, web });
     let container: Container | undefined;
     try {
       const found = loginFile(id, env);
@@ -509,15 +522,16 @@ export class HarnessPool {
         await chmod(copy, 0o600);
         login = { source: found.source, copy, original };
       }
-      if (options.sandbox.sandbox === "container") container = await startContainer({ runtime: options.sandbox.runtime, harness: id, run });
+      if (options.sandbox.sandbox === "container") container = await startContainer({ runtime: options.sandbox.runtime, harness: id, run, web });
       return {
         id,
         run,
+        web,
         ...(container ? { container } : {}),
         ...(login ? { login } : {}),
         harness: (options.factory ?? createHarness)(id, container?.launcher),
         mcpCommand: container ? CONTAINER_MCP_COMMAND : hostMcpCommand(),
-        env: harnessEnv(id, env),
+        env: { ...harnessEnv(id, env), ...(container?.egress ? EGRESS_PROXY_ENV : {}) },
       };
     } catch (error) {
       await container?.stop();
@@ -687,6 +701,7 @@ export async function runPhase(options: RunPhaseOptions): Promise<unknown> {
         model: route.model,
         effort: route.effort,
         sandbox: runtime.container ? "container" : "none",
+        web: runtime.web,
         prompt_sha256: promptSha,
       }, context);
       if (options.signal?.aborted) throw options.signal.reason ?? new Error("phase was aborted");
@@ -705,6 +720,7 @@ export async function runPhase(options: RunPhaseOptions): Promise<unknown> {
           env: { LEVERET_MCP_SOCKET: posix.join(posix.dirname(runtime.run.harness.socketPath), socket), LEVERET_MCP_TOKEN: mcp.token },
         },
         env: runtime.env,
+        web: runtime.web,
       });
       consumed = (async () => {
         const opened = await opening;
@@ -785,7 +801,7 @@ export async function runPhase(options: RunPhaseOptions): Promise<unknown> {
 
 export function cliParams(argv: string[]): RunnerParams {
   const params: RunnerParams = {};
-  const flags: Record<string, keyof Omit<RunnerParams, "docs">> = {
+  const flags: Record<string, keyof Omit<RunnerParams, "docs" | "webAgents">> = {
     "--harness": "harness",
     "--sandbox": "sandbox",
     "--container-runtime": "containerRuntime",
@@ -795,6 +811,7 @@ export function cliParams(argv: string[]): RunnerParams {
     "--discovery-mode": "discoveryMode",
     "--discovery-scheduler": "discoveryScheduler",
     "--discovery-concurrency": "discoveryConcurrency",
+    "--web": "web",
   };
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i]!;
@@ -807,6 +824,7 @@ export function cliParams(argv: string[]): RunnerParams {
     };
     if (flag === "--provider") throw new Error("--provider was removed: the harness implies the provider; pass --harness claude|codex|grok|antigravity");
     if (flag === "--docs") (params.docs ??= []).push(value());
+    else if (flag === "--web-agent") (params.webAgents ??= []).push(value());
     else if (flag in flags) params[flags[flag]!] = value();
     else throw new Error(`unknown runner argument: ${arg}`);
   }
@@ -884,6 +902,12 @@ export async function runReview(options: ReviewOptions): Promise<void> {
   let inspectJava: InspectJavaBridge | undefined;
   let pool: HarnessPool | undefined;
   try {
+    // The trusted base commit's .leveret.yml may turn web access off, never on.
+    const web = narrowWeb(runtime.web, (await loadProfile(trusted.profilePath)).review);
+    const webOff = WEB_AGENTS.some((agent) => web[agent].web === "off");
+    if (webOff && sandbox.sandbox === "none" && env.LEVERET_SANDBOXED !== "1") {
+      throw new Error("--sandbox=none cannot block web access: an agent without web access needs the container sandbox, or LEVERET_SANDBOXED=1 if this host is itself a sandbox whose network the operator controls (the harnesses' web tools are still turned off)");
+    }
     if (Boolean(env.LEVERET_EVIDENCE_PACK) !== Boolean(env.LEVERET_EVIDENCE_PACK_SHA256)) {
       throw new Error("LEVERET_EVIDENCE_PACK and LEVERET_EVIDENCE_PACK_SHA256 must be supplied together");
     }
@@ -1003,7 +1027,11 @@ export async function runReview(options: ReviewOptions): Promise<void> {
     });
     const harnesses = [...new Set(Object.values(routing.routes).map((route) => route.harness))].sort();
     const images = sandbox.sandbox === "container" ? Object.fromEntries(harnesses.map((harness) => [harness, LEVERET_IMAGES[harness]])) : null;
-    const sandboxIdentity = sandbox.sandbox === "container" ? { level: "container", runtime: sandbox.runtime, images } : { level: "none" };
+    // What a container without web access may reach, per harness that runs one.
+    const egressAllowlist = sandbox.sandbox === "container" && webOff
+      ? Object.fromEntries([...new Set(WEB_AGENTS.filter((agent) => web[agent].web === "off").map((agent) => routing.routes[agent].harness))].sort().map((harness) => [harness, HARNESS_PROVIDER_HOSTS[harness]]))
+      : undefined;
+    const sandboxIdentity = sandbox.sandbox === "container" ? { level: "container", runtime: sandbox.runtime, images, ...(egressAllowlist ? { egress_allowlist: egressAllowlist } : {}) } : { level: "none" };
     const docNames = Object.keys(runtime.docs).sort();
     await audit?.writeCapabilities({
       provider_visibility: Object.fromEntries(harnesses.map((harness) => [harness, {
@@ -1015,6 +1043,7 @@ export async function runReview(options: ReviewOptions): Promise<void> {
         hidden_provider_reasoning: "unavailable",
       }])),
       model_routing: { schema: routing.config.schema, mode: routing.config.mode, sha256: routing.sha256, source: routing.source, routes: routing.routes },
+      web,
       sandbox: sandboxIdentity,
       resources: {
         reviewed_checkout: "material-under-work/project",
@@ -1072,6 +1101,8 @@ export async function runReview(options: ReviewOptions): Promise<void> {
         phase_deadline_ms: runtime.deadlineMs,
         sandbox: sandbox.sandbox,
         harness_images: images,
+        // Only when some agent is without web access, so the default policy keeps its earlier identity.
+        ...(webOff ? { web: Object.fromEntries(WEB_AGENTS.map((agent) => [agent, web[agent].web])), egress_allowlist: egressAllowlist ?? null } : {}),
         docs: docNames,
         profile_config_sha256: evidencePack.provenance.profileConfigSha256,
         profile_source_sha256: evidencePack.provenance.profileSourceSha256,
@@ -1097,10 +1128,11 @@ export async function runReview(options: ReviewOptions): Promise<void> {
       return;
     }
     pool = new HarnessPool({ checkout: repo, docs: runtime.docs, sandbox, env, factory: options.factory });
-    const phaseRun = async (phase: string, route: ModelRoute, extra: Omit<RunPhaseOptions, "phase" | "route" | "runtime" | "metrics" | "usage" | "harnessTools" | "deadlineMs" | "audit">) => runPhase({
+    /** Runs a phase as `agent`: on its route, in the runtime of its route's harness and its web policy. */
+    const phaseRun = async (phase: string, agent: RoutedPhase, extra: Omit<RunPhaseOptions, "phase" | "route" | "runtime" | "metrics" | "usage" | "harnessTools" | "deadlineMs" | "audit">) => runPhase({
       phase,
-      route,
-      runtime: await pool!.get(route.harness),
+      route: routing.routes[agent],
+      runtime: await pool!.get(routing.routes[agent].harness, web[agent].web),
       metrics,
       usage,
       harnessTools,
@@ -1138,7 +1170,8 @@ export async function runReview(options: ReviewOptions): Promise<void> {
         system_prompt_sha256: sha256(discoverySystemPrompt),
         tools: discoveryToolIdentity,
       };
-      const review = await phaseRun("review", routing.routes.verifier, {
+      // Single discovery runs the review on the verifier's route, and so under its web policy.
+      const review = await phaseRun("review", "verifier", {
         prompt: reviewPrompt,
         instructions: discoverySystemPrompt,
         tools: discoveryTools,
@@ -1162,7 +1195,7 @@ export async function runReview(options: ReviewOptions): Promise<void> {
           const attempts = { count: 0 };
           const startedAt = performance.now();
           const route = routing.routes[plan.definition.id];
-          const output = await phaseRun(`discovery-${plan.definition.id}`, route, {
+          const output = await phaseRun(`discovery-${plan.definition.id}`, plan.definition.id, {
             prompt: `${plan.prompt}\n${javaContext}`,
             instructions: legSystemPrompt,
             signal,
@@ -1178,6 +1211,7 @@ export async function runReview(options: ReviewOptions): Promise<void> {
             system_prompt_sha256: sha256(legSystemPrompt),
             tools: toolIdentity,
             route,
+            web: web[plan.definition.id],
             attempts: attempts.count,
             duration_ms: Math.max(0, performance.now() - startedAt),
             worker_compute_ms: metrics.filter((metric) => metric.phase === `discovery-${plan.definition.id}`).reduce((total, metric) => total + metric.duration_ms, 0),
@@ -1279,7 +1313,7 @@ export async function runReview(options: ReviewOptions): Promise<void> {
       return assembled;
     });
     const verificationStartedAt = performance.now();
-    let verify = await phaseRun("verify", routing.routes.verifier, {
+    let verify = await phaseRun("verify", "verifier", {
       prompt: verifyPrompt,
       instructions: verifierSystemPrompt,
       tools: verifierTools,
@@ -1363,6 +1397,7 @@ export async function runReview(options: ReviewOptions): Promise<void> {
         source: routing.source,
         routes: routing.routes,
       },
+      web,
       experiment_variables: {
         discovery_mode: runtime.discoveryMode,
         scheduler: runtime.discoveryMode === "single" ? null : runtime.discoveryScheduler,

@@ -327,6 +327,21 @@ describe("harness pool and logins", () => {
     await expect(pool.get("codex")).rejects.toThrow(/closed/);
   });
 
+  it("keeps one runtime per harness and web policy: a review with mixed policies runs that harness twice", async () => {
+    const pool = new HarnessPool({ checkout: scratch("leveret-pool-checkout-"), docs: {}, sandbox: { sandbox: "none" }, env: { PATH: "/bin" }, factory: (id) => new ScriptedHarness(async () => {}, undefined, id) });
+    pools.push(pool);
+    const [on, off, offAgain, onDefault] = await Promise.all([pool.get("codex", "on"), pool.get("codex", "off"), pool.get("codex", "off"), pool.get("codex")]);
+    expect(off).toBe(offAgain);
+    expect(on).toBe(onDefault);
+    expect(off).not.toBe(on);
+    expect([on.web, off.web]).toEqual(["on", "off"]);
+    expect(off.run.dir).not.toBe(on.run.dir);
+    // On the host there is no proxy to point the harness at; only its web tools go.
+    expect(off.env).not.toHaveProperty("HTTPS_PROXY");
+    expect(readFileSync(join(off.run.work, "AGENTS.md"), "utf8")).toMatch(/Web access is off/);
+    expect(readFileSync(join(on.run.work, "AGENTS.md"), "utf8")).not.toMatch(/Web access is off/);
+  });
+
   it("closes the pool, removing its run directories, before dying of SIGINT, SIGTERM or SIGHUP", async () => {
     const runner = pathToFileURL(join(import.meta.dirname, "../src/runner/runner.ts")).href;
     const script = `
@@ -531,18 +546,21 @@ async function reviewer(turn: ScriptedTurn): Promise<void> {
   }
 }
 
-function fixtureRepo(): { repo: string; base: string } {
+function fixtureRepo(files: { base?: Record<string, string>; head?: Record<string, string> } = {}): { repo: string; base: string } {
   const repo = scratch("leveret-runner-repo-");
   const env = { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@example.invalid", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@example.invalid" };
   const git = (...args: string[]) => execFileSync("git", ["-c", "commit.gpgsign=false", ...args], { cwd: repo, env, encoding: "utf8" }).trim();
   git("init", "-q", "-b", "main");
   mkdirSync(join(repo, "src"));
   writeFileSync(join(repo, "src", "app.js"), "export function total(items) {\n  let sum = 0;\n  return sum;\n}\n");
+  for (const [path, text] of Object.entries(files.base ?? {})) writeFileSync(join(repo, path), text);
   git("add", ".");
   git("commit", "-qm", "base");
   const base = git("rev-parse", "HEAD");
   writeFileSync(join(repo, "src", "app.js"), "export function total(items) {\n  let sum = 0;\n  for (let i = 0; i < items.length - 1; i++) sum += items[i];\n  return sum;\n}\n");
-  git("commit", "-qam", "head");
+  for (const [path, text] of Object.entries(files.head ?? {})) writeFileSync(join(repo, path), text);
+  git("add", ".");
+  git("commit", "-qm", "head");
   return { repo, base };
 }
 
@@ -586,6 +604,56 @@ describe("runReview with a scripted harness", () => {
       expect(existsSync(harness.opened[0]!.cwd)).toBe(false);
     });
   }
+
+  it("runs each agent under its own web policy, records it with its source, and lets the base .leveret.yml narrow it", async () => {
+    const { repo, base } = fixtureRepo();
+    const review = async (argv: string[], extra: Record<string, string> = {}, repoPath = repo, baseSha = base) => {
+      const harness = new ScriptedHarness(reviewer);
+      let output = "";
+      await runReview({
+        runtimeDir: scratch("leveret-runner-runtime-"),
+        env: { PATH: process.env.PATH, LEVERET_REPO: repoPath, LEVERET_BASE: baseSha, LEVERET_SANDBOX: "none", LEVERET_SANDBOXED: "1", LEVERET_SERENA_BIN: "/nonexistent/serena", CODEX_API_KEY: "test-key", ...extra },
+        argv: ["--discovery-mode", "specialized/v1", "--model", "gpt-test", "--effort", "low", ...argv],
+        factory: () => harness,
+        write: (text) => { output += text; },
+      });
+      return { result: JSON.parse(output), harness };
+    };
+    const mixed = await review(["--web-agent", "verifier=off"], { LEVERET_WEB_AGENTS: "correctness=off" });
+    expect(mixed.result.run_configuration.web).toEqual({
+      correctness: { web: "off", source: "env" },
+      "test-honesty": { web: "on", source: "default" },
+      "contract-operability": { web: "on", source: "default" },
+      verifier: { web: "off", source: "flag" },
+    });
+    expect(mixed.harness.opened.map((options) => options.web).sort()).toEqual(["off", "off", "on", "on"]);
+    // Two run directories for the one harness: one per policy.
+    expect(new Set(mixed.harness.opened.map((options) => options.cwd)).size).toBe(2);
+    const legs = mixed.result.run_configuration.discovery.legs as Array<{ id: string; web: { web: string } }>;
+    expect(Object.fromEntries(legs.map((leg) => [leg.id, leg.web.web]))).toEqual({ correctness: "off", "test-honesty": "on", "contract-operability": "on" });
+
+    // The base commit turns web access off; the head turning it back on changes nothing.
+    const { repo: narrowed, base: narrowedBase } = fixtureRepo({ base: { ".leveret.yml": "review:\n  web: off\n" }, head: { ".leveret.yml": "review:\n  web: on\n" } });
+    const fromBase = await review([], {}, narrowed, narrowedBase);
+    expect(Object.values(fromBase.result.run_configuration.web)).toEqual(Array(4).fill({ web: "off", source: ".leveret.yml" }));
+    // Only the base counts: a head that turns web access off does not change the policy either.
+    const { repo: headOnly, base: headOnlyBase } = fixtureRepo({ head: { ".leveret.yml": "review:\n  web: off\n" } });
+    const fromHead = await review([], {}, headOnly, headOnlyBase);
+    expect(Object.values(fromHead.result.run_configuration.web)).toEqual(Array(4).fill({ web: "on", source: "default" }));
+  });
+
+  it("refuses an agent without web access on the host unless the operator vouches for the host as a sandbox, and rejects unknown agents", async () => {
+    const { repo, base } = fixtureRepo();
+    const review = (argv: string[], extra: Record<string, string> = {}) => runReview({
+      runtimeDir: scratch("leveret-runner-runtime-"),
+      env: { PATH: process.env.PATH, LEVERET_REPO: repo, LEVERET_BASE: base, LEVERET_SANDBOX: "none", LEVERET_SERENA_BIN: "/nonexistent/serena", ANTHROPIC_API_KEY: "k", ...extra },
+      argv: ["--harness", "claude", ...argv],
+      factory: () => new ScriptedHarness(reviewer, undefined, "claude"),
+      write: () => {},
+    });
+    await expect(review(["--web", "off"])).rejects.toThrow(/--sandbox=none cannot block web access.*LEVERET_SANDBOXED=1/);
+    await expect(review(["--web-agent", "review=off"])).rejects.toThrow(/--web-agent: unknown agent review \(correctness, test-honesty, contract-operability or verifier\)/);
+  });
 
   it("closes Serena when preparing the change evidence fails", async () => {
     const { repo } = fixtureRepo();
