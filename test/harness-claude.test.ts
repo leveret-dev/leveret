@@ -72,8 +72,8 @@ describe("ClaudeHarness", () => {
         ENABLE_CLAUDEAI_MCP_SERVERS: "false",
       },
     });
-    // The login directory is denied by path: `//` marks an absolute path in a permission rule.
-    expect(disallowedTools).toEqual(["Read(//home/leveret/.claude/**)"]);
+    // The login directory and /proc (the processes' environments) are denied by path: `//` marks an absolute path in a permission rule.
+    expect(disallowedTools).toEqual(["Read(//home/leveret/.claude/**)", "Read(//proc/**)"]);
   });
 
   it("leaves effort unset when none is given", async () => {
@@ -152,6 +152,7 @@ describe("ClaudeHarness", () => {
     expect(options.pathToClaudeCodeExecutable).toBe("claude");
     // The container's mounts confine the file tools.
     expect(options.allowedTools).toEqual(["Read", "Grep", "Glob", "WebFetch", "WebSearch", "mcp__leveret__*"]);
+    expect(options.disallowedTools).toEqual(["Read(//home/leveret/.claude/**)", "Read(//proc/**)"]);
     const seen: string[] = [];
     const wrapped = claudeQueryOptions(open, new AbortController(), (data) => seen.push(data), launcher);
     expect(wrapped.spawnClaudeCodeProcess!({ command: "claude", args: ["--print"], cwd: "/home/leveret/work", env: { A: "1", B: undefined }, signal: new AbortController().signal })).toBe(child);
