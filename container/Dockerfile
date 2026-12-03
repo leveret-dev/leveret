@@ -4,13 +4,19 @@
 # The image tags (LEVERET_IMAGES in src/runner/container.ts) are part of the reviewer identity: bump a
 # harness's tag with any change to its stage, and every tag with any change to the base.
 
-# Grok Build 2.0.9, from the feed its official installer (https://x.ai/cli/unified/install.sh) reads; the
-# digest is the published .sha256 of the uncompressed binary. Only the checked file reaches the image.
-FROM debian:bookworm-slim AS fetch-grok
-ARG TARGETARCH
+# Base images are pinned by digest (the multi-architecture index), so a rebuild cannot change them silently;
+# a new digest is a change to the base.
+
+# Downloads the harness CLIs that npm does not ship; only the checked files reach the images.
+FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e AS fetch
 RUN apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates curl \
  && rm -rf /var/lib/apt/lists/*
+
+# Grok Build 2.0.9, from the feed its official installer (https://x.ai/cli/unified/install.sh) reads; the
+# digest is the published .sha256 of the uncompressed binary.
+FROM fetch AS fetch-grok
+ARG TARGETARCH
 RUN set -eu; \
     case "${TARGETARCH:-amd64}" in \
       amd64) grok=linux-x86_64; grok_sha=4a7e09e96ebdd84cb9ed132594a3f2221a3ab6c3408a9df75563cb1de1bfa993 ;; \
@@ -23,11 +29,8 @@ RUN set -eu; \
     chmod 0755 /out/grok/grok
 
 # Antigravity CLI 1.5.23 (agy), from the release manifest its auto-updater serves, with that manifest's SHA-512.
-FROM debian:bookworm-slim AS fetch-antigravity
+FROM fetch AS fetch-antigravity
 ARG TARGETARCH
-RUN apt-get update \
- && apt-get install -y --no-install-recommends ca-certificates curl \
- && rm -rf /var/lib/apt/lists/*
 RUN set -eu; \
     case "${TARGETARCH:-amd64}" in \
       amd64) agy=linux-x64/cli_linux_x64.tar.gz; agy_sha=cc4e39f1b45ea810ffebb0616d0d411202462429078fc95bd70ca944f6d9845c55b07c2a768107b19460aa8b7cdd83ec6894d050d43eba56dcee36414ca88397 ;; \
@@ -41,7 +44,7 @@ RUN set -eu; \
     rm /tmp/agy.tar.gz
 
 # Shared by every harness image: Node (which runs leveret-mcp-stdio), the network lock and the home mount point.
-FROM node:22-bookworm-slim AS base
+FROM node:22-bookworm-slim@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df9314debd6eb AS base
 # iptables (with ip6tables) is used only by net-lock.sh, run from a separate helper container.
 RUN apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates iptables ripgrep \
