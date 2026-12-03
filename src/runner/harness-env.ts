@@ -1,0 +1,26 @@
+import type { Harness } from "./harness.js";
+
+/** The login variables each harness reads; Grok Build and Antigravity get theirs in step 5. */
+export const HARNESS_LOGIN_VARS: Record<Harness["id"], readonly string[]> = {
+  claude: ["ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"],
+  codex: ["CODEX_API_KEY", "OPENAI_API_KEY"],
+  grok: [],
+  antigravity: [],
+};
+
+const PASSED = ["PATH", "LANG", "TZ"];
+
+/**
+ * The environment allowlist of a harness process, built from the host environment: `PATH`, `LANG`, `TZ`
+ * and the harness's login variables, when set. Nothing else passes (on CI, `GITHUB_TOKEN` and other
+ * secrets stay out). The adapters add `HOME` and the harness's home variables from the per-run home and
+ * Leveret's MCP variables from `HarnessOpenOptions.mcp`; inside the container `PATH` is the image's own.
+ */
+export function harnessEnv(harness: Harness["id"], host: NodeJS.ProcessEnv = process.env): Record<string, string> {
+  const env: Record<string, string> = {};
+  for (const name of [...PASSED, ...HARNESS_LOGIN_VARS[harness]]) {
+    const value = host[name];
+    if (value) env[name] = value;
+  }
+  return env;
+}
