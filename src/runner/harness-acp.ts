@@ -1,4 +1,5 @@
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
+import { posix } from "node:path";
 import { createInterface } from "node:readline";
 import { localLauncher, type Harness, type HarnessEvent, type HarnessOpenOptions, type HarnessSession, type ProcessLauncher, type Usage } from "./harness.js";
 
@@ -6,8 +7,12 @@ const STDERR_TAIL = 2_000;
 const ZERO: Usage = { input: 0, cachedInput: 0, cacheWrite: 0, output: 0, reasoning: 0 };
 /** The name Leveret's MCP server gets in `session/new`; tool calls on it are pre-approved. */
 export const ACP_MCP_SERVER = "leveret";
+/** ACP tool kinds that write or execute: refused, whatever the call is named. */
+const REFUSED_KINDS = new Set(["edit", "delete", "move", "execute"]);
 /** ACP tool kinds that neither write nor execute; their permission requests are allowed. */
 const READ_ONLY_KINDS = new Set(["read", "search", "think", "fetch"]);
+/** The kind of an MCP tool call, and ACP's default: only under it does a Leveret tool name count. */
+const MCP_KIND = "other";
 
 type Json = Record<string, unknown>;
 const record = (value: unknown): Json => (value && typeof value === "object" ? value as Json : {});
@@ -72,14 +77,32 @@ export function acpToolName(toolCall: Json): string {
 
 interface PermissionOption { optionId: string; kind: string }
 
+/** The paths a tool call names: its locations and the usual path fields of its input. */
+function toolCallPaths(toolCall: Json): string[] {
+  const input = record(toolCall.rawInput);
+  const locations = (Array.isArray(toolCall.locations) ? toolCall.locations : []).map((location) => record(location).path);
+  return [...locations, input.path, input.file_path, input.filePath, input.absolute_path].filter((path): path is string => typeof path === "string");
+}
+
 /**
- * Answers `session/request_permission`: once-only approval for Leveret's tools and read-only kinds,
- * rejection for anything that writes or executes. A persistent "always" choice is never picked.
+ * Answers `session/request_permission`: rejection for anything that writes or executes, whatever its name;
+ * once-only approval for Leveret's MCP tools and for read-only kinds, except a read outside `readable`
+ * (paths relative to `cwd`), such as the agent's own login in the per-run home. A persistent "always"
+ * choice is never picked.
  */
-export function permissionOutcome(params: Json): Json {
+export function permissionOutcome(params: Json, cwd: string, readable: readonly string[]): Json {
   const toolCall = record(params.toolCall);
   const options = (Array.isArray(params.options) ? params.options : []) as PermissionOption[];
-  const allowed = acpToolName(toolCall).startsWith(`${ACP_MCP_SERVER}.`) || READ_ONLY_KINDS.has(String(toolCall.kind));
+  const kind = String(toolCall.kind ?? MCP_KIND);
+  const inside = (path: string) => {
+    const absolute = posix.resolve(cwd, path);
+    return readable.some((root) => absolute === root || absolute.startsWith(`${root}/`));
+  };
+  const allowed = !REFUSED_KINDS.has(kind) && (
+    kind === MCP_KIND ? acpToolName(toolCall).startsWith(`${ACP_MCP_SERVER}.`)
+      : kind === "read" ? toolCallPaths(toolCall).every(inside)
+      : READ_ONLY_KINDS.has(kind)
+  );
   const option = allowed ? options.find((o) => o.kind === "allow_once") : options.find((o) => o.kind === "reject_once") ?? options.find((o) => o.kind === "reject_always");
   return { outcome: option ? { outcome: "selected", optionId: option.optionId } : { outcome: "cancelled" } };
 }
@@ -229,7 +252,7 @@ export class AcpHarness implements Harness {
       proc.stderr.setEncoding("utf8").on("data", (data: string) => { stderr = (stderr + data).slice(-STDERR_TAIL); });
       const connection = new Rpc(
         proc,
-        (method, params) => (method === "session/request_permission" ? permissionOutcome(params) : undefined),
+        (method, params) => (method === "session/request_permission" ? permissionOutcome(params, options.cwd, options.readable ?? [options.cwd]) : undefined),
         (method, params) => { if (method === "session/update") onUpdate(params); },
       );
       rpc = connection;

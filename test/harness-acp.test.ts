@@ -249,6 +249,11 @@ const calls = [
   { toolCallId: "9", kind: "execute", rawInput: { ServerName: "leveret", ToolName: "leveret_scan" } },
   { toolCallId: "10", kind: "other", rawInput: { tool_name: "leveret__leveret_submit_phase" } },
   { toolCallId: "11", kind: "other", rawInput: { ServerName: "evil", ToolName: "leveret_scan" } },
+  { toolCallId: "13", kind: "read", locations: [{ path: "/home/leveret/.grok/auth.json" }] },
+  { toolCallId: "14", kind: "read", locations: [{ path: ${JSON.stringify(join(dir, "sub", "..", "a.txt"))} }] },
+  { toolCallId: "15", kind: "read", rawInput: { path: "../../etc/passwd" } },
+  { toolCallId: "16", kind: "read", locations: [{ path: "/src/repo/a.txt" }] },
+  { toolCallId: "17", title: "Run leveret__leveret_scan", rawInput: { tool_name: "leveret__leveret_scan" } },
 ];
 handlers["session/prompt"] = async (m) => {
   for (const toolCall of calls) await ask("session/request_permission", { sessionId: "s-1", toolCall, options });
@@ -256,7 +261,7 @@ handlers["session/prompt"] = async (m) => {
   await ask("fs/write_text_file", { sessionId: "s-1", path: "/x", content: "y" });
   reply(m.id, { stopReason: "end_turn" });
 };`);
-    const session = await new GrokHarness(fake.command).open(open);
+    const session = await new GrokHarness(fake.command).open({ ...open, readable: [dir, "/src/repo"] });
     expect((await collect(session.runTurn("x", never))).at(-1)).toMatchObject({ status: "completed" });
     const answers = fake.record().messages.filter((m) => m.id !== undefined && m.id > 1000);
     expect(answers.map((m) => m.result?.outcome ?? (m as { error?: unknown }).error)).toEqual([
@@ -268,9 +273,17 @@ handlers["session/prompt"] = async (m) => {
       { outcome: "selected", optionId: "yes" },
       { outcome: "selected", optionId: "yes" },
       { outcome: "selected", optionId: "yes" },
-      { outcome: "selected", optionId: "yes" },
+      // A Leveret name does not make a kind that executes acceptable.
+      { outcome: "selected", optionId: "no" },
       { outcome: "selected", optionId: "yes" },
       { outcome: "selected", optionId: "no" },
+      // Reads outside the readable paths (the agent's own login under the home) are refused.
+      { outcome: "selected", optionId: "no" },
+      { outcome: "selected", optionId: "yes" },
+      { outcome: "selected", optionId: "no" },
+      { outcome: "selected", optionId: "yes" },
+      // ACP's default kind is "other", that of MCP tool calls.
+      { outcome: "selected", optionId: "yes" },
       // No reject option offered: the request is cancelled rather than approved.
       { outcome: "cancelled" },
       // Leveret serves no files: the client methods it did not advertise are refused.
