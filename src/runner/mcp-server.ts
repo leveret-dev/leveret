@@ -27,7 +27,12 @@ function toolError(message: string): CallToolResult {
 }
 
 /** Serves Leveret's tools over streamable HTTP on a Unix socket, one stateless MCP server per request, behind a per-server bearer token. */
+/** A Unix socket address holds about 108 bytes (104 on macOS); longer paths fail with an obscure EINVAL. */
+const MAX_SOCKET_PATH = 100;
+
 export async function startLeveretMcp<T>(options: LeveretMcpOptions<T>): Promise<LeveretMcp> {
+  const bytes = Buffer.byteLength(options.socketPath);
+  if (bytes > MAX_SOCKET_PATH) throw new Error(`MCP socket path is ${bytes} bytes, over ${MAX_SOCKET_PATH}: ${options.socketPath}; set TMPDIR to a shorter directory`);
   const token = randomBytes(32).toString("hex");
   const expected = Buffer.from(`Bearer ${token}`);
   const submit = options.submission ? phaseSubmissionTool(options.submission, (value) => options.onSubmit?.(value)) : undefined;

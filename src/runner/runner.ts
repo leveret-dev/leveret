@@ -521,6 +521,8 @@ function measuredTool(tool: LeveretTool, options: RunPhaseOptions, attempt: numb
  * after it (spec section 7). A phase without a submission is retried once, unless its deadline or the caller
  * aborted it.
  */
+let socketCount = 0;
+
 export async function runPhase(options: RunPhaseOptions): Promise<unknown> {
   const phaseDeadline = Date.now() + options.deadlineMs;
   const { runtime, route } = options;
@@ -534,7 +536,8 @@ export async function runPhase(options: RunPhaseOptions): Promise<unknown> {
     let phaseResult: unknown;
     const turn = new AbortController();
     let graceTimer: ReturnType<typeof setTimeout> | undefined;
-    const socket = `${options.phase}-${attempt}.sock`;
+    // Short: the run directory is under TMPDIR, and a socket path must fit in about 100 bytes.
+    const socket = `p${++socketCount}.sock`;
     const mcp = await startLeveretMcp({
       tools: options.tools.map((tool) => measuredTool(tool, options, attempt)),
       submission: options.submission,

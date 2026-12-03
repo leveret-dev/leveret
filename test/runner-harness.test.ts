@@ -101,7 +101,9 @@ describe("runPhase through a harness", () => {
     expect(opened).toMatchObject({ model: "gpt-test", effort: "low", cwd: runtime.run.harness.cwd, home: runtime.run.harness.home });
     expect(readFileSync(join(runtime.run.work, "AGENTS.md"), "utf8")).toContain("leveret_submit_phase");
     expect(opened.env).toEqual({ PATH: "/usr/bin:/bin", CODEX_API_KEY: "test-key" });
-    expect(opened.mcp.env.LEVERET_MCP_SOCKET).toBe(join(runtime.run.mcpDir, "review-1.sock"));
+    // A short socket name: a Unix socket path must fit in about 100 bytes.
+    const socket = opened.mcp.env.LEVERET_MCP_SOCKET!;
+    expect(socket).toMatch(new RegExp(`^${runtime.run.mcpDir}/p\\d+\\.sock$`));
 
     expect(options.metrics).toHaveLength(1);
     expect(options.metrics[0]).toMatchObject({ phase: "review", toolName: "leveret_echo", isError: false, outcome: "success", server: "leveret" });
@@ -109,7 +111,7 @@ describe("runPhase through a harness", () => {
     expect(options.harnessTools).toEqual({ review: { Read: { calls: 1, failed: 0 }, "leveret.leveret_echo": { calls: 1, failed: 0 }, "leveret.leveret_submit_phase": { calls: 3, failed: 2 } } });
     expect(options.usage).toEqual([{ phase: "review", attempt: 1, harness: "codex", model: "gpt-test", status: "completed", input: 100, cachedInput: 900, cacheWrite: 10, output: 50, reasoning: 20 }]);
     // The phase's socket is gone once the phase ends.
-    expect(existsSync(join(runtime.run.mcpDir, "review-1.sock"))).toBe(false);
+    expect(existsSync(socket)).toBe(false);
   });
 
   it("ends a turn that keeps going after its submission was accepted", async () => {

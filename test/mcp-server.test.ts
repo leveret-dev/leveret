@@ -94,6 +94,11 @@ describe("Leveret MCP server", () => {
     }
   });
 
+  it("refuses a socket path longer than a Unix socket address holds, naming the path", async () => {
+    const long = join(root, "x".repeat(120), "p1.sock");
+    await expect(startLeveretMcp({ tools: [], socketPath: long })).rejects.toThrow(/MCP socket path is \d+ bytes, over 100: .*p1\.sock/);
+  });
+
   it("rejects requests without the bearer token", async () => {
     const body = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" });
     const headers = { "content-type": "application/json", accept: "application/json, text/event-stream" };
