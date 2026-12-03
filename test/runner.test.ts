@@ -108,6 +108,8 @@ describe("runner configuration and tools", () => {
     expect(() => runtimeConfig({ harness: "claude", effort: "off" }, {})).toThrow(/claude takes effort/);
     expect(runtimeConfig({ harness: "codex", effort: "off" }, {}).effort).toBe("off");
     expect(runtimeConfig({ harness: "grok", model: "g", effort: "max" }, {}).effort).toBe("max");
+    // A routing file names each route's harness and effort, checked there (loadModelRouting), not against the default harness.
+    expect(runtimeConfig({ effort: "max" }, { LEVERET_MODEL_ROUTING: "/etc/leveret/claude-only.json" }).effort).toBe("max");
     expect(() => runtimeConfig({ sandbox: "bubblewrap" }, {})).toThrow(/--sandbox/);
     expect(() => runtimeConfig({ maxTime: "soon" }, {})).toThrow(/max time/);
     expect(() => runtimeConfig(cliParams(["--docs", "node"]), {})).toThrow(/name=path/);

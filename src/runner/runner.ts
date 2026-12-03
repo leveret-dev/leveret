@@ -147,7 +147,8 @@ export function runtimeConfig(params: RunnerParams, env: Record<string, string |
   if (!model) throw new Error(`--harness ${harness} has no default model: pass --model or set LEVERET_RUNNER_MODEL`);
   const effort = params.effort ?? env.LEVERET_RUNNER_EFFORT ?? "high";
   if (!EFFORTS.includes(effort as ModelRoute["effort"])) throw new Error(`--effort must be one of ${EFFORTS.join(", ")}, not ${effort}`);
-  checkEffort(harness as HarnessId, effort);
+  // With a routing file the routes name their own harnesses, and loadModelRouting checks each one's effort.
+  if (!env.LEVERET_MODEL_ROUTING) checkEffort(harness as HarnessId, effort);
   const sandbox = params.sandbox ?? env.LEVERET_SANDBOX ?? "container";
   if (sandbox !== "container" && sandbox !== "none") throw new Error(`--sandbox must be container or none, not ${sandbox}`);
   const containerRuntime = params.containerRuntime ?? env.LEVERET_CONTAINER_RUNTIME;
