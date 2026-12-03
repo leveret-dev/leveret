@@ -97,9 +97,10 @@ describe.skipIf(built.length === 0).each(built.length ? built : (["claude"] as c
     const { user } = await containerIdentity(runtime as ContainerRuntime);
     expect(id.stdout.trim().split("\n")).toEqual(user.split(":"));
     if (process.getuid!() === 0 && user !== "0:0") expect(user).toBe(`${CONTAINER_UID}:${CONTAINER_UID}`);
-    for (const cmd of ["iptables -F", "iptables-legacy -F", "ip6tables -F"]) {
-      expect((await inContainer("sh", ["-c", cmd])).code, cmd).not.toBe(0);
-    }
+    // Every capability dropped, whichever user runs: none to hold, gain or keep.
+    const caps = (await inContainer("sh", ["-c", "grep -E '^Cap(Bnd|Eff|Prm):' /proc/self/status"])).stdout.split("\n").filter(Boolean);
+    expect(caps).toHaveLength(3);
+    for (const line of caps) expect(line.split(/\s+/)[1], line).toBe("0000000000000000");
   });
 
   it("serves the host's MCP tools to leveret-mcp-stdio through the mounted socket", async () => {
@@ -143,7 +144,8 @@ describe.skipIf(built.length === 0).each(built.length ? built : (["claude"] as c
     expect((await write("/home/leveret/work/new")).code).not.toBe(0);
     expect((await write("/run/leveret/new")).code).not.toBe(0);
     expect((await write("/opt/leveret/package.json")).code).not.toBe(0);
-    expect((await write("/usr/local/bin/x")).code).not.toBe(0);
+    // The root filesystem is mounted read-only, whatever the container user may write.
+    expect((await inContainer("sh", ["-c", "awk '$2 == \"/\" { print $4 }' /proc/self/mounts"])).stdout.split(",")[0]).toBe("ro");
     // Only Leveret's package is mounted: no sources or tests.
     expect((await inContainer("ls", ["/opt/leveret"])).stdout.split("\n").filter(Boolean)).toEqual(["dist", "node_modules", "package.json"]);
     // A home that later turns could load instructions from is read-only, but for what the harness must write.
