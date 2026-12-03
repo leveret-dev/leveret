@@ -277,6 +277,13 @@ export function singleDiscoveryInput(evidencePack: EvidencePack, guidance: Guida
   };
 }
 
+/** The host's phase deadline passed: the phase is not retried. */
+export class PhaseDeadlineError extends Error {
+  constructor(deadlineMs: number) {
+    super(`phase exceeded ${deadlineMs}ms and was aborted`);
+  }
+}
+
 export async function withDeadline<T>(promise: Promise<T>, deadlineMs: number, abort: () => Promise<void>): Promise<T> {
   let timedOut = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -284,13 +291,13 @@ export async function withDeadline<T>(promise: Promise<T>, deadlineMs: number, a
     timer = setTimeout(() => {
       timedOut = true;
       void abort().catch(() => {});
-      reject(new Error(`phase exceeded ${deadlineMs}ms and was aborted`));
+      reject(new PhaseDeadlineError(deadlineMs));
     }, deadlineMs);
   });
   try {
     return await Promise.race([promise, timeout]);
   } catch (error) {
-    if (timedOut) throw new Error(`phase exceeded ${deadlineMs}ms and was aborted`);
+    if (timedOut) throw new PhaseDeadlineError(deadlineMs);
     throw error;
   } finally {
     if (timer) clearTimeout(timer);
@@ -669,7 +676,7 @@ export async function runPhase(options: RunPhaseOptions): Promise<unknown> {
       }, context);
       if (options.signal?.aborted) throw options.signal.reason ?? new Error("phase was aborted");
       const remainingMs = phaseDeadline - Date.now();
-      if (remainingMs <= 0) throw new Error(`phase exceeded ${options.deadlineMs}ms and was aborted`);
+      if (remainingMs <= 0) throw new PhaseDeadlineError(options.deadlineMs);
       session = await runtime.harness.open({
         cwd: runtime.run.harness.cwd,
         home: runtime.run.harness.home,
@@ -717,7 +724,7 @@ export async function runPhase(options: RunPhaseOptions): Promise<unknown> {
       // A result accepted before the deadline or a harness failure stands.
       if (submitted) return phaseResult;
       await options.audit?.record("lifecycle", "attempt_failed", { error, assistant_text: assistantText }, context);
-      if (options.signal?.aborted || /exceeded .*ms/.test(String(error)) || attempt === 2) throw error;
+      if (options.signal?.aborted || error instanceof PhaseDeadlineError || attempt === 2) throw error;
     } finally {
       clearTimeout(graceTimer);
       if (consumed && !terminal) {

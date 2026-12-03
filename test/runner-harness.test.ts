@@ -177,6 +177,16 @@ describe("runPhase through a harness", () => {
     expect(harness.opened).toHaveLength(1);
   });
 
+  it("retries a turn whose own error mentions a timeout: only the phase deadline stops the retry", async () => {
+    let turns = 0;
+    const harness = new ScriptedHarness(async () => {
+      turns++;
+      throw new Error("request exceeded 500ms");
+    });
+    await expect(runPhase(phaseOptions(await scriptedRuntime(harness)))).rejects.toThrow(/review ended without calling leveret_submit_phase: .*request exceeded 500ms/);
+    expect(turns).toBe(2);
+  });
+
   it("hands Leveret's tools the phase's container, where leveret_probe runs", async () => {
     const seen: unknown[] = [];
     const where: LeveretTool = { ...echo, name: "leveret_where", async execute(_params, ctx) { seen.push(ctx.container); return { content: [{ type: "text", text: "ok" }], details: {} }; } };
