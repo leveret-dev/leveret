@@ -101,7 +101,9 @@ reaches Leveret's review tools over MCP. Models submit phase results through
 working directory beside the checkout, with a per-run home holding only its own
 login, so the checkout's own instruction files, settings, hooks, skills and MCP
 configuration, and the host's, do not load. The container reaches the web but not
-local networks. You choose harness, model and effort (`--harness` / `--model` /
+local networks; `--web off` (or `--web-agent <agent>=off`) leaves an agent only its
+model provider, through an allowlist egress proxy, with the harness's web tools
+off. You choose harness, model and effort (`--harness` / `--model` /
 `--effort`, or the matching `LEVERET_RUNNER_*` env vars; defaults `codex`,
 `gpt-5.6-sol`, `high`), and model routing can name a harness per discovery leg.
 Logins: API keys (`ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN`, `CODEX_API_KEY`,

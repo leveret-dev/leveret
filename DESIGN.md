@@ -394,7 +394,13 @@ reaches the open internet (lenses look things up online) but not local networks:
 before the harness starts, a short-lived helper with `NET_ADMIN` joins the
 container's network namespace and blocks RFC 1918 ranges, `100.64.0.0/10`,
 link-local (cloud metadata), the host, multicast and the IPv6 equivalents; the harness
-container itself never holds a capability that could undo the rules. Without a
+container itself never holds a capability that could undo the rules. Web access is
+set per agent (spec section 5a, #105): `--web` / `--web-agent` (or `LEVERET_WEB` /
+`LEVERET_WEB_AGENTS`), narrowed but never widened by the trusted base
+`.leveret.yml`. An agent without it runs in a container of its own (the pool keys
+containers by harness and policy), where the network lock lets out only the uid of
+an egress proxy sidecar that tunnels to the harness's provider hosts alone, and the
+harness's web tools are off ([docs/app.md](docs/app.md#web-access)). Without a
 container runtime the runner refuses to start unless `--sandbox=none` is passed,
 which runs the harness on the host; the result records the sandbox level. On the host
 only Claude Code confines its reads to the review's roots, so `--sandbox=none` refuses
@@ -423,8 +429,9 @@ harness, so a prompt-injected reviewer could send it out as well. An auth proxy 
 the host that adds credentials outside the container was considered and deferred,
 since such proxies risk the vendor accounts being banned; use limited or throwaway
 keys where possible. Claude Code's login directory is additionally denied to its
-`Read` tool. Per-lens web policy (`web: off` through an egress allowlist) is not
-implemented yet.
+`Read` tool. Web access can be turned off per agent, which leaves only the provider
+hosts reachable, so a reviewer can then send what it reads only to its own provider
+account.
 
 Serena reads a disposable shadow tree of file symlinks and writes
 configuration/cache only outside the checkout. It starts only from a pre-staged
