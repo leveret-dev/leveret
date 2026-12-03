@@ -74,10 +74,16 @@ beforeAll(async () => {
 }, 30_000);
 
 afterAll(async () => {
-  await mcp?.close();
-  expect(existsSync(join(root, "mcp.sock"))).toBe(false);
-  await bundle?.close();
-  rmSync(root, { recursive: true, force: true });
+  try {
+    await mcp?.close();
+    expect(existsSync(join(root, "mcp.sock"))).toBe(false);
+  } finally {
+    try {
+      await bundle?.close();
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }
 });
 
 describe("Leveret MCP server", () => {
@@ -135,8 +141,11 @@ describe("Leveret MCP server", () => {
       const id = /^evidence_id: (ev-\d+-[0-9a-f]+)\n/.exec(text)?.[1];
       expect(id).toBeDefined();
       expect(text).toContain("a.txt");
-      const again = firstText(await client.callTool({ name: "leveret_diff", arguments: { kind: "manifest" } }));
-      expect(again).not.toContain(`evidence_id: ${id}\n`);
+      const again = await client.callTool({ name: "leveret_diff", arguments: { kind: "manifest" } });
+      expect(again.isError).toBeFalsy();
+      const second = /^evidence_id: (ev-\d+-[0-9a-f]+)\n/.exec(firstText(again))?.[1];
+      expect(second).toBeDefined();
+      expect(second).not.toBe(id);
     } finally {
       await client.close();
     }
