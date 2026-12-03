@@ -1,0 +1,141 @@
+import type { Options, query as sdkQuery } from "@anthropic-ai/claude-agent-sdk";
+import { describe, expect, it } from "vitest";
+import type { HarnessEvent, HarnessOpenOptions } from "../src/runner/harness.js";
+import { ClaudeHarness } from "../src/runner/harness-claude.js";
+
+const open: HarnessOpenOptions = {
+  cwd: "/run/1",
+  home: "/run/1-home",
+  model: "claude-haiku-5-5",
+  effort: "low",
+  systemPrompt: "You review code.",
+  mcp: { command: "/usr/bin/node", args: ["/opt/leveret/mcp-stdio.js"], env: { LEVERET_MCP_SOCKET: "/run/1/mcp.sock", LEVERET_MCP_TOKEN: "t" } },
+  env: { PATH: "/usr/bin", ANTHROPIC_API_KEY: "k" },
+};
+
+/** A fake `query` that records its call and replays the given messages, or blocks until aborted. */
+function fakeQuery(messages: unknown[], opts: { hangUntilAbort?: boolean } = {}) {
+  const calls: Array<{ prompt: unknown; options: Options }> = [];
+  const query = ((params: { prompt: unknown; options: Options }) => {
+    calls.push(params);
+    return (async function* () {
+      for (const message of messages) yield message;
+      if (opts.hangUntilAbort) {
+        const signal = params.options.abortController!.signal;
+        if (!signal.aborted) await new Promise((resolve) => signal.addEventListener("abort", resolve, { once: true }));
+        throw new Error("Claude Code process aborted by user");
+      }
+    })();
+  }) as unknown as typeof sdkQuery;
+  return { query, calls };
+}
+
+async function collect(events: AsyncIterable<HarnessEvent>): Promise<HarnessEvent[]> {
+  const out: HarnessEvent[] = [];
+  for await (const event of events) out.push(event);
+  return out;
+}
+
+const assistant = (id: string, content: unknown[], usage = { input_tokens: 10, cache_read_input_tokens: 100, cache_creation_input_tokens: 5, output_tokens: 3 }) =>
+  ({ type: "assistant", parent_tool_use_id: null, message: { id, role: "assistant", content, usage } });
+
+describe("ClaudeHarness", () => {
+  it("passes isolation settings, the replaced environment, the MCP server and the tool lists", async () => {
+    const { query, calls } = fakeQuery([]);
+    const session = await new ClaudeHarness(query).open(open);
+    await collect(session.runTurn("review", new AbortController().signal));
+    expect(calls).toHaveLength(1);
+    const { prompt, options } = calls[0];
+    expect(prompt).toBe("review");
+    const { abortController, stderr, disallowedTools, ...rest } = options;
+    expect(abortController).toBeInstanceOf(AbortController);
+    expect(typeof stderr).toBe("function");
+    expect(rest).toEqual({
+      cwd: "/run/1",
+      model: "claude-haiku-5-5",
+      effort: "low",
+      systemPrompt: "You review code.",
+      settingSources: [],
+      strictMcpConfig: true,
+      persistSession: false,
+      permissionMode: "dontAsk",
+      mcpServers: { leveret: { type: "stdio", command: "/usr/bin/node", args: ["/opt/leveret/mcp-stdio.js"], env: { LEVERET_MCP_SOCKET: "/run/1/mcp.sock", LEVERET_MCP_TOKEN: "t" } } },
+      allowedTools: ["Read", "Grep", "Glob", "WebFetch", "WebSearch", "mcp__leveret__*"],
+      env: {
+        PATH: "/usr/bin",
+        ANTHROPIC_API_KEY: "k",
+        HOME: "/run/1-home",
+        CLAUDE_CONFIG_DIR: "/run/1-home/.claude",
+        CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1",
+        ENABLE_CLAUDEAI_MCP_SERVERS: "false",
+      },
+    });
+    expect(disallowedTools).toEqual(expect.arrayContaining(["Bash", "Write", "Edit", "NotebookEdit", "PowerShell", "Agent", "Skill"]));
+    for (const kept of ["Read", "Grep", "Glob", "WebFetch", "WebSearch"]) expect(disallowedTools).not.toContain(kept);
+  });
+
+  it("leaves effort unset when none is given", async () => {
+    const { query, calls } = fakeQuery([]);
+    await collect((await new ClaudeHarness(query).open({ ...open, effort: undefined })).runTurn("x", new AbortController().signal));
+    expect(calls[0].options).not.toHaveProperty("effort");
+  });
+
+  it("maps tool calls, results, text and the result message, summing usage over models", async () => {
+    const { query } = fakeQuery([
+      { type: "system", subtype: "init" },
+      assistant("m1", [{ type: "text", text: "Looking." }]),
+      assistant("m1", [{ type: "tool_use", id: "t1", name: "Read", input: {} }]),
+      assistant("m1", [{ type: "tool_use", id: "t2", name: "mcp__leveret__leveret_scan", input: {} }]),
+      { type: "user", parent_tool_use_id: null, message: { role: "user", content: [
+        { type: "tool_result", tool_use_id: "t1", content: "ok" },
+        { type: "tool_result", tool_use_id: "t2", content: "boom", is_error: true },
+      ] } },
+      assistant("m2", [{ type: "text", text: "Done." }]),
+      {
+        type: "result", subtype: "success", is_error: false, result: "Done.",
+        usage: { input_tokens: 1, cache_read_input_tokens: 2, cache_creation_input_tokens: 3, output_tokens: 4 },
+        modelUsage: {
+          "claude-haiku-5-5": { inputTokens: 20, cacheReadInputTokens: 300, cacheCreationInputTokens: 40, outputTokens: 7, thinkingTokens: 2 },
+          "claude-sonnet-5": { inputTokens: 5, cacheReadInputTokens: 50, cacheCreationInputTokens: 0, outputTokens: 1 },
+        },
+      },
+    ]);
+    const events = await collect((await new ClaudeHarness(query).open(open)).runTurn("x", new AbortController().signal));
+    expect(events).toEqual([
+      { type: "message", text: "Looking." },
+      { type: "tool", name: "Read", status: "started" },
+      { type: "tool", name: "mcp__leveret__leveret_scan", status: "started" },
+      { type: "tool", name: "Read", status: "completed" },
+      { type: "tool", name: "mcp__leveret__leveret_scan", status: "failed" },
+      { type: "message", text: "Done." },
+      { type: "terminal", status: "completed", usage: { input: 25, cachedInput: 350, cacheWrite: 40, output: 8, reasoning: 2 } },
+    ]);
+  });
+
+  it("falls back to the result's usage when modelUsage is empty, and reports error results as failed", async () => {
+    const { query } = fakeQuery([{
+      type: "result", subtype: "error_max_turns", is_error: true, errors: ["too many turns"],
+      usage: { input_tokens: 1, cache_read_input_tokens: 2, cache_creation_input_tokens: 3, output_tokens: 4 }, modelUsage: {},
+    }]);
+    const events = await collect((await new ClaudeHarness(query).open(open)).runTurn("x", new AbortController().signal));
+    expect(events).toEqual([{ type: "terminal", status: "failed", error: "error_max_turns: too many turns", usage: { input: 1, cachedInput: 2, cacheWrite: 3, output: 4 } }]);
+  });
+
+  it("ends an aborted turn as interrupted, with the usage of the API calls seen so far", async () => {
+    const { query, calls } = fakeQuery([assistant("m1", [{ type: "tool_use", id: "t1", name: "Grep", input: {} }])], { hangUntilAbort: true });
+    const signal = new AbortController();
+    const events: HarnessEvent[] = [];
+    for await (const event of (await new ClaudeHarness(query).open(open)).runTurn("x", signal.signal)) {
+      events.push(event);
+      if (event.type === "tool") signal.abort();
+    }
+    expect(calls[0].options.abortController!.signal.aborted).toBe(true);
+    expect(events.at(-1)).toEqual({ type: "terminal", status: "interrupted", usage: { input: 10, cachedInput: 100, cacheWrite: 5, output: 3 } });
+  });
+
+  it("reports a crash without a result as failed", async () => {
+    const query = (() => (async function* () { throw new Error("spawn claude ENOENT"); })()) as unknown as typeof sdkQuery;
+    const events = await collect((await new ClaudeHarness(query).open(open)).runTurn("x", new AbortController().signal));
+    expect(events).toEqual([{ type: "terminal", status: "failed", error: "spawn claude ENOENT", usage: { input: 0, cachedInput: 0, cacheWrite: 0, output: 0 } }]);
+  });
+});

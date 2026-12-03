@@ -1,0 +1,150 @@
+import { BUILTIN_TOOL_NAMES, query as sdkQuery, type EffortLevel, type ModelUsage, type Options, type SDKResultMessage } from "@anthropic-ai/claude-agent-sdk";
+import { join } from "node:path";
+import type { Harness, HarnessEvent, HarnessOpenOptions, HarnessSession, Usage } from "./harness.js";
+
+/** Read-only built-ins the reviewer may use; lenses look things up online, so the web tools stay. */
+export const CLAUDE_READ_ONLY_TOOLS = ["Read", "Grep", "Glob", "WebFetch", "WebSearch"];
+// ToolSearch stays available: Claude Code may defer MCP tools behind it.
+const KEPT_BUILTINS = new Set([...CLAUDE_READ_ONLY_TOOLS, "ToolSearch"]);
+/** Every other built-in (writes, shell, subagents, skills, scheduling) is removed from the model's context. */
+export const CLAUDE_DISALLOWED_TOOLS = BUILTIN_TOOL_NAMES.filter((name) => !KEPT_BUILTINS.has(name));
+
+const STDERR_TAIL = 2_000;
+
+export function claudeQueryOptions(o: HarnessOpenOptions, abortController: AbortController, stderr?: (data: string) => void): Options {
+  return {
+    cwd: o.cwd,
+    model: o.model,
+    ...(o.effort ? { effort: o.effort as EffortLevel } : {}),
+    systemPrompt: o.systemPrompt,
+    settingSources: [],
+    strictMcpConfig: true,
+    persistSession: false,
+    permissionMode: "dontAsk",
+    mcpServers: { leveret: { type: "stdio", command: o.mcp.command, args: o.mcp.args, env: o.mcp.env } },
+    allowedTools: [...CLAUDE_READ_ONLY_TOOLS, "mcp__leveret__*"],
+    disallowedTools: CLAUDE_DISALLOWED_TOOLS,
+    // The SDK replaces the child environment instead of merging, so this is all the harness sees.
+    env: {
+      ...o.env,
+      HOME: o.home,
+      CLAUDE_CONFIG_DIR: join(o.home, ".claude"),
+      CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1",
+      ENABLE_CLAUDEAI_MCP_SERVERS: "false",
+    },
+    abortController,
+    ...(stderr ? { stderr } : {}),
+  };
+}
+
+const ZERO: Usage = { input: 0, cachedInput: 0, cacheWrite: 0, output: 0 };
+
+interface ApiUsage {
+  input_tokens?: number | null;
+  cache_read_input_tokens?: number | null;
+  cache_creation_input_tokens?: number | null;
+  output_tokens?: number | null;
+}
+
+function apiUsage(usage: ApiUsage): Usage {
+  return {
+    input: usage.input_tokens ?? 0,
+    cachedInput: usage.cache_read_input_tokens ?? 0,
+    cacheWrite: usage.cache_creation_input_tokens ?? 0,
+    output: usage.output_tokens ?? 0,
+  };
+}
+
+function addUsage(a: Usage, b: Usage): Usage {
+  const sum: Usage = { input: a.input + b.input, cachedInput: a.cachedInput + b.cachedInput, cacheWrite: (a.cacheWrite ?? 0) + (b.cacheWrite ?? 0), output: a.output + b.output };
+  if (a.reasoning !== undefined || b.reasoning !== undefined) sum.reasoning = (a.reasoning ?? 0) + (b.reasoning ?? 0);
+  return sum;
+}
+
+/** Sums `modelUsage` over every model the turn used (subagents and internal calls included); falls back to the main loop's `usage`. */
+export function claudeResultUsage(result: SDKResultMessage): Usage {
+  const models = Object.values(result.modelUsage ?? {}) as ModelUsage[];
+  if (models.length === 0) return apiUsage(result.usage);
+  return models.reduce<Usage>((sum, m) => addUsage(sum, {
+    input: m.inputTokens,
+    cachedInput: m.cacheReadInputTokens,
+    cacheWrite: m.cacheCreationInputTokens,
+    output: m.outputTokens,
+    ...(m.thinkingTokens !== undefined ? { reasoning: m.thinkingTokens } : {}),
+  }), { ...ZERO });
+}
+
+function resultEvent(result: SDKResultMessage, aborted: boolean): HarnessEvent {
+  const usage = claudeResultUsage(result);
+  if (result.subtype === "success" && !result.is_error) return { type: "terminal", status: "completed", usage };
+  if (aborted) return { type: "terminal", status: "interrupted", usage };
+  const error = result.subtype === "success" ? result.result : [result.subtype, ...result.errors].join(": ");
+  return { type: "terminal", status: "failed", error, usage };
+}
+
+interface Block { type: string; id?: string; name?: string; text?: string; tool_use_id?: string; is_error?: boolean }
+
+export class ClaudeHarness implements Harness {
+  readonly id = "claude" as const;
+  constructor(private readonly query: typeof sdkQuery = sdkQuery) {}
+
+  async open(options: HarnessOpenOptions): Promise<HarnessSession> {
+    const query = this.query;
+    const running = new Set<AbortController>();
+    return {
+      async *runTurn(prompt: string, signal: AbortSignal): AsyncIterable<HarnessEvent> {
+        const controller = new AbortController();
+        const abort = () => controller.abort(signal.reason);
+        if (signal.aborted) abort();
+        signal.addEventListener("abort", abort, { once: true });
+        running.add(controller);
+        let stderr = "";
+        const toolNames = new Map<string, string>();
+        // Per API call, keyed by message id: streamed assistant messages repeat it once per content block.
+        const callUsage = new Map<string, Usage>();
+        let terminal: HarnessEvent | undefined;
+        let failure: string | undefined;
+        try {
+          const turn = query({ prompt, options: claudeQueryOptions(options, controller, (data) => { stderr = (stderr + data).slice(-STDERR_TAIL); }) });
+          for await (const message of turn) {
+            if (message.type === "assistant") {
+              if (message.message.usage) callUsage.set(message.message.id, apiUsage(message.message.usage));
+              const text: string[] = [];
+              for (const block of message.message.content as Block[]) {
+                if (block.type === "text" && block.text) text.push(block.text);
+                if (block.type === "tool_use" && block.id && block.name) {
+                  toolNames.set(block.id, block.name);
+                  yield { type: "tool", name: block.name, status: "started" };
+                }
+              }
+              if (text.length) yield { type: "message", text: text.join("") };
+            } else if (message.type === "user" && Array.isArray(message.message.content)) {
+              for (const block of message.message.content as Block[]) {
+                if (block.type !== "tool_result" || !block.tool_use_id) continue;
+                const name = toolNames.get(block.tool_use_id);
+                if (name) yield { type: "tool", name, status: block.is_error ? "failed" : "completed" };
+              }
+            } else if (message.type === "result") {
+              terminal = resultEvent(message, controller.signal.aborted);
+            }
+          }
+        } catch (error) {
+          failure = error instanceof Error ? error.message : String(error);
+        } finally {
+          signal.removeEventListener("abort", abort);
+          running.delete(controller);
+        }
+        if (!terminal) {
+          // No result message arrives on abort or crash, so usage falls back to the API calls seen so far.
+          const usage = [...callUsage.values()].reduce(addUsage, { ...ZERO });
+          const error = [failure ?? "Claude Code ended without a result", stderr.trim()].filter(Boolean).join("\n");
+          terminal = controller.signal.aborted ? { type: "terminal", status: "interrupted", usage } : { type: "terminal", status: "failed", error, usage };
+        }
+        yield terminal;
+      },
+      async close() {
+        for (const controller of running) controller.abort();
+      },
+    };
+  }
+}
