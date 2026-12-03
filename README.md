@@ -10,13 +10,12 @@ Leveret is a self-hosted, hybrid engine for private code reviews: the successor 
 hosted AI review bots for teams that want reviews to run on their own infrastructure.
 It combines a deterministic static-analysis layer, a code graph built into every
 checkout, a graded noise filter with durable memory, and adversarial agent
-contracts — driven by the AI you bring (BYOAI: your provider and model — Anthropic
-or OpenAI by API key or subscription, or a local OpenAI-compatible endpoint). The
+contracts — driven by the AI you bring (BYOAI: your harness, provider and model —
+Claude Code, Codex, Grok Build or Antigravity, by API key or subscription). The
 engine layer itself never calls an LLM, and Leveret operates no hosted analysis
 service: reviewed-checkout analysis and provider credentials are never routed
 through Leveret-operated infrastructure. The model provider you configure does
-receive the prompts and source excerpts the runner sends it; use a local endpoint to
-keep even that on your network. An optional webhook relay, if you choose one, sees
+receive the prompts and source excerpts the runner sends it. An optional webhook relay, if you choose one, sees
 webhook payloads and a scoped token (see [DESIGN.md](DESIGN.md)); self-hosting
 without it involves no relay.
 
@@ -92,22 +91,30 @@ and posts the review — inline comments plus walkthrough. The App holds only a 
 App key and webhook secret; model credentials live exclusively in the runner. Human
 replies on findings feed `learn`. Getting started + diagram: [docs/app.md](docs/app.md).
 
-**Standardized runner.** `leveret-runner-pi` drives the review/verify contracts
-through a pinned [Pi](https://github.com/earendil-works/pi) runtime. Leveret supplies
-the system prompt, phase-specific terminal submission schema, and read-only review
-tools; Pi supplies the provider/model runtime and trusted host resources. Models
-submit phase results through `leveret_submit_phase`; assistant text is not parsed as
-JSON. Host-installed Pi/OMP extensions and hooks, Pi/Claude/
-Codex skills, prompt templates, and context are loaded. The reviewed checkout is
-never Pi's working directory, so its settings, hooks, skills, prompts, MCP
-configuration, and context cannot extend the session. You choose provider, model,
-and effort (`--model` / `--effort` / `--provider`, or the matching
-`LEVERET_RUNNER_*` env vars; defaults `openai/gpt-5.6-sol` at `high`). Every
-walkthrough records the effective client, model, prompt hash, capabilities, and tool
-metrics. A custom `LEVERET_RUNNER` remains the bring-your-own-harness escape hatch.
+**Standardized runner.** `leveret-runner` drives the review/verify contracts through
+the vendors' own agent harnesses: Claude Code, Codex, Grok Build or Antigravity
+(`--harness claude|codex|grok|antigravity`, default `codex`). Each harness runs with
+its own system prompt and native read/search tools inside a locked-down container
+(Docker or Podman; one image per harness, built with `npm run container:build`), and
+reaches Leveret's review tools over MCP. Models submit phase results through
+`leveret_submit_phase`; assistant text is not parsed as JSON. The harness starts in a
+working directory beside the checkout, with a per-run home holding only its own
+login, so the checkout's own instruction files, settings, hooks, skills and MCP
+configuration, and the host's, do not load. The container reaches the web but not
+local networks. You choose harness, model and effort (`--harness` / `--model` /
+`--effort`, or the matching `LEVERET_RUNNER_*` env vars; defaults `codex`,
+`gpt-5.6-sol`, `high`), and model routing can name a harness per discovery leg.
+Logins: API keys (`ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN`, `CODEX_API_KEY`,
+`XAI_API_KEY`, `GEMINI_API_KEY`) or subscription login files (Codex `auth.json`,
+Grok `auth.json`, the Antigravity profile token), mounted read-write into the
+container. **Subscription logins are supported at your own risk.** The harness can
+read its own login inside the container; use limited or throwaway keys where
+possible. Every walkthrough records the harness, model, sandbox, instruction hashes,
+capabilities, tool metrics and token usage. A custom `LEVERET_RUNNER` remains the
+bring-your-own-harness escape hatch. Reference: [docs/app.md](docs/app.md#runner-reference).
 
 Autonomous reviews retain a private, owner-controlled audit trace by default:
-Pi's native per-attempt sessions, normalized harness events, App/scanner/subprocess
+per-attempt harness event logs, normalized runner events, App/scanner/subprocess
 activity, exact failed output, checksums, and a verified zstd-or-gzip archive under
 `LEVERET_DATA`. Raw content never enters default stdout. See
 [Private audit traces](docs/app.md#private-audit-traces) for policy, retention,
