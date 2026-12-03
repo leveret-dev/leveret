@@ -428,6 +428,26 @@ setInterval(() => {}, 1000);`;
       expect(notices).toEqual([]);
     });
 
+    it("writes back one rotation when mixed web policies gave the harness two copies of the login", async () => {
+      const auth = join(scratch("leveret-login-"), "auth.json");
+      writeFileSync(auth, before);
+      const pool = new HarnessPool({
+        checkout: scratch("leveret-pool-checkout-"), docs: {}, sandbox: { sandbox: "none" }, env: { PATH: "/bin", LEVERET_CODEX_AUTH: auth },
+        factory: (harness) => new ScriptedHarness(async () => {}, undefined, harness),
+      });
+      const [on, off] = await Promise.all([pool.get("codex", "on"), pool.get("codex", "off")]);
+      writeFileSync(on.login!.copy, codexLogin("on"));
+      writeFileSync(off.login!.copy, codexLogin("off"));
+      const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+      try {
+        await pool.close();
+        expect(readFileSync(auth, "utf8")).toBe(codexLogin("on"));
+        expect(stderr.mock.calls.map(([text]) => String(text)).join("")).toMatch(/not written back.*changed on the host/);
+      } finally {
+        stderr.mockRestore();
+      }
+    });
+
     it("leaves a host login that changed during the review alone", async () => {
       const { auth, notices } = await rotate(codexLogin("new"), (_runtime, host) => writeFileSync(host, codexLogin("operator")));
       expect(readFileSync(auth, "utf8")).toBe(codexLogin("operator"));

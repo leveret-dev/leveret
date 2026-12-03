@@ -548,20 +548,17 @@ export class HarnessPool {
   private async stopAll(): Promise<void> {
     this.closed = true;
     this.unhookSignals?.();
-    const runtimes = await Promise.allSettled(this.started.values());
-    await Promise.allSettled(runtimes.map(async (result) => {
-      if (result.status !== "fulfilled") return;
-      const { id, container, login, run } = result.value;
+    const runtimes = (await Promise.allSettled(this.started.values())).flatMap((result) => result.status === "fulfilled" ? [result.value] : []);
+    await Promise.allSettled(runtimes.map((runtime) => runtime.container?.stop()));
+    // One at a time: mixed web policies give a harness two copies of one login, and each write-back checks that
+    // the host file is still the one copied, so the second copy never overwrites the first one's rotation.
+    for (const { id, login, run } of runtimes) {
       try {
-        try {
-          await container?.stop();
-        } finally {
-          if (login) await returnLogin(id, login);
-        }
+        if (login) await returnLogin(id, login).catch(() => {});
       } finally {
-        await run.remove();
+        await run.remove().catch(() => {});
       }
-    }));
+    }
   }
 }
 
@@ -1101,8 +1098,8 @@ export async function runReview(options: ReviewOptions): Promise<void> {
         phase_deadline_ms: runtime.deadlineMs,
         sandbox: sandbox.sandbox,
         harness_images: images,
-        // Only when some agent is without web access, so the default policy keeps its earlier identity.
-        ...(webOff ? { web: Object.fromEntries(WEB_AGENTS.map((agent) => [agent, web[agent].web])), egress_allowlist: egressAllowlist ?? null } : {}),
+        web: Object.fromEntries(WEB_AGENTS.map((agent) => [agent, web[agent].web])),
+        egress_allowlist: egressAllowlist ?? null,
         docs: docNames,
         profile_config_sha256: evidencePack.provenance.profileConfigSha256,
         profile_source_sha256: evidencePack.provenance.profileSourceSha256,

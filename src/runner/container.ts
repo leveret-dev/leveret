@@ -257,7 +257,8 @@ const signalCleanups = new Set<() => Promise<void>>();
 let exitHooked = false;
 
 function removeLive(): void {
-  for (const [name, runtime] of live) spawnSync(runtime, ["rm", "-f", name], { stdio: "ignore" });
+  // Newest first: an egress proxy shares its harness container's network namespace, and Podman refuses to remove the harness container before it.
+  for (const [name, runtime] of [...live].reverse()) spawnSync(runtime, ["rm", "-f", name], { stdio: "ignore" });
   live.clear();
 }
 

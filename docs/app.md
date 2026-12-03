@@ -354,7 +354,10 @@ itself a sandbox whose network the operator controls, and even then it only turn
 web tools off. The proxy's uid rule is tested under Docker; under rootless Podman
 the helper and the proxy share the default user namespace so the rule names the same
 uid, but this is untested. Leveret refuses to run without web access when the
-harness itself would run as uid 10002.
+harness itself would run as uid 10002. A harness whose agents run under both policies runs
+in two containers, each with its own copy of a subscription login; when both refresh
+it during one review, the provider may refuse the second refresh, and only the first
+rotation is written back.
 
 #### Logins
 
