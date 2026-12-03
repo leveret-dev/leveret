@@ -1,9 +1,9 @@
 #!/usr/bin/env node
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
-import { chmod, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { chmod, chown, mkdir, mkdtemp, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import { homedir, hostname, tmpdir } from "node:os";
-import { dirname, join, posix, resolve } from "node:path";
+import { basename, dirname, join, posix, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { auditConfig, openRunnerAudit, withAuditTrace, type AuditWriter } from "../audit.js";
 import { ensureChangeEvidence } from "../change-evidence.js";
@@ -365,17 +365,34 @@ export function loginAccount(harness: HarnessId, text: string): string | undefin
 /** A login copied into the per-run home, and the host file it came from. */
 interface LoginCopy { source: string; copy: string; original: string }
 
-/** Writes a rotated copy back to the host file, in place (it may be a link), only when it names the same account. */
+/**
+ * Writes a rotated copy back to the host file when it still names the same account and the host file is
+ * still the one copied (compare-and-swap). The write goes to a temporary
+ * file beside the host file's real path and renames over it, so a symlinked source stays a link.
+ */
 async function returnLogin(id: HarnessId, login: LoginCopy): Promise<void> {
   const after = await readFile(login.copy, "utf8").catch(() => undefined);
   if (after === undefined || after === login.original) return;
   const account = loginAccount(id, login.original);
-  if (account !== undefined && loginAccount(id, after) === account) {
-    await writeFile(login.source, after);
+  const why = account === undefined ? "Leveret cannot tell which account it names"
+    : loginAccount(id, after) !== account ? "it no longer names the same account"
+    : await readFile(login.source, "utf8").catch(() => undefined) !== login.original ? "the login changed on the host during the review"
+    : undefined;
+  if (why) {
+    process.stderr.write(`leveret-runner: ${id} changed its login during the review; not written back to ${login.source}: ${why}\n`);
     return;
   }
-  const why = account === undefined ? "Leveret cannot tell which account it names" : "it no longer names the same account";
-  process.stderr.write(`leveret-runner: ${id} changed its login during the review; not written back to ${login.source}: ${why}\n`);
+  const target = await realpath(login.source);
+  const { mode, uid, gid } = await stat(target);
+  const temp = join(dirname(target), `.${basename(target)}.${randomUUID()}`);
+  try {
+    await writeFile(temp, after, { mode: mode & 0o777 });
+    if (process.getuid?.() === 0) await chown(temp, uid, gid);
+    await rename(temp, target);
+  } catch (error) {
+    await rm(temp, { force: true });
+    throw error;
+  }
 }
 
 /** How a harness starts leveret-mcp-stdio on the host: the proxy next to this module (`.ts` under tsx, with its loader). */

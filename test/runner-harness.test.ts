@@ -311,6 +311,19 @@ describe("harness pool and logins", () => {
       }
     }
 
+    it("writes a plain token rotation back through a symlinked source, keeping the link", async () => {
+      const { auth, notices } = await rotate(codexLogin("new"), undefined, true);
+      expect(lstatSync(auth).isSymbolicLink()).toBe(true);
+      expect(readFileSync(auth, "utf8")).toBe(codexLogin("new"));
+      expect(notices).toEqual([]);
+    });
+
+    it("leaves a host login that changed during the review alone", async () => {
+      const { auth, notices } = await rotate(codexLogin("new"), (_runtime, host) => writeFileSync(host, codexLogin("operator")));
+      expect(readFileSync(auth, "utf8")).toBe(codexLogin("operator"));
+      expect(notices.join("")).toMatch(/not written back.*changed on the host/);
+    });
+
     it("writes the rotation back even when stopping the container fails", async () => {
       const { auth } = await rotate(codexLogin("new"), (runtime) => {
         runtime.container = { stop: async () => { throw new Error("stop failed"); } } as unknown as Container;
