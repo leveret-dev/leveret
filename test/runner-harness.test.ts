@@ -121,8 +121,11 @@ describe("runPhase through a harness", () => {
       await aborted(turn.signal);
       stopped = true;
     });
-    const options = phaseOptions(await scriptedRuntime(harness), { submitGraceMs: 20 });
+    const options = phaseOptions(await scriptedRuntime(harness), { submitGraceMs: 20, deadlineMs: 10_000 });
+    const started = Date.now();
     await expect(runPhase(options)).resolves.toEqual({ ids: ["R1", "R2"] });
+    // Ended by the submit grace, not by the phase deadline.
+    expect(Date.now() - started).toBeLessThan(5_000);
     expect(stopped).toBe(true);
     expect(options.usage[0]).toMatchObject({ status: "interrupted", cachedInput: 900 });
   });
