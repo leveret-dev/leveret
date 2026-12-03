@@ -5,6 +5,8 @@ import { localLauncher, type ProcessLauncher } from "./harness.js";
 
 /** The profile under `--gemini-dir` that the CLI uses for ACP: its login (`acp_token.json`), logs and state. */
 export const ANTIGRAVITY_APP_DIR = "antigravity-acp";
+/** Its TMPDIR, relative to the per-run home; `prepareRun` creates it. */
+export const ANTIGRAVITY_TMPDIR = join(HARNESS_SETTINGS_DIR.antigravity, ANTIGRAVITY_APP_DIR, "tmp");
 
 /**
  * `agy acp`, as T3 Code starts it, with its profile in the per-run home. Its runtime unpacks into TMPDIR,
@@ -26,7 +28,7 @@ export const antigravityFlavor: AcpFlavor = {
     ...o.env,
     HOME: o.home,
     GEMINI_HOME: join(o.home, HARNESS_SETTINGS_DIR.antigravity),
-    TMPDIR: join(o.home, HARNESS_SETTINGS_DIR.antigravity, ANTIGRAVITY_APP_DIR, "tmp"),
+    TMPDIR: join(o.home, ANTIGRAVITY_TMPDIR),
     // Keep the Google login in the profile's file, not an OS keyring: the 1.5 CLI does so only when it believes it runs over SSH.
     AGY_ACP_FORCE_FILE_STORAGE: "1",
     SSH_CONNECTION: "127.0.0.1 0 127.0.0.1 0",

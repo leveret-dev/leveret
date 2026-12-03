@@ -5,6 +5,7 @@ import { afterAll, describe, expect, it } from "vitest";
 import { containerLauncher, execArgs, LEVERET_IMAGES, netLockArgs, resolveSandbox, runArgs, type ContainerSpec } from "../src/runner/container.js";
 import { HARNESS_SETTINGS_DIR, harnessEnv } from "../src/runner/harness-env.js";
 import { localLauncher } from "../src/runner/harness.js";
+import { ANTIGRAVITY_TMPDIR } from "../src/runner/harness-antigravity.js";
 import { prepareRun, standingInstructions, type RunDir } from "../src/runner/run-dir.js";
 
 const runs: RunDir[] = [];
@@ -86,6 +87,9 @@ describe("prepareRun", () => {
       expect(await readdir(run.work)).toEqual(["project"]);
       expect(run.turnPrompt("PHASE")).toBe(`${standingInstructions([])}\nPHASE`);
     }
+    // Antigravity unpacks its runtime into TMPDIR, which must exist before it starts.
+    const run = runs.at(-1)!;
+    expect((await stat(join(run.home, ANTIGRAVITY_TMPDIR))).isDirectory()).toBe(true);
   });
 
   it("links project/ and docs to the host paths with --sandbox=none, work/ a sister of home/", async () => {

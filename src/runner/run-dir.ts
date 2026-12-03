@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import type { Harness } from "./harness.js";
 import { HARNESS_INSTRUCTIONS_FILE, HARNESS_SETTINGS_DIR } from "./harness-env.js";
+import { ANTIGRAVITY_TMPDIR } from "./harness-antigravity.js";
 
 /** The harness user's home inside the container: the per-run home, with the working directory `work/` beneath it. */
 export const CONTAINER_HOME = "/home/leveret";
@@ -98,6 +99,7 @@ export async function prepareRun(options: PrepareRunOptions): Promise<RunDir> {
     const mcpDir = join(dir, "mcp");
     await mkdir(home, { mode: 0o700 });
     await mkdir(join(home, HARNESS_SETTINGS_DIR[options.harness]), { mode: 0o700 });
+    if (options.harness === "antigravity") await mkdir(join(home, ANTIGRAVITY_TMPDIR), { recursive: true, mode: 0o700 });
     await mkdir(work);
     await mkdir(mcpDir, { mode: 0o700 });
     const standing = standingInstructions(Object.keys(docs));
