@@ -125,19 +125,20 @@ export function parseDuration(value: string): number | null {
   return match[2] === "h" ? amount * 3_600_000 : match[2] === "m" ? amount * 60_000 : amount * 1000;
 }
 
-function parseDocs(values: readonly string[]): Record<string, string> {
+function parseDocs(values: readonly string[], cwd: string): Record<string, string> {
   const docs: Record<string, string> = {};
   for (const value of values) {
     const at = value.indexOf("=");
     if (at <= 0 || at === value.length - 1) throw new Error(`--docs takes name=path, not ${value}`);
     const name = value.slice(0, at);
     if (name in docs) throw new Error(`--docs ${name} given twice`);
-    docs[name] = value.slice(at + 1);
+    docs[name] = resolve(cwd, value.slice(at + 1));
   }
   return docs;
 }
 
-export function runtimeConfig(params: RunnerParams, env: Record<string, string | undefined>): RuntimeConfig {
+/** `cwd` is where relative paths on the command line resolve: the launch directory. */
+export function runtimeConfig(params: RunnerParams, env: Record<string, string | undefined>, cwd = process.cwd()): RuntimeConfig {
   if (env.LEVERET_RUNNER_PROVIDER) throw new Error("LEVERET_RUNNER_PROVIDER was removed: the harness implies the provider; set LEVERET_RUNNER_HARNESS to claude, codex, grok or antigravity");
   const maxTime = params.maxTime ?? env.LEVERET_RUNNER_MAX_TIME ?? "30m";
   const deadlineMs = parseDuration(maxTime);
@@ -162,7 +163,7 @@ export function runtimeConfig(params: RunnerParams, env: Record<string, string |
     discoveryScheduler: discoveryScheduler(params.discoveryScheduler ?? env.LEVERET_DISCOVERY_SCHEDULER, params.discoveryConcurrency ?? env.LEVERET_DISCOVERY_CONCURRENCY),
     sandbox,
     ...(containerRuntime ? { containerRuntime } : {}),
-    docs: parseDocs(params.docs ?? []),
+    docs: parseDocs(params.docs ?? [], cwd),
   };
 }
 
@@ -806,6 +807,8 @@ export interface ReviewOptions {
   runtimeDir: string;
   env: Record<string, string | undefined>;
   argv: string[];
+  /** The launch directory, which relative `--docs` paths resolve against (default: the current one). */
+  cwd?: string;
   audit?: AuditWriter;
   /** Replaces the harness adapters (tests). */
   factory?: HarnessFactory;
@@ -819,7 +822,7 @@ export async function runReview(options: ReviewOptions): Promise<void> {
   const repo = env.LEVERET_REPO;
   const base = env.LEVERET_BASE;
   if (!repo || !base) throw new Error("LEVERET_REPO and LEVERET_BASE are required");
-  const runtime = runtimeConfig(cliParams(options.argv), env);
+  const runtime = runtimeConfig(cliParams(options.argv), env, options.cwd);
   const routing = await loadModelRouting(
     repo,
     env.LEVERET_MODEL_ROUTING,
@@ -1436,7 +1439,7 @@ export async function main(): Promise<void> {
   process.env.LEVERET_SANITIZE_CHILD_ENV = "1";
   process.chdir(runtimeDir);
   try {
-    await withAuditTrace(audit, () => runReview({ runtimeDir, env: process.env, argv: process.argv.slice(2), audit }));
+    await withAuditTrace(audit, () => runReview({ runtimeDir, env: process.env, argv: process.argv.slice(2), cwd: previousCwd, audit }));
   } finally {
     await audit?.writeCapabilities({
       harness: "leveret-runner",

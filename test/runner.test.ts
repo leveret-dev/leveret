@@ -97,6 +97,8 @@ describe("runner configuration and tools", () => {
     })).toMatchObject({ harness: "claude", model: "opus", effort: "low", deadlineMs: 20 * 60_000, sandbox: "none", containerRuntime: "podman" });
     expect(runtimeConfig({}, { LEVERET_RUNNER_HARNESS: "grok", LEVERET_RUNNER_MODEL: "grok-code", LEVERET_SANDBOX: "none" })).toMatchObject({ harness: "grok", model: "grok-code", sandbox: "none" });
     expect(runtimeConfig(cliParams(["--docs", "node=/opt/docs/node", "--docs=react=/opt/docs/react"]), {}).docs).toEqual({ node: "/opt/docs/node", react: "/opt/docs/react" });
+    // Relative paths resolve against the launch directory, not the runner's own working directory.
+    expect(runtimeConfig(cliParams(["--docs", "guides=./guides", "--docs", "node=/opt/docs/node"]), {}, "/launch").docs).toEqual({ guides: "/launch/guides", node: "/opt/docs/node" });
   });
 
   it("rejects unknown harnesses, missing models, bad values and the removed --provider", () => {
