@@ -58,8 +58,8 @@ export function claudeQueryOptions(o: HarnessOpenOptions, abortController: Abort
     allowedTools: [...readRules(o, launcher?.contained === true), "mcp__leveret__*"],
     // The login sits outside the working directory, but in the container the `Read` allow rule above covers
     // every path; a path-scoped deny rule wins over it (and applies to Grep and Glob as well). /proc holds
-    // every process's environment and open files.
-    disallowedTools: [`Read(/${configDir}/**)`, "Read(//proc/**)"],
+    // every process's environment and open files, and /dev/fd links to the reading process's open files.
+    disallowedTools: [`Read(/${configDir}/**)`, "Read(//proc/**)", "Read(//dev/fd/**)"],
     // The SDK replaces the child environment instead of merging, so this is all the harness sees.
     env: {
       ...o.env,
