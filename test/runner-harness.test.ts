@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterAll, describe, expect, it, vi } from "vitest";
 import { Type } from "typebox";
 import { auditConfig, createAuditRun } from "../src/audit.js";
@@ -240,7 +241,7 @@ describe("harness pool and logins", () => {
     expect(readFileSync(copy, "utf8")).toBe("{}\n");
     // The proxy next to the running module, here the TypeScript source.
     expect(existsSync(first.mcpCommand.args.at(-1)!)).toBe(true);
-    expect(first.mcpCommand.args.at(-1)).toMatch(/runner\/mcp-stdio-proxy\.(js|ts)$/);
+    expect(first.mcpCommand.args.at(-1)).toBe(fileURLToPath(new URL("../src/runner/mcp-stdio-proxy.ts", import.meta.url)));
     expect(claude.run.dir).not.toBe(first.run.dir);
     await pool.close();
     expect(existsSync(first.run.dir)).toBe(false);
