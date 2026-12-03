@@ -274,10 +274,13 @@ describe("skip configuration and notice", () => {
     const { tmpdir } = await import("node:os");
     const { join } = await import("node:path");
     const d = mkdtempSync(join(tmpdir(), "lev-skipcfg-"));
-    writeFileSync(join(d, "p.yml"), "review:\n  enabled: false\n  skipTitle: '\\[hold\\]'\n");
+    writeFileSync(join(d, "p.yml"), "review:\n  enabled: false\n  skipTitle: '\\[hold\\]'\n  web: off\n  webAgents:\n    verifier: off\n");
     const p = await loadProfile(join(d, "p.yml"));
     expect(p.review.enabled).toBe(false);
     expect(p.review.skipTitle).toBe("\\[hold\\]");
+    // YAML 1.2: `off` stays the string the web policy reads.
+    expect(p.review.web).toBe("off");
+    expect(p.review.webAgents).toEqual({ verifier: "off" });
     const empty = await loadProfile(join(d, "missing.yml"));
     expect(empty.review.enabled).toBe(true);
   });

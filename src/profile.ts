@@ -34,6 +34,10 @@ export interface ReviewConfig {
   enabled: boolean;
   /** regex; a matching PR title opts that PR out */
   skipTitle?: string;
+  /** `off` turns every agent's web access off; validated by the runner (`narrowWeb`), which only narrows. */
+  web?: unknown;
+  /** Per agent (`verifier: off`), as `web`. */
+  webAgents?: unknown;
 }
 
 export interface Profile {
@@ -67,7 +71,7 @@ export async function loadProfile(path: string): Promise<Profile> {
     suppress?: Partial<SuppressEntry>[];
     custom?: Partial<CustomEngineDef>[];
     reminders?: boolean;
-    review?: { enabled?: boolean; skipTitle?: string };
+    review?: { enabled?: boolean; skipTitle?: string; web?: unknown; webAgents?: unknown };
   };
   const suppress = (doc.suppress ?? []).map((s) => {
     if (!s.rule) throw new Error(`profile ${path}: suppress entry missing rule`);
@@ -86,7 +90,12 @@ export async function loadProfile(path: string): Promise<Profile> {
     suppress,
     custom,
     reminders: doc.reminders !== false,
-    review: { enabled: doc.review?.enabled !== false, skipTitle: doc.review?.skipTitle },
+    review: {
+      enabled: doc.review?.enabled !== false,
+      skipTitle: doc.review?.skipTitle,
+      ...(doc.review?.web !== undefined ? { web: doc.review.web } : {}),
+      ...(doc.review?.webAgents !== undefined ? { webAgents: doc.review.webAgents } : {}),
+    },
   };
 }
 
