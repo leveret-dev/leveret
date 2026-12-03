@@ -104,6 +104,13 @@ describe("Leveret MCP server", () => {
     }
   });
 
+  it("stops listening and removes the socket when handing it to its owner fails", async () => {
+    const socketPath = join(root, "unowned.sock");
+    // No such uid: chown fails as it would for a user without the right to hand the socket over.
+    await expect(startLeveretMcp({ tools: [], socketPath, owner: { uid: 2 ** 32, gid: 2 ** 32 } })).rejects.toThrow();
+    expect(existsSync(socketPath)).toBe(false);
+  });
+
   it("refuses a socket path longer than a Unix socket address holds, naming the path", async () => {
     const long = join(root, "x".repeat(120), "p1.sock");
     await expect(startLeveretMcp({ tools: [], socketPath: long })).rejects.toThrow(/MCP socket path is \d+ bytes, over 100: .*p1\.sock/);

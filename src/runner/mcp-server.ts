@@ -88,17 +88,19 @@ export async function startLeveretMcp<T>(options: LeveretMcpOptions<T>): Promise
     http.once("error", reject);
     http.listen(options.socketPath, () => resolve());
   });
-  // Only the harness's user may connect (the host user's, or `owner`); the bearer token guards it as well.
-  await chmod(options.socketPath, 0o600);
-  if (options.owner) await chown(options.socketPath, options.owner.uid, options.owner.gid);
-  return {
-    socketPath: options.socketPath,
-    token,
-    async close() {
-      await Promise.allSettled([...open].map((server) => server.close()));
-      http.closeAllConnections();
-      await new Promise<void>((resolve) => http.close(() => resolve()));
-      await rm(options.socketPath, { force: true });
-    },
+  const close = async () => {
+    await Promise.allSettled([...open].map((server) => server.close()));
+    http.closeAllConnections();
+    await new Promise<void>((resolve) => http.close(() => resolve()));
+    await rm(options.socketPath, { force: true });
   };
+  try {
+    // Only the harness's user may connect (the host user's, or `owner`); the bearer token guards it as well.
+    await chmod(options.socketPath, 0o600);
+    if (options.owner) await chown(options.socketPath, options.owner.uid, options.owner.gid);
+  } catch (error) {
+    await close();
+    throw error;
+  }
+  return { socketPath: options.socketPath, token, close };
 }
