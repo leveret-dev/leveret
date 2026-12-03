@@ -208,6 +208,17 @@ describe("runPhase through a harness", () => {
     expect(ran).toBe(false);
   });
 
+  it("refuses a submission that arrives after the phase failed at its deadline", async () => {
+    let late: { isError: boolean; text: string } | undefined;
+    const harness = new ScriptedHarness(async (turn) => {
+      await aborted(turn.signal);
+      late = await turn.call("leveret_submit_phase", { ids: ["R1", "R2"] });
+    });
+    await expect(runPhase(phaseOptions(await scriptedRuntime(harness), { deadlineMs: 100 }))).rejects.toThrow(/phase exceeded \d+ms and was aborted/);
+    expect(late).toMatchObject({ isError: true });
+    expect(late!.text).not.toContain("Phase result accepted");
+  });
+
   it("hands Leveret's tools the phase's container, where leveret_probe runs", async () => {
     const seen: unknown[] = [];
     const where: LeveretTool = { ...echo, name: "leveret_where", async execute(_params, ctx) { seen.push(ctx.container); return { content: [{ type: "text", text: "ok" }], details: {} }; } };

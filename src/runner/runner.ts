@@ -637,6 +637,8 @@ export async function runPhase(options: RunPhaseOptions): Promise<unknown> {
     if (options.attemptCounter) options.attemptCounter.count = attempt;
     const context = { phase: options.phase, attempt };
     let submitted = false;
+    /** Set once the attempt has failed: a later submission would be accepted and then discarded. */
+    let failed = false;
     let phaseResult: unknown;
     const turn = new AbortController();
     let graceTimer: ReturnType<typeof setTimeout> | undefined;
@@ -647,6 +649,7 @@ export async function runPhase(options: RunPhaseOptions): Promise<unknown> {
       submission: options.submission,
       onSubmit: (value) => {
         if (submitted) throw new Error(`${PHASE_SUBMISSION_TOOL} accepts one result per phase`);
+        if (failed) throw new Error(`${PHASE_SUBMISSION_TOOL} came too late: this phase attempt already failed`);
         submitted = true;
         phaseResult = value;
         graceTimer = setTimeout(() => turn.abort(new Error("phase result submitted")), options.submitGraceMs ?? SUBMIT_GRACE_MS);
@@ -730,6 +733,7 @@ export async function runPhase(options: RunPhaseOptions): Promise<unknown> {
     } catch (error) {
       // A result accepted before the deadline or a harness failure stands.
       if (submitted) return phaseResult;
+      failed = true;
       await options.audit?.record("lifecycle", "attempt_failed", { error, assistant_text: assistantText }, context);
       if (options.signal?.aborted || error instanceof PhaseDeadlineError || attempt === 2) throw error;
     } finally {
