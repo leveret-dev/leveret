@@ -1,7 +1,7 @@
 import { execFile, spawn, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { accessSync, constants, existsSync } from "node:fs";
-import { lchown, readdir, realpath, stat } from "node:fs/promises";
+import { chmod, chown, lchown, readdir, realpath, stat } from "node:fs/promises";
 import { networkInterfaces } from "node:os";
 import { delimiter, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -58,6 +58,16 @@ export function resolveSandbox(options: { sandbox?: Sandbox; runtime?: string },
 export const CONTAINER_UID = 10001;
 
 export interface Owner { uid: number; gid: number }
+
+/**
+ * Lets the harness read a directory the App cloned as root, and no other host user: group `CONTAINER_UID`, mode
+ * 0750. Root keeps owning it, since git refuses a repository another user owns.
+ */
+export async function shareWithContainer(dir: string): Promise<void> {
+  if (process.getuid?.() !== 0) return;
+  await chown(dir, 0, CONTAINER_UID);
+  await chmod(dir, 0o750);
+}
 
 /** Who the harness runs as inside the container, and who must own the run's files for it to use them. */
 export interface ContainerIdentity {
@@ -271,7 +281,8 @@ export async function startContainer(options: StartContainerOptions): Promise<Co
   if (identity.owner) {
     // A mount shows its source directory's own mode: the checkout and docs are not Leveret's to hand over.
     for (const path of [run.checkout, ...Object.values(run.docs)]) {
-      if (((await stat(path)).mode & 0o005) !== 0o005) throw new Error(`the harness runs as uid ${CONTAINER_UID} when Leveret runs as root, and cannot read ${path}: make it readable by others (chmod o+rx) or run Leveret as another user`);
+      const { mode, gid } = await stat(path);
+      if ((mode & 0o005) !== 0o005 && (gid !== CONTAINER_UID || (mode & 0o050) !== 0o050)) throw new Error(`the harness runs as uid ${CONTAINER_UID} when Leveret runs as root, and cannot read ${path}: make it readable by others (chmod o+rx) or run Leveret as another user`);
     }
     for (const dir of [run.home, run.work, run.mcpDir]) await chownTree(dir, identity.owner);
   }

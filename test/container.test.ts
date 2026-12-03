@@ -1,9 +1,10 @@
+import { execFileSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { lstat, mkdtemp, readdir, readFile, readlink, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeEach, describe, expect, it } from "vitest";
-import { CONTAINER_UID, containerIdentity, containerLauncher, execArgs, LEVERET_IMAGES, LEVERET_PACKAGE_DIR, netLockArgs, resolveSandbox, runArgs, startContainer, type ContainerSpec } from "../src/runner/container.js";
+import { CONTAINER_UID, containerIdentity, containerLauncher, execArgs, LEVERET_IMAGES, LEVERET_PACKAGE_DIR, netLockArgs, resolveSandbox, runArgs, shareWithContainer, startContainer, type ContainerSpec } from "../src/runner/container.js";
 import { HarnessPool } from "../src/runner/runner.js";
 import { ScriptedHarness } from "./scripted-harness.js";
 import { HARNESS_SETTINGS_DIR, HARNESS_WRITABLE_HOME, harnessEnv } from "../src/runner/harness-env.js";
@@ -279,6 +280,18 @@ esac
     // The checkout is the operator's: Leveret does not hand it over, and refuses one the container user cannot read.
     chmodSync(run.checkout, 0o700);
     await expect(startContainer({ runtime: "docker", harness: "codex", run, packageDir: pkg })).rejects.toThrow(/cannot read .*leveret-checkout-.*chmod o\+rx/);
+    // A clone the App shared with the container user alone, through its group, is readable to it.
+    await shareWithContainer(run.checkout);
+    await (await startContainer({ runtime: "docker", harness: "codex", run, packageDir: pkg })).stop();
+  });
+
+  it.skipIf(!root)("shares a clone with the container user alone, leaving it root's so git still works in it", async () => {
+    const clone = await mkdtemp(join(tmpdir(), "leveret-clone-"));
+    execFileSync("git", ["init", "-q", clone]);
+    await shareWithContainer(clone);
+    expect(statSync(clone)).toMatchObject({ uid: 0, gid: CONTAINER_UID });
+    expect(statSync(clone).mode & 0o777).toBe(0o750);
+    expect(execFileSync("git", ["rev-parse", "--git-dir"], { cwd: clone, encoding: "utf8" }).trim()).toBe(".git");
   });
 
   it("says to build a missing image, but reports any other runtime failure as it is", async () => {
