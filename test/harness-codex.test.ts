@@ -165,6 +165,23 @@ setInterval(() => {}, 1000);
     expect(isAlive(fake.record().pid)).toBe(false);
   });
 
+  it("still aborts a child that closed its stdout but keeps running", async () => {
+    const fake = fakeCodex(`import("node:fs").then((fs) => fs.closeSync(1));\n${hang}`);
+    const signal = new AbortController();
+    setTimeout(() => signal.abort(), 300);
+    const events = await collect((await new CodexHarness(fake.command, 100).open(open)).runTurn("x", signal.signal));
+    expect(events.at(-1)).toMatchObject({ type: "terminal", status: "interrupted" });
+    expect(isAlive(fake.record().pid)).toBe(false);
+  });
+
+  it("closes a child that closed its stdout but keeps running", async () => {
+    const fake = fakeCodex(`import("node:fs").then((fs) => fs.closeSync(1));\n${hang}`);
+    const session = await new CodexHarness(fake.command, 100).open(open);
+    setTimeout(() => void session.close(), 300);
+    expect((await collect(session.runTurn("x", new AbortController().signal))).at(-1)).toMatchObject({ type: "terminal", status: "interrupted" });
+    expect(isAlive(fake.record().pid)).toBe(false);
+  });
+
   it("kills the child when the consumer stops iterating early", async () => {
     const fake = fakeCodex(hang);
     for await (const event of (await new CodexHarness(fake.command, 100).open(open)).runTurn("x", new AbortController().signal)) {

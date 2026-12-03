@@ -118,6 +118,7 @@ export class CodexHarness implements Harness {
         const errors: string[] = [];
         const started = new Set<string>();
         let drained = false;
+        let exit: Awaited<typeof exited>;
         try {
           for await (const line of createInterface({ input: child.stdout, crlfDelay: Infinity })) {
             let event: CodexEvent;
@@ -145,13 +146,14 @@ export class CodexHarness implements Harness {
             }
           }
           drained = true;
+          // stdout can end before the process does: an abort or close still stops it until it exits.
+          exit = await exited;
         } finally {
           // The consumer stopped iterating early: never leave the child running.
           if (!drained) kill();
           signal.removeEventListener("abort", kill);
           running.delete(kill);
         }
-        const exit = await exited;
 
         const turnUsage = usage ?? { ...ZERO_USAGE };
         if (stopped) {
