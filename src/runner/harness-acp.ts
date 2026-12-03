@@ -317,6 +317,8 @@ export class AcpHarness implements Harness {
       signal.addEventListener("abort", stop, { once: true });
       stopping.add(stop);
       try {
+        // A turn cancelled before the agent started never starts it: the agent might never answer initialize.
+        if (cancelled && !session) throw new Error("cancelled before the agent started");
         session ??= start();
         const opened = await session;
         sessionId = current.sessionId = opened.sessionId;

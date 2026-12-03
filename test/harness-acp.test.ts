@@ -362,12 +362,18 @@ handlers["session/cancel"] = () => reply(pending, { stopReason: "cancelled" });`
     expect((await collect(session.runTurn("x", never))).at(-1)).toMatchObject({ type: "terminal", status: "failed" });
   });
 
-  it("ends a turn aborted before it starts as interrupted without prompting", async () => {
-    const fake = fakeAgent("");
+  it("ends a turn aborted before it starts as interrupted without starting the agent", async () => {
+    // An agent that never answers initialize: a cancelled first turn must not wait on it.
+    const fake = fakeAgent(`handlers.initialize = () => {};`);
     const abort = new AbortController();
     abort.abort();
-    const events = await collect((await new GrokHarness(fake.command, 100).open(open)).runTurn("x", abort.signal));
-    expect(events).toEqual([{ type: "terminal", status: "interrupted", usage: ZERO }]);
+    const session = await new GrokHarness(fake.command, 100).open(open);
+    try {
+      expect(await collect(session.runTurn("x", abort.signal))).toEqual([{ type: "terminal", status: "interrupted", usage: ZERO }]);
+      expect(() => fake.record()).toThrow(/ENOENT/);
+    } finally {
+      await session.close();
+    }
   });
 
   it("interrupts a running turn on close and stops the agent", async () => {
