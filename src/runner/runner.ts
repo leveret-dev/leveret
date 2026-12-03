@@ -388,7 +388,8 @@ function withoutRotated(text: string): unknown {
 /**
  * Writes a rotated copy back to the host file when it still names the same account, changed nothing but the
  * rotated fields, and the host file is still the one copied (compare-and-swap). The write goes to a temporary
- * file beside the host file's real path and renames over it, so a symlinked source stays a link.
+ * file beside the host file's real path and renames over it, so a symlinked source stays a link; when that
+ * fails, it overwrites the real path in place.
  */
 async function returnLogin(id: HarnessId, login: LoginCopy): Promise<void> {
   const after = await readFile(login.copy, "utf8").catch(() => undefined);
@@ -410,9 +411,12 @@ async function returnLogin(id: HarnessId, login: LoginCopy): Promise<void> {
     await writeFile(temp, after, { mode: mode & 0o777 });
     if (process.getuid?.() === 0) await chown(temp, uid, gid);
     await rename(temp, target);
-  } catch (error) {
+  } catch {
     await rm(temp, { force: true });
-    throw error;
+    // A bind-mounted file cannot be renamed over, and a read-only directory takes no temporary file.
+    await writeFile(target, after).catch((error: Error) => {
+      process.stderr.write(`leveret-runner: ${id} rotated its login during the review; not written back to ${login.source}: ${error.message}\n`);
+    });
   }
 }
 

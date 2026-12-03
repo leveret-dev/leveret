@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, describe, expect, it, vi } from "vitest";
 import { Type } from "typebox";
@@ -12,6 +12,18 @@ import type { Container } from "../src/runner/container.js";
 import type { Harness } from "../src/runner/harness.js";
 import type { LeveretTool } from "../src/runner/tools.js";
 import { aborted, ScriptedHarness, type ScriptedTurn } from "./scripted-harness.js";
+
+// Root ignores directory permissions and tests cannot bind-mount, so a failing rename or write is injected.
+const failing = vi.hoisted(() => ({ rename: undefined as NodeJS.ErrnoException | undefined, writeFile: undefined as string | undefined }));
+vi.mock("node:fs/promises", async (original) => {
+  const actual = await original<typeof import("node:fs/promises")>();
+  return {
+    ...actual,
+    rename: (...args: Parameters<typeof actual.rename>) => (failing.rename ? Promise.reject(failing.rename) : actual.rename(...args)),
+    writeFile: (...args: Parameters<typeof actual.writeFile>) =>
+      (args[0] === failing.writeFile ? Promise.reject(Object.assign(new Error("EACCES: permission denied"), { code: "EACCES" })) : actual.writeFile(...args)),
+  };
+});
 
 const roots: string[] = [];
 const pools: HarnessPool[] = [];
@@ -357,6 +369,23 @@ describe("harness pool and logins", () => {
       }
       const { auth } = await rotate(withTokens({ access_token: jwt("acct-1") }));
       expect(readFileSync(auth, "utf8")).toBe(withTokens({ access_token: jwt("acct-1") }));
+    });
+
+    it("writes the rotation in place when the rename fails, and only notices when that fails too", async () => {
+      failing.rename = Object.assign(new Error("EBUSY: resource busy or locked"), { code: "EBUSY" });
+      try {
+        const written = await rotate(codexLogin("new"));
+        expect(readFileSync(written.auth, "utf8")).toBe(codexLogin("new"));
+        expect(readdirSync(dirname(written.auth))).toEqual(["auth.json"]);
+        expect(written.notices).toEqual([]);
+        const refused = await rotate(codexLogin("new"), (_runtime, auth) => { failing.writeFile = realpathSync(auth); });
+        expect(readFileSync(refused.auth, "utf8")).toBe(before);
+        expect(readdirSync(dirname(refused.auth))).toEqual(["auth.json"]);
+        expect(refused.notices.join("")).toMatch(/not written back.*EACCES/);
+      } finally {
+        failing.rename = undefined;
+        failing.writeFile = undefined;
+      }
     });
 
     it("writes the rotation back even when stopping the container fails", async () => {
