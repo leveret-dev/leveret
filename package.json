@@ -8,6 +8,7 @@
     "leveret-app": "dist/app/server.js",
     "leveret-audit": "dist/audit-inspect.js",
     "leveret-runner-pi": "dist/runner/pi.js",
+    "leveret-mcp-stdio": "dist/runner/mcp-stdio-proxy.js",
     "leveret-prefetch-serena": "dist/runner/prefetch-serena.js"
   },
   "scripts": {

@@ -1,6 +1,6 @@
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
-import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
+import type { LeveretTool } from "./tools.js";
 import type { TSchema } from "typebox";
 import { existsSync, realpathSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
@@ -295,7 +295,7 @@ function textContent(result: unknown): string {
 }
 
 export interface SerenaBridge {
-  tools: ToolDefinition[];
+  tools: LeveretTool[];
   close(): Promise<void>;
   version?: string;
   pid?: number;
@@ -354,14 +354,14 @@ export async function connectSerena(repo: string, runtimeRoot: string, command =
       }
       indexedLanguages.push(language);
     }
-    const tools: ToolDefinition[] = listed.tools
+    const tools: LeveretTool[] = listed.tools
       .filter((tool) => READ_ONLY_TOOLS.has(tool.name))
       .map((tool) => ({
         name: `lsp_${tool.name}`,
         label: `LSP ${tool.name}`,
         description: tool.description ?? `Serena ${tool.name}`,
-        parameters: tool.inputSchema as TSchema,
-        async execute(_toolCallId, params, signal) {
+        inputSchema: tool.inputSchema as TSchema,
+        async execute(params, { signal }) {
           const result = await client.callTool(
             { name: tool.name, arguments: params as Record<string, unknown> },
             undefined,

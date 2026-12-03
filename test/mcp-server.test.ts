@@ -1,0 +1,183 @@
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { z } from "zod";
+import { materializeChangeEvidence } from "../src/change-evidence.js";
+import { startLeveretMcp, type LeveretMcp } from "../src/runner/mcp-server.js";
+import { buildLeveretTools, zodPhaseSubmission, type LeveretTool, type LeveretToolsBundle, type ToolOutcome } from "../src/runner/tools.js";
+
+const root = mkdtempSync(join(tmpdir(), "leveret-mcp-server-"));
+const repo = join(root, "repo");
+const env = {
+  ...process.env,
+  GIT_AUTHOR_NAME: "Leveret Test",
+  GIT_AUTHOR_EMAIL: "leveret@example.invalid",
+  GIT_COMMITTER_NAME: "Leveret Test",
+  GIT_COMMITTER_EMAIL: "leveret@example.invalid",
+};
+const git = (args: string[]) => execFileSync("git", args, { cwd: repo, env, encoding: "utf8" }).trim();
+
+const throwing: LeveretTool = {
+  name: "test_throw",
+  label: "Throw",
+  description: "Always fails.",
+  inputSchema: { type: "object", properties: { reason: { type: "string" } }, required: ["reason"] } as never,
+  async execute(params) {
+    throw new Error(`boom: ${(params as { reason: string }).reason}`);
+  },
+};
+
+let bundle: LeveretToolsBundle;
+let mcp: LeveretMcp;
+const submitted: unknown[] = [];
+const outcomes: Array<[string, ToolOutcome]> = [];
+
+async function connect(token = mcp.token): Promise<Client> {
+  const client = new Client({ name: "leveret-test", version: "0.0.0" });
+  await client.connect(new StreamableHTTPClientTransport(new URL(mcp.url), {
+    requestInit: { headers: { authorization: `Bearer ${token}` } },
+  }));
+  return client;
+}
+
+function firstText(result: { content: unknown }): string {
+  return (result.content as Array<{ text: string }>).map((item) => item.text).join("\n");
+}
+
+beforeAll(async () => {
+  mkdirSync(repo);
+  git(["init", "-b", "main"]);
+  writeFileSync(join(repo, "a.txt"), "one\n");
+  git(["add", "--", "."]);
+  git(["-c", "commit.gpgsign=false", "commit", "-m", "base"]);
+  const base = git(["rev-parse", "HEAD"]);
+  writeFileSync(join(repo, "a.txt"), "two\n");
+  git(["-c", "commit.gpgsign=false", "commit", "-am", "head"]);
+  const evidence = await materializeChangeEvidence(repo, base, join(root, "change-evidence.v1.json"));
+  bundle = await buildLeveretTools({
+    repo, base, profilePath: join(repo, ".trusted-profile.yml"), rulesRoot: repo, memoryRepo: repo,
+    graphLive: false, sandboxed: false, evidence,
+  });
+  mcp = await startLeveretMcp({
+    tools: [...bundle.tools, throwing],
+    submission: zodPhaseSubmission(z.object({ concerns: z.array(z.string()) }).strict()),
+    onSubmit: (value) => submitted.push(value),
+    onToolOutcome: (id, outcome) => outcomes.push([id, outcome]),
+  });
+}, 30_000);
+
+afterAll(async () => {
+  await mcp?.close();
+  await bundle?.close();
+  rmSync(root, { recursive: true, force: true });
+});
+
+describe("Leveret MCP server", () => {
+  it("binds to loopback and lists the shared tools plus the submission tool", async () => {
+    expect(new URL(mcp.url).hostname).toBe("127.0.0.1");
+    const client = await connect();
+    try {
+      const names = (await client.listTools()).tools.map((tool) => tool.name);
+      expect(names).toEqual(expect.arrayContaining([...bundle.capabilities.tool_inventory, "test_throw", "leveret_submit_phase"]));
+      expect(names).toHaveLength(bundle.capabilities.tool_inventory.length + 2);
+    } finally {
+      await client.close();
+    }
+  });
+
+  it("rejects requests without the bearer token", async () => {
+    const body = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" });
+    const headers = { "content-type": "application/json", accept: "application/json, text/event-stream" };
+    expect((await fetch(mcp.url, { method: "POST", headers, body })).status).toBe(401);
+    expect((await fetch(mcp.url, { method: "POST", headers: { ...headers, authorization: "Bearer wrong" }, body })).status).toBe(401);
+    expect((await fetch(mcp.url, { method: "POST", headers: { ...headers, authorization: `Bearer ${mcp.token}x` }, body })).status).toBe(401);
+    await expect(connect("wrong")).rejects.toThrow();
+  });
+
+  it("prefixes tool results with a server-minted evidence id and reports the outcome under it", async () => {
+    const client = await connect();
+    try {
+      const result = await client.callTool({ name: "leveret_diff", arguments: { kind: "manifest" } });
+      expect(result.isError).toBeFalsy();
+      const text = firstText(result);
+      const id = /^evidence_id: (ev-\d+-[0-9a-f]+)\n/.exec(text)?.[1];
+      expect(id).toBeDefined();
+      expect(text).toContain("a.txt");
+      expect(outcomes).toContainEqual([id, { timedOut: false, nonzeroExit: false }]);
+      const again = firstText(await client.callTool({ name: "leveret_diff", arguments: { kind: "manifest" } }));
+      expect(again).not.toContain(`evidence_id: ${id}\n`);
+    } finally {
+      await client.close();
+    }
+  });
+
+  it("rejects arguments that do not match the tool schema", async () => {
+    const client = await connect();
+    try {
+      const result = await client.callTool({ name: "leveret_diff", arguments: {} });
+      expect(result.isError).toBe(true);
+      expect(firstText(result)).toMatch(/invalid arguments for leveret_diff/);
+    } finally {
+      await client.close();
+    }
+  });
+
+  it("accepts a valid phase submission and returns a tool error for an invalid one", async () => {
+    const client = await connect();
+    try {
+      const invalid = await client.callTool({ name: "leveret_submit_phase", arguments: { concerns: [1] } });
+      expect(invalid.isError).toBe(true);
+      expect(firstText(invalid)).toMatch(/expected string/i);
+      expect(submitted).toEqual([]);
+      const valid = await client.callTool({ name: "leveret_submit_phase", arguments: { concerns: ["x"] } });
+      expect(valid.isError).toBeFalsy();
+      expect(submitted).toEqual([{ concerns: ["x"] }]);
+    } finally {
+      await client.close();
+    }
+  });
+
+  it("turns a throwing tool into a tool error and keeps serving", async () => {
+    const client = await connect();
+    try {
+      const failed = await client.callTool({ name: "test_throw", arguments: { reason: "nope" } });
+      expect(failed.isError).toBe(true);
+      expect(firstText(failed)).toBe("boom: nope");
+      const outcome = outcomes.at(-1)!;
+      expect(outcome[0]).toMatch(/^ev-\d+-[0-9a-f]+$/);
+      expect(outcome[1]).toEqual({ timedOut: false, nonzeroExit: false });
+      const ok = await client.callTool({ name: "leveret_memory", arguments: {} });
+      expect(ok.isError).toBeFalsy();
+      expect(firstText(ok)).toMatch(/^evidence_id: ev-/);
+    } finally {
+      await client.close();
+    }
+  });
+});
+
+describe("leveret-mcp-stdio", () => {
+  it("forwards the tool list and tool calls to the HTTP server", async () => {
+    const client = new Client({ name: "leveret-test", version: "0.0.0" });
+    await client.connect(new StdioClientTransport({
+      command: process.execPath,
+      args: [join(process.cwd(), "node_modules/tsx/dist/cli.mjs"), join(process.cwd(), "src/runner/mcp-stdio-proxy.ts")],
+      env: { PATH: process.env.PATH ?? "", LEVERET_MCP_URL: mcp.url, LEVERET_MCP_TOKEN: mcp.token },
+      stderr: "pipe",
+    }));
+    try {
+      const direct = await connect();
+      const expected = (await direct.listTools()).tools;
+      await direct.close();
+      expect((await client.listTools()).tools).toEqual(expected);
+      const result = await client.callTool({ name: "leveret_memory", arguments: {} });
+      expect(firstText(result)).toMatch(/^evidence_id: ev-/);
+    } finally {
+      await client.close();
+    }
+  });
+});
