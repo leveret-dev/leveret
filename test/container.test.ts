@@ -3,7 +3,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, 
 import { lstat, mkdtemp, readdir, readFile, readlink, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CONTAINER_UID, containerIdentity, containerLauncher, EGRESS_PROXY_ENV, egressProxyArgs, execArgs, LEVERET_IMAGES, LEVERET_PACKAGE_DIR, netLockArgs, PROXY_UID, resolveSandbox, runArgs, shareWithContainer, startContainer, type ContainerSpec } from "../src/runner/container.js";
 import { HarnessPool } from "../src/runner/runner.js";
 import { ScriptedHarness } from "./scripted-harness.js";
@@ -260,6 +260,7 @@ case "$1 $2" in
   "image inspect") if [ -n "\${FAKE_IMAGE_ERROR:-}" ]; then echo "$FAKE_IMAGE_ERROR" >&2; exit 1; fi; echo "[]" ;;
   "info --format") echo "$FAKE_INFO" ;;
   "run -d") echo 0123abcd ;;
+  "exec --user") if [ -n "\${FAKE_EXEC_ERROR:-}" ]; then echo "$FAKE_EXEC_ERROR" >&2; exit 1; fi ;;
 esac
 `;
   for (const name of ["docker", "podman"]) writeFileSync(join(fake, name), script, { mode: 0o755 });
@@ -275,10 +276,10 @@ esac
   const root = process.getuid!() === 0;
   beforeEach(() => {
     writeFileSync(log, "");
-    Object.assign(process.env, { PATH: `${fake}:${saved.PATH}`, FAKE_RUNTIME_LOG: log, FAKE_INFO: '["name=seccomp,profile=builtin"]', FAKE_IMAGE_ERROR: "" });
+    Object.assign(process.env, { PATH: `${fake}:${saved.PATH}`, FAKE_RUNTIME_LOG: log, FAKE_INFO: '["name=seccomp,profile=builtin"]', FAKE_IMAGE_ERROR: "", FAKE_EXEC_ERROR: "" });
   });
   afterEach(() => {
-    for (const name of ["PATH", "FAKE_RUNTIME_LOG", "FAKE_INFO", "FAKE_IMAGE_ERROR"]) {
+    for (const name of ["PATH", "FAKE_RUNTIME_LOG", "FAKE_INFO", "FAKE_IMAGE_ERROR", "FAKE_EXEC_ERROR"]) {
       if (saved[name] === undefined) delete process.env[name];
       else process.env[name] = saved[name];
     }
@@ -353,6 +354,28 @@ esac
     expect(proxy).toBeLessThan(ready);
     await container.stop();
     expect(calls()).toEqual(expect.arrayContaining([`rm -f ${container.name}-egress`, `rm -f ${container.name}`]));
+  });
+
+  it("stops the proxy, then the container, when the proxy never accepts connections", async () => {
+    const run = await newRun("claude");
+    process.env.FAKE_EXEC_ERROR = "connect ECONNREFUSED";
+    await expect(startContainer({ runtime: "docker", harness: "claude", run, packageDir: pkg, web: "off" })).rejects.toThrow(/the egress proxy did not start/);
+    const name = /--name (\S+)/.exec(calls().find((line) => line.startsWith("run -d"))!)![1];
+    const removed = calls().filter((line) => line.startsWith("rm -f"));
+    expect(removed).toEqual([`rm -f ${name}-egress`, `rm -f ${name}`]);
+  });
+
+  it("refuses to review without web access when the harness would run as the proxy's uid", async () => {
+    const run = await newRun("claude");
+    const uid = vi.spyOn(process, "getuid").mockReturnValue(PROXY_UID);
+    const gid = vi.spyOn(process, "getgid").mockReturnValue(PROXY_UID);
+    try {
+      await expect(startContainer({ runtime: "docker", harness: "claude", run, packageDir: pkg, web: "off" })).rejects.toThrow(/would run as uid 10002, the egress proxy's/);
+    } finally {
+      uid.mockRestore();
+      gid.mockRestore();
+    }
+    expect(calls().some((line) => line.startsWith("run -d"))).toBe(false);
   });
 
   it("starts no proxy for a container with web access", async () => {

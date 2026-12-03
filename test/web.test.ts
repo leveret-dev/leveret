@@ -45,6 +45,8 @@ describe("web policy", () => {
     });
     // "on" never widens what the operator turned off.
     expect(narrowWeb(operatorWeb({ web: "off" }, {}), { web: "on", webAgents: { verifier: "on" } })).toEqual(all("off", "flag"));
+    // `on` in the base file narrows nothing either.
+    expect(narrowWeb(operator, { web: "on", webAgents: { correctness: "on" } })).toEqual(operator);
   });
 
   it("refuses a .leveret.yml web setting it does not understand", () => {

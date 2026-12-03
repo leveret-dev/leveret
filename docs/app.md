@@ -313,14 +313,19 @@ fails the review.
   uid 10002, with every capability dropped and a read-only root. After the usual local
   network rules, the network lock lets only that uid's traffic out, DNS included, and
   rejects every other non-loopback packet. The proxy tunnels `CONNECT` (and forwards
-  plain HTTP) only to its allowlist; it resolves names itself, so the harness needs no
+  plain HTTP) only to its allowlist, and a tunnel carries only TLS whose ClientHello
+  names the `CONNECT` host: the provider hosts sit on shared CDN edges (Cloudflare,
+  Google's front end) that serve any of their sites by server name, so checking the
+  host alone would let the harness reach those sites through an allowlisted address
+  (domain fronting). The proxy resolves names itself, so the harness needs no
   DNS, and the local network rules still apply to it. The harness gets `HTTPS_PROXY`,
   `HTTP_PROXY` (both spellings), `NO_PROXY=localhost,127.0.0.1` and
   `NODE_USE_ENV_PROXY=1`. A client that ignores them fails closed.
 - **Tools.** Claude Code loads neither `WebFetch` nor `WebSearch`; Codex runs with
   `web_search="disabled"`; Grok Build runs with `--disable-web-search` and
   `GROK_WEB_FETCH=0`. Antigravity has no setting Leveret could verify that removes its
-  web tools (`search_web`, `read_url_content`), so only the network block applies to it.
+  web tools (`search_web`, `read_url_content`), and its search may run at the provider,
+  so the runner refuses an agent without web access whose route is Antigravity.
 - **Instructions.** The standing instructions tell the agent that web access is off,
   so it does not spend turns trying.
 
@@ -346,7 +351,7 @@ Limitations: the provider's own server-side tools (a search the provider runs fo
 the model, if its API offers one to that harness) are outside the container and not
 controlled. Claude Code and Codex were checked to offer the model no web tool with
 web access off; Grok Build's `--disable-web-search` is its own help text's switch,
-not checked against a request; Antigravity is not covered. The provider hosts themselves stay
+not checked against a request. The provider hosts themselves stay
 reachable, so a prompt-injected reviewer can still send what it reads to its own
 provider account. `--sandbox none` cannot block the network: the runner refuses an
 agent without web access there unless `LEVERET_SANDBOXED=1` asserts that the host is
