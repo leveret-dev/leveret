@@ -4,6 +4,7 @@ import { resolve } from "node:path";
 import { z } from "zod";
 import { pathIsInside } from "../path.js";
 import type { Harness } from "./harness.js";
+import { checkEffort } from "./harness-env.js";
 
 export const DISCOVERY_SCHEDULERS = ["serial/v1", "bounded-concurrent/v1"] as const;
 export type DiscoverySchedulerId = typeof DISCOVERY_SCHEDULERS[number];
@@ -114,6 +115,9 @@ export async function loadModelRouting(
   const routes = config.mode === "fixed"
     ? { correctness: config.route, "test-honesty": config.route, "contract-operability": config.route, verifier: config.route }
     : config.routes;
+  for (const [phase, route] of Object.entries(routes)) {
+    try { checkEffort(route.harness, route.effort); } catch (error) { throw new Error(`model routing route ${phase}: ${(error as Error).message}`); }
+  }
   return { config, sha256: actualSha256, source, routes };
 }
 

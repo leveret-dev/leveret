@@ -4,6 +4,18 @@ export const DEFAULT_HARNESS: Harness["id"] = "codex";
 /** Each harness's default model; a harness without one needs `--model`. */
 export const DEFAULT_MODELS: Partial<Record<Harness["id"], string>> = { codex: "gpt-5.6-sol", claude: "opus" };
 
+/** The effort levels a harness takes, where its CLI checks them (Codex 0.173 sends `off` as `none`). */
+export const HARNESS_EFFORTS: Partial<Record<Harness["id"], readonly string[]>> = {
+  codex: ["off", "minimal", "low", "medium", "high", "xhigh"],
+  claude: ["low", "medium", "high", "xhigh", "max"],
+};
+
+/** Refuses at startup an effort the harness would reject (or silently ignore) mid-review. */
+export function checkEffort(harness: Harness["id"], effort: string): void {
+  const levels = HARNESS_EFFORTS[harness];
+  if (levels && !levels.includes(effort)) throw new Error(`${harness} takes effort ${levels.slice(0, -1).join(", ")} or ${levels.at(-1)}, not ${effort}`);
+}
+
 /** The login variables each harness reads; subscription logins live in the per-run home instead. */
 export const HARNESS_LOGIN_VARS: Record<Harness["id"], readonly string[]> = {
   claude: ["ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"],

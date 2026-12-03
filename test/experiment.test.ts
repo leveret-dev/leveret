@@ -82,6 +82,7 @@ describe("experiment scheduler and routing", () => {
       expect((await loadModelRouting(process.cwd(), path, hash(routedBytes), route)).routes.correctness.harness).toBe("claude");
       for (const [bad, message] of [
         [{ ...config, route: { ...route, harness: "pi" } }, /harness/],
+        [{ ...routed, routes: { ...routed.routes, verifier: { harness: "claude", model: "opus", effort: "minimal" } } }, /verifier: claude takes effort low, medium, high, xhigh or max, not minimal/],
         [{ ...config, route: { provider: "openai", model: "m", effort: "high" } }, /./],
         [{ schema: "leveret.model-routing/v1", mode: "fixed", route: { provider: "openai", model: "m", effort: "high" } }, /rewrite it as leveret.model-routing\/v2/],
       ] as const) {

@@ -71,6 +71,12 @@ describe("CodexHarness", () => {
     expect(rec.argv.join(" ")).not.toContain('"t"');
   });
 
+  it("sends effort off as Codex's none", async () => {
+    const fake = fakeCodex(`out({ type: "turn.completed", usage: ${JSON.stringify(usage)} });`);
+    await collect((await new CodexHarness(fake.command).open({ ...open, effort: "off" })).runTurn("x", new AbortController().signal));
+    expect(fake.record().argv).toContain('model_reasoning_effort="none"');
+  });
+
   it("leaves the reasoning effort unset when none is given", async () => {
     const fake = fakeCodex(`out({ type: "turn.completed", usage: ${JSON.stringify(usage)} });`);
     await collect((await new CodexHarness(fake.command).open({ ...open, effort: undefined })).runTurn("x", new AbortController().signal));

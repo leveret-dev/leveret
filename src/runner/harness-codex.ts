@@ -32,7 +32,7 @@ export function codexArgs(o: HarnessOpenOptions, contained = false): string[] {
     "exec", "--json", "--ephemeral", "--skip-git-repo-check", "--ignore-user-config", "--ignore-rules",
     "-C", o.cwd,
     "-m", o.model,
-    ...(o.effort ? ["-c", `model_reasoning_effort=${toml(o.effort)}`] : []),
+    ...(o.effort ? ["-c", `model_reasoning_effort=${toml(o.effort === "off" ? "none" : o.effort)}`] : []),
     // Codex's read-only sandbox needs user namespaces (bubblewrap), which a container with every capability
     // dropped and the default seccomp profile refuses, so every shell command would fail there. Inside the
     // container, its read-only mounts, dropped capabilities and network lock are the sandbox instead.

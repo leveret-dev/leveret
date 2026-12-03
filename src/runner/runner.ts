@@ -66,7 +66,7 @@ import {
   type SpecializedDiscoveryResult,
 } from "./discovery-legs.js";
 import { localLauncher, type Harness, type HarnessEvent, type ProcessLauncher, type Usage } from "./harness.js";
-import { DEFAULT_HARNESS, DEFAULT_MODELS, HARNESS_LOGIN_VARS, harnessEnv } from "./harness-env.js";
+import { checkEffort, DEFAULT_HARNESS, DEFAULT_MODELS, HARNESS_LOGIN_VARS, harnessEnv } from "./harness-env.js";
 import { ClaudeHarness } from "./harness-claude.js";
 import { CodexHarness } from "./harness-codex.js";
 import { GrokHarness } from "./harness-grok.js";
@@ -146,6 +146,7 @@ export function runtimeConfig(params: RunnerParams, env: Record<string, string |
   if (!model) throw new Error(`--harness ${harness} has no default model: pass --model or set LEVERET_RUNNER_MODEL`);
   const effort = params.effort ?? env.LEVERET_RUNNER_EFFORT ?? "high";
   if (!EFFORTS.includes(effort as ModelRoute["effort"])) throw new Error(`--effort must be one of ${EFFORTS.join(", ")}, not ${effort}`);
+  checkEffort(harness as HarnessId, effort);
   const sandbox = params.sandbox ?? env.LEVERET_SANDBOX ?? "container";
   if (sandbox !== "container" && sandbox !== "none") throw new Error(`--sandbox must be container or none, not ${sandbox}`);
   const containerRuntime = params.containerRuntime ?? env.LEVERET_CONTAINER_RUNTIME;
