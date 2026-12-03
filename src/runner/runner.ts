@@ -1432,26 +1432,29 @@ export async function runReview(options: ReviewOptions): Promise<void> {
 
 export async function main(): Promise<void> {
   const previousCwd = process.cwd();
-  const runtimeDir = await mkdtemp(join(tmpdir(), "leveret-runner-"));
   const repo = process.env.LEVERET_REPO;
   if (!repo) throw new Error("LEVERET_REPO and LEVERET_BASE are required");
   const audit = await openRunnerAudit(auditConfig(process.env.LEVERET_DATA ?? join(homedir(), ".leveret-app")), process.env, repo);
+  const runtimeDir = await mkdtemp(join(tmpdir(), "leveret-runner-"));
   process.env.LEVERET_SANITIZE_CHILD_ENV = "1";
   process.chdir(runtimeDir);
   try {
     await withAuditTrace(audit, () => runReview({ runtimeDir, env: process.env, argv: process.argv.slice(2), cwd: previousCwd, audit }));
   } finally {
-    await audit?.writeCapabilities({
-      harness: "leveret-runner",
-      native_sessions: audit.nativeSessionsEnabled() ? "harness-events" : "disabled-by-policy",
-      normalized_events: "captured",
-      provider_request_payload: "unavailable-from-harness",
-      hidden_provider_reasoning: "unavailable",
-      checkout_internal_reads: "harness-native-tools-unrecorded",
-    });
-    await audit?.flush();
-    process.chdir(previousCwd);
-    await rm(runtimeDir, { recursive: true, force: true });
+    try {
+      await audit?.writeCapabilities({
+        harness: "leveret-runner",
+        native_sessions: audit.nativeSessionsEnabled() ? "harness-events" : "disabled-by-policy",
+        normalized_events: "captured",
+        provider_request_payload: "unavailable-from-harness",
+        hidden_provider_reasoning: "unavailable",
+        checkout_internal_reads: "harness-native-tools-unrecorded",
+      });
+      await audit?.flush();
+    } finally {
+      process.chdir(previousCwd);
+      await rm(runtimeDir, { recursive: true, force: true });
+    }
   }
 }
 

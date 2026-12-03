@@ -7,7 +7,7 @@ import { afterAll, describe, expect, it, vi } from "vitest";
 import { Type } from "typebox";
 import { auditConfig, createAuditRun } from "../src/audit.js";
 import { SPECIALIZED_LEG_DEFINITIONS } from "../src/runner/discovery-legs.js";
-import { HarnessPool, loginFile, runPhase, type HarnessId, runReview, usageSummary, type HarnessRuntime, type PhaseUsage, type RunPhaseOptions, type ToolMetric } from "../src/runner/runner.js";
+import { HarnessPool, loginFile, main, runPhase, type HarnessId, runReview, usageSummary, type HarnessRuntime, type PhaseUsage, type RunPhaseOptions, type ToolMetric } from "../src/runner/runner.js";
 import type { Container } from "../src/runner/container.js";
 import type { Harness } from "../src/runner/harness.js";
 import type { LeveretTool } from "../src/runner/tools.js";
@@ -272,6 +272,29 @@ describe("runPhase through a harness", () => {
       phases: { a: { input: 2, cachedInput: 15, cacheWrite: 0, output: 4, reasoning: 2 }, b: { input: 1, cachedInput: 1, cacheWrite: 0, output: 2, reasoning: 1 } },
       total: { input: 3, cachedInput: 16, cacheWrite: 0, output: 6, reasoning: 3 },
     });
+  });
+});
+
+describe("runner main", () => {
+  it("restores the working directory and removes its runtime directory even when the final audit write fails", async () => {
+    const tmp = realpathSync(scratch("leveret-main-"));
+    for (const name of ["trace", "repo", "tmp"]) mkdirSync(join(tmp, name));
+    const saved = { ...process.env };
+    const cwd = process.cwd();
+    Object.assign(process.env, { LEVERET_REPO: join(tmp, "repo"), LEVERET_DATA: join(tmp, "data"), LEVERET_TRACE_DIR: join(tmp, "trace"), LEVERET_RUN_ID: "run-main", TMPDIR: join(tmp, "tmp") });
+    delete process.env.LEVERET_BASE;
+    failing.writeFile = join(tmp, "trace", "runner-capabilities.json");
+    try {
+      // The audit failure is what main reports; its cleanup still ran.
+      await expect(main()).rejects.toThrow(/EACCES/);
+      expect(process.cwd()).toBe(cwd);
+      expect(readdirSync(join(tmp, "tmp"))).toEqual([]);
+    } finally {
+      failing.writeFile = undefined;
+      process.chdir(cwd);
+      for (const name of Object.keys(process.env)) if (!(name in saved)) delete process.env[name];
+      Object.assign(process.env, saved);
+    }
   });
 });
 
