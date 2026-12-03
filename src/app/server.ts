@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { appendFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { appendFile, chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
@@ -123,6 +123,8 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
   await audit?.writeCapabilities({ graph: "not-run", scanner: "not-run", node: process.version });
   let ackId: number | undefined;
   const work = await mkdtemp(join(tmpdir(), "leveret-app-"));
+  // a root App runs the harness container as an unprivileged uid, which must read the clone
+  await chmod(work, 0o755);
   const runnerWork = await mkdtemp(join(tmpdir(), "leveret-runner-"));
   let trusted: TrustedReviewState | undefined;
   let cache: ReviewCache | undefined;
