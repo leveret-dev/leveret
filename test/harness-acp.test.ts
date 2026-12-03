@@ -195,6 +195,27 @@ handlers["session/new"] = (m) => reply(m.id, { sessionId: "s-1", configOptions: 
     await session.close();
   });
 
+  it("sets the effort against the options the model change returns, not the session's first snapshot", async () => {
+    const fake = fakeAgent(`handlers["session/new"] = (m) => reply(m.id, { sessionId: "s-1", configOptions: [
+  { id: "model", category: "model", type: "select", currentValue: "gemini-a" },
+  { id: "thought_level", category: "thought_level", type: "select", currentValue: "high" },
+] });
+handlers["session/set_config_option"] = (m) => reply(m.id, { configOptions: m.params.configId === "model" ? [
+  { id: "model", category: "model", type: "select", currentValue: m.params.value },
+  { id: "thought_level", category: "thought_level", type: "select", currentValue: "low" },
+] : [] });`);
+    const session = await new AntigravityHarness(fake.command).open(open);
+    try {
+      await collect(session.runTurn("x", never));
+      expect(sent(fake.record(), "session/set_config_option")).toEqual([
+        { sessionId: "s-1", configId: "model", value: "m-1" },
+        { sessionId: "s-1", configId: "thought_level", value: "high" },
+      ]);
+    } finally {
+      await session.close();
+    }
+  });
+
   it("uses the stored Google login without an API key, drops --sandbox in the container", async () => {
     const fake = fakeAgent("");
     const launcher: ProcessLauncher = { contained: true, spawn: localLauncher.spawn };

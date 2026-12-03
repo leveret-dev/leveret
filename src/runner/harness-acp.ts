@@ -287,12 +287,15 @@ export class AcpHarness implements Harness {
       });
       const sessionId = String(created.sessionId);
       if (flavor.configModel) {
-        const configOptions = (Array.isArray(created.configOptions) ? created.configOptions : []).map(record);
+        const listed = (result: Json) => (Array.isArray(result.configOptions) ? result.configOptions : []).map(record);
+        const configOptions = new Map(listed(created).map((o) => [o.id, o]));
         const set = async (option: Json | undefined, value: string) => {
-          if (option && option.currentValue !== value) await connection.request("session/set_config_option", { sessionId, configId: option.id, value });
+          if (!option || option.currentValue === value) return;
+          // The response lists the options as they now stand: a model change may reset the effort.
+          for (const o of listed(await connection.request("session/set_config_option", { sessionId, configId: option.id, value }))) configOptions.set(o.id, o);
         };
-        await set(configOptions.find((o) => o.id === "model") ?? { id: "model" }, options.model);
-        if (options.effort) await set(configOptions.find((o) => o.category === "thought_level"), options.effort);
+        await set(configOptions.get("model") ?? { id: "model" }, options.model);
+        if (options.effort) await set([...configOptions.values()].find((o) => o.category === "thought_level"), options.effort);
       }
       return { sessionId };
     };
