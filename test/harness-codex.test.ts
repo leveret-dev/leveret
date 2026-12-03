@@ -159,6 +159,16 @@ setInterval(() => {}, 1000);
     expect(isAlive(fake.record().pid)).toBe(false);
   });
 
+  it("kills the child when the consumer stops iterating early", async () => {
+    const fake = fakeCodex(hang);
+    for await (const event of (await new CodexHarness(fake.command, 100).open(open)).runTurn("x", new AbortController().signal)) {
+      if (event.type === "tool") break;
+    }
+    const pid = fake.record().pid;
+    for (let i = 0; i < 50 && isAlive(pid); i++) await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(isAlive(pid)).toBe(false);
+  });
+
   it("interrupts a running turn on close", async () => {
     const fake = fakeCodex(hang);
     const session = await new CodexHarness(fake.command, 100).open(open);
