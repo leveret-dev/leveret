@@ -1,14 +1,15 @@
-import { BUILTIN_TOOL_NAMES, query as sdkQuery, type EffortLevel, type ModelUsage, type Options, type SDKResultMessage } from "@anthropic-ai/claude-agent-sdk";
+import { query as sdkQuery, type EffortLevel, type ModelUsage, type Options, type SDKResultMessage } from "@anthropic-ai/claude-agent-sdk";
 import { join } from "node:path";
 import { HARNESS_SETTINGS_DIR } from "./harness-env.js";
 import type { Harness, HarnessEvent, HarnessOpenOptions, HarnessSession, ProcessLauncher, Usage } from "./harness.js";
 
 /** Read-only built-ins the reviewer may use; lenses look things up online, so the web tools stay. */
 export const CLAUDE_READ_ONLY_TOOLS = ["Read", "Grep", "Glob", "WebFetch", "WebSearch"];
-// ToolSearch stays available: Claude Code may defer MCP tools behind it.
-const KEPT_BUILTINS = new Set([...CLAUDE_READ_ONLY_TOOLS, "ToolSearch"]);
-/** Every other built-in (writes, shell, subagents, skills, scheduling) is removed from the model's context. */
-export const CLAUDE_DISALLOWED_TOOLS = BUILTIN_TOOL_NAMES.filter((name) => !KEPT_BUILTINS.has(name));
+/**
+ * The only built-ins in the model's context: the read-only ones, and ToolSearch, behind which Claude Code may
+ * defer MCP tools. Every other built-in (writes, shell, subagents, skills, scheduling) never loads.
+ */
+export const CLAUDE_TOOLS = [...CLAUDE_READ_ONLY_TOOLS, "ToolSearch"];
 
 const STDERR_TAIL = 2_000;
 
@@ -30,6 +31,16 @@ function launcherSpawn(launcher: ProcessLauncher, stderr?: (data: string) => voi
   };
 }
 
+/**
+ * The allow rules of the read-only built-ins. In the container, its mounts confine them. On the host
+ * (`--sandbox=none`) the file tools are confined by path, so under `dontAsk` every other host path is denied;
+ * a `Read` rule also covers Grep and Glob, and `//` marks an absolute path.
+ */
+function readRules(o: HarnessOpenOptions, contained: boolean): string[] {
+  if (contained) return CLAUDE_READ_ONLY_TOOLS;
+  return [...(o.readable ?? [o.cwd]).flatMap((path) => [`Read(/${path})`, `Read(/${path}/**)`]), "WebFetch", "WebSearch"];
+}
+
 export function claudeQueryOptions(o: HarnessOpenOptions, abortController: AbortController, stderr?: (data: string) => void, launcher?: ProcessLauncher): Options {
   const configDir = join(o.home, HARNESS_SETTINGS_DIR.claude);
   return {
@@ -45,10 +56,11 @@ export function claudeQueryOptions(o: HarnessOpenOptions, abortController: Abort
     persistSession: false,
     permissionMode: "dontAsk",
     mcpServers: { leveret: { type: "stdio", command: o.mcp.command, args: o.mcp.args, env: o.mcp.env } },
-    allowedTools: [...CLAUDE_READ_ONLY_TOOLS, "mcp__leveret__*"],
-    // The login sits outside the working directory, but the `Read` allow rule above covers every path;
-    // a path-scoped deny rule wins over it (and applies to Grep and Glob as well).
-    disallowedTools: [...CLAUDE_DISALLOWED_TOOLS, `Read(/${configDir}/**)`],
+    tools: CLAUDE_TOOLS,
+    allowedTools: [...readRules(o, launcher?.contained === true), "mcp__leveret__*"],
+    // The login sits outside the working directory, but in the container the `Read` allow rule above covers
+    // every path; a path-scoped deny rule wins over it (and applies to Grep and Glob as well).
+    disallowedTools: [`Read(/${configDir}/**)`],
     // The SDK replaces the child environment instead of merging, so this is all the harness sees.
     env: {
       ...o.env,

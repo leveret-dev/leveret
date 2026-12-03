@@ -42,7 +42,7 @@ const assistant = (id: string, content: unknown[], usage = { input_tokens: 10, c
 describe("ClaudeHarness", () => {
   it("passes isolation settings, the replaced environment, the MCP server and the tool lists", async () => {
     const { query, calls } = fakeQuery([]);
-    const session = await new ClaudeHarness(query).open(open);
+    const session = await new ClaudeHarness(query).open({ ...open, readable: ["/run/work", "/src/repo"] });
     await collect(session.runTurn("review", new AbortController().signal));
     expect(calls).toHaveLength(1);
     const { prompt, options } = calls[0];
@@ -60,7 +60,9 @@ describe("ClaudeHarness", () => {
       persistSession: false,
       permissionMode: "dontAsk",
       mcpServers: { leveret: { type: "stdio", command: "/usr/bin/node", args: ["/opt/leveret/mcp-stdio.js"], env: { LEVERET_MCP_SOCKET: "/run/leveret/mcp.sock", LEVERET_MCP_TOKEN: "t" } } },
-      allowedTools: ["Read", "Grep", "Glob", "WebFetch", "WebSearch", "mcp__leveret__*"],
+      // Exactly these built-ins load; on the host the file tools may read only work/, the checkout and the docs.
+      tools: ["Read", "Grep", "Glob", "WebFetch", "WebSearch", "ToolSearch"],
+      allowedTools: ["Read(//run/work)", "Read(//run/work/**)", "Read(//src/repo)", "Read(//src/repo/**)", "WebFetch", "WebSearch", "mcp__leveret__*"],
       env: {
         PATH: "/usr/bin",
         ANTHROPIC_API_KEY: "k",
@@ -70,10 +72,8 @@ describe("ClaudeHarness", () => {
         ENABLE_CLAUDEAI_MCP_SERVERS: "false",
       },
     });
-    expect(disallowedTools).toEqual(expect.arrayContaining(["Bash", "Write", "Edit", "NotebookEdit", "PowerShell", "Agent", "Skill"]));
-    for (const kept of ["Read", "Grep", "Glob", "WebFetch", "WebSearch"]) expect(disallowedTools).not.toContain(kept);
     // The login directory is denied by path: `//` marks an absolute path in a permission rule.
-    expect(disallowedTools).toContain("Read(//home/leveret/.claude/**)");
+    expect(disallowedTools).toEqual(["Read(//home/leveret/.claude/**)"]);
   });
 
   it("leaves effort unset when none is given", async () => {
@@ -150,6 +150,8 @@ describe("ClaudeHarness", () => {
     await collect((await new ClaudeHarness(query, launcher).open(open)).runTurn("x", new AbortController().signal));
     const options = calls[0].options;
     expect(options.pathToClaudeCodeExecutable).toBe("claude");
+    // The container's mounts confine the file tools.
+    expect(options.allowedTools).toEqual(["Read", "Grep", "Glob", "WebFetch", "WebSearch", "mcp__leveret__*"]);
     const seen: string[] = [];
     const wrapped = claudeQueryOptions(open, new AbortController(), (data) => seen.push(data), launcher);
     expect(wrapped.spawnClaudeCodeProcess!({ command: "claude", args: ["--print"], cwd: "/home/leveret/work", env: { A: "1", B: undefined }, signal: new AbortController().signal })).toBe(child);

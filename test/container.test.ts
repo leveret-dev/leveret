@@ -55,7 +55,7 @@ describe("prepareRun", () => {
     expect(run.turnPrompt("PHASE")).toBe("PHASE");
     expect((await lstat(join(run.work, "project"))).isDirectory()).toBe(true);
     expect((await lstat(join(run.work, "docs", "node"))).isDirectory()).toBe(true);
-    expect(run.harness).toEqual({ cwd: "/home/leveret/work", home: "/home/leveret", socketPath: "/run/leveret/mcp.sock" });
+    expect(run.harness).toEqual({ cwd: "/home/leveret/work", home: "/home/leveret", socketPath: "/run/leveret/mcp.sock", readable: ["/home/leveret/work"] });
   });
 
   it("generates short standing instructions that name the docs mounts", () => {
@@ -96,7 +96,7 @@ describe("prepareRun", () => {
     expect(await readlink(join(run.work, "project"))).toBe(checkout);
     expect(await readlink(join(run.work, "docs", "node"))).toBe(docs);
     expect(await readdir(run.home)).toEqual([".grok"]);
-    expect(run.harness).toEqual({ cwd: join(run.dir, "work"), home: join(run.dir, "home"), socketPath: run.socketPath });
+    expect(run.harness).toEqual({ cwd: join(run.dir, "work"), home: join(run.dir, "home"), socketPath: run.socketPath, readable: [join(run.dir, "work"), checkout, docs] });
   });
 
   it("rejects a docs name that would leave docs/ and a checkout that is not a directory", async () => {
@@ -129,7 +129,7 @@ describe("container argv", () => {
   const run = {
     dir: "/tmp/leveret-run-1", home: "/tmp/leveret-run-1/home", work: "/tmp/leveret-run-1/work", checkout: "/src/repo", docs: { node: "/docs/node" },
     mcpDir: "/tmp/leveret-run-1/mcp", socketPath: "/tmp/leveret-run-1/mcp/mcp.sock",
-    harness: { cwd: "/home/leveret/work", home: "/home/leveret", socketPath: "/run/leveret/mcp.sock" },
+    harness: { cwd: "/home/leveret/work", home: "/home/leveret", socketPath: "/run/leveret/mcp.sock", readable: ["/home/leveret/work"] },
     remove: async () => {},
   };
   const spec: ContainerSpec = {

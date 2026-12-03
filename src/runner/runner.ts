@@ -578,6 +578,7 @@ export async function runPhase(options: RunPhaseOptions): Promise<unknown> {
       session = await runtime.harness.open({
         cwd: runtime.run.harness.cwd,
         home: runtime.run.harness.home,
+        readable: runtime.run.harness.readable,
         model: route.model,
         effort: route.effort,
         mcp: {

@@ -19,6 +19,8 @@ export interface HarnessOpenOptions {
   cwd: string;
   /** The per-run home holding only this harness's login. */
   home: string;
+  /** What the harness's own file tools may read on the host with `--sandbox=none`: work/, the checkout and the docs (default: `cwd`). */
+  readable?: string[];
   model: string;
   effort?: string;
   /** How to start `leveret-mcp-stdio` as the harness's stdio MCP server. */

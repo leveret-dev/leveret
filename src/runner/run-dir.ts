@@ -23,7 +23,7 @@ export interface RunDir {
   mcpDir: string;
   socketPath: string;
   /** The same places as the harness sees them: container paths, or the host paths with `--sandbox=none`. */
-  harness: { cwd: string; home: string; socketPath: string };
+  harness: { cwd: string; home: string; socketPath: string; readable: string[] };
   /** A turn prompt as this harness gets it: preceded by the standing instructions when no file in `work/` carries them. */
   turnPrompt(prompt: string): string;
   remove(): Promise<void>;
@@ -115,8 +115,9 @@ export async function prepareRun(options: PrepareRunOptions): Promise<RunDir> {
     }
     const socketPath = join(mcpDir, "mcp.sock");
     const harness = linked
-      ? { cwd: work, home, socketPath }
-      : { cwd: `${CONTAINER_HOME}/work`, home: CONTAINER_HOME, socketPath: `${CONTAINER_MCP_DIR}/mcp.sock` };
+      // The link targets too: a harness may resolve project/ and docs/ before checking a path.
+      ? { cwd: work, home, socketPath, readable: [work, checkout, ...Object.values(docs)] }
+      : { cwd: `${CONTAINER_HOME}/work`, home: CONTAINER_HOME, socketPath: `${CONTAINER_MCP_DIR}/mcp.sock`, readable: [`${CONTAINER_HOME}/work`] };
     const turnPrompt = (prompt: string) => (instructions ? prompt : `${standing}\n${prompt}`);
     return { dir, home, work, checkout, docs, mcpDir, socketPath, harness, turnPrompt, remove: () => rm(dir, { recursive: true, force: true }) };
   } catch (error) {
