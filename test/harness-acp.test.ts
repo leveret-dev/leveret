@@ -392,6 +392,7 @@ handlers["session/cancel"] = () => reply(pending, { stopReason: "cancelled" });`
     expect(events.at(-1)).toEqual({ type: "terminal", status: "interrupted", usage: ZERO });
     expect(isAlive(fake.record().pid)).toBe(false);
     expect((await collect(session.runTurn("x", never))).at(-1)).toMatchObject({ type: "terminal", status: "failed" });
+    await session.close();
   });
 
   it("ends a turn aborted before it starts as interrupted without starting the agent", async () => {
@@ -431,7 +432,8 @@ handlers["session/cancel"] = () => reply(pending, { stopReason: "cancelled" });`
 
   it("reports an agent crash mid-turn as failed, with the exit status and the stderr tail", async () => {
     const fake = fakeAgent(`handlers["session/prompt"] = () => { ${started} process.stderr.write("x".repeat(5000) + "panic at the end"); setTimeout(() => process.exit(3), 50); };`);
-    const events = await collect((await new GrokHarness(fake.command).open(open)).runTurn("x", never));
+    const session = await new GrokHarness(fake.command).open(open);
+    const events = await collect(session.runTurn("x", never)).finally(() => session.close());
     expect(events.slice(0, -1)).toEqual([{ type: "tool", name: "execute", status: "started" }]);
     const terminal = events.at(-1) as { type: string; status: string; error: string; usage: unknown };
     expect(terminal).toMatchObject({ type: "terminal", status: "failed", usage: ZERO });
@@ -441,18 +443,26 @@ handlers["session/cancel"] = () => reply(pending, { stopReason: "cancelled" });`
   });
 
   it("reports a failed login, a refused stop reason and a missing binary as failed", async () => {
+    const turn = async (harness: AntigravityHarness | GrokHarness) => {
+      const session = await harness.open(open);
+      try {
+        return await collect(session.runTurn("x", never));
+      } finally {
+        await session.close();
+      }
+    };
     const auth = fakeAgent(`handlers.authenticate = (m) => fail(m.id, "Authentication required");`);
-    expect(await collect((await new AntigravityHarness(auth.command).open(open)).runTurn("x", never))).toEqual([
+    expect(await turn(new AntigravityHarness(auth.command))).toEqual([
       { type: "terminal", status: "failed", error: "authenticate: Authentication required", usage: ZERO },
     ]);
     expect(methods(auth.record())).toEqual(["initialize", "authenticate"]);
 
     const refused = fakeAgent(`handlers["session/prompt"] = (m) => reply(m.id, { stopReason: "refusal" });`);
-    expect(await collect((await new GrokHarness(refused.command).open(open)).runTurn("x", never))).toEqual([
+    expect(await turn(new GrokHarness(refused.command))).toEqual([
       { type: "terminal", status: "failed", error: "the agent stopped with refusal", usage: ZERO },
     ]);
 
-    const missing = await collect((await new GrokHarness(join(dir, "no-such-grok")).open(open)).runTurn("x", never));
+    const missing = await turn(new GrokHarness(join(dir, "no-such-grok")));
     expect(missing).toEqual([expect.objectContaining({ type: "terminal", status: "failed", error: expect.stringContaining("ENOENT") })]);
   });
 });
