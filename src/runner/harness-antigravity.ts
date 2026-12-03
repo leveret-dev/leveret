@@ -41,7 +41,8 @@ export const antigravityFlavor: AcpFlavor = {
   // Antigravity's inputTokens leaves out cachedReadTokens; outputTokens already includes thoughtTokens.
   inputIncludesCache: false,
   // A failed model call (a bad key, an exhausted quota) arrives as a message, and the prompt still ends with end_turn.
-  turnError: (message) => /⚠ agent executor error: (.+)/s.exec(message)?.[1].trim(),
+  // Only a message that is the diagnostic, as the CLI sends it: a review quoting one still completes.
+  turnError: (message) => /^\s*⚠ agent executor error: (.+)$/s.exec(message)?.[1].trim(),
 };
 
 export class AntigravityHarness extends AcpHarness {

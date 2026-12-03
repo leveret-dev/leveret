@@ -240,6 +240,17 @@ handlers["session/set_config_option"] = (m) => reply(m.id, { configOptions: m.pa
     await session.close();
   });
 
+  it("does not take a review that quotes the diagnostic for a failed turn", async () => {
+    const text = "The log shows:\n⚠ agent executor error: generating and executing: Error 400, Message: API key not valid.\n";
+    const fake = fakeAgent(`handlers["session/prompt"] = (m) => { notify({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: ${JSON.stringify(text)} } }); reply(m.id, { stopReason: "end_turn" }); };`);
+    const session = await new AntigravityHarness(fake.command).open(open);
+    try {
+      expect(await collect(session.runTurn("x", never))).toEqual([{ type: "message", text }, { type: "terminal", status: "completed", usage: ZERO }]);
+    } finally {
+      await session.close();
+    }
+  });
+
   it("reads usage from the prompt response, where inputTokens excludes the cached tokens", async () => {
     const fake = fakeAgent(`handlers["session/prompt"] = (m) => reply(m.id, { stopReason: "end_turn", usage: { totalTokens: 1200, inputTokens: 400, cachedReadTokens: 600, outputTokens: 200, thoughtTokens: 150 } });`);
     const session = await new AntigravityHarness(fake.command).open(open);
