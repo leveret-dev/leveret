@@ -14,16 +14,18 @@ Describe 'container/build.sh runtime'
     for dir in both docker; do ln -s "$(command -v dirname)" "$fake/$dir/dirname"; done
   }
   cleanup() { rm -rf "$fake"; }
+  # The default selection, whatever runtime the caller's environment names.
+  build_default() { (unset LEVERET_CONTAINER_RUNTIME; PATH=$1 /bin/sh container/build.sh codex); }
   BeforeEach 'setup'
   AfterEach 'cleanup'
 
   It 'prefers podman'
-    When run env PATH="$fake/both" /bin/sh container/build.sh codex
+    When run build_default "$fake/both"
     The output should start with 'podman build --target codex -t leveret-codex:1'
   End
 
   It 'falls back to docker'
-    When run env PATH="$fake/docker" /bin/sh container/build.sh codex
+    When run build_default "$fake/docker"
     The output should start with 'docker build --target codex -t leveret-codex:1'
   End
 
@@ -39,7 +41,7 @@ Describe 'container/build.sh runtime'
   End
 
   It 'fails without a runtime'
-    When run env PATH="$fake" /bin/sh container/build.sh codex
+    When run build_default "$fake"
     The status should equal 1
     The error should include 'install Podman or Docker'
   End
