@@ -1,0 +1,174 @@
+import { spawn } from "node:child_process";
+import { join } from "node:path";
+import { createInterface } from "node:readline";
+import type { Harness, HarnessEvent, HarnessOpenOptions, HarnessSession, Usage } from "./harness.js";
+
+const STDERR_TAIL = 2_000;
+
+/** A TOML basic string; JSON escapes are valid TOML escapes, except that TOML also forbids a raw DEL. */
+const toml = (value: string) => JSON.stringify(value).replace(/\x7f/g, "\\u007f");
+
+/**
+ * The `codex exec` arguments of one turn; the prompt follows on stdin (`-`).
+ *
+ * The system prompt goes in `developer_instructions`, a developer message added after Codex's own base
+ * instructions. `model_instructions_file` would replace those base instructions (tool guidance tuned per
+ * model), and no file form of `developer_instructions` exists; a single argument may hold 128 KiB on Linux.
+ */
+export function codexArgs(o: HarnessOpenOptions): string[] {
+  const mcp = [
+    `command = ${toml(o.mcp.command)}`,
+    `args = [${o.mcp.args.map(toml).join(", ")}]`,
+    `env = { ${Object.entries(o.mcp.env).map(([k, v]) => `${toml(k)} = ${toml(v)}`).join(", ")} }`,
+    "required = true",
+    "startup_timeout_sec = 60",
+    // Scans of large checkouts run for minutes; the runner's own deadline bounds the turn.
+    "tool_timeout_sec = 3600",
+    // With `approval_policy = "never"`, a tool that asks for approval is refused, so Leveret's tools are pre-approved.
+    'default_tools_approval_mode = "approve"',
+  ];
+  return [
+    "exec", "--json", "--ephemeral", "--skip-git-repo-check", "--ignore-user-config", "--ignore-rules",
+    "-C", o.cwd,
+    "-m", o.model,
+    ...(o.effort ? ["-c", `model_reasoning_effort=${toml(o.effort)}`] : []),
+    "-c", 'sandbox_mode="read-only"',
+    "-c", 'approval_policy="never"',
+    // Instruction discovery stops at the cwd: the run directory's AGENTS.md loads, `project/` and parents do not.
+    "-c", "project_root_markers=[]",
+    "-c", 'history.persistence="none"',
+    "-c", "skills.bundled.enabled=false",
+    "--disable", "hooks", "--disable", "plugins", "--disable", "apps", "--disable", "memories",
+    "-c", `developer_instructions=${toml(o.systemPrompt)}`,
+    "-c", `mcp_servers.leveret={ ${mcp.join(", ")} }`,
+    "-",
+  ];
+}
+
+/** The child environment: exactly the caller's allowlist plus the per-run home; `process.env` is not inherited. */
+export function codexEnv(o: HarnessOpenOptions): Record<string, string> {
+  return { ...o.env, HOME: o.home, CODEX_HOME: join(o.home, ".codex") };
+}
+
+interface CodexUsage {
+  input_tokens?: number;
+  cached_input_tokens?: number;
+  cache_write_input_tokens?: number;
+  output_tokens?: number;
+  reasoning_output_tokens?: number;
+}
+
+/**
+ * Codex reports the Responses API's counts: `input_tokens` includes the cached and the cache-write tokens,
+ * and `output_tokens` includes `reasoning_output_tokens`. `Usage.input` excludes both cache counts.
+ */
+export function codexUsage(u: CodexUsage): Usage {
+  const cachedInput = u.cached_input_tokens ?? 0;
+  const cacheWrite = u.cache_write_input_tokens ?? 0;
+  return {
+    input: Math.max(0, (u.input_tokens ?? 0) - cachedInput - cacheWrite),
+    cachedInput,
+    cacheWrite,
+    output: u.output_tokens ?? 0,
+    reasoning: u.reasoning_output_tokens ?? 0,
+  };
+}
+
+const ZERO: Usage = { input: 0, cachedInput: 0, cacheWrite: 0, output: 0, reasoning: 0 };
+const TOOL_ITEMS = new Set(["mcp_tool_call", "command_execution", "web_search", "file_change", "collab_tool_call"]);
+
+interface Item { id: string; type: string; text?: string; server?: string; tool?: string; status?: string; error?: unknown }
+interface CodexEvent { type: string; item?: Item; usage?: CodexUsage; error?: { message?: string }; message?: string }
+
+const toolName = (item: Item) => item.type === "mcp_tool_call" ? `${item.server}.${item.tool}` : item.type;
+
+export class CodexHarness implements Harness {
+  readonly id = "codex" as const;
+  constructor(private readonly command = "codex", private readonly killGraceMs = 5_000) {}
+
+  async open(options: HarnessOpenOptions): Promise<HarnessSession> {
+    const { command, killGraceMs } = this;
+    const running = new Set<() => void>();
+    return {
+      async *runTurn(prompt: string, signal: AbortSignal): AsyncIterable<HarnessEvent> {
+        const child = spawn(command, codexArgs(options), { cwd: options.cwd, env: codexEnv(options), stdio: ["pipe", "pipe", "pipe"] });
+        let stderr = "";
+        child.stderr.setEncoding("utf8").on("data", (data: string) => { stderr = (stderr + data).slice(-STDERR_TAIL); });
+        const exited = new Promise<{ code: number | null; signal: NodeJS.Signals | null; error?: Error }>((resolve) => {
+          child.once("error", (error) => resolve({ code: null, signal: null, error }));
+          child.once("close", (code, sig) => resolve({ code, signal: sig }));
+        });
+        let killTimer: NodeJS.Timeout | undefined;
+        let stopped = false;
+        const kill = () => {
+          stopped = true;
+          if (child.exitCode !== null || child.signalCode !== null || killTimer) return;
+          child.kill("SIGTERM");
+          killTimer = setTimeout(() => child.kill("SIGKILL"), killGraceMs).unref();
+        };
+        if (signal.aborted) kill();
+        signal.addEventListener("abort", kill, { once: true });
+        running.add(kill);
+        child.stdin.on("error", () => {}); // EPIPE when codex exits before reading the prompt; the exit status reports it.
+        child.stdin.end(prompt);
+
+        let usage: Usage | undefined;
+        const errors: string[] = [];
+        const started = new Set<string>();
+        let drained = false;
+        try {
+          for await (const line of createInterface({ input: child.stdout, crlfDelay: Infinity })) {
+            let event: CodexEvent;
+            try { event = JSON.parse(line) as CodexEvent; } catch { continue; }
+            const item = event.item;
+            if (event.type === "turn.completed" && event.usage) {
+              // Thread totals, not deltas: the last report covers the whole `codex exec` run.
+              usage = codexUsage(event.usage);
+            } else if (event.type === "turn.failed") {
+              errors.push(event.error?.message ?? "turn failed");
+            } else if (event.type === "error") {
+              errors.push(event.message ?? "error");
+            } else if (item && TOOL_ITEMS.has(item.type) && (event.type === "item.started" || event.type === "item.completed")) {
+              const name = toolName(item);
+              if (!started.has(item.id)) {
+                started.add(item.id);
+                yield { type: "tool", name, status: "started" };
+              }
+              if (event.type === "item.completed") {
+                const failed = item.status === "failed" || item.status === "declined" || Boolean(item.error);
+                yield { type: "tool", name, status: failed ? "failed" : "completed" };
+              }
+            } else if (item?.type === "agent_message" && event.type === "item.completed" && item.text) {
+              yield { type: "message", text: item.text };
+            }
+          }
+          drained = true;
+        } finally {
+          // The consumer stopped iterating early: never leave the child running.
+          if (!drained) kill();
+          signal.removeEventListener("abort", kill);
+          running.delete(kill);
+        }
+        const exit = await exited;
+        clearTimeout(killTimer);
+
+        const turnUsage = usage ?? { ...ZERO };
+        if (stopped) {
+          yield { type: "terminal", status: "interrupted", usage: turnUsage };
+          return;
+        }
+        if (exit.error) errors.push(exit.error.message);
+        else if (exit.code !== 0) errors.push(`codex exited with ${exit.signal ? `signal ${exit.signal}` : `code ${exit.code}`}`);
+        if (errors.length === 0 && usage) {
+          yield { type: "terminal", status: "completed", usage };
+          return;
+        }
+        const error = [...(errors.length ? errors : ["Codex ended without turn.completed"]), stderr.trim()].filter(Boolean).join("\n");
+        yield { type: "terminal", status: "failed", error, usage: turnUsage };
+      },
+      async close() {
+        for (const kill of running) kill();
+      },
+    };
+  }
+}

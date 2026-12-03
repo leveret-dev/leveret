@@ -1,0 +1,173 @@
+import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterAll, describe, expect, it } from "vitest";
+import type { HarnessEvent, HarnessOpenOptions } from "../src/runner/harness.js";
+import { CodexHarness } from "../src/runner/harness-codex.js";
+
+const dir = mkdtempSync(join(tmpdir(), "leveret-codex-test-"));
+process.env.LEVERET_TEST_SENTINEL = "leak";
+afterAll(() => { delete process.env.LEVERET_TEST_SENTINEL; });
+
+const open: HarnessOpenOptions = {
+  cwd: dir,
+  home: "/run/1-home",
+  model: "gpt-6-luna",
+  effort: "low",
+  systemPrompt: 'You review "code".\nBe brief.',
+  mcp: { command: "/usr/bin/node", args: ["/opt/leveret/mcp-stdio.js"], env: { LEVERET_MCP_SOCKET: "/run/1/mcp.sock", LEVERET_MCP_TOKEN: "t" } },
+  env: { PATH: "/usr/bin:/bin", CODEX_API_KEY: "k" },
+};
+
+let scripts = 0;
+/** A fake `codex` that records its argv, env, cwd, pid and stdin, then runs `body` (JS with `out(event)` and `rec` in scope). */
+function fakeCodex(body: string): { command: string; record: () => { argv: string[]; env: Record<string, string>; cwd: string; pid: number; stdin: string } } {
+  const command = join(dir, `codex-${++scripts}.mjs`);
+  const recordPath = `${command}.json`;
+  writeFileSync(command, `#!${process.execPath}
+import { writeFileSync } from "node:fs";
+const out = (event) => process.stdout.write(JSON.stringify(event) + "\\n");
+let stdin = "";
+for await (const chunk of process.stdin) stdin += chunk;
+const rec = { argv: process.argv.slice(2), env: process.env, cwd: process.cwd(), pid: process.pid, stdin };
+writeFileSync(${JSON.stringify(recordPath)}, JSON.stringify(rec));
+${body}
+`);
+  chmodSync(command, 0o755);
+  return { command, record: () => JSON.parse(readFileSync(recordPath, "utf8")) };
+}
+
+async function collect(events: AsyncIterable<HarnessEvent>): Promise<HarnessEvent[]> {
+  const out: HarnessEvent[] = [];
+  for await (const event of events) out.push(event);
+  return out;
+}
+
+const usage = { input_tokens: 1000, cached_input_tokens: 600, cache_write_input_tokens: 100, output_tokens: 50, reasoning_output_tokens: 20 };
+
+describe("CodexHarness", () => {
+  it("runs codex exec with the isolation flags, the MCP server, the prompt on stdin and only the given environment", async () => {
+    const fake = fakeCodex(`out({ type: "turn.completed", usage: ${JSON.stringify(usage)} });`);
+    const events = await collect((await new CodexHarness(fake.command).open(open)).runTurn("review this", new AbortController().signal));
+    expect(events.at(-1)).toMatchObject({ type: "terminal", status: "completed" });
+    const rec = fake.record();
+    expect(rec.argv).toEqual([
+      "exec", "--json", "--ephemeral", "--skip-git-repo-check", "--ignore-user-config", "--ignore-rules",
+      "-C", dir,
+      "-m", "gpt-6-luna",
+      "-c", 'model_reasoning_effort="low"',
+      "-c", 'sandbox_mode="read-only"',
+      "-c", 'approval_policy="never"',
+      "-c", "project_root_markers=[]",
+      "-c", 'history.persistence="none"',
+      "-c", "skills.bundled.enabled=false",
+      "--disable", "hooks", "--disable", "plugins", "--disable", "apps", "--disable", "memories",
+      "-c", 'developer_instructions="You review \\"code\\".\\nBe brief."',
+      "-c", 'mcp_servers.leveret={ command = "/usr/bin/node", args = ["/opt/leveret/mcp-stdio.js"], env = { "LEVERET_MCP_SOCKET" = "/run/1/mcp.sock", "LEVERET_MCP_TOKEN" = "t" }, required = true, startup_timeout_sec = 60, tool_timeout_sec = 3600, default_tools_approval_mode = "approve" }',
+      "-",
+    ]);
+    expect(rec.stdin).toBe("review this");
+    expect(rec.cwd).toBe(dir);
+    expect(rec.env).toEqual({ PATH: "/usr/bin:/bin", CODEX_API_KEY: "k", HOME: "/run/1-home", CODEX_HOME: "/run/1-home/.codex" });
+  });
+
+  it("leaves the reasoning effort unset when none is given", async () => {
+    const fake = fakeCodex(`out({ type: "turn.completed", usage: ${JSON.stringify(usage)} });`);
+    await collect((await new CodexHarness(fake.command).open({ ...open, effort: undefined })).runTurn("x", new AbortController().signal));
+    expect(fake.record().argv.some((arg) => arg.startsWith("model_reasoning_effort"))).toBe(false);
+  });
+
+  it("maps tool items, agent messages and usage, excluding cached and cache-write tokens from input", async () => {
+    const fake = fakeCodex(`
+out({ type: "thread.started", thread_id: "th" });
+out({ type: "turn.started" });
+out({ type: "item.completed", item: { id: "r", type: "reasoning", text: "thinking" } });
+out({ type: "item.started", item: { id: "m", type: "mcp_tool_call", server: "leveret", tool: "leveret_scan", arguments: {}, result: null, error: null, status: "in_progress" } });
+out({ type: "item.completed", item: { id: "m", type: "mcp_tool_call", server: "leveret", tool: "leveret_scan", arguments: {}, result: { content: [] }, error: null, status: "completed" } });
+out({ type: "item.started", item: { id: "c", type: "command_execution", command: "false", aggregated_output: "", exit_code: null, status: "in_progress" } });
+out({ type: "item.updated", item: { id: "c", type: "command_execution", command: "false", aggregated_output: "x", exit_code: null, status: "in_progress" } });
+out({ type: "item.completed", item: { id: "c", type: "command_execution", command: "false", aggregated_output: "x", exit_code: 1, status: "failed" } });
+out({ type: "item.completed", item: { id: "f", type: "file_change", changes: [], status: "completed" } });
+out({ type: "item.started", item: { id: "w", type: "web_search", query: "q" } });
+out({ type: "item.completed", item: { id: "w", type: "web_search", query: "q" } });
+out({ type: "item.completed", item: { id: "e", type: "error", message: "non-fatal" } });
+process.stdout.write("not json\\n");
+out({ type: "item.completed", item: { id: "a", type: "agent_message", text: "Done." } });
+out({ type: "turn.completed", usage: ${JSON.stringify(usage)} });
+`);
+    const events = await collect((await new CodexHarness(fake.command).open(open)).runTurn("x", new AbortController().signal));
+    expect(events).toEqual([
+      { type: "tool", name: "leveret.leveret_scan", status: "started" },
+      { type: "tool", name: "leveret.leveret_scan", status: "completed" },
+      { type: "tool", name: "command_execution", status: "started" },
+      { type: "tool", name: "command_execution", status: "failed" },
+      { type: "tool", name: "file_change", status: "started" },
+      { type: "tool", name: "file_change", status: "completed" },
+      { type: "tool", name: "web_search", status: "started" },
+      { type: "tool", name: "web_search", status: "completed" },
+      { type: "message", text: "Done." },
+      { type: "terminal", status: "completed", usage: { input: 300, cachedInput: 600, cacheWrite: 100, output: 50, reasoning: 20 } },
+    ]);
+  });
+
+  it("reports turn.failed and a non-zero exit as failed, with the stderr tail", async () => {
+    const fake = fakeCodex(`
+out({ type: "turn.failed", error: { message: "model overloaded" } });
+process.stderr.write("x".repeat(5000) + "boom at the end");
+process.exitCode = 1;
+`);
+    const events = await collect((await new CodexHarness(fake.command).open(open)).runTurn("x", new AbortController().signal));
+    expect(events).toHaveLength(1);
+    const [terminal] = events;
+    expect(terminal).toMatchObject({ type: "terminal", status: "failed", usage: { input: 0, cachedInput: 0, cacheWrite: 0, output: 0, reasoning: 0 } });
+    const error = (terminal as { error: string }).error;
+    expect(error.startsWith("model overloaded\ncodex exited with code 1\n")).toBe(true);
+    expect(error.endsWith("boom at the end")).toBe(true);
+    expect(error.length).toBeLessThan(2_100);
+  });
+
+  it("reports a clean exit without turn.completed as failed", async () => {
+    const fake = fakeCodex("");
+    const events = await collect((await new CodexHarness(fake.command).open(open)).runTurn("x", new AbortController().signal));
+    expect(events).toEqual([{ type: "terminal", status: "failed", error: "Codex ended without turn.completed", usage: { input: 0, cachedInput: 0, cacheWrite: 0, output: 0, reasoning: 0 } }]);
+  });
+
+  it("reports a missing binary as failed", async () => {
+    const events = await collect((await new CodexHarness(join(dir, "no-such-codex")).open(open)).runTurn("x", new AbortController().signal));
+    expect(events).toEqual([expect.objectContaining({ type: "terminal", status: "failed", error: expect.stringContaining("ENOENT") })]);
+  });
+
+  const hang = `
+process.on("SIGTERM", () => {});
+out({ type: "item.started", item: { id: "c", type: "command_execution", command: "sleep", aggregated_output: "", exit_code: null, status: "in_progress" } });
+setInterval(() => {}, 1000);
+`;
+  const isAlive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+
+  it("ends an aborted turn as interrupted and kills a child that ignores SIGTERM", async () => {
+    const fake = fakeCodex(hang);
+    const signal = new AbortController();
+    const events: HarnessEvent[] = [];
+    for await (const event of (await new CodexHarness(fake.command, 100).open(open)).runTurn("x", signal.signal)) {
+      events.push(event);
+      if (event.type === "tool") signal.abort();
+    }
+    expect(events).toEqual([
+      { type: "tool", name: "command_execution", status: "started" },
+      { type: "terminal", status: "interrupted", usage: { input: 0, cachedInput: 0, cacheWrite: 0, output: 0, reasoning: 0 } },
+    ]);
+    expect(isAlive(fake.record().pid)).toBe(false);
+  });
+
+  it("interrupts a running turn on close", async () => {
+    const fake = fakeCodex(hang);
+    const session = await new CodexHarness(fake.command, 100).open(open);
+    const events: HarnessEvent[] = [];
+    for await (const event of session.runTurn("x", new AbortController().signal)) {
+      events.push(event);
+      if (event.type === "tool") await session.close();
+    }
+    expect(events.at(-1)).toMatchObject({ type: "terminal", status: "interrupted" });
+    expect(isAlive(fake.record().pid)).toBe(false);
+  });
+});
