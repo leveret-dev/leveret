@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -9,6 +9,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { z } from "zod";
 import { materializeChangeEvidence } from "../src/change-evidence.js";
 import { startLeveretMcp, type LeveretMcp } from "../src/runner/mcp-server.js";
+import { MCP_SOCKET_URL, unixSocketFetch } from "../src/runner/mcp-socket.js";
 import { buildLeveretTools, zodPhaseSubmission, type LeveretTool, type LeveretToolsBundle, type ToolOutcome } from "../src/runner/tools.js";
 
 const root = mkdtempSync(join(tmpdir(), "leveret-mcp-server-"));
@@ -39,7 +40,8 @@ const outcomes: Array<[string, ToolOutcome]> = [];
 
 async function connect(token = mcp.token): Promise<Client> {
   const client = new Client({ name: "leveret-test", version: "0.0.0" });
-  await client.connect(new StreamableHTTPClientTransport(new URL(mcp.url), {
+  await client.connect(new StreamableHTTPClientTransport(new URL(MCP_SOCKET_URL), {
+    fetch: unixSocketFetch(mcp.socketPath),
     requestInit: { headers: { authorization: `Bearer ${token}` } },
   }));
   return client;
@@ -68,18 +70,20 @@ beforeAll(async () => {
     submission: zodPhaseSubmission(z.object({ concerns: z.array(z.string()) }).strict()),
     onSubmit: (value) => submitted.push(value),
     onToolOutcome: (id, outcome) => outcomes.push([id, outcome]),
+    socketPath: join(root, "mcp.sock"),
   });
 }, 30_000);
 
 afterAll(async () => {
   await mcp?.close();
+  expect(existsSync(join(root, "mcp.sock"))).toBe(false);
   await bundle?.close();
   rmSync(root, { recursive: true, force: true });
 });
 
 describe("Leveret MCP server", () => {
-  it("binds to loopback and lists the shared tools plus the submission tool", async () => {
-    expect(new URL(mcp.url).hostname).toBe("127.0.0.1");
+  it("listens on the Unix socket and lists the shared tools plus the submission tool", async () => {
+    expect(statSync(mcp.socketPath).isSocket()).toBe(true);
     const client = await connect();
     try {
       const names = (await client.listTools()).tools.map((tool) => tool.name);
@@ -93,9 +97,10 @@ describe("Leveret MCP server", () => {
   it("rejects requests without the bearer token", async () => {
     const body = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" });
     const headers = { "content-type": "application/json", accept: "application/json, text/event-stream" };
-    expect((await fetch(mcp.url, { method: "POST", headers, body })).status).toBe(401);
-    expect((await fetch(mcp.url, { method: "POST", headers: { ...headers, authorization: "Bearer wrong" }, body })).status).toBe(401);
-    expect((await fetch(mcp.url, { method: "POST", headers: { ...headers, authorization: `Bearer ${mcp.token}x` }, body })).status).toBe(401);
+    const post = unixSocketFetch(mcp.socketPath);
+    expect((await post(MCP_SOCKET_URL, { method: "POST", headers, body })).status).toBe(401);
+    expect((await post(MCP_SOCKET_URL, { method: "POST", headers: { ...headers, authorization: "Bearer wrong" }, body })).status).toBe(401);
+    expect((await post(MCP_SOCKET_URL, { method: "POST", headers: { ...headers, authorization: `Bearer ${mcp.token}x` }, body })).status).toBe(401);
     await expect(connect("wrong")).rejects.toThrow();
   });
 
@@ -161,12 +166,12 @@ describe("Leveret MCP server", () => {
 });
 
 describe("leveret-mcp-stdio", () => {
-  it("forwards the tool list and tool calls to the HTTP server", async () => {
+  it("forwards the tool list and tool calls to the socket server", async () => {
     const client = new Client({ name: "leveret-test", version: "0.0.0" });
     await client.connect(new StdioClientTransport({
       command: process.execPath,
       args: [join(process.cwd(), "node_modules/tsx/dist/cli.mjs"), join(process.cwd(), "src/runner/mcp-stdio-proxy.ts")],
-      env: { PATH: process.env.PATH ?? "", LEVERET_MCP_URL: mcp.url, LEVERET_MCP_TOKEN: mcp.token },
+      env: { PATH: process.env.PATH ?? "", LEVERET_MCP_SOCKET: mcp.socketPath, LEVERET_MCP_TOKEN: mcp.token },
       stderr: "pipe",
     }));
     try {

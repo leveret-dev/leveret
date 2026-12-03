@@ -1,6 +1,6 @@
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { createServer } from "node:http";
-import type { AddressInfo } from "node:net";
+import { chmod, rm } from "node:fs/promises";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { CallToolRequestSchema, ListToolsRequestSchema, type CallToolResult } from "@modelcontextprotocol/sdk/types.js";
@@ -12,10 +12,12 @@ export interface LeveretMcpOptions<T = unknown> {
   submission?: PhaseSubmission<T>;
   onSubmit?: (value: T) => void;
   onToolOutcome?: (evidenceId: string, outcome: ToolOutcome) => void;
+  /** Unix socket to listen on; it is mounted into the harness container, so no network path to the host is needed. */
+  socketPath: string;
 }
 
 export interface LeveretMcp {
-  url: string;
+  socketPath: string;
   token: string;
   close(): Promise<void>;
 }
@@ -24,7 +26,7 @@ function toolError(message: string): CallToolResult {
   return { content: [{ type: "text", text: message }], isError: true };
 }
 
-/** Serves Leveret's tools over streamable HTTP on 127.0.0.1, one stateless MCP server per request, behind a per-server bearer token. */
+/** Serves Leveret's tools over streamable HTTP on a Unix socket, one stateless MCP server per request, behind a per-server bearer token. */
 export async function startLeveretMcp<T>(options: LeveretMcpOptions<T>): Promise<LeveretMcp> {
   const token = randomBytes(32).toString("hex");
   const expected = Buffer.from(`Bearer ${token}`);
@@ -78,16 +80,18 @@ export async function startLeveretMcp<T>(options: LeveretMcpOptions<T>): Promise
   });
   await new Promise<void>((resolve, reject) => {
     http.once("error", reject);
-    http.listen(0, "127.0.0.1", () => resolve());
+    http.listen(options.socketPath, () => resolve());
   });
-  const { port } = http.address() as AddressInfo;
+  // The harness runs as another user inside the container; the bearer token, not the file mode, guards the socket.
+  await chmod(options.socketPath, 0o666);
   return {
-    url: `http://127.0.0.1:${port}/mcp`,
+    socketPath: options.socketPath,
     token,
     async close() {
       await Promise.allSettled([...open].map((server) => server.close()));
       http.closeAllConnections();
       await new Promise<void>((resolve) => http.close(() => resolve()));
+      await rm(options.socketPath, { force: true });
     },
   };
 }
