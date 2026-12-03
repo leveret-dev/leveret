@@ -1,0 +1,92 @@
+import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+
+/** Token usage of one turn. `input` excludes `cachedInput` and `cacheWrite`, as the Anthropic API counts it. */
+export interface Usage {
+  input: number;
+  cachedInput: number;
+  cacheWrite?: number;
+  output: number;
+  reasoning?: number;
+}
+
+export const ZERO_USAGE: Readonly<Usage> = { input: 0, cachedInput: 0, cacheWrite: 0, output: 0, reasoning: 0 };
+
+/** Sums two usages, counting an absent cache-write or reasoning count as zero. */
+export function addUsage(a: Usage, b: Usage): Usage {
+  return {
+    input: a.input + b.input,
+    cachedInput: a.cachedInput + b.cachedInput,
+    cacheWrite: (a.cacheWrite ?? 0) + (b.cacheWrite ?? 0),
+    output: a.output + b.output,
+    reasoning: (a.reasoning ?? 0) + (b.reasoning ?? 0),
+  };
+}
+
+/** How much of a harness process's stderr a failed turn reports: its tail. */
+export const STDERR_TAIL = 2_000;
+export const appendTail = (tail: string, data: string): string => (tail + data).slice(-STDERR_TAIL);
+
+export const exitMessage = (command: string, code: number | null, signal: NodeJS.Signals | null): string =>
+  `${command} exited with ${signal ? `signal ${signal}` : `code ${code}`}`;
+
+/** Ends a child: SIGTERM, then SIGKILL after `graceMs` unless it exits first. The returned function acts once. */
+export function graceKill(child: ChildProcessWithoutNullStreams, graceMs: number): () => void {
+  let timer: NodeJS.Timeout | undefined;
+  child.once("exit", () => clearTimeout(timer));
+  return () => {
+    if (child.exitCode !== null || child.signalCode !== null || timer) return;
+    child.kill("SIGTERM");
+    timer = setTimeout(() => child.kill("SIGKILL"), graceMs).unref();
+  };
+}
+
+export type HarnessEvent =
+  | { type: "tool"; name: string; status: "started" | "completed" | "failed" }
+  | { type: "message"; text: string }
+  | { type: "terminal"; status: "completed" | "interrupted" | "failed"; error?: string; usage: Usage };
+
+export interface HarnessOpenOptions {
+  /** The harness working directory. */
+  cwd: string;
+  /** The per-run home holding only this harness's login. */
+  home: string;
+  /** What the harness's own file tools may read on the host with `--sandbox=none`: work/, the checkout and the docs (default: `cwd`). */
+  readable?: string[];
+  model: string;
+  effort?: string;
+  /** How to start `leveret-mcp-stdio` as the harness's stdio MCP server. */
+  mcp: { command: string; args: string[]; env: Record<string, string> };
+  /** The full environment of the harness process; the caller builds the allowlist. */
+  env: Record<string, string>;
+}
+
+export interface HarnessSession {
+  /** Runs one turn; the iterable ends with exactly one `terminal` event. */
+  runTurn(prompt: string, signal: AbortSignal): AsyncIterable<HarnessEvent>;
+  close(): Promise<void>;
+}
+
+export const HARNESS_IDS = ["claude", "codex", "grok", "antigravity"] as const;
+
+export interface Harness {
+  readonly id: typeof HARNESS_IDS[number];
+  open(options: HarnessOpenOptions): Promise<HarnessSession>;
+}
+
+export interface LaunchOptions {
+  cwd: string;
+  /** The process's whole environment; nothing is inherited. */
+  env: Record<string, string>;
+}
+
+/** Starts a harness process, on the host or inside the review's container (see `containerLauncher`). */
+export interface ProcessLauncher {
+  /** True when processes run inside the review's container, whose mounts and dropped capabilities are the sandbox. */
+  readonly contained: boolean;
+  spawn(command: string, args: string[], options: LaunchOptions): ChildProcessWithoutNullStreams;
+}
+
+export const localLauncher: ProcessLauncher = {
+  contained: false,
+  spawn: (command, args, { cwd, env }) => spawn(command, args, { cwd, env, stdio: ["pipe", "pipe", "pipe"] }),
+};

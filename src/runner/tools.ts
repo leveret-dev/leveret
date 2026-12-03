@@ -1,7 +1,6 @@
-import { defineTool, type ToolDefinition } from "@earendil-works/pi-coding-agent";
-import { Type, type TSchema } from "typebox";
+import { Type, type Static, type TSchema } from "typebox";
 import { createHash } from "node:crypto";
-import { isAbsolute, relative, resolve } from "node:path";
+import { isAbsolute, posix, relative, resolve } from "node:path";
 import { readFile, readdir, realpath } from "node:fs/promises";
 import type { ChangeEvidence } from "../change-evidence.js";
 import { astSearch } from "../astsearch.js";
@@ -11,6 +10,7 @@ import { memoryList } from "../memory.js";
 import { scan } from "../scan.js";
 import { ENGINES } from "../engines/registry.js";
 import type { SerenaBridge } from "./serena.js";
+import type { ProcessLauncher } from "./harness.js";
 import { InspectJavaError, type InspectJavaBridge } from "../inspect-java.js";
 import { z } from "zod";
 import { pathIsInside } from "../path.js";
@@ -52,9 +52,33 @@ async function jailedPath(root: string, requested = "."): Promise<string> {
   return canonical;
 }
 
-export interface PiToolOutcome {
+export interface ToolOutcome {
   timedOut: boolean;
   nonzeroExit: boolean;
+}
+
+export interface ToolResult {
+  content: Array<{ type: "text"; text: string }>;
+  details: Record<string, unknown>;
+}
+
+export interface ToolContext {
+  evidenceId: string;
+  signal?: AbortSignal;
+  /** The review's container, when the phase's harness runs in one: `leveret_probe` runs there. */
+  container?: { launcher: ProcessLauncher; checkout: string };
+}
+
+/** A harness-neutral tool: the MCP server lists and calls it. */
+export interface LeveretTool<T extends TSchema = TSchema> {
+  name: string;
+  description: string;
+  inputSchema: T;
+  execute(params: Static<T>, ctx: ToolContext): Promise<ToolResult>;
+}
+
+function tool<T extends TSchema>(definition: LeveretTool<T>): LeveretTool {
+  return definition as unknown as LeveretTool;
 }
 
 class ToolExecutionError extends Error {
@@ -84,63 +108,63 @@ export function zodPhaseSubmission(
   };
 }
 
-export function createPhaseSubmissionTool<T>(
+export function phaseSubmissionTool<T>(
   submission: PhaseSubmission<T>,
   accept: (value: T) => void,
-): ToolDefinition {
-  return defineTool({
+): LeveretTool {
+  return tool({
     name: PHASE_SUBMISSION_TOOL,
-    label: "Submit phase result",
     description: "Submit the completed phase result. This is the terminal output channel; call it once after all required evidence and accounting are complete.",
-    parameters: submission.parameters,
-    async execute(_id, params) {
+    inputSchema: submission.parameters,
+    async execute(params) {
       accept(submission.parse(params));
       return text("Phase result accepted.");
     },
   });
 }
 
-function annotateEvidence(tool: ToolDefinition, onOutcome?: (toolCallId: string, outcome: PiToolOutcome) => void): ToolDefinition {
-  const execute = tool.execute.bind(tool);
-  return {
-    ...tool,
-    async execute(toolCallId, params, signal, onUpdate, context) {
-      try {
-        const result = await execute(toolCallId, params as never, signal, onUpdate, context);
-        const details = result.details as { timedOut?: unknown; nonzeroExit?: unknown } | undefined;
-        const timedOut = details?.timedOut === true;
-        onOutcome?.(toolCallId, { timedOut, nonzeroExit: details?.nonzeroExit === true });
-        return {
-          ...result,
-          content: [{ type: "text" as const, text: `evidence_id: ${toolCallId}` }, ...result.content],
-        };
-      } catch (error) {
-        onOutcome?.(toolCallId, { timedOut: error instanceof ToolExecutionError && error.timedOut, nonzeroExit: false });
-        throw error;
-      }
-    },
-  };
+/** Runs a tool, reports its outcome under `ctx.evidenceId`, and prefixes the result with that id. */
+export async function executeWithEvidence(
+  leveretTool: LeveretTool,
+  params: unknown,
+  ctx: ToolContext,
+  onOutcome?: (evidenceId: string, outcome: ToolOutcome) => void,
+): Promise<ToolResult> {
+  try {
+    const result = await leveretTool.execute(params, ctx);
+    const details = result.details as { timedOut?: unknown; nonzeroExit?: unknown } | undefined;
+    const timedOut = details?.timedOut === true;
+    onOutcome?.(ctx.evidenceId, { timedOut, nonzeroExit: details?.nonzeroExit === true });
+    return {
+      ...result,
+      content: [{ type: "text" as const, text: `evidence_id: ${ctx.evidenceId}` }, ...result.content],
+    };
+  } catch (error) {
+    onOutcome?.(ctx.evidenceId, { timedOut: error instanceof ToolExecutionError && error.timedOut, nonzeroExit: false });
+    throw error;
+  }
 }
 
-export interface PiToolsOptions {
+export interface LeveretToolsOptions {
   repo: string;
   graphLive: boolean;
   codegraphBin?: string;
+  /** Offers `leveret_probe`: the review runs in a container, or the operator vouches for the host (LEVERET_SANDBOXED=1). */
   sandboxed: boolean;
+  /** Runs `leveret_probe` only inside the review's container (`ToolContext.container`), never on the host. */
+  probeInContainer?: boolean;
   serena?: SerenaBridge;
   inspectJava?: InspectJavaBridge;
-  hostSkills?: Array<{ name: string; filePath: string; baseDir: string }>;
   profilePath: string;
   rulesRoot: string;
   memoryRepo: string;
   base: string;
   evidence: ChangeEvidence;
   serenaBundleSha256?: string;
-  onToolOutcome?: (toolCallId: string, outcome: PiToolOutcome) => void;
 }
 
-export interface PiToolsBundle {
-  tools: ToolDefinition[];
+export interface LeveretToolsBundle {
+  tools: LeveretTool[];
   close(): Promise<void>;
   capabilities: {
     graph: boolean;
@@ -166,49 +190,18 @@ export interface PiToolsBundle {
   };
 }
 
-export async function buildPiTools(options: PiToolsOptions): Promise<PiToolsBundle> {
+export async function buildLeveretTools(options: LeveretToolsOptions): Promise<LeveretToolsBundle> {
   const { repo } = options;
-  const hostSkills = new Map((options.hostSkills ?? []).map((skill) => [skill.name, skill]));
-  const tools: ToolDefinition[] = [
-    ...(hostSkills.size > 0
-      ? [defineTool({
-          name: "leveret_skill",
-          label: "Read host skill",
-          description: "Load trusted host-installed skill instructions or one of their referenced files. Use this instead of a filesystem read for skills listed in the system prompt.",
-          parameters: Type.Object({
-            name: Type.String(),
-            path: Type.Optional(Type.String()),
-          }),
-          async execute(_id, params) {
-            const skill = hostSkills.get(params.name);
-            if (!skill) throw new Error(`unknown host skill: ${params.name}`);
-            const requested = params.path ?? relative(skill.baseDir, skill.filePath);
-            if (isAbsolute(requested)) throw new Error("host skill paths must be relative");
-            const baseDir = await realpath(skill.baseDir);
-            const path = await realpath(resolve(baseDir, requested));
-            if (!pathIsInside(baseDir, path)) throw new Error("host skill path escapes its skill directory");
-            const raw = await readFile(path);
-            if (raw.includes(0)) throw new Error("binary skill resources are not readable");
-            const limit = 100_000;
-            return text(raw.subarray(0, limit).toString("utf8"), {
-              skill: params.name,
-              path: relative(baseDir, path),
-              bytes: raw.length,
-              truncated: raw.length > limit,
-            });
-          },
-        })]
-      : []),
-    defineTool({
+  const tools: LeveretTool[] = [
+    tool({
       name: "leveret_read",
-      label: "Read reviewed file",
       description: "Read a UTF-8 text file contained by the reviewed checkout. Absolute paths and escaping symlinks are rejected.",
-      parameters: Type.Object({
+      inputSchema: Type.Object({
         path: Type.String(),
         line_start: Type.Optional(Type.Number({ minimum: 1 })),
         line_end: Type.Optional(Type.Number({ minimum: 1 })),
       }),
-      async execute(_id, params) {
+      async execute(params) {
         const path = await jailedPath(repo, params.path);
         const raw = await readFile(path);
         if (raw.includes(0)) throw new Error("binary files are not readable through leveret_read");
@@ -220,12 +213,11 @@ export async function buildPiTools(options: PiToolsOptions): Promise<PiToolsBund
         return text(body.slice(0, 100_000), { path: relative(repo, path), line_start: start, line_end: end });
       },
     }),
-    defineTool({
+    tool({
       name: "leveret_grep",
-      label: "Search reviewed text",
       description: "Regex-search files inside the reviewed checkout with ripgrep. Symlink escapes are rejected and symlinks are not followed.",
-      parameters: Type.Object({ pattern: Type.String(), path: Type.Optional(Type.String()) }),
-      async execute(_id, params) {
+      inputSchema: Type.Object({ pattern: Type.String(), path: Type.Optional(Type.String()) }),
+      async execute(params) {
         const path = await jailedPath(repo, params.path ?? ".");
         const result = await run("rg", ["--line-number", "--no-heading", "--color", "never", "--max-count", "200", "--", params.pattern, path], repo, {
           timeoutMs: 30_000,
@@ -236,12 +228,11 @@ export async function buildPiTools(options: PiToolsOptions): Promise<PiToolsBund
         return text(result.stdout.replaceAll(`${repo}/`, ""), { matches: result.stdout ? result.stdout.split("\n").length - 1 : 0 });
       },
     }),
-    defineTool({
+    tool({
       name: "leveret_find",
-      label: "Find reviewed files",
       description: "List files matching a glob inside the reviewed checkout. Symlinks are not followed.",
-      parameters: Type.Object({ glob: Type.String(), path: Type.Optional(Type.String()) }),
-      async execute(_id, params) {
+      inputSchema: Type.Object({ glob: Type.String(), path: Type.Optional(Type.String()) }),
+      async execute(params) {
         const path = await jailedPath(repo, params.path ?? ".");
         const result = await run("rg", ["--files", "--glob", params.glob, "--", path], repo, {
           timeoutMs: 30_000,
@@ -252,27 +243,25 @@ export async function buildPiTools(options: PiToolsOptions): Promise<PiToolsBund
         return text(result.stdout.replaceAll(`${repo}/`, ""));
       },
     }),
-    defineTool({
+    tool({
       name: "leveret_ls",
-      label: "List reviewed directory",
       description: "List one directory contained by the reviewed checkout. Escaping symlinks are rejected.",
-      parameters: Type.Object({ path: Type.Optional(Type.String()) }),
-      async execute(_id, params) {
+      inputSchema: Type.Object({ path: Type.Optional(Type.String()) }),
+      async execute(params) {
         const path = await jailedPath(repo, params.path ?? ".");
         const entries = await readdir(path, { withFileTypes: true });
         return text(entries.sort((a, b) => a.name.localeCompare(b.name)).map((entry) => `${entry.name}${entry.isDirectory() ? "/" : ""}`).join("\n"));
       },
     }),
-    defineTool({
+    tool({
       name: "leveret_scan",
-      label: "Leveret scan",
       description: "Run Leveret's deterministic engines. Results are review leads, not verdicts.",
-      parameters: Type.Object({
+      inputSchema: Type.Object({
         base: Type.Optional(Type.String()),
         files: Type.Optional(Type.Array(Type.String())),
         engines: Type.Optional(Type.Array(Type.String())),
       }),
-      async execute(_id, params) {
+      async execute(params) {
         const files = params.files
           ? await Promise.all(params.files.map(async (file) => relative(repo, await jailedPath(repo, file))))
           : undefined;
@@ -293,11 +282,10 @@ export async function buildPiTools(options: PiToolsOptions): Promise<PiToolsBund
         }));
       },
     }),
-    defineTool({
+    tool({
       name: "leveret_diff",
-      label: "Scoped change evidence",
       description: "Return the compact pinned change manifest, or bounded patches for explicit manifest paths. Patch responses are paginated and never exceed the byte budget.",
-      parameters: Type.Union([
+      inputSchema: Type.Union([
         Type.Object({ kind: Type.Literal("manifest") }),
         Type.Object({
           kind: Type.Literal("patch"),
@@ -312,41 +300,38 @@ export async function buildPiTools(options: PiToolsOptions): Promise<PiToolsBund
           cursor: Type.Optional(Type.String()),
         }),
       ]),
-      async execute(_id, params) {
+      async execute(params) {
         return json(await options.evidence.retrieve(params));
       },
     }),
-    defineTool({
+    tool({
       name: "leveret_context",
-      label: "Leveret context",
       description: "Return complexity, churn, and recency for prioritization; never treat it as a finding.",
-      parameters: Type.Object({ files: Type.Array(Type.String()) }),
-      async execute(_id, params) {
+      inputSchema: Type.Object({ files: Type.Array(Type.String()) }),
+      async execute(params) {
         const files = await Promise.all(params.files.map(async (file) => relative(repo, await jailedPath(repo, file))));
         return json(await context({ repo, files }));
       },
     }),
-    defineTool({
+    tool({
       name: "leveret_ast_search",
-      label: "Leveret AST search",
       description: "Find syntax-shaped occurrences with ast-grep. This does not establish dependency relationships.",
-      parameters: Type.Object({
+      inputSchema: Type.Object({
         pattern: Type.String(),
         lang: Type.String(),
         paths: Type.Optional(Type.Array(Type.String())),
       }),
-      async execute(_id, params) {
+      async execute(params) {
         const paths = params.paths
           ? await Promise.all(params.paths.map(async (path) => relative(repo, await jailedPath(repo, path))))
           : undefined;
         return json(await astSearch({ repo, pattern: params.pattern, lang: params.lang, paths }));
       },
     }),
-    defineTool({
+    tool({
       name: "leveret_memory",
-      label: "Leveret memory",
       description: "List the reviewed repository's stored finding verdicts and human-taught conventions.",
-      parameters: Type.Object({}),
+      inputSchema: Type.Object({}),
       async execute() {
         return json(await memoryList({ repo: options.memoryRepo }));
       },
@@ -355,11 +340,10 @@ export async function buildPiTools(options: PiToolsOptions): Promise<PiToolsBund
 
   if (options.inspectJava) {
     const bridge = options.inspectJava;
-    tools.push(defineTool({
+    tools.push(tool({
       name: "leveret_java_references",
-      label: "Checked Java method references",
       description: "Query checked references to one exact Java method outside the pinned diff. Returns independent unresolved coverage and bounded continuation; a method-reference expression is not a call.",
-      parameters: Type.Object({
+      inputSchema: Type.Object({
         side: Type.Union([Type.Literal("base"), Type.Literal("head")]),
         target: Type.Object({
           path: Type.String(),
@@ -371,7 +355,7 @@ export async function buildPiTools(options: PiToolsOptions): Promise<PiToolsBund
         byteBudget: Type.Optional(Type.Integer({ minimum: 1, maximum: 262144 })),
         cursor: Type.Optional(Type.String()),
       }),
-      async execute(_id, params) {
+      async execute(params) {
         const summary = bridge.summaries[params.side];
         try {
           const result = await bridge.references({
@@ -393,39 +377,35 @@ export async function buildPiTools(options: PiToolsOptions): Promise<PiToolsBund
 
   if (options.graphLive) {
     tools.push(
-      defineTool({
+      tool({
         name: "codegraph_explore",
-        label: "CodeGraph explore",
         description: "Return relevant symbols, source, and call paths for an architectural question.",
-        parameters: Type.Object({ query: Type.String(), max_files: Type.Optional(Type.Number({ minimum: 1, maximum: 50 })) }),
-        async execute(_id, params) {
+        inputSchema: Type.Object({ query: Type.String(), max_files: Type.Optional(Type.Number({ minimum: 1, maximum: 50 })) }),
+        async execute(params) {
           return codegraph(options.codegraphBin ?? "codegraph", repo, ["explore", "--path", repo, ...(params.max_files ? ["--max-files", String(params.max_files)] : []), params.query]);
         },
       }),
-      defineTool({
+      tool({
         name: "codegraph_node",
-        label: "CodeGraph node",
         description: "Return one symbol or file with its caller/callee or dependent trail.",
-        parameters: Type.Object({ name: Type.String() }),
-        async execute(_id, params) {
+        inputSchema: Type.Object({ name: Type.String() }),
+        async execute(params) {
           return codegraph(options.codegraphBin ?? "codegraph", repo, ["node", "--path", repo, params.name]);
         },
       }),
-      defineTool({
+      tool({
         name: "codegraph_impact",
-        label: "CodeGraph impact",
         description: "Traverse the impact radius of changing a symbol.",
-        parameters: Type.Object({ symbol: Type.String(), depth: Type.Optional(Type.Number({ minimum: 1, maximum: 10 })) }),
-        async execute(_id, params) {
+        inputSchema: Type.Object({ symbol: Type.String(), depth: Type.Optional(Type.Number({ minimum: 1, maximum: 10 })) }),
+        async execute(params) {
           return codegraph(options.codegraphBin ?? "codegraph", repo, ["impact", "--path", repo, "--depth", String(params.depth ?? 2), params.symbol]);
         },
       }),
-      defineTool({
+      tool({
         name: "codegraph_affected",
-        label: "CodeGraph affected tests",
         description: "Find tests affected by the supplied changed files.",
-        parameters: Type.Object({ files: Type.Array(Type.String()), depth: Type.Optional(Type.Number({ minimum: 1, maximum: 10 })) }),
-        async execute(_id, params) {
+        inputSchema: Type.Object({ files: Type.Array(Type.String()), depth: Type.Optional(Type.Number({ minimum: 1, maximum: 10 })) }),
+        async execute(params) {
           return codegraph(options.codegraphBin ?? "codegraph", repo, ["affected", "--path", repo, "--depth", String(params.depth ?? 5), ...params.files]);
         },
       }),
@@ -435,29 +415,35 @@ export async function buildPiTools(options: PiToolsOptions): Promise<PiToolsBund
   if (options.serena) tools.push(...options.serena.tools);
 
   if (options.sandboxed) {
-    tools.push(defineTool({
+    tools.push(tool({
       name: "leveret_probe",
-      label: "Bounded probe",
       description: "Execute one non-shell command inside the declared review sandbox. Exit, signal, timeout, stdout, and stderr are returned as structured evidence.",
-      parameters: Type.Object({
+      inputSchema: Type.Object({
         command: Type.String(),
         args: Type.Optional(Type.Array(Type.String())),
         cwd: Type.Optional(Type.String()),
         timeout_ms: Type.Optional(Type.Number({ minimum: 1, maximum: 120_000 })),
       }),
-      async execute(_id, params) {
+      async execute(params, ctx) {
+        const { container } = ctx;
+        if (options.probeInContainer && !container) throw new ToolExecutionError("leveret_probe runs only inside the review container");
         const cwd = resolve(repo, params.cwd ?? ".");
         if (!pathIsInside(repo, cwd)) throw new Error("probe cwd must stay inside the reviewed checkout");
+        // The same place inside the container, where the checkout is mounted read-only.
+        const inside = (path: string) => (container ? posix.join(container.checkout, relative(repo, path)) : path);
         let command = params.command;
         if (command.includes("/") || command.includes("\\")) {
           command = resolve(cwd, command);
           if (!pathIsInside(repo, command)) throw new Error("probe command path must stay inside the reviewed checkout");
+          command = inside(command);
         }
         const startedAt = Date.now();
-        const result = await runStreaming(command, params.args ?? [], cwd, {
+        const result = await runStreaming(command, params.args ?? [], inside(cwd), {
           timeoutMs: params.timeout_ms ?? 30_000,
-          env: safeChildEnvironment(),
+          // In the container, the image's PATH and nothing of the host's environment.
+          env: container ? {} : safeChildEnvironment(),
           maxBuffer: PROBE_AUDIT_MAX_BYTES,
+          ...(container ? { spawn: container.launcher.spawn } : {}),
         });
         if (result.spawnError) throw new ToolExecutionError(`probe spawn failed: ${result.spawnError}`);
         const timedOut = result.timedOut === true;
@@ -480,8 +466,7 @@ export async function buildPiTools(options: PiToolsOptions): Promise<PiToolsBund
     }));
   }
 
-  const annotatedTools = tools.map((tool) => annotateEvidence(tool, options.onToolOutcome));
-  const toolSchemaSha256 = createHash("sha256").update(JSON.stringify(annotatedTools.map((tool) => ({ name: tool.name, description: tool.description, parameters: tool.parameters })))).digest("hex");
+  const toolSchemaSha256 = createHash("sha256").update(JSON.stringify(tools.map((tool) => ({ name: tool.name, description: tool.description, parameters: tool.inputSchema })))).digest("hex");
   const sourceHash = createHash("sha256");
   const extension = import.meta.url.endsWith(".ts") ? ".ts" : ".js";
   for (const source of [new URL(import.meta.url), new URL(`../inspect-java${extension}`, import.meta.url), new URL(`../inspect-java-contract${extension}`, import.meta.url)]) {
@@ -489,7 +474,7 @@ export async function buildPiTools(options: PiToolsOptions): Promise<PiToolsBund
   }
   const toolSourceSha256 = sourceHash.digest("hex");
   return {
-    tools: annotatedTools,
+    tools,
     capabilities: {
       graph: options.graphLive,
       lsp: Boolean(options.serena?.tools.length),
@@ -512,7 +497,7 @@ export async function buildPiTools(options: PiToolsOptions): Promise<PiToolsBund
       ...(options.serenaBundleSha256 ? { serena_bundle_sha256: options.serenaBundleSha256 } : {}),
       tool_schema_sha256: toolSchemaSha256,
       tool_source_sha256: toolSourceSha256,
-      tool_inventory: annotatedTools.map((tool) => tool.name).sort(),
+      tool_inventory: tools.map((tool) => tool.name).sort(),
     },
     close: async () => {
       try { await options.serena?.close(); }

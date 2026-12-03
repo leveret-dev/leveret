@@ -10,7 +10,7 @@ import { buildChangeManifest, type ChangeEvidence, type ChangeManifest } from ".
 import { loadInspectJavaConfig, openInspectJava } from "../src/inspect-java.js";
 import { referenceReplySchema } from "../src/inspect-java-contract.js";
 import { SPECIALIZED_LEG_DEFINITIONS, TARGETED_VERIFIER_TOOLS, selectPhaseTools } from "../src/runner/discovery-legs.js";
-import { buildPiTools } from "../src/runner/pi-tools.js";
+import { buildEvidenceTools } from "./evidence-tools.js";
 
 const home = mkdtempSync(join(tmpdir(), "leveret-java-boundary-"));
 const repo = join(home, "repo");
@@ -160,7 +160,7 @@ describe("Inspect Java boundary", () => {
       async retrieve() { throw new Error("diff retrieval is outside this Java reference query"); },
       async auditPatch() { throw new Error("audit patch is outside this Java reference query"); },
     };
-    const bundle = await buildPiTools({
+    const bundle = await buildEvidenceTools({
       repo, base: manifest.base, evidence, inspectJava: bridge,
       graphLive: false, sandboxed: false, profilePath: join(home, "profile"),
       rulesRoot: home, memoryRepo: home,
@@ -176,7 +176,7 @@ describe("Inspect Java boundary", () => {
         expect(tool, `phase ${index} must expose the real Java reference query`).toBeDefined();
         const result = await tool!.execute(`java-${index}`, {
           side: "head", target: { path: "src/main/java/example/Pricing.java", position: { line: 3, column: 14 } },
-        }, undefined, undefined, {} as never);
+        });
         expect(result.content[0]?.text).toBe(`evidence_id: java-${index}`);
         const payload = result.content.find((item) => item.type === "text" && item.text?.startsWith("{"))?.text;
         const reply = referenceReplySchema.parse(JSON.parse(payload ?? "null"));
@@ -187,7 +187,7 @@ describe("Inspect Java boundary", () => {
         expect(reply.result.summary.coverage.complete).toBe(true);
         const source = await tools.find((item) => item.name === "leveret_read")!.execute(`source-${index}`, {
           path: "src/test/java/example/PricingTest.java", line_start: 3, line_end: 3,
-        }, undefined, undefined, {} as never);
+        });
         expect(source.content[0]?.text).toBe(`evidence_id: source-${index}`);
         expect(source.content.some((item) => item.text?.includes("Pricing.price(3)"))).toBe(true);
         if (index === 0) {
@@ -196,7 +196,7 @@ describe("Inspect Java boundary", () => {
               path: "src/main/java/example/Pricing.java",
               position: { line: 3, column: 14, offset: 40 },
             },
-          } as never, undefined, undefined, {} as never);
+          } as never);
           const body = invalid.content.find((item) => item.type === "text" && item.text?.startsWith("{"))?.text;
           const failed = referenceReplySchema.parse(JSON.parse(body ?? "null"));
           expect(failed).toMatchObject({ ok: false, error: { code: "invalid-input" } });
@@ -218,7 +218,7 @@ describe("Inspect Java boundary", () => {
     try {
       const config = await loadInspectJavaConfig(repo, configPath, digest);
       const bridge = await openInspectJava(repo, incomplete, config, join(home, "unresolved-tool-runs"));
-      const bundle = await buildPiTools({
+      const bundle = await buildEvidenceTools({
         repo, base: incomplete.base, inspectJava: bridge,
         evidence: { manifest: incomplete,
           async retrieve() { throw new Error("diff retrieval not needed"); },
@@ -229,7 +229,7 @@ describe("Inspect Java boundary", () => {
         const tool = bundle.tools.find((item) => item.name === "leveret_java_references")!;
         const response = await tool.execute("unresolved-evidence", {
           side: "head", target: { path: "src/main/java/example/Pricing.java", position: { line: 3, column: 14 } },
-        }, undefined, undefined, {} as never);
+        });
         const payload = response.content.find((item) => item.type === "text" && item.text?.startsWith("{"))?.text;
         const reply = referenceReplySchema.parse(JSON.parse(payload ?? "null"));
         if (!reply.ok) throw new Error(reply.error.message);
@@ -249,7 +249,7 @@ describe("Inspect Java boundary", () => {
     try {
       const config = await loadInspectJavaConfig(repo, configPath, digest);
       const bridge = await openInspectJava(repo, deletion, config, join(home, "base-tool-runs"));
-      const bundle = await buildPiTools({
+      const bundle = await buildEvidenceTools({
         repo, base: deletion.base, inspectJava: bridge,
         evidence: { manifest: deletion,
           async retrieve() { throw new Error("diff retrieval not needed"); },
@@ -259,12 +259,12 @@ describe("Inspect Java boundary", () => {
       try {
         const tool = bundle.tools.find((item) => item.name === "leveret_java_references")!;
         const target = { path: "src/main/java/example/Pricing.java", position: { line: 3, column: 14 } };
-        const baseResult = await tool.execute("base-ref", { side: "base", target }, undefined, undefined, {} as never);
+        const baseResult = await tool.execute("base-ref", { side: "base", target });
         const baseReply = referenceReplySchema.parse(JSON.parse(baseResult.content.find((item) => item.text?.startsWith("{"))?.text ?? "null"));
         if (!baseReply.ok) throw new Error(baseReply.error.message);
         expect(baseReply.result.items.filter((item) => item.kind === "reference").map((item) => item.reference?.location.path))
           .toEqual(["src/test/java/example/PricingTest.java"]);
-        const headResult = await tool.execute("head-ref", { side: "head", target }, undefined, undefined, {} as never);
+        const headResult = await tool.execute("head-ref", { side: "head", target });
         const headReply = referenceReplySchema.parse(JSON.parse(headResult.content.find((item) => item.text?.startsWith("{"))?.text ?? "null"));
         expect(headReply).toMatchObject({ ok: false, error: { code: "target-missing" } });
       } finally { await bundle.close(); }

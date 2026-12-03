@@ -7,38 +7,20 @@ explains the moving parts and has the diagram.
 ## Getting started
 
 Prerequisites: Node 22.19+, git, the [reviewer toolbelt](../README.md#the-reviewer-toolbelt),
-and provider credentials accepted by [Pi](https://github.com/earendil-works/pi).
+Docker or Podman, and a login for one of the supported agent harnesses: Claude Code,
+Codex, Grok Build or Antigravity.
 
-**1. Build:**
+**1. Build** Leveret and the harness container images:
 
 ```sh
 git clone https://github.com/leveret-dev/leveret && cd leveret
 npm install && npm run build
+npm run container:build
 ```
 
-Authenticate once for subscription OAuth, if applicable:
-
-```sh
-npx pi
-# run /login, then exit
-```
-
-Pi stores credentials in `~/.pi/agent/auth.json` (or
-`$LEVERET_PI_AGENT_DIR/auth.json`). OAuth tokens refresh there automatically when
-expired. Keep the directory private and the file mode `0600`; headless reviews read
-the provisioned credentials and never launch the login UI. API-key environment
-variables remain supported. The runner disables model-catalog refreshes and never
-passes these credentials to tools.
-
-For a keyless local OpenAI-compatible server, add a provider to
-`$LEVERET_PI_AGENT_DIR/models.json` (Pi requires only a non-secret placeholder):
-
-```json
-{"providers":{"local":{"baseUrl":"http://127.0.0.1:11434/v1","api":"openai-completions","apiKey":"local","models":[{"id":"qwen2.5-coder:7b"}]}}}
-```
-
-Then run with `--provider local --model qwen2.5-coder:7b`. The model request is the
-only network path Pi needs; tool/update/package networks remain disabled.
+Log in once with the harness's own command on the host (for example `codex login`),
+or set its API key in the server's environment. See [Logins](#logins) for what the
+runner reads; headless reviews never launch a login UI.
 
 Stage the curated Serena LSP bundle during installation. This command performs
 downloads now; reviews refuse runtime LSP downloads:
@@ -89,7 +71,7 @@ cloudflared tunnel --url http://127.0.0.1:8090
 
 ```sh
 LEVERET_PUBLIC_URL=https://YOUR-PUBLIC-URL \
-LEVERET_RUNNER="node $PWD/dist/runner/pi.js" \
+LEVERET_RUNNER="node $PWD/dist/runner/runner.js" \
 LEVERET_SERENA_BUNDLE=/opt/leveret/serena-bundle \
 node dist/app/server.js
 ```
@@ -136,7 +118,7 @@ destination-side authority and accepts comma-separated repository globs:
 LEVERET_SERVES='your-owner/*' \
 LEVERET_RELAY_SIGNING_KEYS='{"sig-2026-08-23":{"crv":"Ed25519","x":"0O-SD4D0p7MSoKL3njPV4rvkJXDM9DAKC7sKPXlwGnc","kty":"OKP"}}' \
 LEVERET_RELAY_BOT_LOGIN='leveret[bot]' \
-LEVERET_RUNNER="node $PWD/dist/runner/pi.js" \
+LEVERET_RUNNER="node $PWD/dist/runner/runner.js" \
 LEVERET_SERENA_BUNDLE=/opt/leveret/serena-bundle \
 node dist/app/server.js
 ```
@@ -153,7 +135,7 @@ for the published overlap window.
 Optional runner tuning (details in [How it works](#how-it-works)):
 
 ```sh
-LEVERET_RUNNER="node $PWD/dist/runner/pi.js --provider openai --model gpt-5.6-sol --effort high"
+LEVERET_RUNNER="node $PWD/dist/runner/runner.js --harness codex --model gpt-5.6-sol --effort high"
 ```
 
 ## How it works
@@ -177,7 +159,7 @@ flowchart TD
         end
         subgraph ag["agents — your model & credentials"]
             direction TB
-            RUN["🤖 leveret-runner-pi"]:::agent
+            RUN["🤖 leveret-runner"]:::agent
             RA["🐇 Review agent<br>five lenses"]:::agent
             VA["⚖️ Verification agent<br>refute or evidence"]:::agent
             RUN --> RA --> VA
@@ -209,15 +191,17 @@ The pieces, top to bottom:
   capability — the reviewed repo needs nothing), and runs the deterministic engines
   with delta scanning against the base: only findings the change introduced
   survive, with everything dropped accounted for.
-- **The runner.** `leveret-runner-pi` defaults to the production `single`
+- **The runner.** `leveret-runner` drives an official agent harness (Claude Code,
+  Codex, Grok Build or Antigravity) in a container of its own, and defaults to the
+  production `single`
   discovery phase (five lenses and cross-file blast radius). The opt-in
   `specialized/v1` mode runs exactly three packaged discovery legs. Its scheduler
   is a separate host-owned variable: `serial/v1` remains the default and
   `bounded-concurrent/v1` changes only when the same three inputs start. Model
   routing is independently hash-pinned outside the checkout and changes only the
-  provider/model/effort assigned to each leg and verifier. All discovery completes
+  harness/model/effort assigned to each leg and verifier. All discovery completes
   before the bounded post-walk stream enters targeted verification. Project
-  settings, prompts, extensions, skills, work-item data, and repository content
+  settings, instruction files, skills, hooks, work-item data, and repository content
   cannot select modes, schedules, routes, prompts, or tools. The walkthrough
   records exact routes, hashes, per-worker duration, wall time, summed worker
   compute, lead/overflow accounting, capabilities, and tool metrics.
@@ -247,32 +231,79 @@ secret — all owned by you, created by the setup flow, never leaving the machin
 LEVERET_APP_ID=12345 \
 LEVERET_PRIVATE_KEY_PATH=/path/to/app.pem \
 LEVERET_WEBHOOK_SECRET=... \
-LEVERET_RUNNER="node $PWD/dist/runner/pi.js" \
+LEVERET_RUNNER="node $PWD/dist/runner/runner.js" \
 LEVERET_SERENA_BUNDLE=/opt/leveret/serena-bundle \
 node dist/app/server.js
 ```
 
 ### Runner reference
 
-`leveret-runner-pi` accepts CLI args (or `LEVERET_RUNNER_*` env vars; CLI wins):
+`leveret-runner` accepts CLI args (or the env vars below; CLI wins):
 
 | flag | env | default |
 | --- | --- | --- |
-| `--model` | `LEVERET_RUNNER_MODEL` | `gpt-5.6-sol` |
-| `--effort` | `LEVERET_RUNNER_EFFORT` | `high` |
-| `--provider` | `LEVERET_RUNNER_PROVIDER` | `openai` |
+| `--harness` | `LEVERET_RUNNER_HARNESS` | `codex` (`claude`, `codex`, `grok`, `antigravity`) |
+| `--model` | `LEVERET_RUNNER_MODEL` | `gpt-5.6-sol` for Codex, `opus` for Claude Code; required for Grok Build and Antigravity |
+| `--effort` | `LEVERET_RUNNER_EFFORT` | `high` (Codex: `off`, `minimal` to `xhigh`; Claude Code: `low` to `max`) |
 | `--max-time` | `LEVERET_RUNNER_MAX_TIME` | `30m` per phase |
+| `--sandbox` | `LEVERET_SANDBOX` | `container` (`none` runs the harness on the host) |
+| `--container-runtime` | `LEVERET_CONTAINER_RUNTIME` | detected: `podman`, then `docker` |
 | `--discovery-mode` | `LEVERET_DISCOVERY_MODE` | `single` |
+| `--discovery-scheduler` | `LEVERET_DISCOVERY_SCHEDULER` | `serial/v1` |
+| `--discovery-concurrency` | `LEVERET_DISCOVERY_CONCURRENCY` | `3` (1 to 3; `bounded-concurrent/v1` only) |
+| `--docs name=path` | none | none; repeatable, mounts local documentation read-only |
+| none | `LEVERET_SANDBOXED` | unset; `1` lets Codex, Grok and Antigravity run and offers `leveret_probe` with `--sandbox none` (see below) |
 
-Pi runs from in-memory sessions in a host-owned per-attempt directory. Its resource
-loader accepts trusted host Pi/OMP extensions and hooks, Pi/Claude/Codex skills,
-prompt templates, and host context. The reviewed checkout is not Pi's working
-directory, so project-local settings, extensions, hooks, skills, templates, themes,
-context files, MCP configuration, system prompts, and executables cannot extend the
-session. `PI_OFFLINE=1`, `PI_TELEMETRY=0`, and `PI_SKIP_VERSION_CHECK=1` are
-enforced by the runner. Extra host resource paths may be supplied with
-`LEVERET_PI_EXTENSION_PATHS`, `LEVERET_PI_SKILL_PATHS`, and
-`LEVERET_PI_PROMPT_PATHS` using the platform path delimiter. A custom
+`--provider` and `LEVERET_RUNNER_PROVIDER` were removed and are refused: the harness
+implies the provider. Each harness runs from
+its pinned image (`leveret-claude`, `leveret-codex`, `leveret-grok`,
+`leveret-antigravity`, built by `npm run container:build`) with a per-run home, so
+host settings, skills, hooks, plugins and memory never load. Its working directory
+holds Leveret's standing instructions and the checkout under `project/`, so the
+checkout's own `AGENTS.md`, `CLAUDE.md`, skills, hooks and settings are material to
+review, never instructions. Without a container runtime the runner refuses to start
+unless `--sandbox none` is given. The container reaches the internet but not local
+networks.
+
+With `--sandbox none` the runner runs only Claude Code, unless `LEVERET_SANDBOXED=1`
+is set. On the host only Claude Code confines its file reads to `work/`, the checkout
+and the docs, through path-scoped read rules. Codex's read-only sandbox reads the whole
+filesystem, and Grok's and Antigravity's own tools are not confined either, so a
+prompt-injected checkout could make them read the host user's files. Set
+`LEVERET_SANDBOXED=1` only when the host running Leveret is itself a disposable
+sandbox.
+
+`leveret_probe` runs one command from the reviewed checkout. With the container
+sandbox it runs inside the review's container, as the harness's user, and never on
+the host. With `--sandbox none` it is offered only when `LEVERET_SANDBOXED=1`: set it
+only when the host running Leveret is itself a disposable sandbox, since the probe
+then runs the checkout's code on that host. [DESIGN.md](../DESIGN.md#runner-standardization-owner-decision-updated-2026-12-03)
+has the full isolation model.
+
+#### Logins
+
+API keys pass through to the harness from the server's environment:
+`ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN` (Claude Code), `CODEX_API_KEY` or
+`OPENAI_API_KEY` (Codex), `XAI_API_KEY` (Grok Build), `GEMINI_API_KEY`
+(Antigravity). Without any of the harness's variables, the runner gives the harness a
+private copy of the host's subscription login file in its per-run home:
+
+| harness | login file | override |
+| --- | --- | --- |
+| Codex | `$CODEX_HOME/auth.json` (default `~/.codex/auth.json`) | `LEVERET_CODEX_AUTH` |
+| Grok Build | `$GROK_HOME/auth.json` (default `~/.grok/auth.json`) | `LEVERET_GROK_AUTH` |
+| Antigravity | `~/.gemini/antigravity-acp/acp_token.json` | `LEVERET_ANTIGRAVITY_AUTH` |
+
+The harness rotates its tokens in that copy. After the review, a changed Codex copy is
+written back to the host file only when it still names the same account; Grok Build
+and Antigravity copies are never written back (Leveret cannot check their account),
+which the runner reports on stderr, so a rotation there may log the host out. When
+Leveret runs as root, the harness runs as uid 10001, and the checkout and docs must be
+readable by other users. The harness can read its own login inside the container, so a
+prompt-injected reviewer could send it out; use limited keys where possible. Subscription use is at
+your own risk.
+
+A custom
 `LEVERET_RUNNER` command is the escape hatch for other harnesses; it receives
 `LEVERET_REPO`, `LEVERET_BASE`, `LEVERET_CHANGE_MANIFEST`,
 `LEVERET_EVIDENCE_PACK` and its required `LEVERET_EVIDENCE_PACK_SHA256`,
@@ -287,8 +318,8 @@ Discovery mode is host-owned: only `single` and opt-in `specialized/v1` are
 accepted. Scheduling is separately host-owned: `serial/v1` is the specialized
 default; `bounded-concurrent/v1` uses a bound from one through three and invokes
 the same required legs once with stable output order. Routing config must remain
-outside the reviewed checkout, match its declared SHA-256, and resolve every
-route through the runner's existing model catalog before any call. Repository or
+outside the reviewed checkout, match its declared SHA-256, and name a known
+harness, model and effort for every route before any call. Repository or
 work-item data cannot select any of these variables. Specialized discovery,
 concurrency, and routing remain experiments until the frozen parity decision
 passes.
@@ -315,10 +346,10 @@ than fetching mutable PR text.
 
 For autonomous reviews, `.leveret.yml` and `.leveret/memory.jsonl` are read from
 the trusted base commit, not the pull-request head. Custom profile engines are not
-executed by the App/Pi path; use built-in engines or an explicitly sandboxed custom
+executed by the App runner path; use built-in engines or an explicitly sandboxed custom
 harness.
 
-The Pi reviewer can read those trusted rulings but cannot write new ones. Its
+The runner's reviewer can read those trusted rulings but cannot write new ones. Its
 verdicts are retained in the run artifact, while versioned repo memory and human
 replies through the learn feed remain the durable write paths. A reviewed checkout
 therefore cannot teach future reviews through prompt injection.
@@ -330,12 +361,11 @@ activates the disposable shadow project through the Serena launch arguments, and
 warms one symbol query per detected packaged language before exposing any model
 phase. Its dashboard, HTTP stats endpoint, GUI, tray process, and anonymous usage
 reporting are disabled. Metrics and seed-file/language readiness are captured
-durably by the Pi adapter.
+durably by the runner.
 
-CodeGraph is also prebuilt before the runner starts and registered
-through a fixed Pi adapter. Serena is connected through its read-only MCP adapter.
-These adapters cover tools without native Pi integration, while tool-provided host
-skills and hooks remain available through Pi's resource loader. Checkout-provided
+CodeGraph is also prebuilt before the runner starts. Its adapters and Serena's
+read-only proxy run in the runner on the host and reach the harness through
+Leveret's per-phase MCP server, next to the other Leveret tools. Checkout-provided
 resources remain untrusted. Override the binary with `LEVERET_CODEGRAPH_BIN`.
 
 Without any runner configured, reviews are deterministic-only: engine findings
@@ -390,13 +420,12 @@ The directory remains `<run-id>.partial` until final checksums validate. A crash
 therefore leaves inspectable partial evidence instead of erasing the attempt. Run
 directories are mode `0700`; files and verified archives are mode `0600`.
 
-Pi's native session JSONL preserves canonical prompts, returned reasoning blocks,
-messages, tool calls/results, usage, stop reasons, model changes, and any compaction
-entries. Leveret also records normalized streaming deltas, App/scanner/publication
-events, subprocess metadata and full output, parse failures, and exact malformed
-assistant text. Large payloads are stored once as SHA-256 blobs. Automatic Pi retry
-and compaction remain disabled; any observed retry or compaction event is visible in
-the trace.
+Each phase attempt's session JSONL holds the harness's event stream: assistant
+messages, the harness's own tool calls, Leveret tool calls and results, usage and the
+terminal status. Leveret also records the exact turn prompt with its hashes, per-tool
+metrics, token usage per attempt (input, cached input, cache write, output,
+reasoning), App/scanner/publication events, and subprocess metadata and full output.
+Large payloads are stored once as SHA-256 blobs.
 
 Credential fields, authorization headers, private keys, known token formats, and
 secret-bearing command arguments are redacted before persistence. Environment
@@ -413,7 +442,7 @@ configuration cannot change them.
 | `LEVERET_TRACE_ROOT` | `$LEVERET_DATA/runs` | Canonical private trace root. |
 | `LEVERET_TRACE_POLICY` | all `full`, operational `metadata` | JSON object mapping stable categories to `full`, `metadata`, `hash`, or `off`. |
 | `LEVERET_TRACE_SINKS` | `private,operational,archive` | Route capture to the private store, metadata logs, a verified archive, and/or the export handoff (`export`). |
-| `LEVERET_TRACE_CATEGORY_SINKS` | unset | JSON object overriding sinks for individual categories; differing Pi transcript sinks disable unfiltered native sessions. |
+| `LEVERET_TRACE_CATEGORY_SINKS` | unset | JSON object overriding sinks for individual categories; differing transcript sinks disable the unfiltered session JSONL. |
 | `LEVERET_TRACE_CATEGORY_RETENTION_DAYS` | unset | JSON object setting finite retention for private category payloads. Finite categories cannot use immutable archive/export sinks. |
 | `LEVERET_TRACE_FAILURE` | `fail` | `fail` aborts rather than silently losing evidence; `continue` emits a structured gap. |
 | `LEVERET_TRACE_ARCHIVE_CODEC` | `auto` | `zstd`, `gzip`, or `auto` (`.tar.zst` when zstd exists, otherwise `.tar.gz`). |
@@ -428,10 +457,10 @@ configuration cannot change them.
 
 Stable categories are `app`, `repository`, `prompts`, `assistant`, `tools`,
 `subprocess`, `provider`, `lifecycle`, `operational`, and `result`. Narrowing any of
-the Pi transcript categories disables unfiltered native session JSONL and retains
+the transcript categories disables the unfiltered session JSONL and retains
 only policy-filtered normalized events; the manifest records that distinction.
 The capability ledger records CodeGraph version/hash/index counts, Serena server/bundle/index-seed
-identity, and the effective Pi tool-schema and source hashes. Its provider-keyed
+identity, and the effective Leveret tool-schema and source hashes. Its harness-keyed
 visibility matrix states which prompt, response, reasoning, and assembled-request
 surfaces were captured or unavailable.
 Finite-retention payloads are isolated under `categories/<category>/`; their stable
@@ -461,10 +490,10 @@ checksums. Upgrades preserve the versioned schema. Uninstalling Leveret must not
 remove the trace root; delete it only as a separate, explicit owner action.
 
 The manifest's capability ledger distinguishes captured, owner-disabled,
-provider/harness-unavailable, security-redacted, and incomplete surfaces. Pi 0.84.2
-does not expose hidden provider chain-of-thought, internal reads performed inside an
-opaque provider tool, or the exact assembled provider request through its public
-SDK; Leveret marks those surfaces unavailable. A custom runner is fully traced only
+provider/harness-unavailable, security-redacted, and incomplete surfaces. The
+official harnesses do not expose hidden provider chain-of-thought, their own system
+prompt, or the exact assembled provider request; Leveret marks those surfaces
+unavailable. A custom runner is fully traced only
 when it emits the versioned Leveret protocol into `LEVERET_TRACE_DIR`; otherwise the
 App can capture only its inputs, argv, sanitized environment names, stdout/stderr,
 exit state, timing, and final result.

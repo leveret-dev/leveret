@@ -23,7 +23,7 @@ leveret replicates each pillar with local, inspectable pieces:
 | Pillar | leveret component |
 | --- | --- |
 | Deterministic first pass | engine registry behind the `scan` MCP tool |
-| Code graph | Leveret-owned exact-checkout CodeGraph, built and validated before model work and exposed through fixed Pi tools. |
+| Code graph | Leveret-owned exact-checkout CodeGraph, built and validated before model work and exposed through fixed Leveret tools over MCP. |
 | AST grounding | `ast_search` (ast-grep) + custom rule packs; Serena starts from a staged bundle and warms one symbol query per detected packaged language before model work. |
 | Verification filter | three-layer filter pipeline (below) ending in a verification agent |
 | Memory | in-repo, versioned finding-verdict store + `remember` tool |
@@ -163,8 +163,8 @@ scan/runner/renderer internals. Known shared wart: fork PRs get a read-only toke
 punted for MVP.
 
 **Audit sessions are evidence, not resumable conversation state.** The standardized
-Pi client persists a fresh native session for every phase and attempt beneath the
-host-owned audit run. It never discovers sessions from the reviewed checkout. A
+runner persists the normalized harness events of every phase and attempt beneath the
+host-owned audit run; harness sessions themselves are ephemeral. It never discovers sessions from the reviewed checkout. A
 future per-PR conversation store may restore only trusted owner storage, re-verify,
 then route a human ruling into `learn`; audit artifacts remain untrusted evidence and
 are never automatic learning input. Cache eviction must still degrade to a fresh
@@ -278,41 +278,153 @@ is. It adds no hosted analysis: the relay sees webhook payloads and mints a scop
 token, but reviewed-checkout analysis and provider credentials are not routed
 through it.
 
-### Runner standardization (owner decision, updated 2026-08-26)
+### Runner standardization (owner decision, updated 2026-12-03)
 
 Prompt contracts alone do not standardize a reviewer: the harness (tool
 orchestration, system framing, output discipline) shapes the review as much as the
 model. The same ruling as the code graph applies — **the harness is part of the
-reviewer**. The standardized client is `leveret-runner-pi`, built on upstream Pi package
-`@earendil-works/pi-coding-agent@0.84.2` (exact tarball integrity in
-`package-lock.json`). Pi owns providers,
-OAuth, model calls and the agent loop. Leveret owns the system prompt, tools,
-deadlines, metrics and output contract.
+reviewer**. The standardized client is `leveret-runner`, which drives the vendors'
+own agent harnesses instead of a general-purpose one: Claude Code (through
+`@anthropic-ai/claude-agent-sdk`), Codex (`codex exec --json`), Grok Build
+(`grok agent stdio`, ACP) and Antigravity (`agy acp`, ACP). The lens experiments in
+`docs/research/review-lenses/` all ran in official harnesses, and that is the setup
+Leveret ships. The harness owns the model call, the agent loop and its native read,
+search and shell tools; Leveret owns the phase instructions, its own tools, the
+deadlines, the metrics and the output contract. The earlier Pi-based runner is
+removed, with its loading of host skills, prompt templates and OMP extensions.
 
-Each phase exposes a typed terminal `leveret_submit_phase` tool. The provider
-validates its arguments against the phase schema, and Leveret performs dynamic
-ledger checks before accepting the result. The runner consumes accepted tool
-arguments directly and mechanically assembles publication structures; it does not
-parse assistant text as JSON or launch a second full-output correction phase.
+`--harness claude|codex|grok|antigravity` picks the harness (Codex by default). Model
+routing (`leveret.model-routing/v2`) names a harness, model and effort per discovery
+leg and for the verifier, so one review can mix harnesses. The caller chooses harness,
+model, effort and per-phase deadline; no raw harness passthrough exists. The effort is
+checked against the harness at startup: Codex takes `minimal` through `xhigh` (`off` is
+sent as its `none`), Claude Code `low` through `max`.
 
-The client runs from a host-owned temporary directory and uses in-memory sessions.
-Its resource loader accepts trusted host Pi/OMP extensions and hooks, Pi/Claude/
-Codex skills, prompt templates, and host context. The reviewed checkout is never
-Pi's working directory, so project-local settings, hooks, prompts, context, skills,
-MCP configuration, and extensions cannot alter the session or replace Leveret's
-system prompt. Built-in filesystem, mutation, and shell tools are absent. Leveret
-supplies canonical-path, symlink-safe read/search/list tools that cannot leave the
-checkout. A bounded probe tool is exposed only when the host explicitly declares
-an isolated review sandbox. Autonomous reviews materialize `.leveret.yml` and repo
-rulings from the trusted base commit outside the checkout; PR-head policy cannot
-disable review, add an engine, or suppress its own findings.
+**Instructions.** Every harness keeps its own system prompt: Claude Code runs with its
+`claude_code` preset, Codex gets neither `developer_instructions` nor a model
+instructions file, and Antigravity gets no system-prompt append. Leveret's
+instructions come in two parts. Short standing instructions, identical for every
+phase, sit where the harness reads instruction files natively: `work/AGENTS.md` for
+Codex, and the per-run `CLAUDE_CONFIG_DIR/CLAUDE.md` for Claude Code, loaded through
+the `user` setting source only (the `project` source would also load nested
+`CLAUDE.md` files from the checkout). Grok Build and Antigravity load no such file
+under Leveret's isolation settings, so the standing text opens each of their turn
+prompts instead. The phase's own instructions (the runtime's rules, its active
+Leveret tools and, for a discovery leg or the verifier, its role) open the turn
+prompt, ahead of the phase input.
 
-Leveret registers its scan/context/AST/memory functions directly, invokes
-pre-indexed CodeGraph through a fixed adapter, and proxies a
-small read-only Serena MCP toolset. Those adapters are the compatibility path when
-a tool has no native Pi integration. Native Pi resources remain usable; OMP package
-extensions such as `omp-hooks-plus` can adapt host Claude hooks. CodeGraph must
-report a complete non-empty exact-checkout index.
+**Results.** Each phase exposes a typed terminal `leveret_submit_phase` tool. Leveret
+validates its arguments against the phase schema and performs dynamic ledger checks
+before accepting the result; a rejected submission returns the validation error to
+the model, which may correct it. The first accepted submission is the phase result:
+the runner consumes the accepted arguments directly, never parses assistant text as
+JSON, and ends the turn itself (Codex has no end-turn-on-tool option) after a short
+grace period that lets the harness end on its own and report its token usage. A phase
+that ends without a submission is retried once; one that exceeds its deadline or is
+aborted is not. A turn aborted at its deadline gets a bounded grace to report its
+terminal event, so a timed-out phase keeps its token usage.
+
+**Tools over MCP.** Leveret's tools (scan, diff, context, AST search, memory, Java
+references, the CodeGraph adapters, the read-only Serena proxy, the contained
+read/grep/find/ls tools, the bounded probe, and the submission tool) are served by one MCP server per phase inside the
+runner process, over streamable HTTP on a Unix socket in the run directory, behind a
+per-phase bearer token. The harness starts `leveret-mcp-stdio` inside its sandbox as a
+stdio MCP server that forwards to that socket, so no network path to the host is
+needed. Tools that need host binaries (engines, ast-grep, Serena, CodeGraph) run in
+the runner, outside the harness sandbox, and every call's evidence id is the
+runner's own. The exception is `leveret_probe`, which runs the checkout's code: with
+the container sandbox it runs inside the review's container as the harness user, never
+on the host; with `--sandbox=none` it is offered only when the operator sets
+`LEVERET_SANDBOXED=1`. Native harness tools return no evidence id; the instructions tell the
+reviewer to read code it cites through `leveret_read`.
+
+**Run layout.** Each harness gets its own run directory, reused by every phase of
+that harness in the review:
+
+```
+<run>/home/             per-run HOME (container: /home/leveret; writable, but read-only for Codex)
+  .claude/ | .codex/ | .grok/ | .gemini/   that harness's settings and a copy of its login only
+    CLAUDE.md           standing instructions (Claude Code only)
+<run>/work/             harness working directory (container: /home/leveret/work, read-only)
+  AGENTS.md             standing instructions (Codex only)
+  project/              the checkout under review, read-only, never copied
+  docs/<name>/          operator documentation mounts (--docs name=path), read-only
+<run>/mcp/p<n>.sock     a phase attempt's MCP socket, mode 0600 (container: /run/leveret, read-only directory)
+```
+
+Codex reads `AGENTS.md` and skills from `~/.codex` and `~/.agents`, and its shell runs
+in the same container for every turn, so one turn could leave instructions for the
+next. Its home is therefore mounted read-only, with only `auth.json` and
+`installation_id` writable and tmpfs scratch directories for its temporary files,
+shell snapshots and SQLite state (`CODEX_SQLITE_HOME`), none of which it loads as
+instructions.
+
+All four harnesses discover instruction files from their working directory upward,
+so the checkout's own `AGENTS.md`, `.claude/`, `.agents/`, `.cursor/` and the like
+stay material under `project/` instead of loading. `HOME` and the harness's home
+variables point at the per-run home, so host settings, skills, hooks, plugins and
+memory never load, and the harness process receives only an environment allowlist
+(`PATH`, `LANG`, `TZ` and its own login variables): on CI, `GITHUB_TOKEN` and other
+secrets stay out of the session. Autonomous reviews still materialize `.leveret.yml`
+and repo rulings from the trusted base commit outside the checkout; PR-head policy
+cannot disable review, add an engine, or suppress its own findings.
+
+For Claude Code and Codex this is tested end to end against a mock provider inside
+their containers (`test/harness-isolation.integration.test.ts`): a checkout carrying
+`AGENTS.md`, `CLAUDE.md` (nested too), `.claude/` settings, hooks and skills,
+`.mcp.json`, `.codex/config.toml`, `.agents/skills` and `.cursor/hooks.json` puts none
+of them in a request and runs no hook, while Leveret's standing instructions arrive.
+For Grok Build and Antigravity the same test is open: their isolation rests on the
+flags and environment above, not yet on a run against a hostile checkout.
+
+**Sandbox.** By default each harness runs in a container of its own (Docker or
+Podman, `--container-runtime`, detected when not given; rootless Podman is preferred),
+from a per-harness image built by `npm run container:build` that pins the harness
+version (`leveret-claude`, `leveret-codex`, `leveret-grok`, `leveret-antigravity`).
+The image tag is part of the reviewer identity. A review starts each harness's
+container on first use, reuses it across that harness's phases and legs, and removes
+it at the end or on abort. The container runs with every capability dropped, a
+read-only root, and only the run directory, the checkout, the docs mounts and
+Leveret's package (`dist/`, `node_modules/` and `package.json`, read-only) mounted. The
+harness runs as the host user, mapped to the same uid under rootless Podman; as `0:0`
+under rootless Docker, where container root is the host user; and as the fixed
+non-root uid 10001 when Leveret runs as root, which the run's home, `work/` and socket
+directory are handed to (the checkout and docs must then be readable by others). Its network
+reaches the open internet (lenses look things up online) but not local networks:
+before the harness starts, a short-lived helper with `NET_ADMIN` joins the
+container's network namespace and blocks RFC 1918 ranges, `100.64.0.0/10`,
+link-local (cloud metadata), the host, multicast and the IPv6 equivalents; the harness
+container itself never holds a capability that could undo the rules. Without a
+container runtime the runner refuses to start unless `--sandbox=none` is passed,
+which runs the harness on the host; the result records the sandbox level. On the host
+only Claude Code confines its reads to the review's roots, so `--sandbox=none` refuses
+Codex, Grok and Antigravity unless the operator sets `LEVERET_SANDBOXED=1` to assert an
+outer sandbox. Bubblewrap is not used.
+
+**Logins.** API keys pass through the environment allowlist (`ANTHROPIC_API_KEY` or
+`CLAUDE_CODE_OAUTH_TOKEN`, `CODEX_API_KEY`, `XAI_API_KEY`, `GEMINI_API_KEY`).
+Subscription logins are files: Codex `$CODEX_HOME/auth.json`, Grok
+`~/.grok/auth.json`, and the Antigravity profile's `acp_token.json`, each overridable
+with `LEVERET_CODEX_AUTH`, `LEVERET_GROK_AUTH` and `LEVERET_ANTIGRAVITY_AUTH`, and
+skipped when any of the harness's login variables is set. The harness gets a private
+copy (mode 0600) in its per-run home, never the host file, which a shell in the
+container could otherwise overwrite. Harnesses rotate their tokens in place, so after
+the review a changed copy is written back to the host file only when it still parses
+and names the same account (Codex: `tokens.account_id`, matching the id_token's
+claim). Grok's and Antigravity's login files name no account Leveret can check, so
+their copies are never written back and a rotation there may log the host out; the
+runner says so on stderr. Subscription use is at the user's own risk.
+
+**Accepted risks.** With web access open, a prompt-injected reviewer could send code
+it can read to an outside address; for public repositories this exposes nothing new,
+for private ones it is the operator's choice. The harness's own login (an API key in
+its environment, or its login file) is inside the container and readable by the
+harness, so a prompt-injected reviewer could send it out as well. An auth proxy on
+the host that adds credentials outside the container was considered and deferred,
+since such proxies risk the vendor accounts being banned; use limited or throwaway
+keys where possible. Claude Code's login directory is additionally denied to its
+`Read` tool. Per-lens web policy (`web: off` through an egress allowlist) is not
+implemented yet.
 
 Serena reads a disposable shadow tree of file symlinks and writes
 configuration/cache only outside the checkout. It starts only from a pre-staged
@@ -320,8 +432,9 @@ configuration/cache only outside the checkout. It starts only from a pre-staged
 the shadow as the active project, and successfully queries one representative
 source file for every detected packaged language before exposing any model phase.
 Runtime LSP downloads are refused. Its dashboard, HTTP server, GUI, tray manager,
-and anonymous usage reporting are disabled. The Pi adapter records durable index
-identity, warmup seeds, and tool metrics.
+and anonymous usage reporting are disabled. The runner records durable index
+identity, warmup seeds, and tool metrics. CodeGraph must report a complete
+non-empty exact-checkout index.
 
 The initial fixed-path bundle is intentionally limited to
 TypeScript/JavaScript, PHP, Bash, YAML, JSON, and HTML; its manifest records
@@ -330,25 +443,21 @@ absolute packaged executables. HTML is pre-staged from
 Languages that still depend on uvx or a host toolchain are reported unavailable
 rather than falsely labeled staged.
 
-The autonomous Pi surface can read trusted rulings but cannot promote its own
+The autonomous runner can read trusted rulings but cannot promote its own
 verdicts into memory. Its verdicts remain in the durable run artifact; versioned
 repo memory and the authenticated human learn feed remain the write paths. This
 prevents review-target prompt injection from teaching future reviews.
 
-Pi is pinned because its provider catalog and SDK shape are part of the reviewer.
-The required provider paths are OpenAI and Anthropic by API key, their personal
-subscription OAuth paths, and local OpenAI-compatible endpoints. The caller chooses
-provider, model, thinking and per-phase deadline; no raw harness passthrough exists.
-Every walkthrough records Pi/model, prompt hash, live capabilities, and phase tool
-metrics. `LEVERET_RUNNER` remains the bring-your-own-harness escape hatch.
+Every walkthrough records the harness, model, effort, sandbox level and images,
+docs mounts, the phase instructions' hashes, live capabilities, per-phase Leveret
+tool metrics, the harness's own tool calls per phase, and token usage per phase
+attempt (input, cached input, cache write, output, reasoning). `LEVERET_RUNNER`
+remains the bring-your-own-harness escape hatch.
 
 The interactive MCP path is deliberately not standardized: a human is present there
 to judge their own client and tool configuration. Autonomous App/Actions reviews use
-the Pi client so comparable reviews have one known prompt and tool surface.
-
-Pi is evaluated on Leveret's provider, isolation, grounding, observability, and
-output goals, not the findings or incidental features of an earlier harness. Prompt
-and tool-routing quality are expected to be tuned from subsequent organic reviews.
+`leveret-runner` so comparable reviews have one known instruction and tool surface
+per harness.
 
 ## Agent pipeline
 
@@ -468,7 +577,8 @@ parity thresholds are not weakened by this reprioritization.
 
 **Shipped implementation versus next quality proof.**
 
-- Shipped (implemented on `main`): the standardized Pi runner and fixed index/tool
+- Shipped (implemented on `main`): the standardized runner (on the official harnesses
+  since leveret-dev/leveret#105, Pi before) and fixed index/tool
   adapters, the accounted post-walk lead stream, private audit traces, replay /
   report / parity tooling, and optional Java reference evidence through Inspect
   (leveret-dev/leveret#78, merged; real model consumption of that evidence was
@@ -513,7 +623,7 @@ Focused diagnostic replays may select one frozen range with `--range <range-id>`
 Historical repository rulings that postdate the frozen base may be supplied with
 the paired `--trusted-memory <outside-checkout.jsonl>` and
 `--trusted-memory-sha256 <hash>` options. The replay validates the file location
-and hash, uses the same overlay for deterministic scanning and the Pi runner,
+and hash, uses the same overlay for deterministic scanning and the runner,
 records its identity in the audit, and includes it in cache keys. Formal parity
 decisions still require the experiment manifest and its five pinned trial IDs.
 

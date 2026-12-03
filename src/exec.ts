@@ -1,4 +1,4 @@
-import { execFile, spawn } from "node:child_process";
+import { execFile, spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { createReadStream } from "node:fs";
 import { tmpdir } from "node:os";
@@ -30,7 +30,7 @@ export interface ExecutableIdentity {
 export interface RunOpts {
   /** hard cap: the child is SIGTERM'd at the deadline (no orphaned waits) */
   timeoutMs?: number;
-  /** explicit child environment; Pi runner uses this to keep provider secrets out of tools */
+  /** explicit child environment; the runner uses this to keep provider secrets out of tools */
   env?: NodeJS.ProcessEnv;
   /** output cap; callers handling untrusted tools should keep this small */
   maxBuffer?: number;
@@ -124,6 +124,8 @@ export function run(cmd: string, args: string[], cwd: string, opts?: RunOpts): P
 export interface StreamRunOpts extends RunOpts {
   onStdout?(chunk: Buffer): void;
   onStderr?(chunk: Buffer): void;
+  /** Starts the child elsewhere, such as inside the review's container (`ProcessLauncher.spawn`). */
+  spawn?(cmd: string, args: string[], options: { cwd: string; env: Record<string, string> }): ChildProcessWithoutNullStreams;
 }
 
 /** Streaming child execution for long-running harnesses; preserves the result protocol on stdout. */
@@ -133,7 +135,11 @@ export function runStreaming(cmd: string, args: string[], cwd: string, opts?: St
     const timeoutMs = opts?.timeoutMs ?? DEFAULT_TIMEOUT_MS;
     const maxBuffer = opts?.maxBuffer ?? 64 * 1024 * 1024;
     const env = opts?.env ?? (process.env.LEVERET_SANITIZE_CHILD_ENV === "1" ? safeChildEnvironment() : undefined);
-    const child = spawn(cmd, args, { cwd, env, stdio: ["ignore", "pipe", "pipe"] });
+    const child = opts?.spawn
+      ? opts.spawn(cmd, args, { cwd, env: (env ?? {}) as Record<string, string> })
+      : spawn(cmd, args, { cwd, env, stdio: ["ignore", "pipe", "pipe"] });
+    // A launcher's child has a stdin pipe: the command gets end of file, as with "ignore".
+    child.stdin?.end();
     const stdout: Buffer[] = [];
     const stderr: Buffer[] = [];
     let stdoutBytes = 0;

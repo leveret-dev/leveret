@@ -36,6 +36,8 @@ import { preBodyReject, readCappedBody, routeEvent, verifySignature, type Job } 
 import { relayChallengeAllowed, relayConfigFromEnv, verifyRelayDelivery } from "./relay.js";
 import { executableIdentity, run, runStreaming, safeChildEnvironment, type RunOpts } from "../exec.js";
 import { writeWorkItem } from "../work-item.js";
+import { DEFAULT_HARNESS, DEFAULT_MODELS } from "../runner/harness-env.js";
+import { shareWithContainer } from "../runner/container.js";
 import {
   ReviewCache,
   findingSnapshot,
@@ -48,6 +50,15 @@ import {
   type FindingLifecycle,
   type LastCompleted,
 } from "../review-cache.js";
+
+/** The runner's harness as leveret-runner resolves it. */
+const runnerHarness = (): string => process.env.LEVERET_RUNNER_HARNESS ?? DEFAULT_HARNESS;
+
+/** The runner's model as leveret-runner resolves it: LEVERET_RUNNER_MODEL, else its harness's default. */
+function runnerModel(): string {
+  const harness = runnerHarness();
+  return process.env.LEVERET_RUNNER_MODEL ?? DEFAULT_MODELS[harness as keyof typeof DEFAULT_MODELS] ?? `${harness} default`;
+}
 
 // The App layer: GitHub plumbing only. It holds the App key and webhook secret —
 // never a model credential. The BYOAI seam is LEVERET_RUNNER: a user-supplied
@@ -113,6 +124,8 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
   await audit?.writeCapabilities({ graph: "not-run", scanner: "not-run", node: process.version });
   let ackId: number | undefined;
   const work = await mkdtemp(join(tmpdir(), "leveret-app-"));
+  // a root App runs the harness container as an unprivileged uid, which must read the clone; nobody else may
+  await shareWithContainer(work);
   const runnerWork = await mkdtemp(join(tmpdir(), "leveret-runner-"));
   let trusted: TrustedReviewState | undefined;
   let cache: ReviewCache | undefined;
@@ -144,8 +157,8 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
         host: {
           source: "process environment",
           runner: process.env.LEVERET_RUNNER ?? null,
-          model: process.env.LEVERET_RUNNER_MODEL ?? "gpt-5.6-sol",
-          provider: process.env.LEVERET_RUNNER_PROVIDER ?? "openai",
+          harness: runnerHarness(),
+          model: runnerModel(),
           thinking: process.env.LEVERET_RUNNER_EFFORT ?? "high",
           discovery: {
             mode: process.env.LEVERET_DISCOVERY_MODE ?? "single",
@@ -180,7 +193,7 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
       // the friendly heads-up, EDITED to the outcome when the job ends — a PR should
       // never show a silent bot or an eternal "working on it"
       if (access) {
-        const model = process.env.LEVERET_RUNNER_MODEL ?? "gpt-5.6-sol";
+        const model = runnerModel();
         try {
           ackId = await postComment(access, job.repo, job.pr, ackMessage(job.headSha, model));
           await audit?.record("app", "publication_completed", { action: "ack-comment", comment_id: ackId });
@@ -385,7 +398,7 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
           bytes: workItemFile.bytes,
         });
         const [cmd, ...args] = process.env.LEVERET_RUNNER.split(" ") as [string, ...string[]];
-        // Default Pi budget: review + verify + one schema-correction phase, each 30m,
+        // Default runner budget: review + verify + one schema-correction phase, each 30m,
         // plus startup/cleanup slack. Custom runners can override explicitly.
         const runnerTimeout = Number(process.env.LEVERET_RUNNER_TIMEOUT_MS ?? 100 * 60_000);
         if (!Number.isFinite(runnerTimeout) || runnerTimeout <= 0) {
@@ -493,8 +506,8 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
         guidance_sha256: guidanceFile.sha256,
         trusted_base: base,
         runner: process.env.LEVERET_RUNNER ?? "deterministic-only",
-        provider: process.env.LEVERET_RUNNER_PROVIDER ?? "openai",
-        model: process.env.LEVERET_RUNNER_MODEL ?? "gpt-5.6-sol",
+        harness: runnerHarness(),
+        model: runnerModel(),
         effort: process.env.LEVERET_RUNNER_EFFORT ?? "high",
         system_prompt: JSON.parse(stableJson(runConfiguration.system_prompt ?? null)),
       }, boundary);

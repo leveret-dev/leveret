@@ -1,9 +1,10 @@
 import { createHash } from "node:crypto";
 import { readFile, realpath } from "node:fs/promises";
 import { resolve } from "node:path";
-import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { z } from "zod";
 import { pathIsInside } from "../path.js";
+import { HARNESS_IDS } from "./harness.js";
+import { checkEffort } from "./harness-env.js";
 
 export const DISCOVERY_SCHEDULERS = ["serial/v1", "bounded-concurrent/v1"] as const;
 export type DiscoverySchedulerId = typeof DISCOVERY_SCHEDULERS[number];
@@ -11,11 +12,14 @@ export interface DiscoveryScheduler { id: DiscoverySchedulerId; concurrency_boun
 
 const sha256 = z.string().regex(/^[a-f0-9]{64}$/);
 const effort = z.enum(["off", "minimal", "low", "medium", "high", "xhigh", "max"]);
-const routeSchema = z.object({ provider: z.string().min(1), model: z.string().min(1), effort }).strict();
+
+/** A route names the harness that runs the phase; the harness implies the model provider. */
+const routeSchema = z.object({ harness: z.enum(HARNESS_IDS), model: z.string().min(1), effort }).strict();
+export const MODEL_ROUTING_SCHEMA = "leveret.model-routing/v2";
 const routingSchema = z.discriminatedUnion("mode", [
-  z.object({ schema: z.literal("leveret.model-routing/v1"), mode: z.literal("fixed"), route: routeSchema }).strict(),
+  z.object({ schema: z.literal(MODEL_ROUTING_SCHEMA), mode: z.literal("fixed"), route: routeSchema }).strict(),
   z.object({
-    schema: z.literal("leveret.model-routing/v1"),
+    schema: z.literal(MODEL_ROUTING_SCHEMA),
     mode: z.literal("routed"),
     routes: z.object({ correctness: routeSchema, "test-honesty": routeSchema, "contract-operability": routeSchema, verifier: routeSchema }).strict(),
   }).strict(),
@@ -80,7 +84,6 @@ export interface LoadedRouting {
   sha256: string;
   source: "runner-default" | "host-file";
   routes: Record<RoutedPhase, ModelRoute>;
-  models: Record<RoutedPhase, NonNullable<ReturnType<ModelRuntime["getModel"]>>>;
 }
 
 export async function loadModelRouting(
@@ -88,7 +91,6 @@ export async function loadModelRouting(
   path: string | undefined,
   expectedSha256: string | undefined,
   fallback: ModelRoute,
-  runtime: ModelRuntime,
 ): Promise<LoadedRouting> {
   if (Boolean(path) !== Boolean(expectedSha256)) throw new Error("model routing path and SHA-256 must be supplied together");
   let config: ModelRoutingConfig;
@@ -101,22 +103,22 @@ export async function loadModelRouting(
     const bytes = await readFile(configPath);
     actualSha256 = digest(bytes);
     if (actualSha256 !== expectedSha256) throw new Error("model routing config SHA-256 mismatch");
-    config = routingSchema.parse(JSON.parse(bytes.toString("utf8")));
+    const parsed = JSON.parse(bytes.toString("utf8")) as { schema?: unknown };
+    if (parsed?.schema === "leveret.model-routing/v1") throw new Error(`model routing config uses leveret.model-routing/v1, whose routes name a Pi provider; rewrite it as ${MODEL_ROUTING_SCHEMA} with a harness per route`);
+    config = routingSchema.parse(parsed);
     source = "host-file";
   } else {
-    config = { schema: "leveret.model-routing/v1", mode: "fixed", route: fallback };
+    config = { schema: MODEL_ROUTING_SCHEMA, mode: "fixed", route: fallback };
     actualSha256 = digest(stable(config));
     source = "runner-default";
   }
   const routes = config.mode === "fixed"
     ? { correctness: config.route, "test-honesty": config.route, "contract-operability": config.route, verifier: config.route }
     : config.routes;
-  const models = Object.fromEntries(Object.entries(routes).map(([phase, route]) => {
-    const model = runtime.getModel(route.provider, route.model);
-    if (!model) throw new Error(`model routing config references unavailable model: ${route.provider}/${route.model}`);
-    return [phase, model];
-  })) as LoadedRouting["models"];
-  return { config, sha256: actualSha256, source, routes, models };
+  for (const [phase, route] of Object.entries(routes)) {
+    try { checkEffort(route.harness, route.effort); } catch (error) { throw new Error(`model routing route ${phase}: ${(error as Error).message}`); }
+  }
+  return { config, sha256: actualSha256, source, routes };
 }
 
 const identitiesSchema = z.object({
@@ -133,7 +135,7 @@ const experimentConfigurationSchema = z.object({
   context_mode: z.enum(["diff-only", "review-context"]),
   discovery_mode: z.enum(["single", "specialized/v1"]),
   scheduler: z.object({ id: z.enum(DISCOVERY_SCHEDULERS), concurrency_bound: z.number().int().min(1).max(3) }).strict(),
-  routing: z.object({ schema: z.literal("leveret.model-routing/v1"), sha256 }).strict(),
+  routing: z.object({ schema: z.literal(MODEL_ROUTING_SCHEMA), sha256 }).strict(),
   identities: identitiesSchema,
   reference_hardware: z.string().min(1),
   trial_ids: z.array(z.string().min(1)).length(5),

@@ -477,7 +477,7 @@ export async function runTrial(plan: TrialPlan, rows: CorpusRow[], options: RunT
           ...(trustedMemory ? { LEVERET_TRUSTED_MEMORY: trustedMemory.path, LEVERET_TRUSTED_MEMORY_SHA256: trustedMemory.sha256 } : {}),
           ...(workItemPath ? { LEVERET_WORK_ITEM: workItemPath } : {}),
         };
-        const runner = options.runner ?? commandRunner(options.runnerCommand ?? process.env.LEVERET_RUNNER ?? `${process.execPath} ${resolve(harnessRoot, "dist/runner/pi.js")}`);
+        const runner = options.runner ?? commandRunner(options.runnerCommand ?? process.env.LEVERET_RUNNER ?? `${process.execPath} ${resolve(harnessRoot, "dist/runner/runner.js")}`);
         await audit!.record("lifecycle", "runner_started", { context_mode: plan.mode, discovery_mode: selectedDiscoveryMode, discovery_scheduler: selectedScheduler, discovery_concurrency: selectedConcurrency, experiment: plan.experiment ?? null, environment_names: Object.keys(env).sort() });
         const result = await runner({ cwd: runnerDir, env });
         await audit!.record("result", "runner_output_received", { raw: result.stdout, code: result.code, signal: result.signal ?? null, timed_out: result.timedOut ?? false });

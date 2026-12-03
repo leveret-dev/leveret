@@ -187,7 +187,7 @@ describe("rendering", () => {
     expect(without).toContain("codegraph not on PATH");
   });
 
-  it("publishes Pi capability degradation instead of hiding it in the raw artifact", () => {
+  it("publishes runner capability degradation instead of hiding it in the raw artifact", () => {
     const output: VerifyOutput = {
       ...verifyOutput,
       run_configuration: { capabilities: { lsp: false, probe: false, lsp_error: "bundle missing" }, discovery: { mode: "specialized/v1" } },

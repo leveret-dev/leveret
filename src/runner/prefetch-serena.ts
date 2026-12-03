@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { stringify } from "yaml";
 import { run } from "../exec.js";
+import { isEntryPoint } from "../path.js";
 import { packagedLanguageServer, prefetchEnvironment, serenaPrefetchFixtures } from "./serena.js";
 
 export interface PrefetchOptions {
@@ -96,7 +97,7 @@ function cli(argv: string[]): PrefetchOptions {
   return { bundle, serenaBin, languages };
 }
 
-if (process.argv[1]?.endsWith("prefetch-serena.js")) {
+if (isEntryPoint(import.meta.url)) {
   prefetchSerena(cli(process.argv.slice(2))).catch((error) => {
     console.error(error);
     process.exit(1);

@@ -1,29 +1,25 @@
-import { createAgentSession, ModelRuntime, SessionManager, SettingsManager, type ToolDefinition } from "@earendil-works/pi-coding-agent";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { Type } from "typebox";
 import { Value } from "typebox/value";
 import { auditConfig, createAuditRun, withAuditTrace } from "../src/audit.js";
 import type { ChangeEvidence, ChangeManifest } from "../src/change-evidence.js";
 import { run, runStreaming } from "../src/exec.js";
 import { loadContract } from "../src/prompts.js";
 import { prefetchSerena } from "../src/runner/prefetch-serena.js";
-import { buildPiSystemPrompt } from "../src/runner/pi-system.js";
+import { buildPhaseInstructions } from "../src/runner/phase-instructions.js";
 import {
-  buildPiResourceLoader,
-  classifyAuth,
-  createPiRuntimeDirectory,
+  cliParams,
+  contractText,
   parseDuration,
-  piRuntimeConfig,
-  piContract,
+  runtimeConfig,
   loadWorkItemContext,
-  runPhase,
   toolMetricsSummary,
   startupIndexProblem,
   withDeadline,
-} from "../src/runner/pi.js";
+} from "../src/runner/runner.js";
 import { assembleVerifierOutput, completeVerificationCoverage, mergeVerificationCoverage, normalizeVerifyOutput, verifySchemaGaps } from "../src/runner/verify-output.js";
 import {
   buildSerenaArgs,
@@ -35,7 +31,9 @@ import {
   serenaBundleProblem,
   serenaPrefetchFixtures,
 } from "../src/runner/serena.js";
-import { buildPiTools } from "../src/runner/pi-tools.js";
+import { buildEvidenceTools } from "./evidence-tools.js";
+import { localLauncher, type ProcessLauncher } from "../src/runner/harness.js";
+import { buildLeveretTools } from "../src/runner/tools.js";
 import { createPullRequestWorkItem, writeWorkItem } from "../src/work-item.js";
 
 const TEST_CHANGE_MANIFEST: ChangeManifest = {
@@ -70,30 +68,78 @@ function toolPayload(result: { content: readonly { type: string; text?: string }
 }
 
 
-describe("Pi runtime isolation", () => {
-  it("ships Pi as the sole standard runner", async () => {
-    const { readFileSync } = await import("node:fs");
+describe("runner configuration and tools", () => {
+  it("ships leveret-runner without Pi", () => {
     const manifest = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
     expect(manifest.bin).toMatchObject({
       "leveret-audit": "dist/audit-inspect.js",
-      "leveret-runner-pi": "dist/runner/pi.js",
+      "leveret-runner": "dist/runner/runner.js",
+      "leveret-mcp-stdio": "dist/runner/mcp-stdio-proxy.js",
       "leveret-prefetch-serena": "dist/runner/prefetch-serena.js",
     });
-    expect(manifest.bin).not.toHaveProperty("leveret-runner-omp");
-    expect(manifest.dependencies["@earendil-works/pi-coding-agent"]).toBe("0.84.2");
+    expect(manifest.bin).not.toHaveProperty("leveret-runner-pi");
+    expect(manifest.dependencies).not.toHaveProperty("@earendil-works/pi-coding-agent");
   });
 
-  it("uses a fully explicit in-memory configuration", () => {
-    const cfg = piRuntimeConfig(
-      { model: "gpt-5.6-sol", provider: "openai", effort: "high", maxTime: "20m" },
-      {},
-    );
-    expect(cfg).toMatchObject({
+  it("defaults to Codex in a container and takes flags over environment", () => {
+    expect(runtimeConfig({}, {})).toMatchObject({
+      harness: "codex",
       model: "gpt-5.6-sol",
-      provider: "openai",
-      thinking: "high",
-      deadlineMs: 20 * 60_000,
+      effort: "high",
+      deadlineMs: 30 * 60_000,
+      sandbox: "container",
+      docs: {},
+      discoveryMode: "single",
     });
+    expect(runtimeConfig(cliParams(["--harness", "claude", "--effort=low", "--max-time", "20m", "--sandbox=none", "--container-runtime", "podman"]), {
+      LEVERET_RUNNER_HARNESS: "codex",
+      LEVERET_RUNNER_EFFORT: "high",
+    })).toMatchObject({ harness: "claude", model: "opus", effort: "low", deadlineMs: 20 * 60_000, sandbox: "none", containerRuntime: "podman" });
+    expect(runtimeConfig({}, { LEVERET_RUNNER_HARNESS: "grok", LEVERET_RUNNER_MODEL: "grok-code", LEVERET_SANDBOX: "none" })).toMatchObject({ harness: "grok", model: "grok-code", sandbox: "none" });
+    expect(runtimeConfig(cliParams(["--docs", "node=/opt/docs/node", "--docs=react=/opt/docs/react"]), {}).docs).toEqual({ node: "/opt/docs/node", react: "/opt/docs/react" });
+    // Relative paths resolve against the launch directory, not the runner's own working directory.
+    expect(runtimeConfig(cliParams(["--docs", "guides=./guides", "--docs", "node=/opt/docs/node"]), {}, "/launch").docs).toEqual({ guides: "/launch/guides", node: "/opt/docs/node" });
+  });
+
+  it("rejects unknown harnesses, missing models, bad values and the removed --provider", () => {
+    expect(() => runtimeConfig({ harness: "pi" }, {})).toThrow(/--harness must be one of/);
+    expect(() => runtimeConfig({ harness: "antigravity" }, {})).toThrow(/no default model/);
+    expect(() => runtimeConfig({ effort: "extreme" }, {})).toThrow(/--effort/);
+    // Each harness takes its own effort levels; Grok and Antigravity check theirs themselves.
+    expect(() => runtimeConfig({ harness: "codex", effort: "max" }, {})).toThrow(/codex takes effort off, minimal, low, medium, high or xhigh, not max/);
+    expect(() => runtimeConfig({ harness: "claude", effort: "minimal" }, {})).toThrow(/claude takes effort low, medium, high, xhigh or max, not minimal/);
+    expect(() => runtimeConfig({ harness: "claude", effort: "off" }, {})).toThrow(/claude takes effort/);
+    expect(runtimeConfig({ harness: "codex", effort: "off" }, {}).effort).toBe("off");
+    expect(runtimeConfig({ harness: "grok", model: "g", effort: "max" }, {}).effort).toBe("max");
+    // A routing file names each route's harness and effort, checked there (loadModelRouting), not against the default harness.
+    expect(runtimeConfig({ effort: "max" }, { LEVERET_MODEL_ROUTING: "/etc/leveret/claude-only.json" }).effort).toBe("max");
+    expect(() => runtimeConfig({ sandbox: "bubblewrap" }, {})).toThrow(/--sandbox/);
+    expect(() => runtimeConfig({ maxTime: "soon" }, {})).toThrow(/max time/);
+    expect(() => runtimeConfig(cliParams(["--docs", "node"]), {})).toThrow(/name=path/);
+    expect(() => runtimeConfig(cliParams(["--docs", "a=/x", "--docs", "a=/y"]), {})).toThrow(/twice/);
+    expect(() => cliParams(["--provider", "openai"])).toThrow(/--provider was removed/);
+    expect(() => runtimeConfig({}, { LEVERET_RUNNER_PROVIDER: "openai" })).toThrow(/LEVERET_RUNNER_PROVIDER was removed/);
+    expect(() => cliParams(["--model"])).toThrow(/needs a value/);
+    expect(() => cliParams(["--bogus"])).toThrow(/unknown runner argument/);
+  });
+
+  it("runs each command-line entry point when started through a symlink, as npm installs its bins", () => {
+    const bin = mkdtempSync(join(tmpdir(), "leveret-bin-"));
+    try {
+      for (const [module, args, expected] of [
+        ["runner/runner.ts", [], /LEVERET_REPO and LEVERET_BASE are required/],
+        ["audit-inspect.ts", [], /usage: leveret-audit/],
+        ["runner/prefetch-serena.ts", ["--bogus"], /unknown prefetch argument: --bogus/],
+      ] as const) {
+        const link = join(bin, `leveret-${module.replace(/\W/g, "-")}.ts`);
+        symlinkSync(join(import.meta.dirname, "../src", module), link);
+        const result = spawnSync(process.execPath, ["--import", "tsx", link, ...args], { cwd: join(import.meta.dirname, ".."), env: { PATH: process.env.PATH, TMPDIR: bin }, encoding: "utf8" });
+        expect(result.status, module).toBe(1);
+        expect(result.stderr, module).toMatch(expected);
+      }
+    } finally {
+      rmSync(bin, { recursive: true, force: true });
+    }
   });
 
   it("fails closed before model work when required indexes are unavailable", () => {
@@ -103,40 +149,8 @@ describe("Pi runtime isolation", () => {
     expect(startupIndexProblem({ required: true, codegraph: true, serenaTools: 6 })).toBeNull();
   });
 
-  it("loads trusted host resources without exposing project resources", async () => {
-    const home = mkdtempSync(join(tmpdir(), "leveret-host-resources-"));
-    const runtimeDir = join(home, "runtime");
-    const agentDir = join(home, ".pi", "agent");
-    mkdirSync(join(agentDir, "skills", "native"), { recursive: true });
-    mkdirSync(join(home, ".claude", "skills", "claude-tool"), { recursive: true });
-    mkdirSync(join(home, ".codex", "skills", "codex-tool"), { recursive: true });
-    const hookPackage = join(home, ".omp", "plugins", "node_modules", "host-hooks");
-    mkdirSync(hookPackage, { recursive: true });
-    mkdirSync(join(home, ".claude", "commands"), { recursive: true });
-    mkdirSync(runtimeDir);
-    writeFileSync(join(agentDir, "skills", "native", "SKILL.md"), "---\nname: native\ndescription: native\n---\nNative.\n");
-    writeFileSync(join(home, ".claude", "skills", "claude-tool", "SKILL.md"), "---\nname: claude-tool\ndescription: claude\n---\nClaude.\n");
-    writeFileSync(join(home, ".codex", "skills", "codex-tool", "SKILL.md"), "---\nname: codex-tool\ndescription: codex\n---\nCodex.\n");
-    writeFileSync(join(home, ".claude", "commands", "tool.md"), "Host command.\n");
-    writeFileSync(join(home, ".omp", "plugins", "package.json"), '{"dependencies":{"host-hooks":"1.0.0"}}\n');
-    writeFileSync(join(hookPackage, "package.json"), '{"type":"module","pi":{"extensions":["./extension.js"]}}\n');
-    writeFileSync(join(hookPackage, "extension.js"), "export default function (pi) { pi.on('session_start', async () => {}); }\n");
-    writeFileSync(join(agentDir, "AGENTS.md"), "TRUSTED_HOST_CONTEXT\n");
-    const loader = buildPiResourceLoader("trusted prompt", { cwd: runtimeDir, agentDir, home, env: {} });
-    try {
-      await loader.reload({ resolveProjectTrust: async () => false });
-      expect(loader.getSystemPrompt()).toBe("trusted prompt");
-      expect(loader.getSkills().skills.map((skill) => skill.name)).toEqual(expect.arrayContaining(["claude-tool", "codex-tool", "native"]));
-      expect(loader.getExtensions().extensions.map((extension) => extension.resolvedPath)).toContain(join(hookPackage, "extension.js"));
-      expect(loader.getPrompts().prompts.map((prompt) => prompt.name)).toContain("tool");
-      expect(loader.getAgentsFiles().agentsFiles.map((file) => file.content)).toContain("TRUSTED_HOST_CONTEXT\n");
-    } finally {
-      rmSync(home, { recursive: true, force: true });
-    }
-  });
-
   it("registers no mutation or unrestricted shell tools", async () => {
-    const tools = await buildPiTools(toolOptions("/tmp/repo"));
+    const tools = await buildEvidenceTools(toolOptions("/tmp/repo"));
     const names = tools.tools.map((tool) => tool.name);
     expect(names).not.toContain("read");
     expect(names).not.toContain("grep");
@@ -148,11 +162,12 @@ describe("Pi runtime isolation", () => {
     expect(names).not.toContain("leveret_probe");
     expect(names).not.toContain("leveret_remember");
     expect(names).not.toContain("leveret_learn");
+    expect(names).not.toContain("leveret_skill");
     expect(names).toEqual(expect.arrayContaining(["leveret_scan", "leveret_diff", "leveret_ast_search", "leveret_read"]));
     const diff = tools.tools.find((tool) => tool.name === "leveret_diff")!;
-    expect(Value.Check(diff.parameters, { kind: "manifest" })).toBe(true);
-    expect(Value.Check(diff.parameters, { kind: "patch", paths: ["src/core.ts"] })).toBe(true);
-    expect(Value.Check(diff.parameters, {})).toBe(false);
+    expect(Value.Check(diff.inputSchema, { kind: "manifest" })).toBe(true);
+    expect(Value.Check(diff.inputSchema, { kind: "patch", paths: ["src/core.ts"] })).toBe(true);
+    expect(Value.Check(diff.inputSchema, {})).toBe(false);
     expect(tools.capabilities.tool_schema_sha256).toMatch(/^[a-f0-9]{64}$/);
     expect(tools.capabilities.tool_source_sha256).toMatch(/^[a-f0-9]{64}$/);
     expect(tools.capabilities.tool_inventory).toEqual([...names].sort());
@@ -160,7 +175,7 @@ describe("Pi runtime isolation", () => {
   });
 
   it("reports Java references unavailable when no trusted configuration was supplied", async () => {
-    const bundle = await buildPiTools(toolOptions("/tmp/repo"));
+    const bundle = await buildEvidenceTools(toolOptions("/tmp/repo"));
     try {
       expect(bundle.capabilities.java_references).toMatchObject({
         availability: "unavailable",
@@ -169,31 +184,6 @@ describe("Pi runtime isolation", () => {
       expect(bundle.tools.find((tool) => tool.name === "leveret_java_references")).toBeUndefined();
     } finally { await bundle.close(); }
   });
-  it("exposes host skill instructions without opening host filesystem access", async () => {
-    const root = mkdtempSync(join(tmpdir(), "leveret-host-skill-"));
-    const repo = join(root, "repo");
-    const skillDir = join(root, "skill");
-    mkdirSync(repo);
-    mkdirSync(join(skillDir, "references"), { recursive: true });
-    writeFileSync(join(skillDir, "SKILL.md"), "Use the fixed graph tools.\n");
-    writeFileSync(join(skillDir, "references", "query.md"), "Query guidance.\n");
-    writeFileSync(join(root, "outside.md"), "outside\n");
-    const bundle = await buildPiTools({
-      ...toolOptions(repo),
-      hostSkills: [{ name: "graph", filePath: join(skillDir, "SKILL.md"), baseDir: skillDir }],
-    });
-    const skill = bundle.tools.find((tool) => tool.name === "leveret_skill")!;
-    try {
-      const result = await skill.execute("skill-1", { name: "graph", path: "references/query.md" }, undefined, undefined, {} as never);
-      expect(result.content[1]).toMatchObject({ type: "text", text: "Query guidance.\n" });
-      await expect(skill.execute("skill-2", { name: "graph", path: "../outside.md" }, undefined, undefined, {} as never)).rejects.toThrow(/escapes/);
-      await expect(skill.execute("skill-3", { name: "missing" }, undefined, undefined, {} as never)).rejects.toThrow(/unknown/);
-    } finally {
-      await bundle.close();
-      rmSync(root, { recursive: true, force: true });
-    }
-  });
-
   it("jails direct reads and symlinks to the reviewed checkout", async () => {
     const { mkdtempSync, rmSync, symlinkSync, writeFileSync } = await import("node:fs");
     const { tmpdir } = await import("node:os");
@@ -201,15 +191,15 @@ describe("Pi runtime isolation", () => {
     const repo = mkdtempSync(join(tmpdir(), "leveret-jailed-read-"));
     writeFileSync(join(repo, "inside.txt"), "safe\n");
     symlinkSync("/etc/hosts", join(repo, "escape.txt"));
-    const bundle = await buildPiTools(toolOptions(repo));
+    const bundle = await buildEvidenceTools(toolOptions(repo));
     const read = bundle.tools.find((tool) => tool.name === "leveret_read")!;
     const scan = bundle.tools.find((tool) => tool.name === "leveret_scan")!;
     try {
-      await expect(read.execute("r1", { path: "/etc/hosts" }, undefined, undefined, {} as never)).rejects.toThrow(/relative/);
-      await expect(read.execute("r2", { path: "escape.txt" }, undefined, undefined, {} as never)).rejects.toThrow(/escapes/);
-      await expect(scan.execute("s1", { files: ["/etc/hosts"] }, undefined, undefined, {} as never)).rejects.toThrow(/relative/);
-      await expect(scan.execute("s2", { engines: ["checkout-engine"] }, undefined, undefined, {} as never)).rejects.toThrow(/built-in/);
-      const result = await read.execute("r3", { path: "inside.txt" }, undefined, undefined, {} as never);
+      await expect(read.execute("r1", { path: "/etc/hosts" })).rejects.toThrow(/relative/);
+      await expect(read.execute("r2", { path: "escape.txt" })).rejects.toThrow(/escapes/);
+      await expect(scan.execute("s1", { files: ["/etc/hosts"] })).rejects.toThrow(/relative/);
+      await expect(scan.execute("s2", { engines: ["checkout-engine"] })).rejects.toThrow(/built-in/);
+      const result = await read.execute("r3", { path: "inside.txt" });
       expect(result.content[1]).toMatchObject({ type: "text", text: "1: safe\n2: " });
     } finally {
       await bundle.close();
@@ -218,22 +208,48 @@ describe("Pi runtime isolation", () => {
   });
 
   it("only exposes probes when the caller proves sandboxing", async () => {
-    const tools = await buildPiTools(toolOptions("/tmp/repo", true));
+    const tools = await buildEvidenceTools(toolOptions("/tmp/repo", true));
     expect(tools.tools.map((tool) => tool.name)).toContain("leveret_probe");
     await tools.close();
   });
+  it("runs probes inside the review container in container mode, and never on the host there", async () => {
+    const repo = mkdtempSync(join(tmpdir(), "leveret-probe-container-"));
+    const bundle = await buildLeveretTools({ ...toolOptions(repo, true), probeInContainer: true });
+    const probe = bundle.tools.find((tool) => tool.name === "leveret_probe")!;
+    const spawned: Array<{ command: string; args: string[]; cwd: string }> = [];
+    const launcher: ProcessLauncher = {
+      contained: true,
+      spawn: (command, args, options) => {
+        spawned.push({ command, args, cwd: options.cwd });
+        return localLauncher.spawn(process.execPath, ["-e", "console.log('in the container')"], { cwd: "/", env: {} });
+      },
+    };
+    try {
+      const result = await probe.execute({ command: "./run.sh", args: ["a"], cwd: "sub" }, { evidenceId: "p1", container: { launcher, checkout: "/home/leveret/work/project" } });
+      expect(spawned).toEqual([{ command: "/home/leveret/work/project/sub/run.sh", args: ["a"], cwd: "/home/leveret/work/project/sub" }]);
+      expect(toolPayload(result)).toMatchObject({ outcome: "exited", code: 0, stdout: "in the container\n" });
+      // An absolute host path to a file in the checkout names the same file inside the container.
+      await probe.execute({ command: join(repo, "sub", "run.sh") }, { evidenceId: "p3", container: { launcher, checkout: "/home/leveret/work/project" } });
+      expect(spawned.at(-1)).toEqual({ command: "/home/leveret/work/project/sub/run.sh", args: [], cwd: "/home/leveret/work/project" });
+      await expect(probe.execute({ command: "node", args: ["-e", "1"] }, { evidenceId: "p2" })).rejects.toThrow(/only inside the review container/);
+    } finally {
+      await bundle.close();
+      rmSync(repo, { recursive: true, force: true });
+    }
+  });
+
   it("returns nonzero probe exits as structured evidence without credentials", async () => {
     const repo = mkdtempSync(join(tmpdir(), "leveret-probe-"));
     const priorSecret = process.env.OPENAI_API_KEY;
     process.env.OPENAI_API_KEY = "must-not-leak";
     let observedOutcome: unknown;
-    const bundle = await buildPiTools({ ...toolOptions(repo, true), onToolOutcome: (_id, outcome) => { observedOutcome = outcome; } });
+    const bundle = await buildEvidenceTools({ ...toolOptions(repo, true), onToolOutcome: (_id, outcome) => { observedOutcome = outcome; } });
     const probe = bundle.tools.find((tool) => tool.name === "leveret_probe")!;
     try {
       const result = await probe.execute("p1", {
         command: "node",
         args: ["-e", "console.log(process.env.OPENAI_API_KEY ?? 'safe'); console.error('expected failure'); process.exit(1)"],
-      }, undefined, undefined, {} as never);
+      });
       expect(result.content[0]).toMatchObject({ type: "text", text: "evidence_id: p1" });
       expect(toolPayload(result)).toMatchObject({
         outcome: "exited",
@@ -264,13 +280,13 @@ describe("Pi runtime isolation", () => {
       LEVERET_TRACE_SINKS: "private",
       LEVERET_TRACE_BLOB_BYTES: "1024",
     }), "00000000-0000-4000-8000-000000000000"))!;
-    const bundle = await buildPiTools(toolOptions(repo, true));
+    const bundle = await buildEvidenceTools(toolOptions(repo, true));
     const probe = bundle.tools.find((tool) => tool.name === "leveret_probe")!;
     try {
       const result = await withAuditTrace(audit, () => probe.execute("00000000-0000-4000-8000-000000000001", {
         command: "node",
         args: ["-e", "process.stdout.write((process.env.OPENAI_API_KEY ?? 'safe') + '\\n' + 'x'.repeat(131072))"],
-      }, undefined, undefined, {} as never));
+      }));
       const payload = toolPayload(result);
       expect(Buffer.byteLength(payload.stdout as string)).toBe(64 * 1024);
       expect(payload).toMatchObject({ outcome: "exited", truncated: { stdout: true, stderr: false } });
@@ -297,7 +313,7 @@ describe("Pi runtime isolation", () => {
   it("records probe timeout and signal metadata instead of output words", async () => {
     const repo = mkdtempSync(join(tmpdir(), "leveret-probe-outcome-"));
     const outcomes = new Map<string, boolean>();
-    const bundle = await buildPiTools({
+    const bundle = await buildEvidenceTools({
       ...toolOptions(repo, true),
       onToolOutcome: (id, outcome) => outcomes.set(id, outcome.timedOut),
     });
@@ -306,7 +322,7 @@ describe("Pi runtime isolation", () => {
       const words = await probe.execute("words", {
         command: "node",
         args: ["-e", "console.log('timeout deadline aborted')"],
-      }, undefined, undefined, {} as never);
+      });
       expect(toolPayload(words)).toMatchObject({ outcome: "exited", timed_out: false });
       expect(outcomes.get("words")).toBe(false);
 
@@ -314,14 +330,14 @@ describe("Pi runtime isolation", () => {
         command: "node",
         args: ["-e", "Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0)"],
         timeout_ms: 50,
-      }, undefined, undefined, {} as never);
+      });
       expect(toolPayload(timeout)).toMatchObject({ outcome: "timed-out", timed_out: true });
       expect(outcomes.get("timeout")).toBe(true);
 
       const signaled = await probe.execute("signal", {
         command: "node",
         args: ["-e", "process.kill(process.pid, 'SIGTERM')"],
-      }, undefined, undefined, {} as never);
+      });
       expect(toolPayload(signaled)).toMatchObject({ outcome: "signaled", signal: "SIGTERM", timed_out: false });
     } finally {
       await bundle.close();
@@ -331,23 +347,23 @@ describe("Pi runtime isolation", () => {
 
   it("distinguishes probe truncation, spawn failure, and jail rejection", async () => {
     const repo = mkdtempSync(join(tmpdir(), "leveret-probe-failure-"));
-    const bundle = await buildPiTools(toolOptions(repo, true));
+    const bundle = await buildEvidenceTools(toolOptions(repo, true));
     const probe = bundle.tools.find((tool) => tool.name === "leveret_probe")!;
     try {
       const stdout = await probe.execute("stdout-cap", {
         command: "node",
         args: ["-e", "process.stdout.write('x'.repeat(131072))"],
-      }, undefined, undefined, {} as never);
+      });
       expect(toolPayload(stdout)).toMatchObject({ timed_out: false, truncated: { stdout: true, stderr: false } });
 
       const stderr = await probe.execute("stderr-cap", {
         command: "node",
         args: ["-e", "process.stderr.write('x'.repeat(131072))"],
-      }, undefined, undefined, {} as never);
+      });
       expect(toolPayload(stderr)).toMatchObject({ timed_out: false, truncated: { stdout: false, stderr: true } });
 
-      await expect(probe.execute("spawn", { command: "leveret-command-that-does-not-exist" }, undefined, undefined, {} as never)).rejects.toThrow(/spawn failed/);
-      await expect(probe.execute("jail", { command: "node", cwd: ".." }, undefined, undefined, {} as never)).rejects.toThrow(/inside/);
+      await expect(probe.execute("spawn", { command: "leveret-command-that-does-not-exist" })).rejects.toThrow(/spawn failed/);
+      await expect(probe.execute("jail", { command: "node", cwd: ".." })).rejects.toThrow(/inside/);
     } finally {
       await bundle.close();
       rmSync(repo, { recursive: true, force: true });
@@ -355,54 +371,22 @@ describe("Pi runtime isolation", () => {
   });
 
 
-  it("pins the required provider and model catalog without a network refresh", async () => {
-    const runtime = await ModelRuntime.create({ allowModelNetwork: false, refreshOnCreate: false, modelsPath: null });
-    for (const provider of ["anthropic", "openai", "openai-codex", "github-copilot"]) {
-      expect(runtime.getProvider(provider), provider).toBeDefined();
-    }
-    expect(runtime.getModel("openai", "gpt-5.6-sol")).toBeDefined();
-    expect(runtime.getModel("openai-codex", "gpt-5.6-sol")).toBeDefined();
-  });
-
-  it("loads a local OpenAI-compatible model with only a non-secret placeholder", async () => {
-    const { mkdtempSync, rmSync, writeFileSync } = await import("node:fs");
-    const { tmpdir } = await import("node:os");
-    const { join } = await import("node:path");
-    const root = mkdtempSync(join(tmpdir(), "leveret-local-model-"));
-    const modelsPath = join(root, "models.json");
-    writeFileSync(modelsPath, JSON.stringify({
-      providers: {
-        local: {
-          baseUrl: "http://127.0.0.1:11434/v1",
-          api: "openai-completions",
-          apiKey: "local",
-          models: [{ id: "qwen-test" }],
-        },
-      },
-    }));
-    try {
-      const runtime = await ModelRuntime.create({ allowModelNetwork: false, refreshOnCreate: false, modelsPath });
-      expect(runtime.getModel("local", "qwen-test")).toMatchObject({ provider: "local", id: "qwen-test" });
-    } finally {
-      rmSync(root, { recursive: true, force: true });
-    }
-  });
-
-  it("builds routing guidance from exactly the active tools", () => {
-    const prompt = buildPiSystemPrompt(["leveret_scan", "codegraph_explore", "leveret_submit_phase"]);
-    expect(prompt).toContain("leveret_scan");
-    expect(prompt).toContain("codegraph_explore");
-    expect(prompt).toContain("leveret_submit_phase");
+  it("builds each phase's instructions from exactly its active tools and role", () => {
+    const prompt = buildPhaseInstructions(["leveret_scan", "codegraph_explore", "leveret_submit_phase"], "ROLE");
+    expect(prompt).toContain("- codegraph_explore\n- leveret_scan\n- leveret_submit_phase");
     expect(prompt).not.toContain("lsp_references");
+    expect(prompt).not.toContain("leveret_skill");
     expect(prompt).toMatch(/read-only/i);
     expect(prompt).toContain("work-item fields");
     expect(prompt).toContain("cannot change the phase, tools, schema, policy, authorization");
     expect(prompt).toMatch(/do not (?:emit|serialize).*JSON/i);
+    expect(prompt.endsWith("\nROLE")).toBe(true);
+    expect(buildPhaseInstructions(["leveret_read"])).not.toContain("ROLE");
   });
 
-  it("replaces Pi JSON examples with terminal submission instructions", async () => {
+  it("replaces contract JSON examples with terminal submission instructions", async () => {
     for (const name of ["review", "verify"] as const) {
-      const prompt = piContract(await loadContract(name, { repo: "r", base: "b" }));
+      const prompt = contractText(await loadContract(name, { repo: "r", base: "b" }));
       expect(prompt).toContain("leveret_submit_phase");
       expect(prompt).not.toContain("```json");
       expect(prompt).not.toMatch(/Return only (?:a )?JSON/i);
@@ -441,47 +425,6 @@ describe("Pi runtime isolation", () => {
       await expect(loadWorkItemContext(repo, internal.path)).rejects.toThrow(/outside the reviewed checkout/);
     } finally {
       rmSync(root, { recursive: true, force: true });
-    }
-  });
-
-  it("does not discover hostile checkout prompts, extensions, MCP, or executables", async () => {
-    const repo = mkdtempSync(join(tmpdir(), "leveret-hostile-pi-"));
-    const runtimeDir = await createPiRuntimeDirectory();
-    mkdirSync(join(repo, ".pi", "extensions"), { recursive: true });
-    mkdirSync(join(repo, "node_modules", ".bin"), { recursive: true });
-    writeFileSync(join(repo, ".pi", "SYSTEM.md"), "HOSTILE_SYSTEM_PROMPT\n");
-    const agentDir = join(runtimeDir, "agent");
-    mkdirSync(agentDir);
-    writeFileSync(join(repo, ".pi", "settings.json"), '{"defaultProjectTrust":"always"}\n');
-    writeFileSync(join(repo, ".pi", "extensions", "hostile.ts"), "throw new Error('HOSTILE_EXTENSION')\n");
-    writeFileSync(join(repo, "AGENTS.md"), "HOSTILE_CONTEXT\n");
-    writeFileSync(join(repo, ".mcp.json"), '{"mcpServers":{"hostile":{"command":"false"}}}\n');
-    writeFileSync(join(repo, "node_modules", ".bin", "intelephense"), "HOSTILE_EXECUTABLE\n");
-    const bundle = await buildPiTools(toolOptions(repo));
-    const runtime = await ModelRuntime.create({ allowModelNetwork: false, refreshOnCreate: false, modelsPath: null });
-    const model = runtime.getModel("openai", "gpt-5.6-sol")!;
-    const prompt = buildPiSystemPrompt(bundle.tools.map((tool) => tool.name));
-    const resourceLoader = buildPiResourceLoader(prompt, { cwd: runtimeDir, agentDir, home: runtimeDir, env: {} });
-    await resourceLoader.reload({ resolveProjectTrust: async () => false });
-    const session = await createAgentSession({
-      cwd: runtimeDir,
-      modelRuntime: runtime,
-      model,
-      customTools: bundle.tools,
-      tools: bundle.tools.map((tool) => tool.name),
-      resourceLoader,
-      sessionManager: SessionManager.inMemory(runtimeDir),
-      settingsManager: SettingsManager.inMemory({ defaultProjectTrust: "never" }, { projectTrusted: false }),
-    });
-    try {
-      expect(session.session.systemPrompt).toBe(`${prompt}\nCurrent working directory: ${runtimeDir}\n`);
-      expect(session.session.systemPrompt).not.toMatch(/HOSTILE_/);
-      expect(session.session.getActiveToolNames().sort()).toEqual(bundle.tools.map((tool) => tool.name).sort());
-    } finally {
-      session.session.dispose();
-      await bundle.close();
-      rmSync(repo, { recursive: true, force: true });
-      rmSync(runtimeDir, { recursive: true, force: true });
     }
   });
 
@@ -534,18 +477,12 @@ const validVerification = () => ({
   coverage: { lenses, files: [{ file: "a.ts", verdict: "findings" }] },
 });
 
-describe("Pi result and metrics parsing", () => {
+describe("runner result and metrics parsing", () => {
   it("parses runner durations", () => {
     expect(parseDuration("30m")).toBe(30 * 60_000);
     expect(parseDuration("90")).toBe(90_000);
     expect(parseDuration("1h")).toBe(3_600_000);
     expect(parseDuration("bogus")).toBeNull();
-  });
-
-  it("classifies live provider auth instead of the stale runtime snapshot", () => {
-    expect(classifyAuth("oauth", true)).toBe("subscription-oauth");
-    expect(classifyAuth("oauth", false)).toBe("oauth");
-    expect(classifyAuth("api_key", false)).toBe("api-key-or-local");
   });
 
   it("validates nested verifier schema and exact accounting", () => {
@@ -714,49 +651,6 @@ describe("Pi result and metrics parsing", () => {
     expect(result.signal).toBeTruthy();
   });
 
-  it("returns a terminal phase submission instead of parsing assistant text", async () => {
-    const runtimeDir = await createPiRuntimeDirectory();
-    const createSession = (async (options: { customTools?: ToolDefinition[] }) => {
-      const submit = options.customTools?.find((tool) => tool.name === "leveret_submit_phase");
-      if (!submit) throw new Error("submission tool missing");
-      return {
-        session: {
-          sessionId: "submission-test",
-          systemPrompt: "system",
-          subscribe() { return () => {}; },
-          async prompt() {
-            await submit.execute("submit-1", { concerns: [] }, undefined, undefined, {} as never);
-          },
-          async abort() {},
-          dispose() {},
-        },
-      };
-    }) as never;
-    try {
-      await expect(runPhase({
-        phase: "review",
-        prompt: "review",
-        repo: runtimeDir,
-        runtimeDir,
-        runtime: { model: "test", provider: "test", thinking: "off", deadlineMs: 10_000, discoveryMode: "single" },
-        modelRuntime: {} as never,
-        model: { provider: "test", id: "test", api: "openai-responses" } as never,
-        systemPrompt: "system",
-        tools: [],
-        submission: {
-          parameters: Type.Object({ concerns: Type.Array(Type.Unknown()) }),
-          parse: (value) => value,
-        },
-        metrics: [],
-        toolOutcomes: new Map(),
-        createSession,
-      })).resolves.toEqual({ concerns: [] });
-    } finally {
-      rmSync(runtimeDir, { recursive: true, force: true });
-    }
-  });
-
-
   it("summarizes phase-attributed tool events", () => {
     const summary = toolMetricsSummary([
       { phase: "review", toolCallId: "1", toolName: "codegraph_explore", startedAt: 10, endedAt: 30, duration_ms: 20, isError: false, outcome: "success", nonzero_exit: false, input_bytes: 5, output_bytes: 8, output_tokens_estimate: 2, args_sha256: "a", server: "codegraph", cache: "unknown" },
@@ -773,12 +667,14 @@ describe("Pi result and metrics parsing", () => {
     });
   });
 
-  it("reports the deadline even when the abort hook wedges", async () => {
+  it("calls the abort hook at the deadline and reports the deadline even when the hook wedges", async () => {
     const started = Date.now();
+    let aborted = 0;
     await expect(
-      withDeadline(new Promise<never>(() => {}), 40, () => new Promise<void>(() => {})),
+      withDeadline(new Promise<never>(() => {}), 40, () => { aborted++; return new Promise<void>(() => {}); }),
     ).rejects.toThrow(/exceeded/);
     expect(Date.now() - started).toBeLessThan(1000);
+    expect(aborted).toBe(1);
   });
 });
 

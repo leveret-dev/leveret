@@ -457,7 +457,7 @@ async function review(fixed: Fixture, config: { path: string; sha256: string }, 
     LEVERET_TRACE_DIR: trace, LEVERET_RUN_ID: randomUUID(), LEVERET_TRACE_ENABLED: "1",
     LEVERET_TRACE_FAILURE: "fail", LEVERET_DATA: join(out, "review-data"),
   };
-  const result = await runStreaming(process.execPath, [join(resolve(), "dist/runner/pi.js")], resolve(),
+  const result = await runStreaming(process.execPath, [join(resolve(), "dist/runner/runner.js")], resolve(),
     { env, timeoutMs: 30 * 60_000, maxBuffer: 32 * 1024 * 1024 });
   if (result.code !== 0 || result.timedOut || result.truncated) throw new Error(`Real ${variant} review failed: ${result.stderr.slice(0, 1000)}`);
   const value = JSON.parse(result.stdout) as { run_configuration?: {

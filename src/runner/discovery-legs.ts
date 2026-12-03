@@ -1,12 +1,12 @@
 import { createHash } from "node:crypto";
-import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { discoveryScheduler, runScheduled, type DiscoveryScheduler } from "./experiment.js";
 import { Type, type TSchema } from "typebox";
 import { z } from "zod";
 import type { ChangeManifest } from "../change-evidence.js";
 import type { EvidencePack, FileDisposition, FileKind } from "../evidence-pack.js";
 import type { GuidanceResult } from "../semantic-checks.js";
-import type { WorkItemContext } from "./pi.js";
+import type { WorkItemContext } from "./runner.js";
+import type { LeveretTool } from "./tools.js";
 import { MECHANISM_CHECKLISTS, MECHANISM_CHECKLIST_SET_SHA256, selectMechanismChecklists } from "./mechanism-checklists.js";
 
 export type DiscoveryMode = "single" | "specialized/v1";
@@ -315,19 +315,19 @@ const TARGETED_TOOL_PARAMETERS: Record<string, TSchema> = {
   leveret_ast_search: Type.Object({ pattern: Type.String(), lang: Type.String(), paths: Type.Array(Type.String(), { minItems: 1 }) }),
 };
 
-export function selectPhaseTools(allTools: ToolDefinition[], required: readonly string[], optional: readonly string[], patchOnlyDiff = false): ToolDefinition[] {
+export function selectPhaseTools(allTools: LeveretTool[], required: readonly string[], optional: readonly string[], patchOnlyDiff = false): LeveretTool[] {
   const byName = new Map(allTools.map((tool) => [tool.name, tool]));
   for (const name of required) if (!byName.has(name)) throw new Error(`required discovery tool unavailable: ${name}`);
   return [...required, ...optional].flatMap((name) => {
     const tool = byName.get(name);
     if (!tool) return [];
     const parameters = patchOnlyDiff ? TARGETED_TOOL_PARAMETERS[name] : undefined;
-    return [parameters ? { ...tool, parameters } : tool];
+    return [parameters ? { ...tool, inputSchema: parameters } : tool];
   });
 }
 
-export function phaseToolIdentity(tools: ToolDefinition[]): { names: string[]; schema_sha256: string } {
-  const inventory = tools.map((tool) => ({ name: tool.name, description: tool.description, parameters: tool.parameters }));
+export function phaseToolIdentity(tools: LeveretTool[]): { names: string[]; schema_sha256: string } {
+  const inventory = tools.map((tool) => ({ name: tool.name, description: tool.description, parameters: tool.inputSchema }));
   return { names: inventory.map((item) => item.name), schema_sha256: hash(inventory) };
 }
 
