@@ -1,13 +1,13 @@
 import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
-import { mkdtemp, writeFile } from "node:fs/promises";
+import { chmod, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { CONTAINER_MCP_COMMAND, LEVERET_IMAGES, LEVERET_PACKAGE_DIR, resolveSandbox, startContainer, type Container } from "../src/runner/container.js";
+import { CONTAINER_MCP_COMMAND, CONTAINER_UID, containerIdentity, LEVERET_IMAGES, LEVERET_PACKAGE_DIR, resolveSandbox, startContainer, type Container, type ContainerRuntime } from "../src/runner/container.js";
 import type { Harness } from "../src/runner/harness.js";
 import { startLeveretMcp, type LeveretMcp } from "../src/runner/mcp-server.js";
-import { HARNESS_INSTRUCTIONS_FILE, HARNESS_SETTINGS_DIR } from "../src/runner/harness-env.js";
+import { HARNESS_INSTRUCTIONS_FILE, HARNESS_SETTINGS_DIR, HARNESS_WRITABLE_HOME } from "../src/runner/harness-env.js";
 import { prepareRun, type RunDir } from "../src/runner/run-dir.js";
 
 // Needs Docker or Podman, the harness images (`npm run container:build`) and the built package (`npm run build`).
@@ -46,6 +46,7 @@ const node = (script: string) => inContainer("node", ["-e", script]);
 describe.skipIf(built.length === 0).each(built.length ? built : (["claude"] as const))("%s harness container", (harness) => {
   beforeAll(async () => {
     const checkout = await mkdtemp(join(tmpdir(), "leveret-checkout-"));
+    await chmod(checkout, 0o755);
     await writeFile(join(checkout, "README.md"), "hello\n");
     run = await prepareRun({ harness, checkout, sandbox: "container" });
     const ping = { name: "leveret_ping", label: "Ping", description: "Returns pong.", inputSchema: { type: "object", properties: {} }, async execute() { return { content: [{ type: "text" as const, text: "pong" }], details: {} }; } };
@@ -85,9 +86,11 @@ describe.skipIf(built.length === 0).each(built.length ? built : (["claude"] as c
     expect(web).toBe(200);
   });
 
-  it("runs as the host user without the capability to change the rules", async () => {
+  it("runs as the container user (never root unless that is the host user) without the capability to change the rules", async () => {
     const id = await inContainer("sh", ["-c", "id -u; id -g"]);
-    expect(id.stdout.trim().split("\n")).toEqual([String(process.getuid!()), String(process.getgid!())]);
+    const { user } = await containerIdentity(runtime as ContainerRuntime);
+    expect(id.stdout.trim().split("\n")).toEqual(user.split(":"));
+    if (process.getuid!() === 0 && user !== "0:0") expect(user).toBe(`${CONTAINER_UID}:${CONTAINER_UID}`);
     for (const cmd of ["iptables -F", "iptables-legacy -F", "ip6tables -F"]) {
       expect((await inContainer("sh", ["-c", cmd])).code, cmd).not.toBe(0);
     }
@@ -123,6 +126,7 @@ describe.skipIf(built.length === 0).each(built.length ? built : (["claude"] as c
   });
 
   it("starts in work/ under the home, mounts work/, project/, the socket directory and /opt/leveret read-only and the home writable", async () => {
+    const writable = HARNESS_WRITABLE_HOME[harness];
     const write = (path: string) => inContainer("sh", ["-c", 'echo x > "$1"', "sh", path]);
     expect((await inContainer("sh", ["-c", 'pwd; echo "$HOME"'])).stdout).toBe("/home/leveret/work\n/home/leveret\n");
     expect((await inContainer("cat", ["project/README.md"])).stdout).toBe("hello\n");
@@ -134,7 +138,12 @@ describe.skipIf(built.length === 0).each(built.length ? built : (["claude"] as c
     expect((await write("/run/leveret/new")).code).not.toBe(0);
     expect((await write("/opt/leveret/package.json")).code).not.toBe(0);
     expect((await write("/usr/local/bin/x")).code).not.toBe(0);
-    expect((await write("/home/leveret/note")).code).toBe(0);
+    // Only Leveret's package is mounted: no sources or tests.
+    expect((await inContainer("ls", ["/opt/leveret"])).stdout.split("\n").filter(Boolean)).toEqual(["dist", "node_modules", "package.json"]);
+    // A home that later turns could load instructions from is read-only, but for what the harness must write.
+    expect((await write("/home/leveret/note")).code !== 0).toBe(writable !== undefined);
+    for (const path of writable?.files ?? []) expect((await inContainer("sh", ["-c", 'echo x >> "$1"', "sh", `/home/leveret/${path}`])).code, path).toBe(0);
+    for (const path of writable?.dirs ?? []) expect((await write(`/home/leveret/${path}/note`)).code, path).toBe(0);
     // Only this harness's settings directory is in the home.
     expect((await inContainer("ls", ["-A", "/home/leveret"])).stdout.split("\n").filter((name) => name.startsWith("."))).toEqual([HARNESS_SETTINGS_DIR[harness]]);
   });

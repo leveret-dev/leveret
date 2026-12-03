@@ -94,6 +94,17 @@ describe("Leveret MCP server", () => {
     }
   });
 
+  it("lets only the harness's user connect: mode 0600, handed to the container user when given", async () => {
+    expect(statSync(mcp.socketPath).mode & 0o777).toBe(0o600);
+    if (process.getuid!() !== 0) return;
+    const owned = await startLeveretMcp({ tools: [], socketPath: join(root, "owned.sock"), owner: { uid: 10001, gid: 10001 } });
+    try {
+      expect(statSync(owned.socketPath)).toMatchObject({ uid: 10001, gid: 10001 });
+    } finally {
+      await owned.close();
+    }
+  });
+
   it("refuses a socket path longer than a Unix socket address holds, naming the path", async () => {
     const long = join(root, "x".repeat(120), "p1.sock");
     await expect(startLeveretMcp({ tools: [], socketPath: long })).rejects.toThrow(/MCP socket path is \d+ bytes, over 100: .*p1\.sock/);

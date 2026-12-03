@@ -1,12 +1,12 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it, vi } from "vitest";
 import { Type } from "typebox";
 import { auditConfig, createAuditRun } from "../src/audit.js";
 import { SPECIALIZED_LEG_DEFINITIONS } from "../src/runner/discovery-legs.js";
-import { HarnessPool, loginFile, runPhase, runReview, usageSummary, type HarnessRuntime, type PhaseUsage, type RunPhaseOptions, type ToolMetric } from "../src/runner/runner.js";
+import { HarnessPool, loginFile, runPhase, type HarnessId, runReview, usageSummary, type HarnessRuntime, type PhaseUsage, type RunPhaseOptions, type ToolMetric } from "../src/runner/runner.js";
 import type { Harness } from "../src/runner/harness.js";
 import type { LeveretTool } from "../src/runner/tools.js";
 import { aborted, ScriptedHarness, type ScriptedTurn } from "./scripted-harness.js";
@@ -207,7 +207,7 @@ describe("runPhase through a harness", () => {
 });
 
 describe("harness pool and logins", () => {
-  it("starts each harness once, reuses it across phases, links the login file, and removes everything on close", async () => {
+  it("starts each harness once, reuses it across phases, copies the login file, and removes everything on close", async () => {
     const checkout = scratch("leveret-pool-checkout-");
     const auth = join(scratch("leveret-pool-auth-"), "auth.json");
     writeFileSync(auth, "{}\n");
@@ -220,13 +220,52 @@ describe("harness pool and logins", () => {
     expect(first).toBe(second);
     const claude = await pool.get("claude");
     expect(made).toEqual(["codex", "claude"]);
-    expect(readlinkSync(join(first.run.home, ".codex", "auth.json"))).toBe(auth);
-    expect(first.mcpCommand.args[0]).toMatch(/dist\/runner\/mcp-stdio-proxy\.js$/);
+    // A private copy, never the host file itself.
+    const copy = join(first.run.home, ".codex", "auth.json");
+    expect(lstatSync(copy).isFile()).toBe(true);
+    expect(statSync(copy).mode & 0o777).toBe(0o600);
+    expect(readFileSync(copy, "utf8")).toBe("{}\n");
+    // The proxy next to the running module, here the TypeScript source.
+    expect(existsSync(first.mcpCommand.args.at(-1)!)).toBe(true);
+    expect(first.mcpCommand.args.at(-1)).toMatch(/runner\/mcp-stdio-proxy\.(js|ts)$/);
     expect(claude.run.dir).not.toBe(first.run.dir);
     await pool.close();
     expect(existsSync(first.run.dir)).toBe(false);
     expect(existsSync(claude.run.dir)).toBe(false);
     await expect(pool.get("codex")).rejects.toThrow(/closed/);
+  });
+
+  it("writes a rotated login back to the host only when it still names the same account", async () => {
+    const checkout = scratch("leveret-pool-checkout-");
+    const jwt = (account: string) => `h.${Buffer.from(JSON.stringify({ "https://api.openai.com/auth": { chatgpt_account_id: account } })).toString("base64url")}.s`;
+    const login = (account: string, access: string, claim = account) => JSON.stringify({ tokens: { account_id: account, id_token: jwt(claim), access_token: access } });
+    const before = login("acct-1", "old");
+    const cases: Array<[HarnessId, string, boolean]> = [
+      ["codex", login("acct-1", "rotated"), true],
+      ["codex", login("acct-2", "rotated"), false],
+      ["codex", login("acct-1", "rotated", "acct-2"), false],
+      ["codex", "{ not json", false],
+      // Grok's login names no account Leveret knows of: its copy is never written back.
+      ["grok", login("acct-1", "rotated"), false],
+    ];
+    const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    try {
+      for (const [id, after, written] of cases) {
+        const auth = join(scratch("leveret-login-"), "auth.json");
+        writeFileSync(auth, before);
+        const pool = new HarnessPool({
+          checkout, docs: {}, sandbox: { sandbox: "none" }, env: { PATH: "/bin", LEVERET_CODEX_AUTH: auth, LEVERET_GROK_AUTH: auth },
+          factory: (harness) => new ScriptedHarness(async () => {}, undefined, harness),
+        });
+        const runtime = await pool.get(id);
+        writeFileSync(runtime.login!.copy, after);
+        await pool.close();
+        expect(readFileSync(auth, "utf8"), after).toBe(written ? after : before);
+      }
+      expect(stderr.mock.calls.filter(([text]) => String(text).includes("not written back"))).toHaveLength(4);
+    } finally {
+      stderr.mockRestore();
+    }
   });
 
   it("mounts a subscription login only when no API key is set, and refuses a named file that is missing", () => {

@@ -52,7 +52,9 @@ export function codexArgs(o: HarnessOpenOptions, contained = false): string[] {
 
 /** The child environment: exactly the caller's allowlist, the MCP server's variables and the per-run home; `process.env` is not inherited. */
 export function codexEnv(o: HarnessOpenOptions): Record<string, string> {
-  return { ...o.env, ...o.mcp.env, HOME: o.home, CODEX_HOME: join(o.home, HARNESS_SETTINGS_DIR.codex) };
+  const codexHome = join(o.home, HARNESS_SETTINGS_DIR.codex);
+  // The SQLite state goes to a directory of its own, so that the rest of CODEX_HOME can be read-only (HARNESS_WRITABLE_HOME).
+  return { ...o.env, ...o.mcp.env, HOME: o.home, CODEX_HOME: codexHome, CODEX_SQLITE_HOME: join(codexHome, "sqlite") };
 }
 
 interface CodexUsage {

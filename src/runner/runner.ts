@@ -1,9 +1,10 @@
 #!/usr/bin/env node
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { homedir, hostname, tmpdir } from "node:os";
 import { dirname, join, posix, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { auditConfig, openRunnerAudit, withAuditTrace, type AuditWriter } from "../audit.js";
 import { ensureChangeEvidence } from "../change-evidence.js";
 import { changeManifestSha256, createEvidencePack, loadEvidencePack, writeEvidencePack, type EvidencePack } from "../evidence-pack.js";
@@ -71,8 +72,8 @@ import { ClaudeHarness } from "./harness-claude.js";
 import { CodexHarness } from "./harness-codex.js";
 import { GrokHarness } from "./harness-grok.js";
 import { AntigravityHarness, ANTIGRAVITY_APP_DIR } from "./harness-antigravity.js";
-import { CONTAINER_MCP_COMMAND, LEVERET_IMAGES, LEVERET_PACKAGE_DIR, onPath, resolveSandbox, startContainer, type Container, type SandboxChoice } from "./container.js";
-import { CONTAINER_HOME, prepareRun, type RunDir, type Sandbox } from "./run-dir.js";
+import { CONTAINER_MCP_COMMAND, LEVERET_IMAGES, onPath, resolveSandbox, startContainer, type Container, type SandboxChoice } from "./container.js";
+import { prepareRun, type RunDir, type Sandbox } from "./run-dir.js";
 
 export type HarnessId = Harness["id"];
 
@@ -323,7 +324,11 @@ interface LoginFileSpec {
   target: string;
 }
 
-/** Subscription logins: mounted read-write, since the harness rotates its tokens in place (a copy would log the host out). */
+/**
+ * Subscription logins. The harness gets a copy in its per-run home, never the host file: a shell in the
+ * container could otherwise overwrite the operator's login. Harnesses rotate their tokens in place, so a
+ * changed copy is written back after the review when it still names the same account (`loginAccount`).
+ */
 export const LOGIN_FILES: Partial<Record<HarnessId, LoginFileSpec>> = {
   codex: { override: "LEVERET_CODEX_AUTH", fallback: (env, home) => join(env.CODEX_HOME ?? join(home, ".codex"), "auth.json"), target: ".codex/auth.json" },
   grok: { override: "LEVERET_GROK_AUTH", fallback: (env, home) => join(env.GROK_HOME ?? join(home, ".grok"), "auth.json"), target: ".grok/auth.json" },
@@ -344,6 +349,52 @@ export function loginFile(harness: HarnessId, env: Record<string, string | undef
   return existsSync(source) ? { source, target: spec.target } : undefined;
 }
 
+/**
+ * The account a login file names, when Leveret can tell: Codex's `tokens.account_id`, which the id_token's
+ * `chatgpt_account_id` claim must match. Grok's and Antigravity's login files name none that Leveret knows
+ * of, so their copies are never written back.
+ */
+export function loginAccount(harness: HarnessId, text: string): string | undefined {
+  if (harness !== "codex") return undefined;
+  try {
+    const tokens = (JSON.parse(text) as { tokens?: { account_id?: unknown; id_token?: unknown } }).tokens;
+    const account = tokens?.account_id;
+    if (typeof account !== "string" || !account) return undefined;
+    if (typeof tokens!.id_token === "string") {
+      const claims = JSON.parse(Buffer.from(tokens!.id_token.split(".")[1] ?? "", "base64url").toString("utf8")) as Record<string, { chatgpt_account_id?: unknown } | undefined>;
+      const claimed = claims["https://api.openai.com/auth"]?.chatgpt_account_id;
+      if (claimed !== undefined && claimed !== account) return undefined;
+    }
+    return account;
+  } catch {
+    return undefined;
+  }
+}
+
+/** A login copied into the per-run home, and the host file it came from. */
+interface LoginCopy { source: string; copy: string; original: string }
+
+/** Writes a rotated copy back to the host file, in place (it may be a link), only when it names the same account. */
+async function returnLogin(id: HarnessId, login: LoginCopy): Promise<void> {
+  const after = await readFile(login.copy, "utf8").catch(() => undefined);
+  if (after === undefined || after === login.original) return;
+  const account = loginAccount(id, login.original);
+  if (account !== undefined && loginAccount(id, after) === account) {
+    await writeFile(login.source, after);
+    return;
+  }
+  const why = account === undefined ? "Leveret cannot tell which account it names" : "it no longer names the same account";
+  process.stderr.write(`leveret-runner: ${id} changed its login during the review; not written back to ${login.source}: ${why}\n`);
+}
+
+/** How a harness starts leveret-mcp-stdio on the host: the proxy next to this module (`.ts` under tsx, with its loader). */
+function hostMcpCommand(): { command: string; args: string[] } {
+  const source = import.meta.url.endsWith(".ts");
+  const proxy = fileURLToPath(new URL(`./mcp-stdio-proxy${source ? ".ts" : ".js"}`, import.meta.url));
+  if (!existsSync(proxy)) throw new Error(`leveret-mcp-stdio is missing at ${proxy}: build Leveret with \`npm run build\``);
+  return { command: process.execPath, args: [...(source ? process.execArgv : []), proxy] };
+}
+
 /** One harness's sandbox for the review: its run directory, its container (if any) and the adapter. */
 export interface HarnessRuntime {
   id: HarnessId;
@@ -352,6 +403,8 @@ export interface HarnessRuntime {
   container?: Container;
   /** How the harness starts `leveret-mcp-stdio`. */
   mcpCommand: { command: string; args: string[] };
+  /** The subscription login copied into the per-run home. */
+  login?: LoginCopy;
   /** The harness process's environment allowlist. */
   env: Record<string, string>;
 }
@@ -398,34 +451,30 @@ export class HarnessPool {
     const { options } = this;
     const env = options.env ?? process.env;
     const run = await prepareRun({ harness: id, checkout: options.checkout, docs: options.docs, sandbox: options.sandbox.sandbox });
+    let container: Container | undefined;
     try {
-      const login = loginFile(id, env);
-      let container: Container | undefined;
-      if (options.sandbox.sandbox === "container") {
-        // The mount point exists up front, so the runtime does not create it in the host's run directory as root.
-        if (login) {
-          await mkdir(dirname(join(run.home, login.target)), { recursive: true, mode: 0o700 });
-          await writeFile(join(run.home, login.target), "", { mode: 0o600 });
-        }
-        container = await startContainer({
-          runtime: options.sandbox.runtime,
-          harness: id,
-          run,
-          mounts: login ? [{ source: login.source, target: `${CONTAINER_HOME}/${login.target}` }] : [],
-        });
-      } else if (login) {
-        await mkdir(dirname(join(run.home, login.target)), { recursive: true, mode: 0o700 });
-        await symlink(login.source, join(run.home, login.target));
+      const found = loginFile(id, env);
+      let login: LoginCopy | undefined;
+      if (found) {
+        const copy = join(run.home, found.target);
+        const original = await readFile(found.source, "utf8");
+        await mkdir(dirname(copy), { recursive: true, mode: 0o700 });
+        await writeFile(copy, original, { mode: 0o600 });
+        await chmod(copy, 0o600);
+        login = { source: found.source, copy, original };
       }
+      if (options.sandbox.sandbox === "container") container = await startContainer({ runtime: options.sandbox.runtime, harness: id, run });
       return {
         id,
         run,
         ...(container ? { container } : {}),
+        ...(login ? { login } : {}),
         harness: (options.factory ?? createHarness)(id, container?.launcher),
-        mcpCommand: container ? CONTAINER_MCP_COMMAND : { command: process.execPath, args: [join(LEVERET_PACKAGE_DIR, "dist/runner/mcp-stdio-proxy.js")] },
+        mcpCommand: container ? CONTAINER_MCP_COMMAND : hostMcpCommand(),
         env: harnessEnv(id, env),
       };
     } catch (error) {
+      await container?.stop();
       await run.remove();
       throw error;
     }
@@ -436,7 +485,13 @@ export class HarnessPool {
     const runtimes = await Promise.allSettled(this.started.values());
     await Promise.allSettled(runtimes.map(async (result) => {
       if (result.status !== "fulfilled") return;
-      try { await result.value.container?.stop(); } finally { await result.value.run.remove(); }
+      const { id, container, login, run } = result.value;
+      try {
+        await container?.stop();
+        if (login) await returnLogin(id, login);
+      } finally {
+        await run.remove();
+      }
     }));
   }
 }
@@ -552,6 +607,7 @@ export async function runPhase(options: RunPhaseOptions): Promise<unknown> {
         graceTimer = setTimeout(() => turn.abort(new Error("phase result submitted")), options.submitGraceMs ?? SUBMIT_GRACE_MS);
       },
       socketPath: join(runtime.run.mcpDir, socket),
+      ...(runtime.container?.owner ? { owner: runtime.container.owner } : {}),
     });
     const events: HarnessEvent[] = [];
     let assistantText = "";

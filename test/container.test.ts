@@ -1,9 +1,12 @@
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { lstat, mkdtemp, readdir, readFile, readlink, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, describe, expect, it } from "vitest";
-import { containerLauncher, execArgs, LEVERET_IMAGES, netLockArgs, resolveSandbox, runArgs, type ContainerSpec } from "../src/runner/container.js";
-import { HARNESS_SETTINGS_DIR, harnessEnv } from "../src/runner/harness-env.js";
+import { afterAll, afterEach, beforeEach, describe, expect, it } from "vitest";
+import { CONTAINER_UID, containerIdentity, containerLauncher, execArgs, LEVERET_IMAGES, LEVERET_PACKAGE_DIR, netLockArgs, resolveSandbox, runArgs, startContainer, type ContainerSpec } from "../src/runner/container.js";
+import { HarnessPool } from "../src/runner/runner.js";
+import { ScriptedHarness } from "./scripted-harness.js";
+import { HARNESS_SETTINGS_DIR, HARNESS_WRITABLE_HOME, harnessEnv } from "../src/runner/harness-env.js";
 import { localLauncher } from "../src/runner/harness.js";
 import { ANTIGRAVITY_TMPDIR } from "../src/runner/harness-antigravity.js";
 import { prepareRun, standingInstructions, type RunDir } from "../src/runner/run-dir.js";
@@ -137,8 +140,7 @@ describe("container argv", () => {
     remove: async () => {},
   };
   const spec: ContainerSpec = {
-    runtime: "docker", name: "leveret-abc", image: "leveret-codex:1", user: "1000:1000", run, packageDir: "/opt/pkg",
-    mounts: [{ source: "/home/u/.codex/auth.json", target: "/home/leveret/.codex/auth.json" }],
+    runtime: "docker", name: "leveret-abc", image: "leveret-claude:1", user: "1000:1000", run, packageDir: "/opt/pkg", nodeModules: "/store/node_modules",
   };
 
   it("runs the harness container without capabilities, read-only, with only the run's mounts", () => {
@@ -151,11 +153,24 @@ describe("container argv", () => {
       "-v", "/src/repo:/home/leveret/work/project:ro",
       "-v", "/docs/node:/home/leveret/work/docs/node:ro",
       "-v", "/tmp/leveret-run-1/mcp:/run/leveret:ro",
-      "-v", "/opt/pkg:/opt/leveret:ro",
-      "-v", "/home/u/.codex/auth.json:/home/leveret/.codex/auth.json",
-      "leveret-codex:1", "sleep", "infinity",
+      "-v", "/opt/pkg/dist:/opt/leveret/dist:ro",
+      "-v", "/store/node_modules:/opt/leveret/node_modules:ro",
+      "-v", "/opt/pkg/package.json:/opt/leveret/package.json:ro",
+      "leveret-claude:1", "sleep", "infinity",
     ]);
     expect(runArgs({ ...spec, runtime: "podman", keepId: true })).toContain("keep-id");
+  });
+
+  it("mounts a read-only home with only the listed paths writable when the harness has them", () => {
+    const argv = runArgs({ ...spec, image: "leveret-codex:1", writable: HARNESS_WRITABLE_HOME.codex });
+    expect(argv).toContain("/tmp/leveret-run-1/home:/home/leveret:ro");
+    expect(argv.join(" ")).toContain([
+      "-v /tmp/leveret-run-1/home/.codex/auth.json:/home/leveret/.codex/auth.json",
+      "-v /tmp/leveret-run-1/home/.codex/installation_id:/home/leveret/.codex/installation_id",
+      "--tmpfs /home/leveret/.codex/tmp:mode=1777",
+      "--tmpfs /home/leveret/.codex/shell_snapshots:mode=1777",
+      "--tmpfs /home/leveret/.codex/sqlite:mode=1777",
+    ].join(" "));
   });
 
   it("refuses a mount path containing ':'", () => {
@@ -166,7 +181,7 @@ describe("container argv", () => {
     expect(netLockArgs(spec, ["203.0.113.5"])).toEqual([
       "run", "--rm", "--pull", "never", "--network", "container:leveret-abc",
       "--cap-drop", "ALL", "--cap-add", "NET_ADMIN", "--cap-add", "NET_RAW", "--security-opt", "no-new-privileges", "--user", "0:0",
-      "leveret-codex:1", "sh", "/opt/net-lock.sh", "203.0.113.5",
+      "leveret-claude:1", "sh", "/opt/net-lock.sh", "203.0.113.5",
     ]);
   });
 
@@ -193,5 +208,109 @@ describe("container argv", () => {
   it("marks the container launcher as contained and the local one as not", () => {
     expect(containerLauncher(spec).contained).toBe(true);
     expect(localLauncher.contained).toBe(false);
+  });
+});
+
+/**
+ * A fake `docker` and `podman` on PATH that log their argv to FAKE_RUNTIME_LOG: `image inspect` fails with
+ * FAKE_IMAGE_ERROR when set, `info` prints FAKE_INFO, `run -d` prints a container id, the rest succeed.
+ */
+describe("startContainer and the harness pool with a fake runtime", () => {
+  const fake = mkdtempSync(join(tmpdir(), "leveret-fake-runtime-"));
+  const log = join(fake, "log");
+  const script = `#!/bin/sh
+echo "$*" >> "$FAKE_RUNTIME_LOG"
+case "$1 $2" in
+  "image inspect") if [ -n "\${FAKE_IMAGE_ERROR:-}" ]; then echo "$FAKE_IMAGE_ERROR" >&2; exit 1; fi; echo "[]" ;;
+  "info --format") echo "$FAKE_INFO" ;;
+  "run -d") echo 0123abcd ;;
+esac
+`;
+  for (const name of ["docker", "podman"]) writeFileSync(join(fake, name), script, { mode: 0o755 });
+  // A package with what the container mounts: the built proxy, node_modules (behind a link) and package.json.
+  const pkg = mkdtempSync(join(tmpdir(), "leveret-fake-package-"));
+  mkdirSync(join(pkg, "dist", "runner"), { recursive: true });
+  writeFileSync(join(pkg, "dist", "runner", "mcp-stdio-proxy.js"), "");
+  mkdirSync(join(pkg, "store"));
+  symlinkSync(join(pkg, "store"), join(pkg, "node_modules"));
+  writeFileSync(join(pkg, "package.json"), "{}");
+  const saved = { ...process.env };
+  const root = process.getuid!() === 0;
+  beforeEach(() => {
+    writeFileSync(log, "");
+    Object.assign(process.env, { PATH: `${fake}:${saved.PATH}`, FAKE_RUNTIME_LOG: log, FAKE_INFO: '["name=seccomp,profile=builtin"]', FAKE_IMAGE_ERROR: "" });
+  });
+  afterEach(() => {
+    for (const name of ["PATH", "FAKE_RUNTIME_LOG", "FAKE_INFO", "FAKE_IMAGE_ERROR"]) {
+      if (saved[name] === undefined) delete process.env[name];
+      else process.env[name] = saved[name];
+    }
+  });
+  const calls = () => readFileSync(log, "utf8").split("\n").filter(Boolean);
+  const newRun = async (harness: "codex" | "claude" = "codex") => {
+    const checkout = await mkdtemp(join(tmpdir(), "leveret-checkout-"));
+    chmodSync(checkout, 0o755);
+    const run = await prepareRun({ harness, checkout, sandbox: "container" });
+    runs.push(run);
+    return run;
+  };
+
+  it("runs the harness as a fixed non-root user when the runner is root, as 0:0 under rootless Docker, and as the host user otherwise", async () => {
+    const own = `${process.getuid!()}:${process.getgid!()}`;
+    expect(await containerIdentity("docker")).toEqual(root
+      ? { user: `${CONTAINER_UID}:${CONTAINER_UID}`, keepId: false, owner: { uid: CONTAINER_UID, gid: CONTAINER_UID } }
+      : { user: own, keepId: false });
+    process.env.FAKE_INFO = '["name=seccomp,profile=builtin","name=rootless"]';
+    expect(await containerIdentity("docker")).toEqual({ user: "0:0", keepId: false });
+    process.env.FAKE_INFO = "true";
+    expect(await containerIdentity("podman")).toEqual({ user: own, keepId: true });
+  });
+
+  it.skipIf(!root)("hands the run's home, work/ and socket directory to the container user", async () => {
+    const run = await newRun();
+    const container = await startContainer({ runtime: "docker", harness: "codex", run, packageDir: pkg });
+    expect(container.owner).toEqual({ uid: CONTAINER_UID, gid: CONTAINER_UID });
+    for (const path of [run.home, join(run.home, ".codex", "auth.json"), join(run.work, "AGENTS.md"), run.mcpDir]) expect(statSync(path).uid, path).toBe(CONTAINER_UID);
+    const started = calls().find((line) => line.startsWith("run -d"))!;
+    expect(started).toContain(`--user ${CONTAINER_UID}:${CONTAINER_UID}`);
+    // node_modules is mounted at its real path.
+    expect(started).toContain(`${join(pkg, "store")}:/opt/leveret/node_modules:ro`);
+    await container.stop();
+    // The checkout is the operator's: Leveret does not hand it over, and refuses one the container user cannot read.
+    chmodSync(run.checkout, 0o700);
+    await expect(startContainer({ runtime: "docker", harness: "codex", run, packageDir: pkg })).rejects.toThrow(/cannot read .*leveret-checkout-.*chmod o\+rx/);
+  });
+
+  it("says to build a missing image, but reports any other runtime failure as it is", async () => {
+    const run = await newRun();
+    process.env.FAKE_IMAGE_ERROR = "Error: No such image: leveret-codex:1";
+    await expect(startContainer({ runtime: "docker", harness: "codex", run, packageDir: pkg })).rejects.toThrow(/leveret-codex:1 not found: build it/);
+    process.env.FAKE_IMAGE_ERROR = "Cannot connect to the Docker daemon at unix:///var/run/docker.sock";
+    await expect(startContainer({ runtime: "docker", harness: "codex", run, packageDir: pkg })).rejects.toThrow(/docker image failed: Cannot connect to the Docker daemon/);
+  });
+
+  it("refuses to start without the built MCP proxy", async () => {
+    const run = await newRun();
+    await expect(startContainer({ runtime: "docker", harness: "codex", run, packageDir: fake })).rejects.toThrow(/mcp-stdio-proxy\.js is missing: build Leveret/);
+    expect(calls()).toEqual([]);
+  });
+
+  const built = existsSync(join(LEVERET_PACKAGE_DIR, "dist", "runner", "mcp-stdio-proxy.js"));
+  it.skipIf(!built)("stops the container on close, and when the harness fails to start after it", async () => {
+    const checkout = await mkdtemp(join(tmpdir(), "leveret-checkout-"));
+    chmodSync(checkout, 0o755);
+    const pool = new HarnessPool({ checkout, docs: {}, sandbox: { sandbox: "container", runtime: "docker" }, env: { PATH: "/bin" }, factory: (id) => new ScriptedHarness(async () => {}, undefined, id) });
+    const runtime = await pool.get("codex");
+    const name = runtime.container!.name;
+    await pool.close();
+    expect(calls()).toContain(`rm -f ${name}`);
+    expect(existsSync(runtime.run.dir)).toBe(false);
+
+    writeFileSync(log, "");
+    const failing = new HarnessPool({ checkout, docs: {}, sandbox: { sandbox: "container", runtime: "docker" }, env: { PATH: "/bin" }, factory: () => { throw new Error("no adapter"); } });
+    await expect(failing.get("codex")).rejects.toThrow(/no adapter/);
+    const started = calls().find((line) => line.startsWith("run -d"))!;
+    expect(calls()).toContain(`rm -f ${/--name (\S+)/.exec(started)![1]}`);
+    await failing.close();
   });
 });

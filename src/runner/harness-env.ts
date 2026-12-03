@@ -33,6 +33,17 @@ export const HARNESS_SETTINGS_DIR: Record<Harness["id"], string> = {
 };
 
 /**
+ * A harness whose per-run home is mounted read-only in the container, because one turn could otherwise leave
+ * instructions there that a later turn loads (Codex reads AGENTS.md and skills from ~/.codex and ~/.agents):
+ * only these files (bind-mounted writable) and directories (tmpfs) under it are writable. `prepareRun`
+ * creates them. Codex rotates its login in auth.json, writes its installation_id, and keeps its SQLite
+ * state in sqlite/ (CODEX_SQLITE_HOME); none of them is read as instructions.
+ */
+export const HARNESS_WRITABLE_HOME: Partial<Record<Harness["id"], { files: readonly string[]; dirs: readonly string[] }>> = {
+  codex: { files: [".codex/auth.json", ".codex/installation_id"], dirs: [".codex/tmp", ".codex/shell_snapshots", ".codex/sqlite"] },
+};
+
+/**
  * The file each harness loads Leveret's standing instructions from (the same for every phase of every review),
  * under the name it reads natively, relative to the per-run home; `prepareRun` writes it. Codex reads
  * `AGENTS.md` from its working directory `work/`. Claude Code reads the user-level `CLAUDE.md` in its config

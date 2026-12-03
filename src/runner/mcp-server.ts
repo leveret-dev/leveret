@@ -1,6 +1,6 @@
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { createServer } from "node:http";
-import { chmod, rm } from "node:fs/promises";
+import { chmod, chown, rm } from "node:fs/promises";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { CallToolRequestSchema, ListToolsRequestSchema, type CallToolResult } from "@modelcontextprotocol/sdk/types.js";
@@ -14,6 +14,8 @@ export interface LeveretMcpOptions<T = unknown> {
   onToolOutcome?: (evidenceId: string, outcome: ToolOutcome) => void;
   /** Unix socket to listen on; it is mounted into the harness container, so no network path to the host is needed. */
   socketPath: string;
+  /** The harness's user, when it is not the host user (`Container.owner`): the socket is handed to it. */
+  owner?: { uid: number; gid: number };
 }
 
 export interface LeveretMcp {
@@ -87,8 +89,9 @@ export async function startLeveretMcp<T>(options: LeveretMcpOptions<T>): Promise
     http.once("error", reject);
     http.listen(options.socketPath, () => resolve());
   });
-  // The harness runs as another user inside the container; the bearer token, not the file mode, guards the socket.
-  await chmod(options.socketPath, 0o666);
+  // Only the harness's user may connect (the host user's, or `owner`); the bearer token guards it as well.
+  await chmod(options.socketPath, 0o600);
+  if (options.owner) await chown(options.socketPath, options.owner.uid, options.owner.gid);
   return {
     socketPath: options.socketPath,
     token,

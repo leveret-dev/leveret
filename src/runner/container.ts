@@ -1,11 +1,13 @@
 import { execFile, spawn, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { accessSync, constants } from "node:fs";
+import { accessSync, constants, existsSync } from "node:fs";
+import { lchown, readdir, realpath, stat } from "node:fs/promises";
 import { networkInterfaces } from "node:os";
 import { delimiter, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import type { Harness, ProcessLauncher } from "./harness.js";
+import { HARNESS_WRITABLE_HOME } from "./harness-env.js";
 import { CONTAINER_HOME, CONTAINER_MCP_DIR, type RunDir, type Sandbox } from "./run-dir.js";
 
 export type ContainerRuntime = "docker" | "podman";
@@ -21,7 +23,7 @@ export const LEVERET_IMAGES: Record<Harness["id"], string> = {
   grok: "leveret-grok:1",
   antigravity: "leveret-antigravity:1",
 };
-/** Leveret's package (dist/ and node_modules/) is mounted here read-only, not baked into the image. */
+/** Leveret's package (dist/, node_modules/ and package.json) is mounted here read-only, not baked into the image. */
 export const LEVERET_PACKAGE_MOUNT = "/opt/leveret";
 /** The package root: two levels above this module, in src/ and dist/ alike. */
 export const LEVERET_PACKAGE_DIR = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
@@ -52,20 +54,55 @@ export function resolveSandbox(options: { sandbox?: Sandbox; runtime?: string },
   return { sandbox: "container", runtime };
 }
 
-export interface ContainerMount { source: string; target: string; readOnly?: boolean }
+/** The uid and gid the harness runs as when the runner runs as root: never root inside the container. */
+export const CONTAINER_UID = 10001;
+
+export interface Owner { uid: number; gid: number }
+
+/** Who the harness runs as inside the container, and who must own the run's files for it to use them. */
+export interface ContainerIdentity {
+  /** `uid:gid` for `run --user` and `exec --user`. */
+  user: string;
+  /** Rootless Podman maps the host user to the same uid inside (`--userns keep-id`). */
+  keepId: boolean;
+  /** Set when the run's files must be handed to `CONTAINER_UID` (the runner runs as root). */
+  owner?: Owner;
+}
+
+/**
+ * Rootless Docker: container root is the host user, so the harness runs as 0:0. Rootless Podman: the host
+ * user, mapped to the same uid. Otherwise the host user, unless that is root: then the fixed non-root
+ * `CONTAINER_UID`, which the run's files are handed to.
+ */
+export async function containerIdentity(runtime: ContainerRuntime): Promise<ContainerIdentity> {
+  const uid = process.getuid?.() ?? 0;
+  const gid = process.getgid?.() ?? 0;
+  if (runtime === "podman") {
+    if ((await runtimeCall(runtime, ["info", "--format", "{{.Host.Security.Rootless}}"])).trim() === "true") return { user: `${uid}:${gid}`, keepId: true };
+  } else if ((await runtimeCall(runtime, ["info", "--format", "{{json .SecurityOptions}}"])).includes("rootless")) {
+    return { user: "0:0", keepId: false };
+  }
+  if (uid === 0) return { user: `${CONTAINER_UID}:${CONTAINER_UID}`, keepId: false, owner: { uid: CONTAINER_UID, gid: CONTAINER_UID } };
+  return { user: `${uid}:${gid}`, keepId: false };
+}
+
+async function chownTree(root: string, { uid, gid }: Owner): Promise<void> {
+  await lchown(root, uid, gid);
+  for (const entry of await readdir(root, { recursive: true })) await lchown(join(root, entry), uid, gid);
+}
 
 export interface ContainerSpec {
   runtime: ContainerRuntime;
   name: string;
   image: string;
-  /** `uid:gid`; the host user's, so the 0700 run directory and 0600 login files stay readable without copies. */
   user: string;
-  /** Rootless Podman maps the host user to the same uid inside (`--userns keep-id`). */
   keepId?: boolean;
   run: RunDir;
   packageDir: string;
-  /** Login files, such as the host's Codex `auth.json`, mounted into the per-run home (under `CONTAINER_HOME`). */
-  mounts?: ContainerMount[];
+  /** `packageDir/node_modules` with symlinks resolved: a link would point at a path the container lacks. */
+  nodeModules: string;
+  /** Mounts the home read-only, but for these paths under it (`HARNESS_WRITABLE_HOME`). */
+  writable?: { files: readonly string[]; dirs: readonly string[] };
 }
 
 function volume(source: string, target: string, readOnly: boolean): string[] {
@@ -76,22 +113,27 @@ function volume(source: string, target: string, readOnly: boolean): string[] {
 
 /** The `run` argv of the long-lived harness container: no capabilities, read-only root, only the run's mounts. */
 export function runArgs(spec: ContainerSpec): string[] {
-  const { run } = spec;
+  const { run, writable } = spec;
   return [
     "run", "-d", "--rm", "--init", "--pull", "never", "--name", spec.name,
     "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--user", spec.user,
     ...(spec.keepId ? ["--userns", "keep-id"] : []),
     "--read-only", "--tmpfs", "/tmp",
-    // The home is writable; the working directory beneath it is not, so the harness can neither rewrite
-    // Leveret's instructions nor the checkout. The socket's directory is read-only so it cannot be replaced;
-    // connecting to a Unix socket needs write permission on the socket, which a read-only mount does not remove.
-    ...volume(run.home, CONTAINER_HOME, false),
+    // The home is writable, unless only some paths under it are; the working directory beneath it is not, so the
+    // harness can neither rewrite Leveret's instructions nor the checkout. The socket's directory is read-only so it
+    // cannot be replaced; connecting to a Unix socket needs write permission on the socket, which a read-only
+    // mount does not remove.
+    ...volume(run.home, CONTAINER_HOME, writable !== undefined),
+    ...(writable?.files ?? []).flatMap((path) => volume(join(run.home, path), `${CONTAINER_HOME}/${path}`, false)),
+    ...(writable?.dirs ?? []).flatMap((path) => ["--tmpfs", `${CONTAINER_HOME}/${path}:mode=1777`]),
     ...volume(run.work, `${CONTAINER_HOME}/work`, true),
     ...volume(run.checkout, `${CONTAINER_HOME}/work/project`, true),
     ...Object.entries(run.docs).flatMap(([name, path]) => volume(path, `${CONTAINER_HOME}/work/docs/${name}`, true)),
     ...volume(run.mcpDir, CONTAINER_MCP_DIR, true),
-    ...volume(spec.packageDir, LEVERET_PACKAGE_MOUNT, true),
-    ...(spec.mounts ?? []).flatMap((m) => volume(m.source, m.target, m.readOnly ?? false)),
+    // Only what leveret-mcp-stdio needs: no source, tests or other files of the package.
+    ...volume(join(spec.packageDir, "dist"), `${LEVERET_PACKAGE_MOUNT}/dist`, true),
+    ...volume(spec.nodeModules, `${LEVERET_PACKAGE_MOUNT}/node_modules`, true),
+    ...volume(join(spec.packageDir, "package.json"), `${LEVERET_PACKAGE_MOUNT}/package.json`, true),
     spec.image, "sleep", "infinity",
   ];
 }
@@ -184,6 +226,8 @@ export interface Container {
   runtime: ContainerRuntime;
   name: string;
   launcher: ProcessLauncher;
+  /** Who must own a file the harness writes to, such as a phase's MCP socket; unset when the host user does. */
+  owner?: Owner;
   stop(): Promise<void>;
 }
 
@@ -194,7 +238,6 @@ export interface StartContainerOptions {
   run: RunDir;
   image?: string;
   packageDir?: string;
-  mounts?: ContainerMount[];
 }
 
 const run = promisify(execFile);
@@ -208,21 +251,36 @@ async function runtimeCall(runtime: ContainerRuntime, args: string[]): Promise<s
   }
 }
 
-/** Starts the review's container, then locks its network; nothing runs in it before the lock is in place. */
+/**
+ * Starts the review's container, then locks its network; nothing runs in it before the lock is in place.
+ * When the harness runs as `CONTAINER_UID`, the run's home, work/ and socket directory are handed to it first.
+ */
 export async function startContainer(options: StartContainerOptions): Promise<Container> {
-  const { runtime } = options;
+  const { runtime, run } = options;
   const image = options.image ?? LEVERET_IMAGES[options.harness];
-  await runtimeCall(runtime, ["image", "inspect", image]).catch(() => {
-    throw new Error(`container image ${image} not found: build it with \`npm run container:build ${options.harness}\``);
+  const packageDir = options.packageDir ?? LEVERET_PACKAGE_DIR;
+  const proxy = join(packageDir, "dist/runner/mcp-stdio-proxy.js");
+  if (!existsSync(proxy)) throw new Error(`${proxy} is missing: build Leveret with \`npm run build\``);
+  await runtimeCall(runtime, ["image", "inspect", image]).catch((error: Error) => {
+    // Docker says "No such image", Podman "image not known"; anything else (a stopped daemon) is reported as it is.
+    if (/no such image|image not known/i.test(error.message)) throw new Error(`container image ${image} not found: build it with \`npm run container:build ${options.harness}\``);
+    throw error;
   });
-  const keepId = runtime === "podman" && (await runtimeCall(runtime, ["info", "--format", "{{.Host.Security.Rootless}}"])).trim() === "true";
+  const identity = await containerIdentity(runtime);
+  if (identity.owner) {
+    // A mount shows its source directory's own mode: the checkout and docs are not Leveret's to hand over.
+    for (const path of [run.checkout, ...Object.values(run.docs)]) {
+      if (((await stat(path)).mode & 0o005) !== 0o005) throw new Error(`the harness runs as uid ${CONTAINER_UID} when Leveret runs as root, and cannot read ${path}: make it readable by others (chmod o+rx) or run Leveret as another user`);
+    }
+    for (const dir of [run.home, run.work, run.mcpDir]) await chownTree(dir, identity.owner);
+  }
   const spec: ContainerSpec = {
-    runtime, image, keepId,
+    runtime, image, run, packageDir,
+    keepId: identity.keepId,
     name: `leveret-${randomBytes(6).toString("hex")}`,
-    user: `${process.getuid?.() ?? 0}:${process.getgid?.() ?? 0}`,
-    run: options.run,
-    packageDir: options.packageDir ?? LEVERET_PACKAGE_DIR,
-    mounts: options.mounts,
+    user: identity.user,
+    nodeModules: await realpath(join(packageDir, "node_modules")),
+    writable: HARNESS_WRITABLE_HOME[options.harness],
   };
   await runtimeCall(runtime, runArgs(spec));
   live.set(spec.name, runtime);
@@ -237,5 +295,5 @@ export async function startContainer(options: StartContainerOptions): Promise<Co
     await stop();
     throw error;
   }
-  return { runtime, name: spec.name, launcher: containerLauncher(spec), stop };
+  return { runtime, name: spec.name, launcher: containerLauncher(spec), ...(identity.owner ? { owner: identity.owner } : {}), stop };
 }
