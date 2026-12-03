@@ -16,7 +16,6 @@ const open: HarnessOpenOptions = {
   home: "/home/leveret",
   model: "m-1",
   effort: "high",
-  systemPrompt: "You review code.",
   mcp: { command: "/usr/bin/node", args: ["/opt/leveret/mcp-stdio.js"], env: { LEVERET_MCP_SOCKET: "/run/leveret/mcp.sock", LEVERET_MCP_TOKEN: TOKEN } },
   env: { PATH: "/usr/bin:/bin" },
 };
@@ -85,7 +84,7 @@ const mcpServers = [{
 }];
 
 describe("GrokHarness", () => {
-  it("starts grok agent stdio read-only, opens one session with Leveret's MCP server, and puts the system prompt before the first prompt", async () => {
+  it("starts grok agent stdio read-only, opens one session with Leveret's MCP server, and sends the turn prompt as it is", async () => {
     const fake = fakeAgent("");
     const session = await new GrokHarness(fake.command).open({ ...open, env: { ...open.env, XAI_API_KEY: "k" } });
     expect(await collect(session.runTurn("review this", never))).toEqual([{ type: "terminal", status: "completed", usage: ZERO }]);
@@ -107,7 +106,7 @@ describe("GrokHarness", () => {
     expect(sent(rec, "authenticate")).toEqual([{ methodId: "xai.api_key" }]);
     expect(sent(rec, "session/new")).toEqual([{ cwd: dir, mcpServers }]);
     expect(sent(rec, "session/prompt")).toEqual([
-      { sessionId: "s-1", prompt: [{ type: "text", text: "You review code." }, { type: "text", text: "review this" }] },
+      { sessionId: "s-1", prompt: [{ type: "text", text: "review this" }] },
       { sessionId: "s-1", prompt: [{ type: "text", text: "and this" }] },
     ]);
     // The bearer token reaches the MCP server through the session's env payload only.
@@ -170,7 +169,7 @@ handlers["session/new"] = (m) => reply(m.id, { sessionId: "s-1", configOptions: 
   { id: "thought_level", category: "thought_level", type: "select", currentValue: "low" },
 ] });`;
 
-  it("starts agy acp with its profile in the per-run home, hands the system prompt over in session/new, and sets model and effort", async () => {
+  it("starts agy acp with its profile in the per-run home, leaves its system prompt alone even when it offers an append, and sets model and effort", async () => {
     const fake = fakeAgent(capabilities);
     const session = await new AntigravityHarness(fake.command).open({ ...open, env: { ...open.env, GEMINI_API_KEY: "g" } });
     expect(await collect(session.runTurn("review this", never))).toEqual([{ type: "terminal", status: "completed", usage: ZERO }]);
@@ -185,7 +184,7 @@ handlers["session/new"] = (m) => reply(m.id, { sessionId: "s-1", configOptions: 
     });
     expect(methods(rec)).toEqual(["initialize", "authenticate", "session/new", "session/set_config_option", "session/set_config_option", "session/prompt"]);
     expect(sent(rec, "authenticate")).toEqual([{ methodId: "gemini-api-key" }]);
-    expect(sent(rec, "session/new")).toEqual([{ cwd: dir, mcpServers, _meta: { antigravity: { systemPrompt: { append: "You review code." } } } }]);
+    expect(sent(rec, "session/new")).toEqual([{ cwd: dir, mcpServers }]);
     expect(sent(rec, "session/set_config_option")).toEqual([
       { sessionId: "s-1", configId: "model", value: "m-1" },
       { sessionId: "s-1", configId: "thought_level", value: "high" },
@@ -195,7 +194,7 @@ handlers["session/new"] = (m) => reply(m.id, { sessionId: "s-1", configOptions: 
     await session.close();
   });
 
-  it("uses the stored Google login without an API key, drops --sandbox in the container, and puts the system prompt in the prompt when the agent takes none", async () => {
+  it("uses the stored Google login without an API key, drops --sandbox in the container", async () => {
     const fake = fakeAgent("");
     const launcher: ProcessLauncher = { contained: true, spawn: localLauncher.spawn };
     const session = await new AntigravityHarness(fake.command, 5_000, launcher).open({ ...open, effort: undefined });
@@ -203,9 +202,8 @@ handlers["session/new"] = (m) => reply(m.id, { sessionId: "s-1", configOptions: 
     const rec = fake.record();
     expect(rec.argv).not.toContain("--sandbox");
     expect(sent(rec, "authenticate")).toEqual([{ methodId: "oauth-personal" }]);
-    expect(sent(rec, "session/new")[0]).not.toHaveProperty("_meta");
     expect(sent(rec, "session/set_config_option")).toEqual([{ sessionId: "s-1", configId: "model", value: "m-1" }]);
-    expect(sent(rec, "session/prompt")[0].prompt).toEqual([{ type: "text", text: "You review code." }, { type: "text", text: "x" }]);
+    expect(sent(rec, "session/prompt")[0].prompt).toEqual([{ type: "text", text: "x" }]);
     await session.close();
   });
 

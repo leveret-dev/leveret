@@ -36,7 +36,8 @@ export function claudeQueryOptions(o: HarnessOpenOptions, abortController: Abort
     cwd: o.cwd,
     model: o.model,
     ...(o.effort ? { effort: o.effort as EffortLevel } : {}),
-    systemPrompt: o.systemPrompt,
+    // Claude Code's own system prompt, unchanged: a string would replace it, and Leveret's instructions open the turn prompt.
+    systemPrompt: { type: "preset", preset: "claude_code" },
     settingSources: [],
     strictMcpConfig: true,
     persistSession: false,

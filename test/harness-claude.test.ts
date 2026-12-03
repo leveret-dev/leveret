@@ -9,7 +9,6 @@ const open: HarnessOpenOptions = {
   home: "/home/leveret",
   model: "claude-haiku-5-5",
   effort: "low",
-  systemPrompt: "You review code.",
   mcp: { command: "/usr/bin/node", args: ["/opt/leveret/mcp-stdio.js"], env: { LEVERET_MCP_SOCKET: "/run/leveret/mcp.sock", LEVERET_MCP_TOKEN: "t" } },
   env: { PATH: "/usr/bin", ANTHROPIC_API_KEY: "k" },
 };
@@ -55,7 +54,7 @@ describe("ClaudeHarness", () => {
       cwd: "/home/leveret/work",
       model: "claude-haiku-5-5",
       effort: "low",
-      systemPrompt: "You review code.",
+      systemPrompt: { type: "preset", preset: "claude_code" },
       settingSources: [],
       strictMcpConfig: true,
       persistSession: false,

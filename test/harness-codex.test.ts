@@ -14,7 +14,6 @@ const open: HarnessOpenOptions = {
   home: "/home/leveret",
   model: "gpt-6-luna",
   effort: "low",
-  systemPrompt: 'You review "code".\nBe brief.',
   mcp: { command: "/usr/bin/node", args: ["/opt/leveret/mcp-stdio.js"], env: { LEVERET_MCP_SOCKET: "/run/leveret/mcp.sock", LEVERET_MCP_TOKEN: "t" } },
   env: { PATH: "/usr/bin:/bin", CODEX_API_KEY: "k" },
 };
@@ -70,8 +69,6 @@ describe("CodexHarness", () => {
     expect(rec.cwd).toBe(dir);
     expect(rec.env).toEqual({ PATH: "/usr/bin:/bin", CODEX_API_KEY: "k", LEVERET_MCP_SOCKET: "/run/leveret/mcp.sock", LEVERET_MCP_TOKEN: "t", HOME: "/home/leveret", CODEX_HOME: "/home/leveret/.codex" });
     expect(rec.argv.join(" ")).not.toContain('"t"');
-    // The system prompt comes from work/AGENTS.md, not the argv.
-    expect(rec.argv.join(" ")).not.toContain("You review");
   });
 
   it("leaves the reasoning effort unset when none is given", async () => {

@@ -11,8 +11,9 @@ const toml = (value: string) => JSON.stringify(value).replace(/\x7f/g, "\\u007f"
 /**
  * The `codex exec` arguments of one turn; the prompt follows on stdin (`-`).
  *
- * The system prompt is not on the argv: Codex loads it natively from `AGENTS.md` in the working directory,
- * which `prepareRun` writes (`HARNESS_INSTRUCTIONS_FILE`).
+ * Codex's own system prompt stays as it is (no `developer_instructions`, no `model_instructions_file`): Leveret's
+ * phase instructions open the turn prompt, and its standing instructions load natively from `work/AGENTS.md`
+ * (`HARNESS_INSTRUCTIONS_FILE`), which `prepareRun` writes.
  */
 export function codexArgs(o: HarnessOpenOptions, contained = false): string[] {
   const mcp = [
@@ -39,7 +40,7 @@ export function codexArgs(o: HarnessOpenOptions, contained = false): string[] {
     "-c", 'approval_policy="never"',
     // Instruction discovery stops at the cwd: work/AGENTS.md (Leveret's) loads, `project/` and parents do not.
     "-c", "project_root_markers=[]",
-    // Codex cuts AGENTS.md at 32 KiB by default; Leveret's instructions are never truncated silently.
+    // Codex cuts AGENTS.md at 32 KiB by default; Leveret's standing instructions are never truncated silently.
     "-c", "project_doc_max_bytes=1048576",
     "-c", 'history.persistence="none"',
     "-c", "skills.bundled.enabled=false",

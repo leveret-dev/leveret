@@ -35,11 +35,6 @@ export const antigravityFlavor: AcpFlavor = {
     BROWSER: "true",
   }),
   authMethod: (env) => (env.GEMINI_API_KEY ? "gemini-api-key" : "oauth-personal"),
-  // Antigravity advertises `_meta.antigravity.systemPrompt.append` and appends the text to its own system prompt.
-  systemPromptMeta: (init, systemPrompt) => {
-    const extension = init.agentCapabilities?._meta?.antigravity as { systemPrompt?: { append?: unknown } } | undefined;
-    return extension?.systemPrompt?.append === true ? { antigravity: { systemPrompt: { append: systemPrompt } } } : undefined;
-  },
   configModel: true,
   // Antigravity's inputTokens leaves out cachedReadTokens; outputTokens already includes thoughtTokens.
   inputIncludesCache: false,

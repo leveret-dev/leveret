@@ -17,11 +17,11 @@ export const HARNESS_SETTINGS_DIR: Record<Harness["id"], string> = {
 };
 
 /**
- * The file in the working directory each harness loads Leveret's instructions (the system prompt) from,
- * under the name it reads natively; `prepareRun` writes it. A harness without one gets the system prompt
- * from its adapter: Claude Code through `systemPrompt` (with `settingSources: []` it loads no CLAUDE.md),
- * Grok Build as the first prompt block (it loads AGENTS.md only in a trusted folder), Antigravity through
- * its `_meta` system-prompt append.
+ * The file in the working directory each harness loads Leveret's standing instructions from (the same for
+ * every phase of every review), under the name it reads natively; `prepareRun` writes it. A harness that
+ * loads no such file under Leveret's isolation settings gets the standing text at the start of each turn
+ * prompt (`RunDir.turnPrompt`): Claude Code (`settingSources: []`; the `project` source would also load
+ * nested CLAUDE.md files from project/), Grok Build (AGENTS.md only in a trusted folder) and Antigravity.
  */
 export const HARNESS_INSTRUCTIONS_FILE: Partial<Record<Harness["id"], string>> = {
   codex: "AGENTS.md",

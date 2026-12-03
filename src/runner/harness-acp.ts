@@ -12,13 +12,8 @@ const READ_ONLY_KINDS = new Set(["read", "search", "think", "fetch"]);
 type Json = Record<string, unknown>;
 const record = (value: unknown): Json => (value && typeof value === "object" ? value as Json : {});
 
-/** The `initialize` result, as far as the flavors read it. */
-export interface AcpInitialize {
-  agentCapabilities?: { _meta?: Json };
-  authMethods?: Array<{ id: string }>;
-}
 
-/** What differs between ACP agents: how to start them, log in and hand over the system prompt. */
+/** What differs between ACP agents: how to start them and log in. The agent's own system prompt is left as it is. */
 export interface AcpFlavor {
   id: Extract<Harness["id"], "grok" | "antigravity">;
   /** The agent's argv; `contained` is true inside the review's container. */
@@ -27,8 +22,6 @@ export interface AcpFlavor {
   env(o: HarnessOpenOptions): Record<string, string>;
   /** The `authenticate` method id for this environment. */
   authMethod(env: Record<string, string>): string;
-  /** `session/new` `_meta` carrying the system prompt, when the agent takes one; otherwise it opens the first prompt. */
-  systemPromptMeta?(init: AcpInitialize, systemPrompt: string): Json | undefined;
   /** Model and effort go through `session/set_config_option` (otherwise the argv carries them). */
   configModel: boolean;
   /** The agent's `inputTokens` includes the cache read and write tokens. */
@@ -179,7 +172,7 @@ export class AcpHarness implements Harness {
     let child: ChildProcessWithoutNullStreams | undefined;
     let rpc: Rpc | undefined;
     let exit: Error | undefined;
-    let session: Promise<{ sessionId: string; systemPromptInPrompt: boolean }> | undefined;
+    let session: Promise<{ sessionId: string }> | undefined;
     let turn: Turn | undefined;
     let killTimer: NodeJS.Timeout | undefined;
     const stopping = new Set<() => void>();
@@ -248,19 +241,17 @@ export class AcpHarness implements Harness {
       proc.once("error", ended);
       proc.once("close", (code, signal) => ended(new Error(`${command} exited with ${signal ? `signal ${signal}` : `code ${code}`}`)));
 
-      const init = await connection.request("initialize", {
+      await connection.request("initialize", {
         protocolVersion: 1,
         // Leveret serves no files or terminals: the agent uses its own tools inside the sandbox.
         clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
         clientInfo: { name: "leveret", version: "0.1.0" },
-      }) as AcpInitialize;
+      });
       await connection.request("authenticate", { methodId: flavor.authMethod(env) });
-      const meta = flavor.systemPromptMeta?.(init, options.systemPrompt);
       const created = await connection.request("session/new", {
         cwd: options.cwd,
         // The values (the bearer token) travel on the agent's stdin, never on an argv.
         mcpServers: [{ name: ACP_MCP_SERVER, command: options.mcp.command, args: options.mcp.args, env: Object.entries(options.mcp.env).map(([name, value]) => ({ name, value })) }],
-        ...(meta ? { _meta: meta } : {}),
       });
       const sessionId = String(created.sessionId);
       if (flavor.configModel) {
@@ -271,7 +262,7 @@ export class AcpHarness implements Harness {
         await set(configOptions.find((o) => o.id === "model") ?? { id: "model" }, options.model);
         if (options.effort) await set(configOptions.find((o) => o.category === "thought_level"), options.effort);
       }
-      return { sessionId, systemPromptInPrompt: !meta };
+      return { sessionId };
     };
 
     const runTurn = async (prompt: string, signal: AbortSignal, push: (event: HarnessEvent) => void) => {
@@ -298,11 +289,7 @@ export class AcpHarness implements Harness {
         const opened = await session;
         sessionId = current.sessionId = opened.sessionId;
         if (cancelled) throw new Error("cancelled before the prompt");
-        const blocks = [
-          ...(opened.systemPromptInPrompt ? [{ type: "text", text: options.systemPrompt }] : []),
-          { type: "text", text: prompt },
-        ];
-        opened.systemPromptInPrompt = false;
+        const blocks = [{ type: "text", text: prompt }];
         turn = current;
         const response = await rpc!.request("session/prompt", { sessionId, prompt: blocks });
         stopReason = response.stopReason;

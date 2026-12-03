@@ -15,8 +15,8 @@ const COMPAT_OFF = Object.fromEntries(
  * `grok agent stdio`. Global flags go before `agent`, agent flags before `stdio`. Grok's own read-only
  * sandbox needs bubblewrap, which the container (no capabilities, default seccomp profile) refuses, as with
  * Codex: inside the container its read-only mounts and dropped capabilities are the sandbox instead.
- * Grok loads the working directory's AGENTS.md only for a trusted folder, so the system prompt opens the
- * first prompt instead.
+ * Grok loads the working directory's AGENTS.md only for a trusted folder, so the runner puts Leveret's
+ * standing instructions at the start of the turn prompt instead (`RunDir.turnPrompt`).
  */
 export const grokFlavor: AcpFlavor = {
   id: "grok",

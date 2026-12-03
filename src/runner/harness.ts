@@ -21,8 +21,6 @@ export interface HarnessOpenOptions {
   home: string;
   model: string;
   effort?: string;
-  /** Leveret's instructions; a harness listed in `HARNESS_INSTRUCTIONS_FILE` reads them from that file in `cwd` instead. */
-  systemPrompt: string;
   /** How to start `leveret-mcp-stdio` as the harness's stdio MCP server. */
   mcp: { command: string; args: string[]; env: Record<string, string> };
   /** The full environment of the harness process; the caller builds the allowlist. */
