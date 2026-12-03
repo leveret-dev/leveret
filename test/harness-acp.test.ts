@@ -1,8 +1,9 @@
-import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { localLauncher, type HarnessEvent, type HarnessOpenOptions, type ProcessLauncher } from "../src/runner/harness.js";
+import { permissionOutcome } from "../src/runner/harness-acp.js";
 import { AntigravityHarness } from "../src/runner/harness-antigravity.js";
 import { GrokHarness } from "../src/runner/harness-grok.js";
 
@@ -270,8 +271,9 @@ handlers["session/prompt"] = async (m) => {
       { outcome: "selected", optionId: "no" },
       { outcome: "selected", optionId: "no" },
       { outcome: "selected", optionId: "no" },
-      { outcome: "selected", optionId: "yes" },
-      { outcome: "selected", optionId: "yes" },
+      // A read or search that names no path Leveret can check is refused.
+      { outcome: "selected", optionId: "no" },
+      { outcome: "selected", optionId: "no" },
       { outcome: "selected", optionId: "yes" },
       // A Leveret name does not make a kind that executes acceptable.
       { outcome: "selected", optionId: "no" },
@@ -290,6 +292,31 @@ handlers["session/prompt"] = async (m) => {
       { code: -32601, message: "fs/write_text_file is not supported" },
     ]);
     await session.close();
+  });
+});
+
+describe("permissionOutcome", () => {
+  const options = [{ optionId: "yes", kind: "allow_once" }, { optionId: "no", kind: "reject_once" }];
+  const work = mkdtempSync(join(tmpdir(), "leveret-acp-work-"));
+  const outside = mkdtempSync(join(tmpdir(), "leveret-acp-login-"));
+  writeFileSync(join(outside, "auth.json"), "{}");
+  mkdirSync(join(work, "src"));
+  writeFileSync(join(work, "src", "a.ts"), "");
+  symlinkSync(join(outside, "auth.json"), join(work, "link.json"));
+  const answer = (toolCall: Record<string, unknown>) => (permissionOutcome({ toolCall, options }, work, [work]).outcome as { optionId?: string }).optionId;
+
+  it("refuses searches and reads that reach outside the readable paths, under any path field or through a symlink", () => {
+    expect(answer({ kind: "search", rawInput: { path: "/home/leveret/.grok" } })).toBe("no");
+    expect(answer({ kind: "read", rawInput: { AbsolutePath: "/home/leveret/.gemini/antigravity-acp/acp_token.json" } })).toBe("no");
+    expect(answer({ kind: "read", rawInput: { paths: [join(work, "src", "a.ts"), "/home/leveret/.codex/auth.json"] } })).toBe("no");
+    expect(answer({ kind: "read", locations: [{ path: join(work, "link.json") }] })).toBe("no");
+  });
+
+  it("allows reads and searches whose every path stays inside, and refuses those naming none", () => {
+    expect(answer({ kind: "search", rawInput: { pattern: "x", dir_path: "src" } })).toBe("yes");
+    expect(answer({ kind: "read", rawInput: { paths: ["src/a.ts"], File: join(work, "missing.ts") }, locations: [{ path: work }] })).toBe("yes");
+    expect(answer({ kind: "search", rawInput: { pattern: "x" } })).toBe("no");
+    expect(answer({ kind: "read" })).toBe("no");
   });
 });
 

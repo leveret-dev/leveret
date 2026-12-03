@@ -1,4 +1,5 @@
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
+import { realpathSync } from "node:fs";
 import { posix } from "node:path";
 import { createInterface } from "node:readline";
 import { addUsage, appendTail, exitMessage, graceKill, localLauncher, ZERO_USAGE, type Harness, type HarnessEvent, type HarnessOpenOptions, type HarnessSession, type ProcessLauncher, type Usage } from "./harness.js";
@@ -9,6 +10,10 @@ export const ACP_MCP_SERVER = "leveret";
 const REFUSED_KINDS = new Set(["edit", "delete", "move", "execute"]);
 /** ACP tool kinds that neither write nor execute; their permission requests are allowed. */
 const READ_ONLY_KINDS = new Set(["read", "search", "think", "fetch"]);
+/** Read-only kinds that touch files: allowed only when every path they name is readable. */
+const FILE_KINDS = new Set(["read", "search"]);
+/** Input fields that may name a path, whatever an agent calls them (`path`, `AbsolutePath`, `paths`, `dir_path`...). */
+const PATH_FIELD = /path|file|dir/i;
 /** The kind of an MCP tool call, and ACP's default: only under it does a Leveret tool name count. */
 const MCP_KIND = "other";
 
@@ -70,30 +75,43 @@ export function acpToolName(toolCall: Json): string {
 
 interface PermissionOption { optionId: string; kind: string }
 
-/** The paths a tool call names: its locations and the usual path fields of its input. */
+/** The paths a tool call names: its locations and every string (or string array) input field named like a path. */
 function toolCallPaths(toolCall: Json): string[] {
-  const input = record(toolCall.rawInput);
   const locations = (Array.isArray(toolCall.locations) ? toolCall.locations : []).map((location) => record(location).path);
-  return [...locations, input.path, input.file_path, input.filePath, input.absolute_path].filter((path): path is string => typeof path === "string");
+  const fields = Object.entries(record(toolCall.rawInput)).filter(([key]) => PATH_FIELD.test(key)).flatMap(([, value]) => (Array.isArray(value) ? value : [value]));
+  return [...locations, ...fields].filter((path): path is string => typeof path === "string");
+}
+
+/** `path` with the symlinks of its longest existing prefix resolved, so a link to a file outside resolves there. */
+function realPath(path: string): string {
+  try {
+    return realpathSync(path);
+  } catch {
+    const parent = posix.dirname(path);
+    return parent === path ? path : posix.join(realPath(parent), posix.basename(path));
+  }
 }
 
 /**
  * Answers `session/request_permission`: rejection for anything that writes or executes, whatever its name;
- * once-only approval for Leveret's MCP tools and for read-only kinds, except a read outside `readable`
- * (paths relative to `cwd`), such as the agent's own login in the per-run home. A persistent "always"
- * choice is never picked.
+ * once-only approval for Leveret's MCP tools and for read-only kinds, except a read or search that names no
+ * path or one outside `readable` (paths relative to `cwd`, symlinks resolved), such as the agent's own login
+ * in the per-run home. A persistent "always" choice is never picked.
  */
 export function permissionOutcome(params: Json, cwd: string, readable: readonly string[]): Json {
   const toolCall = record(params.toolCall);
   const options = (Array.isArray(params.options) ? params.options : []) as PermissionOption[];
   const kind = String(toolCall.kind ?? MCP_KIND);
+  const roots = readable.map(realPath);
   const inside = (path: string) => {
-    const absolute = posix.resolve(cwd, path);
-    return readable.some((root) => absolute === root || absolute.startsWith(`${root}/`));
+    const absolute = realPath(posix.resolve(cwd, path));
+    return roots.some((root) => absolute === root || absolute.startsWith(`${root}/`));
   };
+  const paths = FILE_KINDS.has(kind) ? toolCallPaths(toolCall) : [];
   const allowed = !REFUSED_KINDS.has(kind) && (
     kind === MCP_KIND ? acpToolName(toolCall).startsWith(`${ACP_MCP_SERVER}.`)
-      : kind === "read" ? toolCallPaths(toolCall).every(inside)
+      // A read or search naming no path Leveret can check is refused.
+      : FILE_KINDS.has(kind) ? paths.length > 0 && paths.every(inside)
       : READ_ONLY_KINDS.has(kind)
   );
   const option = allowed ? options.find((o) => o.kind === "allow_once") : options.find((o) => o.kind === "reject_once") ?? options.find((o) => o.kind === "reject_always");
