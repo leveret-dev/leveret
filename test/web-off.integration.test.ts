@@ -93,7 +93,25 @@ describe.skipIf(!runtime)("a container without web access", () => {
     expect(await node(CONNECT("example.com:443"))).toMatch(/^HTTP\/1\.1 403 /);
     expect(await node(CONNECT("api.anthropic.com:80"))).toMatch(/^HTTP\/1\.1 403 /);
     // Allowlisted, but the network lock still rejects the proxy's own connection to it.
-    expect(await node(CONNECT("169.254.169.254:80"))).toMatch(/^HTTP\/1\.1 502 /);
+    expect(await node(`
+      require("node:http").get({ host: "127.0.0.1", port: ${EGRESS_PROXY_PORT}, path: "http://169.254.169.254/latest/meta-data/" }, (res) => { console.log(JSON.stringify(res.statusCode)); process.exit(0); })
+        .on("error", (e) => { console.log(JSON.stringify(e.code)); process.exit(0); });
+    `)).toBe(502);
+  });
+
+  it("carries a tunnel only for TLS whose server name is the CONNECT host, so a shared CDN edge fronts no other site", async () => {
+    const tls = (servername: string) => node(`
+      const socket = require("node:net").connect(${EGRESS_PROXY_PORT}, "127.0.0.1", () => socket.write("CONNECT api.anthropic.com:443 HTTP/1.1\\r\\nHost: api.anthropic.com:443\\r\\n\\r\\n"));
+      socket.once("data", () => {
+        const secure = require("node:tls").connect({ socket, servername: ${JSON.stringify(servername)}, rejectUnauthorized: false });
+        secure.setTimeout(10000, () => { console.log(JSON.stringify("timeout")); process.exit(0); });
+        secure.on("secureConnect", () => { console.log(JSON.stringify("secure")); process.exit(0); });
+        secure.on("error", (e) => { console.log(JSON.stringify(e.code ?? "error")); process.exit(0); });
+        secure.on("close", () => { console.log(JSON.stringify("closed")); process.exit(0); });
+      });
+    `);
+    expect(await tls("api.anthropic.com")).toBe("secure");
+    expect(await tls("example.com")).not.toBe("secure");
   });
 
   it("lets Node's fetch reach an allowlisted host through the proxy with the harness environment, and nothing else", async () => {

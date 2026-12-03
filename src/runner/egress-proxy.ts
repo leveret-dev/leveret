@@ -8,6 +8,10 @@ import { isEntryPoint } from "../path.js";
  * network namespace, as the only uid whose traffic leaves it (container/net-lock.sh), and listens on its
  * loopback. It tunnels CONNECT, and forwards plain HTTP, only to the allowlisted `host[:port]` entries (a bare
  * host means port 443); it resolves names itself, so the harness needs no DNS. Node's standard library only.
+ *
+ * A tunnel carries TLS only, and only when its ClientHello names the CONNECT host: provider hosts sit on shared
+ * CDN edges (Cloudflare, Google's front end) that serve any site of theirs by SNI, so the host alone would let a
+ * harness reach any of those sites through an allowlisted address (domain fronting).
  */
 
 /** `host:port`, lowercased and without a trailing dot, or undefined when it is not one. */
@@ -23,6 +27,53 @@ function parseAuthority(authority: string): { host: string; port: number; key: s
   const match = /^(\[[0-9a-fA-F:.]+\]|[A-Za-z0-9.-]+):(\d{1,5})$/.exec(authority);
   const key = match && target(match[1]!, match[2]!);
   return key ? { host: match[1]!.replace(/^\[|\]$/g, ""), port: Number(match[2]), key } : undefined;
+}
+
+/** The largest TLS record (2^14 bytes plus its 5-byte header): a ClientHello that needs more is refused. */
+const MAX_HELLO = 16_389;
+
+/**
+ * The server name (SNI) of the TLS ClientHello at the start of `data`: a string, `null` when the record is
+ * incomplete, or undefined when it is no ClientHello or names no host.
+ */
+export function clientHelloServerName(data: Buffer): string | null | undefined {
+  if (data.length < 5) return data.length && data[0] !== 0x16 ? undefined : null;
+  if (data[0] !== 0x16) return undefined;
+  const end = 5 + data.readUInt16BE(3);
+  if (end > MAX_HELLO) return undefined;
+  if (data.length < end) return null;
+  let at = 5;
+  const need = (n: number) => { if (at + n > end) throw new RangeError("short"); };
+  const skip = (lengthBytes: 1 | 2) => { need(lengthBytes); const n = lengthBytes === 1 ? data[at]! : data.readUInt16BE(at); at += lengthBytes; need(n); at += n; };
+  try {
+    need(4);
+    if (data[at] !== 0x01) return undefined; // handshake type: client_hello
+    at += 4 + 2 + 32; // handshake length, client_version, random
+    skip(1); // session_id
+    skip(2); // cipher_suites
+    skip(1); // compression_methods
+    need(2);
+    const extensionsEnd = at + 2 + data.readUInt16BE(at);
+    at += 2;
+    while (at + 4 <= Math.min(extensionsEnd, end)) {
+      const type = data.readUInt16BE(at);
+      const length = data.readUInt16BE(at + 2);
+      at += 4;
+      need(length);
+      if (type === 0x0000) {
+        // server_name: a list length, then entries of name_type (0: host_name) and a length-prefixed name.
+        let entry = at + 2;
+        while (entry + 3 <= at + length) {
+          const nameLength = data.readUInt16BE(entry + 1);
+          if (data[entry] === 0 && entry + 3 + nameLength <= at + length) return data.toString("latin1", entry + 3, entry + 3 + nameLength);
+          entry += 3 + nameLength;
+        }
+        return undefined;
+      }
+      at += length;
+    }
+  } catch { /* a truncated or malformed hello */ }
+  return undefined;
 }
 
 export interface EgressProxyOptions {
@@ -71,17 +122,32 @@ export async function startEgressProxy(options: EgressProxyOptions): Promise<Ser
       socket.end(`HTTP/1.1 ${authority ? 403 : 400} ${authority ? "Forbidden" : "Bad Request"}\r\n\r\n`);
       return;
     }
-    log(`allow CONNECT ${authority.key}`);
-    const upstream = connect(authority.port, authority.host, () => {
-      socket.write("HTTP/1.1 200 Connection Established\r\n\r\n");
-      if (head.length) upstream.write(head);
-      upstream.pipe(socket);
-      socket.pipe(upstream);
-    });
-    upstream.on("error", () => {
-      if (socket.writable) socket.end("HTTP/1.1 502 Bad Gateway\r\n\r\n");
-    });
-    socket.on("close", () => upstream.destroy());
+    // The tunnel opens before the client sends its ClientHello; nothing reaches the host until the hello names it.
+    socket.write("HTTP/1.1 200 Connection Established\r\n\r\n");
+    let hello = head;
+    const onData = (chunk: Buffer) => {
+      hello = Buffer.concat([hello, chunk]);
+      const name = clientHelloServerName(hello);
+      if (name === null) return;
+      socket.off("data", onData);
+      if (name === undefined || target(name, authority.port) !== authority.key) {
+        log(`deny CONNECT ${authority.key}: TLS server name ${name === undefined ? "missing" : name}`);
+        socket.destroy();
+        return;
+      }
+      log(`allow CONNECT ${authority.key}`);
+      socket.pause();
+      const upstream = connect(authority.port, authority.host, () => {
+        upstream.write(hello);
+        upstream.pipe(socket);
+        socket.pipe(upstream);
+        socket.resume();
+      });
+      upstream.on("error", () => socket.destroy());
+      socket.on("close", () => upstream.destroy());
+    };
+    socket.on("data", onData);
+    if (head.length) onData(Buffer.alloc(0));
   });
   // A client that drops mid-request must not stop the proxy.
   server.on("clientError", (_error, socket) => socket.destroy());
