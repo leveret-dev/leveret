@@ -1,11 +1,11 @@
 import type { Harness } from "./harness.js";
 
-/** The login variables each harness reads; Grok Build and Antigravity get theirs in step 5. */
+/** The login variables each harness reads; subscription logins live in the per-run home instead. */
 export const HARNESS_LOGIN_VARS: Record<Harness["id"], readonly string[]> = {
   claude: ["ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"],
   codex: ["CODEX_API_KEY", "OPENAI_API_KEY"],
-  grok: [],
-  antigravity: [],
+  grok: ["XAI_API_KEY"],
+  antigravity: ["GEMINI_API_KEY"],
 };
 
 const PASSED = ["PATH", "LANG", "TZ"];
