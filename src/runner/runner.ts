@@ -677,7 +677,9 @@ export async function runPhase(options: RunPhaseOptions): Promise<unknown> {
       if (options.signal?.aborted) throw options.signal.reason ?? new Error("phase was aborted");
       const remainingMs = phaseDeadline - Date.now();
       if (remainingMs <= 0) throw new PhaseDeadlineError(options.deadlineMs);
-      session = await runtime.harness.open({
+      const signal = AbortSignal.any([turn.signal, deadline.signal, ...(options.signal ? [options.signal] : [])]);
+      // The deadline bounds the harness's start as well as its turn.
+      const opening = runtime.harness.open({
         cwd: runtime.run.harness.cwd,
         home: runtime.run.harness.home,
         readable: runtime.run.harness.readable,
@@ -689,9 +691,14 @@ export async function runPhase(options: RunPhaseOptions): Promise<unknown> {
         },
         env: runtime.env,
       });
-      const signal = AbortSignal.any([turn.signal, deadline.signal, ...(options.signal ? [options.signal] : [])]);
-      const opened = session;
       consumed = (async () => {
+        const opened = await opening;
+        if (signal.aborted) {
+          // It opened after the phase was cancelled: no turn, and nobody else will close it.
+          await opened.close();
+          return;
+        }
+        session = opened;
         for await (const event of opened.runTurn(prompt, signal)) {
           events.push(event);
           if (event.type === "message") {
@@ -711,7 +718,7 @@ export async function runPhase(options: RunPhaseOptions): Promise<unknown> {
       })();
       await withDeadline(consumed, remainingMs, async () => {
         deadline.abort();
-        await opened.close();
+        await session?.close();
       });
       if (submitted) {
         await options.audit?.record("result", "phase_submitted", { assistant_text: assistantText, result: phaseResult }, context);
