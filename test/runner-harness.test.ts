@@ -205,7 +205,8 @@ describe("harness pool and logins", () => {
     mkdirSync(join(home, ".codex"));
     writeFileSync(join(home, ".codex", "auth.json"), "{}\n");
     expect(loginFile("codex", {}, home)).toEqual({ source: join(home, ".codex", "auth.json"), target: ".codex/auth.json" });
-    expect(loginFile("codex", { CODEX_API_KEY: "k" }, home)).toBeUndefined();
+    // Any of the harness's login variables makes the file unnecessary.
+    for (const name of ["CODEX_API_KEY", "OPENAI_API_KEY"]) expect(loginFile("codex", { [name]: "k" }, home), name).toBeUndefined();
     expect(loginFile("codex", { CODEX_HOME: join(home, "elsewhere") }, home)).toBeUndefined();
     expect(() => loginFile("codex", { LEVERET_CODEX_AUTH: join(home, "missing.json") }, home)).toThrow(/LEVERET_CODEX_AUTH names a missing file/);
     expect(loginFile("grok", {}, home)).toBeUndefined();

@@ -66,7 +66,7 @@ import {
   type SpecializedDiscoveryResult,
 } from "./discovery-legs.js";
 import { localLauncher, type Harness, type HarnessEvent, type ProcessLauncher, type Usage } from "./harness.js";
-import { DEFAULT_HARNESS, DEFAULT_MODELS, harnessEnv } from "./harness-env.js";
+import { DEFAULT_HARNESS, DEFAULT_MODELS, HARNESS_LOGIN_VARS, harnessEnv } from "./harness-env.js";
 import { ClaudeHarness } from "./harness-claude.js";
 import { CodexHarness } from "./harness-codex.js";
 import { GrokHarness } from "./harness-grok.js";
@@ -316,8 +316,6 @@ export interface LoginFile {
 }
 
 interface LoginFileSpec {
-  /** An API key that makes the file unnecessary; when set, the file is not mounted. */
-  apiKey: string;
   /** Names a host file explicitly; a named file that is missing is an error. */
   override: string;
   fallback(env: Record<string, string | undefined>, home: string): string;
@@ -326,10 +324,9 @@ interface LoginFileSpec {
 
 /** Subscription logins: mounted read-write, since the harness rotates its tokens in place (a copy would log the host out). */
 export const LOGIN_FILES: Partial<Record<HarnessId, LoginFileSpec>> = {
-  codex: { apiKey: "CODEX_API_KEY", override: "LEVERET_CODEX_AUTH", fallback: (env, home) => join(env.CODEX_HOME ?? join(home, ".codex"), "auth.json"), target: ".codex/auth.json" },
-  grok: { apiKey: "XAI_API_KEY", override: "LEVERET_GROK_AUTH", fallback: (env, home) => join(env.GROK_HOME ?? join(home, ".grok"), "auth.json"), target: ".grok/auth.json" },
+  codex: { override: "LEVERET_CODEX_AUTH", fallback: (env, home) => join(env.CODEX_HOME ?? join(home, ".codex"), "auth.json"), target: ".codex/auth.json" },
+  grok: { override: "LEVERET_GROK_AUTH", fallback: (env, home) => join(env.GROK_HOME ?? join(home, ".grok"), "auth.json"), target: ".grok/auth.json" },
   antigravity: {
-    apiKey: "GEMINI_API_KEY",
     override: "LEVERET_ANTIGRAVITY_AUTH",
     fallback: (_env, home) => join(home, ".gemini", ANTIGRAVITY_APP_DIR, "acp_token.json"),
     target: `.gemini/${ANTIGRAVITY_APP_DIR}/acp_token.json`,
@@ -338,7 +335,8 @@ export const LOGIN_FILES: Partial<Record<HarnessId, LoginFileSpec>> = {
 
 export function loginFile(harness: HarnessId, env: Record<string, string | undefined>, home = homedir()): LoginFile | undefined {
   const spec = LOGIN_FILES[harness];
-  if (!spec || env[spec.apiKey]) return undefined;
+  // Any of the harness's login variables makes the file unnecessary.
+  if (!spec || HARNESS_LOGIN_VARS[harness].some((name) => env[name])) return undefined;
   const named = env[spec.override];
   if (named && !existsSync(named)) throw new Error(`${spec.override} names a missing file: ${named}`);
   const source = named ? resolve(named) : spec.fallback(env, home);
