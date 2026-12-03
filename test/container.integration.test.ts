@@ -11,19 +11,21 @@ import { HARNESS_INSTRUCTIONS_FILE, HARNESS_SETTINGS_DIR, HARNESS_WRITABLE_HOME 
 import { prepareRun, type RunDir } from "../src/runner/run-dir.js";
 
 // Needs Docker or Podman, the harness images (`npm run container:build`) and the built package (`npm run build`).
-function available(): string | undefined {
+function available(): { runtime?: string; skip?: string } {
   let runtime: string;
   try {
     const choice = resolveSandbox({ runtime: process.env.LEVERET_CONTAINER_RUNTIME });
-    if (choice.sandbox !== "container") return undefined;
+    if (choice.sandbox !== "container") return { skip: "no container runtime" };
     runtime = choice.runtime;
-  } catch { return undefined; }
-  if (!existsSync(join(LEVERET_PACKAGE_DIR, "dist/runner/mcp-stdio-proxy.js"))) return undefined;
-  return runtime;
+  } catch (error) { return { skip: String(error) }; }
+  if (!existsSync(join(LEVERET_PACKAGE_DIR, "dist/runner/mcp-stdio-proxy.js"))) return { skip: "Leveret is not built (npm run build)" };
+  return { runtime };
 }
-const runtime = available();
+const { runtime, skip } = available();
 const built = (Object.keys(LEVERET_IMAGES) as Harness["id"][])
   .filter((harness) => runtime && spawnSync(runtime, ["image", "inspect", LEVERET_IMAGES[harness]], { stdio: "ignore" }).status === 0);
+const unbuilt = runtime ? (Object.keys(LEVERET_IMAGES) as Harness["id"][]).filter((harness) => !built.includes(harness)) : [];
+if (skip || unbuilt.length) console.warn(`container integration tests skipped: ${skip ?? `images not built: ${unbuilt.join(", ")} (npm run container:build)`}`);
 
 let run: RunDir;
 let mcp: LeveretMcp;
@@ -60,7 +62,7 @@ describe.skipIf(built.length === 0).each(built.length ? built : (["claude"] as c
     await run?.remove();
   });
 
-  it("blocks the gateway, link-local metadata and private ranges quickly, and reaches the web", async () => {
+  it("blocks the gateway, link-local metadata, private ranges, IPv6 and the resolver's other ports quickly, and reaches the web", async () => {
     const result = await node(`
       const net = require("node:net");
       const hex = require("node:fs").readFileSync("/proc/net/route", "utf8").split("\\n").map((l) => l.split("\\t")).find((f) => f[1] === "00000000")[2];
@@ -73,7 +75,11 @@ describe.skipIf(built.length === 0).each(built.length ? built : (["claude"] as c
       });
       (async () => {
         const out = [];
-        for (const [h, p] of [[gateway, 80], ["169.254.169.254", 80], ["10.0.0.1", 80], ["192.168.0.1", 80], ["172.16.0.1", 80], ["100.64.0.1", 80]]) out.push(await probe(h, p));
+        // A resolver at a local address stays reachable on port 53 only.
+        const resolvers = [...require("node:fs").readFileSync("/etc/resolv.conf", "utf8").matchAll(/^nameserver\\s+(\\S+)/gm)].map((m) => m[1]).filter((ns) => /^(10|127|172\\.(1[6-9]|2[0-9]|3[01])|192\\.168|100\\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])|169\\.254)\\./.test(ns) || ns === gateway);
+        const targets = [[gateway, 80], ["169.254.169.254", 80], ["10.0.0.1", 80], ["192.168.0.1", 80], ["172.16.0.1", 80], ["100.64.0.1", 80],
+          ["2606:4700:4700::1111", 443], ["fe80::1", 80], ["fd00::1", 80], ...resolvers.filter((ns) => !ns.startsWith("127.")).map((ns) => [ns, 80])];
+        for (const [h, p] of targets) out.push(await probe(h, p));
         const web = await fetch("https://example.com").then((r) => r.status, (e) => String(e));
         console.log(JSON.stringify({ out, web }));
       })();
