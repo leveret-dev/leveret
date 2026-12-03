@@ -106,8 +106,9 @@ local networks. You choose harness, model and effort (`--harness` / `--model` /
 `gpt-5.6-sol`, `high`), and model routing can name a harness per discovery leg.
 Logins: API keys (`ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN`, `CODEX_API_KEY`,
 `XAI_API_KEY`, `GEMINI_API_KEY`) or subscription login files (Codex `auth.json`,
-Grok `auth.json`, the Antigravity profile token), mounted read-write into the
-container. **Subscription logins are supported at your own risk.** The harness can
+Grok `auth.json`, the Antigravity profile token), copied into the container; a
+rotated Codex copy is written back only when it names the same account.
+**Subscription logins are supported at your own risk.** The harness can
 read its own login inside the container; use limited or throwaway keys where
 possible. Every walkthrough records the harness, model, sandbox, instruction hashes,
 capabilities, tool metrics and token usage. A custom `LEVERET_RUNNER` remains the
