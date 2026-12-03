@@ -1022,6 +1022,9 @@ export async function runReview(options: ReviewOptions): Promise<void> {
       evidence,
       serenaBundleSha256,
     });
+    // Antigravity has no switch for its web tools: without web access it would keep them, and they may run at the provider.
+    const webless = WEB_AGENTS.find((agent) => web[agent].web === "off" && routing.routes[agent].harness === "antigravity");
+    if (webless) throw new Error(`${webless} runs on Antigravity, whose web tools cannot be turned off: give it web access or route it to another harness`);
     const harnesses = [...new Set(Object.values(routing.routes).map((route) => route.harness))].sort();
     const images = sandbox.sandbox === "container" ? Object.fromEntries(harnesses.map((harness) => [harness, LEVERET_IMAGES[harness]])) : null;
     // What a container without web access may reach, per harness that runs one.

@@ -649,6 +649,9 @@ describe("runReview with a scripted harness", () => {
     expect(mixed.harness.opened.map((options) => options.web).sort()).toEqual(["off", "off", "on", "on"]);
     // Two run directories for the one harness: one per policy.
     expect(new Set(mixed.harness.opened.map((options) => options.cwd)).size).toBe(2);
+    // Single discovery runs the review phase, like verify, as the verifier: under its policy, not correctness's.
+    const single = await review(["--discovery-mode", "single", "--web-agent", "verifier=off"]);
+    expect(single.harness.opened.map((options) => options.web)).toEqual(["off", "off"]);
     const legs = mixed.result.run_configuration.discovery.legs as Array<{ id: string; web: { web: string } }>;
     expect(Object.fromEntries(legs.map((leg) => [leg.id, leg.web.web]))).toEqual({ correctness: "off", "test-honesty": "on", "contract-operability": "on" });
 
@@ -673,6 +676,15 @@ describe("runReview with a scripted harness", () => {
     });
     await expect(review(["--web", "off"])).rejects.toThrow(/--sandbox=none cannot block web access.*LEVERET_SANDBOXED=1/);
     await expect(review(["--web-agent", "review=off"])).rejects.toThrow(/--web-agent: unknown agent review \(correctness, test-honesty, contract-operability or verifier\)/);
+    // Antigravity keeps its web tools: an agent on it cannot be without web access, even on a vouched-for host.
+    const antigravity = (argv: string[]) => runReview({
+      runtimeDir: scratch("leveret-runner-runtime-"),
+      env: { PATH: process.env.PATH, LEVERET_REPO: repo, LEVERET_BASE: base, LEVERET_SANDBOX: "none", LEVERET_SANDBOXED: "1", LEVERET_SERENA_BIN: "/nonexistent/serena", GEMINI_API_KEY: "k" },
+      argv: ["--harness", "antigravity", "--model", "gemini-test", ...argv],
+      factory: () => new ScriptedHarness(reviewer, undefined, "antigravity"),
+      write: () => {},
+    });
+    await expect(antigravity(["--web-agent", "verifier=off"])).rejects.toThrow(/verifier runs on Antigravity, whose web tools cannot be turned off/);
   });
 
   it("closes Serena when preparing the change evidence fails", async () => {
