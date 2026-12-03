@@ -38,13 +38,15 @@ export interface PrepareRunOptions {
   /** Local documentation (`--docs <name>=<path>`), read-only at `work/docs/<name>`. */
   docs?: Record<string, string>;
   sandbox: Sandbox;
+  /** `off`: the standing instructions say the web is out of reach, so the agent spends no turns on it. */
+  web?: "on" | "off";
 }
 
 /**
  * Leveret's standing instructions: the same for every phase of every review, short, and only what holds
  * regardless of phase. Every harness keeps its own system prompt; the phase's instructions open its turn prompt.
  */
-export function standingInstructions(docs: readonly string[]): string {
+export function standingInstructions(docs: readonly string[], web: "on" | "off" = "on"): string {
   return [
     "# Leveret review",
     "",
@@ -52,7 +54,8 @@ export function standingInstructions(docs: readonly string[]): string {
     "- The checkout is read-only. Never try to edit it, commit, push or publish.",
     "- Use Leveret's `leveret_*` MCP tools for review evidence; their paths are relative to the checkout root, without the `project/` prefix.",
     "- Submit results only through `leveret_submit_phase`, never as assistant text.",
-    ...(docs.length ? [`- Local documentation, read-only, is under \`docs/\`: ${[...docs].sort().map((name) => `\`docs/${name}/\``).join(", ")}. Prefer it over the web for what it covers.`] : []),
+    ...(docs.length ? [`- Local documentation, read-only, is under \`docs/\`: ${[...docs].sort().map((name) => `\`docs/${name}/\``).join(", ")}.${web === "off" ? "" : " Prefer it over the web for what it covers."}`] : []),
+    ...(web === "off" ? ["- Web access is off for this review: no web search or fetch, and no host but the model provider is reachable. Do not try to look anything up online; work from the checkout, Leveret's tools and any local documentation, and say what you could not verify."] : []),
     "",
   ].join("\n");
 }
@@ -105,7 +108,7 @@ export async function prepareRun(options: PrepareRunOptions): Promise<RunDir> {
     for (const path of writable?.files ?? []) await writeFile(join(home, path), "", { mode: 0o600 });
     await mkdir(work);
     await mkdir(mcpDir, { mode: 0o700 });
-    const standing = standingInstructions(Object.keys(docs));
+    const standing = standingInstructions(Object.keys(docs), options.web);
     const instructions = HARNESS_INSTRUCTIONS_FILE[options.harness];
     // Relative to the per-run home, where work/ is the run directory's own work/ (mounted beneath the home in the container).
     if (instructions) await writeFile(instructions.startsWith("work/") ? join(work, instructions.slice(5)) : join(home, instructions), standing, { mode: 0o600 });

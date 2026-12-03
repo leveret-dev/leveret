@@ -18,15 +18,11 @@ function target(host: string, port: string | number): string | undefined {
   return `${name}:${number}`;
 }
 
+/** `host:port` (a CONNECT target or an allowlist entry); an IPv6 address in brackets. */
 function parseAuthority(authority: string): { host: string; port: number; key: string } | undefined {
-  try {
-    const url = new URL(`http://${authority}`);
-    if (!url.port || url.pathname !== "/" || url.username || url.password) return undefined;
-    const key = target(url.hostname, url.port);
-    return key ? { host: url.hostname, port: Number(url.port), key } : undefined;
-  } catch {
-    return undefined;
-  }
+  const match = /^(\[[0-9a-fA-F:.]+\]|[A-Za-z0-9.-]+):(\d{1,5})$/.exec(authority);
+  const key = match && target(match[1]!, match[2]!);
+  return key ? { host: match[1]!.replace(/^\[|\]$/g, ""), port: Number(match[2]), key } : undefined;
 }
 
 export interface EgressProxyOptions {
@@ -36,7 +32,7 @@ export interface EgressProxyOptions {
   log?: (line: string) => void;
 }
 
-export function startEgressProxy(options: EgressProxyOptions): Promise<Server> {
+export async function startEgressProxy(options: EgressProxyOptions): Promise<Server> {
   const allowed = new Set(options.allow.map((entry) => {
     const key = entry.includes(":") ? parseAuthority(entry)?.key : target(entry, 443);
     if (!key) throw new Error(`invalid egress allowlist entry: ${entry}`);

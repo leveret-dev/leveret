@@ -50,6 +50,16 @@ describe("egress proxy", () => {
     expect(log).toContain("deny CONNECT example.com:443");
   });
 
+  it("takes an entry at port 80, the http default, as that port", async () => {
+    const lines: string[] = [];
+    const server = await startEgressProxy({ port: 0, allow: ["example.com:80"], log: (line) => lines.push(line) });
+    server.close();
+    await expect(startEgressProxy({ port: 0, allow: ["example.com:x"] })).rejects.toThrow(/invalid egress allowlist entry/);
+    expect(await raw("CONNECT example.com:443 HTTP/1.1\r\nHost: x\r\n\r\n")).toMatch(/^HTTP\/1\.1 403 /);
+    expect(await raw("CONNECT localhost:80 HTTP/1.1\r\nHost: x\r\n\r\n")).toMatch(/^HTTP\/1\.1 403 /);
+    expect(log).toContain("deny CONNECT localhost:80");
+  });
+
   it("forwards a plain HTTP request to an allowlisted host and port, and refuses others", async () => {
     const get = (url: string) => new Promise<{ status: number; body: string }>((resolve, reject) => {
       request({ host: "127.0.0.1", port: proxyPort, method: "GET", path: url, headers: { host: "proxy" } }, (res) => {

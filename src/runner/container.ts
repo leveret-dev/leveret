@@ -7,7 +7,7 @@ import { delimiter, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import type { Harness, ProcessLauncher } from "./harness.js";
-import { HARNESS_WRITABLE_HOME } from "./harness-env.js";
+import { HARNESS_PROVIDER_HOSTS, HARNESS_WRITABLE_HOME } from "./harness-env.js";
 import { CONTAINER_HOME, CONTAINER_MCP_DIR, type RunDir, type Sandbox } from "./run-dir.js";
 
 export type ContainerRuntime = "docker" | "podman";
@@ -18,10 +18,10 @@ const RUNTIMES: readonly ContainerRuntime[] = ["podman", "docker"];
  * its stage or the shared base, since the image is part of the reviewer identity.
  */
 export const LEVERET_IMAGES: Record<Harness["id"], string> = {
-  claude: "leveret-claude:1",
-  codex: "leveret-codex:1",
-  grok: "leveret-grok:1",
-  antigravity: "leveret-antigravity:1",
+  claude: "leveret-claude:2",
+  codex: "leveret-codex:2",
+  grok: "leveret-grok:2",
+  antigravity: "leveret-antigravity:2",
 };
 /** Leveret's package (dist/, node_modules/ and package.json) is mounted here read-only, not baked into the image. */
 export const LEVERET_PACKAGE_MOUNT = "/opt/leveret";
@@ -56,6 +56,24 @@ export function resolveSandbox(options: { sandbox?: Sandbox; runtime?: string },
 
 /** The uid and gid the harness runs as when the runner runs as root: never root inside the container. */
 export const CONTAINER_UID = 10001;
+
+/**
+ * The uid of the egress proxy of a container without web access: the only uid whose traffic may leave the
+ * container's network namespace (container/net-lock.sh). The harness never runs as it.
+ */
+export const PROXY_UID = 10002;
+/** The proxy's port on the container's loopback. */
+export const EGRESS_PROXY_PORT = 3128;
+const EGRESS_PROXY_URL = `http://127.0.0.1:${EGRESS_PROXY_PORT}`;
+/**
+ * The harness environment that sends its traffic through the egress proxy: both spellings, since curl reads
+ * only the lowercase http_proxy and some clients only the uppercase names; Node's own fetch needs
+ * NODE_USE_ENV_PROXY. A client that ignores them fails closed: its direct traffic is rejected.
+ */
+export const EGRESS_PROXY_ENV: Readonly<Record<string, string>> = {
+  HTTPS_PROXY: EGRESS_PROXY_URL, https_proxy: EGRESS_PROXY_URL, HTTP_PROXY: EGRESS_PROXY_URL, http_proxy: EGRESS_PROXY_URL,
+  NO_PROXY: "localhost,127.0.0.1", no_proxy: "localhost,127.0.0.1", NODE_USE_ENV_PROXY: "1",
+};
 
 export interface Owner { uid: number; gid: number }
 
@@ -154,13 +172,36 @@ export function runArgs(spec: ContainerSpec): string[] {
  * namespace with NET_ADMIN, installs the rules (container/net-lock.sh) and exits, so the harness
  * container itself never holds a capability that could undo them.
  */
-export function netLockArgs(spec: ContainerSpec, hostAddresses: string[]): string[] {
+export function netLockArgs(spec: ContainerSpec, hostAddresses: string[], proxyUid?: number): string[] {
   return [
     "run", "--rm", "--pull", "never", "--network", `container:${spec.name}`,
     "--cap-drop", "ALL", "--cap-add", "NET_ADMIN", "--cap-add", "NET_RAW", "--security-opt", "no-new-privileges", "--user", "0:0",
+    ...(proxyUid !== undefined ? ["-e", `LEVERET_PROXY_UID=${proxyUid}`] : []),
     spec.image, "sh", "/opt/net-lock.sh", ...hostAddresses,
   ];
 }
+
+/**
+ * The `run` argv of the egress proxy (src/runner/egress-proxy.ts) of a container without web access: a sidecar in
+ * the harness container's network namespace, as `PROXY_UID`, with no capabilities and only Leveret's built
+ * package mounted. Under rootless Podman it keeps the default user namespace, as the net-lock helper does, so
+ * the uid its rules name is this one.
+ */
+export function egressProxyArgs(spec: ContainerSpec, allow: readonly string[]): string[] {
+  return [
+    "run", "-d", "--rm", "--init", "--pull", "never", "--name", `${spec.name}-egress`, "--network", `container:${spec.name}`,
+    "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--user", `${PROXY_UID}:${PROXY_UID}`,
+    "--read-only", "--pids-limit", "64",
+    ...volume(join(spec.packageDir, "dist"), `${LEVERET_PACKAGE_MOUNT}/dist`, true),
+    ...volume(join(spec.packageDir, "package.json"), `${LEVERET_PACKAGE_MOUNT}/package.json`, true),
+    spec.image, "node", `${LEVERET_PACKAGE_MOUNT}/dist/runner/egress-proxy.js`, String(EGRESS_PROXY_PORT), ...allow,
+  ];
+}
+
+/** Waits, as the harness user, until the egress proxy accepts connections on the container's loopback. */
+const PROXY_READY = 'const net = require("node:net"); const until = Date.now() + 15000; '
+  + 'const attempt = () => net.connect(Number(process.argv[1]), "127.0.0.1").on("connect", function () { this.destroy(); process.exit(0); })'
+  + '.on("error", () => Date.now() < until ? setTimeout(attempt, 100) : process.exit(1)); attempt();';
 
 /** The host's own IPv4 addresses: the bridge reaches the host through any of them, public ones included. */
 export function hostAddresses(): string[] {
@@ -252,6 +293,8 @@ export interface Container {
   launcher: ProcessLauncher;
   /** Who must own a file the harness writes to, such as a phase's MCP socket; unset when the host user does. */
   owner?: Owner;
+  /** Set without web access: what the egress proxy lets through. */
+  egress?: { allow: string[] };
   stop(): Promise<void>;
 }
 
@@ -262,6 +305,10 @@ export interface StartContainerOptions {
   run: RunDir;
   image?: string;
   packageDir?: string;
+  /** `off`: only the egress proxy's allowlist is reachable (default `on`). */
+  web?: "on" | "off";
+  /** Further allowlist entries (`host` or `host:port`) for the egress proxy, after the harness's provider hosts. */
+  allow?: readonly string[];
 }
 
 const run = promisify(execFile);
@@ -283,14 +330,20 @@ export async function startContainer(options: StartContainerOptions): Promise<Co
   const { runtime, run } = options;
   const image = options.image ?? LEVERET_IMAGES[options.harness];
   const packageDir = options.packageDir ?? LEVERET_PACKAGE_DIR;
-  const proxy = join(packageDir, "dist/runner/mcp-stdio-proxy.js");
-  if (!existsSync(proxy)) throw new Error(`${proxy} is missing: build Leveret with \`npm run build\``);
+  const web = options.web ?? "on";
+  for (const script of ["mcp-stdio-proxy.js", ...(web === "off" ? ["egress-proxy.js"] : [])]) {
+    const path = join(packageDir, "dist/runner", script);
+    if (!existsSync(path)) throw new Error(`${path} is missing: build Leveret with \`npm run build\``);
+  }
   await runtimeCall(runtime, ["image", "inspect", image]).catch((error: Error) => {
     // Docker says "No such image", Podman "image not known"; anything else (a stopped daemon) is reported as it is.
     if (/no such image|image not known/i.test(error.message)) throw new Error(`container image ${image} not found: build it with \`npm run container:build ${options.harness}\``);
     throw error;
   });
   const identity = await containerIdentity(runtime);
+  if (web === "off" && !identity.keepId && identity.user.split(":")[0] === String(PROXY_UID)) {
+    throw new Error(`the harness would run as uid ${PROXY_UID}, the egress proxy's: run Leveret as another user to review without web access`);
+  }
   if (identity.owner) {
     // A mount shows its source directory's own mode: the checkout and docs are not Leveret's to hand over.
     for (const path of [run.checkout, ...Object.values(run.docs)]) {
@@ -307,18 +360,28 @@ export async function startContainer(options: StartContainerOptions): Promise<Co
     nodeModules: await realpath(join(packageDir, "node_modules")),
     writable: HARNESS_WRITABLE_HOME[options.harness],
   };
+  const allow = web === "off" ? [...HARNESS_PROVIDER_HOSTS[options.harness], ...(options.allow ?? [])] : undefined;
+  const sidecar = `${spec.name}-egress`;
   await runtimeCall(runtime, runArgs(spec));
   live.set(spec.name, runtime);
   hookExit();
   const stop = async () => {
+    // The proxy shares the harness container's network namespace: it goes first.
+    if (live.delete(sidecar)) await runtimeCall(runtime, ["rm", "-f", sidecar]).catch(() => {});
     if (!live.delete(spec.name)) return;
     await runtimeCall(runtime, ["rm", "-f", spec.name]).catch(() => {});
   };
   try {
-    await runtimeCall(runtime, netLockArgs(spec, hostAddresses()));
+    await runtimeCall(runtime, netLockArgs(spec, hostAddresses(), allow ? PROXY_UID : undefined));
+    if (allow) {
+      await runtimeCall(runtime, egressProxyArgs(spec, allow));
+      live.set(sidecar, runtime);
+      await runtimeCall(runtime, ["exec", "--user", spec.user, spec.name, "node", "-e", PROXY_READY, String(EGRESS_PROXY_PORT)])
+        .catch((error: Error) => { throw new Error(`the egress proxy did not start: ${error.message}`); });
+    }
   } catch (error) {
     await stop();
     throw error;
   }
-  return { runtime, name: spec.name, launcher: containerLauncher(spec), ...(identity.owner ? { owner: identity.owner } : {}), stop };
+  return { runtime, name: spec.name, launcher: containerLauncher(spec), ...(identity.owner ? { owner: identity.owner } : {}), ...(allow ? { egress: { allow } } : {}), stop };
 }

@@ -24,6 +24,22 @@ export const HARNESS_LOGIN_VARS: Record<Harness["id"], readonly string[]> = {
   antigravity: ["GEMINI_API_KEY"],
 };
 
+/**
+ * The hosts a harness without web access may reach, through the egress proxy, port 443: its model provider's
+ * API and the endpoints its login refreshes against. Checked against each pinned CLI's binary; unverified
+ * against live traffic for Grok Build and Antigravity (docs/app.md lists what was checked).
+ */
+export const HARNESS_PROVIDER_HOSTS: Record<Harness["id"], readonly string[]> = {
+  // The Messages API; platform.claude.com/v1/oauth/token refreshes a Claude subscription login.
+  claude: ["api.anthropic.com", "platform.claude.com"],
+  // The API; chatgpt.com serves a ChatGPT login's Codex backend, auth.openai.com refreshes that login.
+  codex: ["api.openai.com", "chatgpt.com", "auth.openai.com"],
+  // The API (XAI_API_KEY); cli-chat-proxy.grok.com serves a Grok subscription login, auth.x.ai refreshes it.
+  grok: ["api.x.ai", "cli-chat-proxy.grok.com", "auth.x.ai"],
+  // Cloud Code (the CLI's default endpoint and the production one), the Gemini API (GEMINI_API_KEY) and Google's token endpoint.
+  antigravity: ["daily-cloudcode-pa.googleapis.com", "cloudcode-pa.googleapis.com", "generativelanguage.googleapis.com", "oauth2.googleapis.com"],
+};
+
 /** Each harness's settings and login directory in the per-run home (CLAUDE_CONFIG_DIR, CODEX_HOME, GROK_HOME, --gemini-dir). */
 export const HARNESS_SETTINGS_DIR: Record<Harness["id"], string> = {
   claude: ".claude",
