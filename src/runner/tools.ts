@@ -429,15 +429,16 @@ export async function buildLeveretTools(options: LeveretToolsOptions): Promise<L
         if (options.probeInContainer && !container) throw new ToolExecutionError("leveret_probe runs only inside the review container");
         const cwd = resolve(repo, params.cwd ?? ".");
         if (!pathIsInside(repo, cwd)) throw new Error("probe cwd must stay inside the reviewed checkout");
+        // The same place inside the container, where the checkout is mounted read-only.
+        const inside = (path: string) => (container ? posix.join(container.checkout, relative(repo, path)) : path);
         let command = params.command;
         if (command.includes("/") || command.includes("\\")) {
           command = resolve(cwd, command);
           if (!pathIsInside(repo, command)) throw new Error("probe command path must stay inside the reviewed checkout");
+          command = inside(command);
         }
-        // The same place inside the container, where the checkout is mounted read-only.
-        const inside = (path: string) => (container ? posix.join(container.checkout, relative(repo, path)) : path);
         const startedAt = Date.now();
-        const result = await runStreaming(command === params.command ? command : inside(command), params.args ?? [], inside(cwd), {
+        const result = await runStreaming(command, params.args ?? [], inside(cwd), {
           timeoutMs: params.timeout_ms ?? 30_000,
           // In the container, the image's PATH and nothing of the host's environment.
           env: container ? {} : safeChildEnvironment(),

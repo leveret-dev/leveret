@@ -205,6 +205,9 @@ describe("runner configuration and tools", () => {
       const result = await probe.execute({ command: "./run.sh", args: ["a"], cwd: "sub" }, { evidenceId: "p1", container: { launcher, checkout: "/home/leveret/work/project" } });
       expect(spawned).toEqual([{ command: "/home/leveret/work/project/sub/run.sh", args: ["a"], cwd: "/home/leveret/work/project/sub" }]);
       expect(toolPayload(result)).toMatchObject({ outcome: "exited", code: 0, stdout: "in the container\n" });
+      // An absolute host path to a file in the checkout names the same file inside the container.
+      await probe.execute({ command: join(repo, "sub", "run.sh") }, { evidenceId: "p3", container: { launcher, checkout: "/home/leveret/work/project" } });
+      expect(spawned.at(-1)).toEqual({ command: "/home/leveret/work/project/sub/run.sh", args: [], cwd: "/home/leveret/work/project" });
       await expect(probe.execute({ command: "node", args: ["-e", "1"] }, { evidenceId: "p2" })).rejects.toThrow(/only inside the review container/);
     } finally {
       await bundle.close();
