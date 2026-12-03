@@ -342,7 +342,8 @@ export async function startContainer(options: StartContainerOptions): Promise<Co
     throw error;
   });
   const identity = await containerIdentity(runtime);
-  if (web === "off" && !identity.keepId && identity.user.split(":")[0] === String(PROXY_UID)) {
+  // Under rootless Podman's keep-id the host uid is the uid inside too, so the check holds there as well.
+  if (web === "off" && identity.user.split(":")[0] === String(PROXY_UID)) {
     throw new Error(`the harness would run as uid ${PROXY_UID}, the egress proxy's: run Leveret as another user to review without web access`);
   }
   if (identity.owner) {

@@ -675,6 +675,8 @@ describe("runReview with a scripted harness", () => {
       write: () => {},
     });
     await expect(review(["--web", "off"])).rejects.toThrow(/--sandbox=none cannot block web access.*LEVERET_SANDBOXED=1/);
+    // Single discovery launches only the verifier: another agent's setting restricts nothing.
+    await expect(review(["--discovery-mode", "single", "--web-agent", "correctness=off"])).resolves.toBeUndefined();
     await expect(review(["--web-agent", "review=off"])).rejects.toThrow(/--web-agent: unknown agent review \(correctness, test-honesty, contract-operability or verifier\)/);
     // Antigravity keeps its web tools: an agent on it cannot be without web access, even on a vouched-for host.
     const antigravity = (argv: string[]) => runReview({

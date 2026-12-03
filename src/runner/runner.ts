@@ -901,7 +901,9 @@ export async function runReview(options: ReviewOptions): Promise<void> {
   try {
     // The trusted base commit's .leveret.yml may turn web access off, never on.
     const web = narrowWeb(runtime.web, (await loadProfile(trusted.profilePath)).review);
-    const webOff = WEB_AGENTS.some((agent) => web[agent].web === "off");
+    // Single discovery launches only the verifier's route (review and verify); the other agents never run.
+    const active = WEB_AGENTS.filter((agent) => runtime.discoveryMode !== "single" || agent === "verifier");
+    const webOff = active.some((agent) => web[agent].web === "off");
     if (webOff && sandbox.sandbox === "none" && env.LEVERET_SANDBOXED !== "1") {
       throw new Error("--sandbox=none cannot block web access: an agent without web access needs the container sandbox, or LEVERET_SANDBOXED=1 if this host is itself a sandbox whose network the operator controls (the harnesses' web tools are still turned off)");
     }
@@ -1023,13 +1025,13 @@ export async function runReview(options: ReviewOptions): Promise<void> {
       serenaBundleSha256,
     });
     // Antigravity has no switch for its web tools: without web access it would keep them, and they may run at the provider.
-    const webless = WEB_AGENTS.find((agent) => web[agent].web === "off" && routing.routes[agent].harness === "antigravity");
+    const webless = active.find((agent) => web[agent].web === "off" && routing.routes[agent].harness === "antigravity");
     if (webless) throw new Error(`${webless} runs on Antigravity, whose web tools cannot be turned off: give it web access or route it to another harness`);
     const harnesses = [...new Set(Object.values(routing.routes).map((route) => route.harness))].sort();
     const images = sandbox.sandbox === "container" ? Object.fromEntries(harnesses.map((harness) => [harness, LEVERET_IMAGES[harness]])) : null;
     // What a container without web access may reach, per harness that runs one.
     const egressAllowlist = sandbox.sandbox === "container" && webOff
-      ? Object.fromEntries([...new Set(WEB_AGENTS.filter((agent) => web[agent].web === "off").map((agent) => routing.routes[agent].harness))].sort().map((harness) => [harness, HARNESS_PROVIDER_HOSTS[harness]]))
+      ? Object.fromEntries([...new Set(active.filter((agent) => web[agent].web === "off").map((agent) => routing.routes[agent].harness))].sort().map((harness) => [harness, HARNESS_PROVIDER_HOSTS[harness]]))
       : undefined;
     const sandboxIdentity = sandbox.sandbox === "container" ? { level: "container", runtime: sandbox.runtime, images, ...(egressAllowlist ? { egress_allowlist: egressAllowlist } : {}) } : { level: "none" };
     const docNames = Object.keys(runtime.docs).sort();

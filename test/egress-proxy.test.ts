@@ -21,9 +21,9 @@ beforeAll(async () => {
 afterAll(() => { proxy?.close(); upstream?.close(); });
 
 /** Sends raw bytes to the proxy and returns everything it answers until it closes or `until` matches. */
-function raw(text: string, until = /\r\n\r\n[\s\S]*upstream|^HTTP\/1\.1 [45]\d\d[\s\S]*\r\n\r\n/): Promise<string> {
+function raw(text: string, until = /\r\n\r\n[\s\S]*upstream|^HTTP\/1\.1 [45]\d\d[\s\S]*\r\n\r\n/, port = proxyPort): Promise<string> {
   return new Promise((resolve, reject) => {
-    const socket = connect(proxyPort, "127.0.0.1");
+    const socket = connect(port, "127.0.0.1");
     let data = "";
     socket.setEncoding("utf8").on("data", (chunk: string) => {
       data += chunk;
@@ -131,6 +131,10 @@ describe("egress proxy", () => {
   it("takes an entry at port 80, the http default, as that port", async () => {
     const lines: string[] = [];
     const server = await startEgressProxy({ port: 0, allow: ["example.com:80"], log: (line) => lines.push(line) });
+    const port = (server.address() as AddressInfo).port;
+    const status = /^HTTP\/1\.1 \d+ .*\r\n\r\n/;
+    expect(await raw("CONNECT example.com:80 HTTP/1.1\r\nHost: x\r\n\r\n", status, port)).toMatch(/^HTTP\/1\.1 200 /);
+    expect(await raw("CONNECT example.com:443 HTTP/1.1\r\nHost: x\r\n\r\n", status, port)).toMatch(/^HTTP\/1\.1 403 /);
     server.close();
     await expect(startEgressProxy({ port: 0, allow: ["example.com:x"] })).rejects.toThrow(/invalid egress allowlist entry/);
     expect(await raw("CONNECT example.com:443 HTTP/1.1\r\nHost: x\r\n\r\n")).toMatch(/^HTTP\/1\.1 403 /);
@@ -148,6 +152,22 @@ describe("egress proxy", () => {
     expect(await get(`http://localhost:${upstreamPort}/plain?q=1`)).toEqual({ status: 200, body: `upstream GET /plain?q=1 localhost:${upstreamPort} -` });
     expect((await get("http://example.com/")).status).toBe(403);
     expect((await get(`http://127.0.0.1:${upstreamPort}/`)).status).toBe(403);
+    // An upstream that drops mid-body: the client sees the response fail, not a hang.
+    const dropping = createTcpServer((socket) => socket.once("data", () => socket.end("HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\npartial", () => socket.destroy())));
+    await new Promise<void>((resolve) => dropping.listen(0, "127.0.0.1", resolve));
+    const dropPort = (dropping.address() as AddressInfo).port;
+    const dropProxy = await startEgressProxy({ port: 0, allow: [`localhost:${dropPort}`] });
+    try {
+      const outcome = await new Promise<string>((resolve) => {
+        request({ host: "127.0.0.1", port: (dropProxy.address() as AddressInfo).port, path: `http://localhost:${dropPort}/` }, (res) => {
+          res.on("data", () => {}).on("end", () => resolve("complete")).on("error", () => resolve("failed")).on("aborted", () => resolve("failed"));
+        }).on("error", () => resolve("failed")).end();
+      });
+      expect(outcome).toBe("failed");
+    } finally {
+      dropProxy.close();
+      dropping.close();
+    }
     // Not a proxy request at all.
     expect((await get("/relative")).status).toBe(400);
   });

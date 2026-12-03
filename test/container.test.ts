@@ -371,6 +371,9 @@ esac
     const gid = vi.spyOn(process, "getgid").mockReturnValue(PROXY_UID);
     try {
       await expect(startContainer({ runtime: "docker", harness: "claude", run, packageDir: pkg, web: "off" })).rejects.toThrow(/would run as uid 10002, the egress proxy's/);
+      // Rootless Podman's keep-id keeps the host uid inside the container: the same uid the rule names.
+      process.env.FAKE_INFO = "true";
+      await expect(startContainer({ runtime: "podman", harness: "claude", run, packageDir: pkg, web: "off" })).rejects.toThrow(/would run as uid 10002, the egress proxy's/);
     } finally {
       uid.mockRestore();
       gid.mockRestore();

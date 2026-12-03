@@ -120,6 +120,8 @@ export async function startEgressProxy(options: EgressProxyOptions): Promise<Ser
     headers.host = url.host;
     const upstream = request({ host: url.hostname, port: url.port || 80, method: req.method, path: `${url.pathname}${url.search}`, headers }, (reply) => {
       res.writeHead(reply.statusCode ?? 502, reply.headers);
+      // An upstream that drops mid-body must not leave the client waiting for the rest.
+      reply.on("error", () => res.destroy()).on("aborted", () => res.destroy());
       reply.pipe(res);
     });
     upstream.on("error", () => { if (!res.headersSent) res.writeHead(502); res.end(); });
