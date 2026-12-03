@@ -124,7 +124,7 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
   let ackId: number | undefined;
   const work = await mkdtemp(join(tmpdir(), "leveret-app-"));
   // a root App runs the harness container as an unprivileged uid, which must read the clone
-  await chmod(work, 0o755);
+  if (process.getuid?.() === 0) await chmod(work, 0o755);
   const runnerWork = await mkdtemp(join(tmpdir(), "leveret-runner-"));
   let trusted: TrustedReviewState | undefined;
   let cache: ReviewCache | undefined;
