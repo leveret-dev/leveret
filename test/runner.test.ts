@@ -115,6 +115,7 @@ describe("runner configuration and tools", () => {
     expect(() => runtimeConfig(cliParams(["--docs", "node"]), {})).toThrow(/name=path/);
     expect(() => runtimeConfig(cliParams(["--docs", "a=/x", "--docs", "a=/y"]), {})).toThrow(/twice/);
     expect(() => cliParams(["--provider", "openai"])).toThrow(/--provider was removed/);
+    expect(() => runtimeConfig({}, { LEVERET_RUNNER_PROVIDER: "openai" })).toThrow(/LEVERET_RUNNER_PROVIDER was removed/);
     expect(() => cliParams(["--model"])).toThrow(/needs a value/);
     expect(() => cliParams(["--bogus"])).toThrow(/unknown runner argument/);
   });

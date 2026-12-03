@@ -254,7 +254,8 @@ node dist/app/server.js
 | `--docs name=path` | none | none; repeatable, mounts local documentation read-only |
 | none | `LEVERET_SANDBOXED` | unset; `1` offers `leveret_probe` with `--sandbox none` (see below) |
 
-`--provider` was removed: the harness implies the provider. Each harness runs from
+`--provider` and `LEVERET_RUNNER_PROVIDER` were removed and are refused: the harness
+implies the provider. Each harness runs from
 its pinned image (`leveret-claude`, `leveret-codex`, `leveret-grok`,
 `leveret-antigravity`, built by `npm run container:build`) with a per-run home, so
 host settings, skills, hooks, plugins and memory never load. Its working directory

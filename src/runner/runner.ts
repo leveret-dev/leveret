@@ -138,6 +138,7 @@ function parseDocs(values: readonly string[]): Record<string, string> {
 }
 
 export function runtimeConfig(params: RunnerParams, env: Record<string, string | undefined>): RuntimeConfig {
+  if (env.LEVERET_RUNNER_PROVIDER) throw new Error("LEVERET_RUNNER_PROVIDER was removed: the harness implies the provider; set LEVERET_RUNNER_HARNESS to claude, codex, grok or antigravity");
   const maxTime = params.maxTime ?? env.LEVERET_RUNNER_MAX_TIME ?? "30m";
   const deadlineMs = parseDuration(maxTime);
   if (deadlineMs === null) throw new Error(`invalid max time: ${maxTime}`);
@@ -819,7 +820,6 @@ export async function runReview(options: ReviewOptions): Promise<void> {
   const base = env.LEVERET_BASE;
   if (!repo || !base) throw new Error("LEVERET_REPO and LEVERET_BASE are required");
   const runtime = runtimeConfig(cliParams(options.argv), env);
-  if (env.LEVERET_RUNNER_PROVIDER) process.stderr.write("leveret-runner: LEVERET_RUNNER_PROVIDER is ignored; the harness implies the provider (LEVERET_RUNNER_HARNESS)\n");
   const routing = await loadModelRouting(
     repo,
     env.LEVERET_MODEL_ROUTING,
