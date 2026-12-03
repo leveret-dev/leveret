@@ -558,6 +558,7 @@ describe("runReview with a scripted harness", () => {
         discovery: { mode },
       });
       expect(Object.keys(configuration.tools).sort()).toEqual([...phases].sort());
+      expect(configuration.tool_calls).toHaveLength(phases.length);
       expect(configuration.tool_calls.every((call: ToolMetric) => call.toolName === "leveret_read")).toBe(true);
       expect(configuration.usage.total.cachedInput).toBe(900 * phases.length);
       expect(Object.keys(configuration.usage.phases).sort()).toEqual([...phases].sort());
