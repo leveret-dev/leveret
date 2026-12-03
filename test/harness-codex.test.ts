@@ -2,7 +2,7 @@ import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
-import type { HarnessEvent, HarnessOpenOptions } from "../src/runner/harness.js";
+import { localLauncher, type HarnessEvent, type HarnessOpenOptions, type ProcessLauncher } from "../src/runner/harness.js";
 import { CodexHarness } from "../src/runner/harness-codex.js";
 
 const dir = mkdtempSync(join(tmpdir(), "leveret-codex-test-"));
@@ -63,12 +63,13 @@ describe("CodexHarness", () => {
       "-c", "skills.bundled.enabled=false",
       "--disable", "hooks", "--disable", "plugins", "--disable", "apps", "--disable", "memories",
       "-c", 'developer_instructions="You review \\"code\\".\\nBe brief."',
-      "-c", 'mcp_servers.leveret={ command = "/usr/bin/node", args = ["/opt/leveret/mcp-stdio.js"], env = { "LEVERET_MCP_SOCKET" = "/run/1/mcp.sock", "LEVERET_MCP_TOKEN" = "t" }, required = true, startup_timeout_sec = 60, tool_timeout_sec = 3600, default_tools_approval_mode = "approve" }',
+      "-c", 'mcp_servers.leveret={ command = "/usr/bin/node", args = ["/opt/leveret/mcp-stdio.js"], env_vars = ["LEVERET_MCP_SOCKET", "LEVERET_MCP_TOKEN"], required = true, startup_timeout_sec = 60, tool_timeout_sec = 3600, default_tools_approval_mode = "approve" }',
       "-",
     ]);
     expect(rec.stdin).toBe("review this");
     expect(rec.cwd).toBe(dir);
-    expect(rec.env).toEqual({ PATH: "/usr/bin:/bin", CODEX_API_KEY: "k", HOME: "/run/1-home", CODEX_HOME: "/run/1-home/.codex" });
+    expect(rec.env).toEqual({ PATH: "/usr/bin:/bin", CODEX_API_KEY: "k", LEVERET_MCP_SOCKET: "/run/1/mcp.sock", LEVERET_MCP_TOKEN: "t", HOME: "/run/1-home", CODEX_HOME: "/run/1-home/.codex" });
+    expect(rec.argv.join(" ")).not.toContain('"t"');
   });
 
   it("leaves the reasoning effort unset when none is given", async () => {
@@ -169,5 +170,20 @@ setInterval(() => {}, 1000);
     }
     expect(events.at(-1)).toMatchObject({ type: "terminal", status: "interrupted" });
     expect(isAlive(fake.record().pid)).toBe(false);
+  });
+
+  it("starts codex through the launcher and drops Codex's own sandbox inside the container", async () => {
+    const fake = fakeCodex(`out({ type: "turn.completed", usage: ${JSON.stringify(usage)} });`);
+    const calls: Array<{ command: string; cwd: string }> = [];
+    const launcher: ProcessLauncher = {
+      contained: true,
+      spawn: (command, args, options) => { calls.push({ command, cwd: options.cwd }); return localLauncher.spawn(command, args, options); },
+    };
+    const events = await collect((await new CodexHarness(fake.command, 5_000, launcher).open(open)).runTurn("x", new AbortController().signal));
+    expect(events.at(-1)).toMatchObject({ type: "terminal", status: "completed" });
+    expect(calls).toEqual([{ command: fake.command, cwd: dir }]);
+    const argv = fake.record().argv;
+    expect(argv).toContain('sandbox_mode="danger-full-access"');
+    expect(argv).not.toContain('sandbox_mode="read-only"');
   });
 });

@@ -1,7 +1,6 @@
-import { spawn } from "node:child_process";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
-import type { Harness, HarnessEvent, HarnessOpenOptions, HarnessSession, Usage } from "./harness.js";
+import { localLauncher, type Harness, type HarnessEvent, type HarnessOpenOptions, type HarnessSession, type ProcessLauncher, type Usage } from "./harness.js";
 
 const STDERR_TAIL = 2_000;
 
@@ -15,11 +14,12 @@ const toml = (value: string) => JSON.stringify(value).replace(/\x7f/g, "\\u007f"
  * instructions. `model_instructions_file` would replace those base instructions (tool guidance tuned per
  * model), and no file form of `developer_instructions` exists; a single argument may hold 128 KiB on Linux.
  */
-export function codexArgs(o: HarnessOpenOptions): string[] {
+export function codexArgs(o: HarnessOpenOptions, contained = false): string[] {
   const mcp = [
     `command = ${toml(o.mcp.command)}`,
     `args = [${o.mcp.args.map(toml).join(", ")}]`,
-    `env = { ${Object.entries(o.mcp.env).map(([k, v]) => `${toml(k)} = ${toml(v)}`).join(", ")} }`,
+    // The values (the bearer token) pass through the codex process environment, never its argv, which `ps` shows.
+    `env_vars = [${Object.keys(o.mcp.env).map(toml).join(", ")}]`,
     "required = true",
     "startup_timeout_sec = 60",
     // Scans of large checkouts run for minutes; the runner's own deadline bounds the turn.
@@ -32,7 +32,10 @@ export function codexArgs(o: HarnessOpenOptions): string[] {
     "-C", o.cwd,
     "-m", o.model,
     ...(o.effort ? ["-c", `model_reasoning_effort=${toml(o.effort)}`] : []),
-    "-c", 'sandbox_mode="read-only"',
+    // Codex's read-only sandbox needs user namespaces (bubblewrap), which a container with every capability
+    // dropped and the default seccomp profile refuses, so every shell command would fail there. Inside the
+    // container, its read-only mounts, dropped capabilities and network lock are the sandbox instead.
+    "-c", `sandbox_mode=${contained ? '"danger-full-access"' : '"read-only"'}`,
     "-c", 'approval_policy="never"',
     // Instruction discovery stops at the cwd: the run directory's AGENTS.md loads, `project/` and parents do not.
     "-c", "project_root_markers=[]",
@@ -45,9 +48,9 @@ export function codexArgs(o: HarnessOpenOptions): string[] {
   ];
 }
 
-/** The child environment: exactly the caller's allowlist plus the per-run home; `process.env` is not inherited. */
+/** The child environment: exactly the caller's allowlist, the MCP server's variables and the per-run home; `process.env` is not inherited. */
 export function codexEnv(o: HarnessOpenOptions): Record<string, string> {
-  return { ...o.env, HOME: o.home, CODEX_HOME: join(o.home, ".codex") };
+  return { ...o.env, ...o.mcp.env, HOME: o.home, CODEX_HOME: join(o.home, ".codex") };
 }
 
 interface CodexUsage {
@@ -84,14 +87,14 @@ const toolName = (item: Item) => item.type === "mcp_tool_call" ? `${item.server}
 
 export class CodexHarness implements Harness {
   readonly id = "codex" as const;
-  constructor(private readonly command = "codex", private readonly killGraceMs = 5_000) {}
+  constructor(private readonly command = "codex", private readonly killGraceMs = 5_000, private readonly launcher: ProcessLauncher = localLauncher) {}
 
   async open(options: HarnessOpenOptions): Promise<HarnessSession> {
-    const { command, killGraceMs } = this;
+    const { command, killGraceMs, launcher } = this;
     const running = new Set<() => void>();
     return {
       async *runTurn(prompt: string, signal: AbortSignal): AsyncIterable<HarnessEvent> {
-        const child = spawn(command, codexArgs(options), { cwd: options.cwd, env: codexEnv(options), stdio: ["pipe", "pipe", "pipe"] });
+        const child = launcher.spawn(command, codexArgs(options, launcher.contained), { cwd: options.cwd, env: codexEnv(options) });
         let stderr = "";
         child.stderr.setEncoding("utf8").on("data", (data: string) => { stderr = (stderr + data).slice(-STDERR_TAIL); });
         const exited = new Promise<{ code: number | null; signal: NodeJS.Signals | null; error?: Error }>((resolve) => {

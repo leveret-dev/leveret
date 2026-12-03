@@ -1,7 +1,8 @@
 import type { Options, query as sdkQuery } from "@anthropic-ai/claude-agent-sdk";
+import { PassThrough } from "node:stream";
 import { describe, expect, it } from "vitest";
-import type { HarnessEvent, HarnessOpenOptions } from "../src/runner/harness.js";
-import { ClaudeHarness } from "../src/runner/harness-claude.js";
+import type { HarnessEvent, HarnessOpenOptions, ProcessLauncher } from "../src/runner/harness.js";
+import { ClaudeHarness, claudeQueryOptions } from "../src/runner/harness-claude.js";
 
 const open: HarnessOpenOptions = {
   cwd: "/run/1",
@@ -137,5 +138,30 @@ describe("ClaudeHarness", () => {
     const query = (() => (async function* () { throw new Error("spawn claude ENOENT"); })()) as unknown as typeof sdkQuery;
     const events = await collect((await new ClaudeHarness(query).open(open)).runTurn("x", new AbortController().signal));
     expect(events).toEqual([{ type: "terminal", status: "failed", error: "spawn claude ENOENT", usage: { input: 0, cachedInput: 0, cacheWrite: 0, output: 0 } }]);
+  });
+
+  it("starts the claude CLI through the launcher, forwarding its stderr", async () => {
+    const { query, calls } = fakeQuery([]);
+    const spawned: Array<{ command: string; args: string[]; cwd: string; env: Record<string, string> }> = [];
+    const stderr = new PassThrough();
+    const child = { stderr } as unknown as ReturnType<ProcessLauncher["spawn"]>;
+    const launcher: ProcessLauncher = { contained: true, spawn: (command, args, options) => { spawned.push({ command, args, ...options }); return child; } };
+    await collect((await new ClaudeHarness(query, launcher).open(open)).runTurn("x", new AbortController().signal));
+    const options = calls[0].options;
+    expect(options.pathToClaudeCodeExecutable).toBe("claude");
+    const seen: string[] = [];
+    const wrapped = claudeQueryOptions(open, new AbortController(), (data) => seen.push(data), launcher);
+    expect(wrapped.spawnClaudeCodeProcess!({ command: "claude", args: ["--print"], cwd: "/run/1", env: { A: "1", B: undefined }, signal: new AbortController().signal })).toBe(child);
+    expect(spawned).toEqual([{ command: "claude", args: ["--print"], cwd: "/run/1", env: { A: "1" } }]);
+    stderr.write("boom");
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(seen).toEqual(["boom"]);
+  });
+
+  it("leaves the SDK's own spawn in place without a launcher", async () => {
+    const { query, calls } = fakeQuery([]);
+    await collect((await new ClaudeHarness(query).open(open)).runTurn("x", new AbortController().signal));
+    expect(calls[0].options).not.toHaveProperty("spawnClaudeCodeProcess");
+    expect(calls[0].options).not.toHaveProperty("pathToClaudeCodeExecutable");
   });
 });

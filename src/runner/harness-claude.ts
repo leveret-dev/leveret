@@ -1,6 +1,6 @@
 import { BUILTIN_TOOL_NAMES, query as sdkQuery, type EffortLevel, type ModelUsage, type Options, type SDKResultMessage } from "@anthropic-ai/claude-agent-sdk";
 import { join } from "node:path";
-import type { Harness, HarnessEvent, HarnessOpenOptions, HarnessSession, Usage } from "./harness.js";
+import type { Harness, HarnessEvent, HarnessOpenOptions, HarnessSession, ProcessLauncher, Usage } from "./harness.js";
 
 /** Read-only built-ins the reviewer may use; lenses look things up online, so the web tools stay. */
 export const CLAUDE_READ_ONLY_TOOLS = ["Read", "Grep", "Glob", "WebFetch", "WebSearch"];
@@ -11,7 +11,25 @@ export const CLAUDE_DISALLOWED_TOOLS = BUILTIN_TOOL_NAMES.filter((name) => !KEPT
 
 const STDERR_TAIL = 2_000;
 
-export function claudeQueryOptions(o: HarnessOpenOptions, abortController: AbortController, stderr?: (data: string) => void): Options {
+/**
+ * Starts the `claude` CLI through the launcher (inside the review's container) instead of the SDK's bundled
+ * binary on the host. The SDK does not read stderr from a custom process, so it is forwarded here.
+ */
+function launcherSpawn(launcher: ProcessLauncher, stderr?: (data: string) => void): Pick<Options, "pathToClaudeCodeExecutable" | "spawnClaudeCodeProcess"> {
+  return {
+    // A bare name is resolved on the container's PATH, where the image installs the matching CLI.
+    pathToClaudeCodeExecutable: "claude",
+    spawnClaudeCodeProcess: ({ command, args, cwd, env }) => {
+      const defined = Object.fromEntries(Object.entries(env).filter((entry): entry is [string, string] => entry[1] !== undefined));
+      const child = launcher.spawn(command, args, { cwd: cwd ?? "/", env: defined });
+      if (stderr) child.stderr.setEncoding("utf8").on("data", stderr);
+      else child.stderr.resume();
+      return child;
+    },
+  };
+}
+
+export function claudeQueryOptions(o: HarnessOpenOptions, abortController: AbortController, stderr?: (data: string) => void, launcher?: ProcessLauncher): Options {
   return {
     cwd: o.cwd,
     model: o.model,
@@ -34,6 +52,7 @@ export function claudeQueryOptions(o: HarnessOpenOptions, abortController: Abort
     },
     abortController,
     ...(stderr ? { stderr } : {}),
+    ...(launcher ? launcherSpawn(launcher, stderr) : {}),
   };
 }
 
@@ -86,10 +105,11 @@ interface Block { type: string; id?: string; name?: string; text?: string; tool_
 
 export class ClaudeHarness implements Harness {
   readonly id = "claude" as const;
-  constructor(private readonly query: typeof sdkQuery = sdkQuery) {}
+  /** Without a launcher, the SDK starts its bundled CLI on the host (`--sandbox=none`). */
+  constructor(private readonly query: typeof sdkQuery = sdkQuery, private readonly launcher?: ProcessLauncher) {}
 
   async open(options: HarnessOpenOptions): Promise<HarnessSession> {
-    const query = this.query;
+    const { query, launcher } = this;
     const running = new Set<AbortController>();
     return {
       async *runTurn(prompt: string, signal: AbortSignal): AsyncIterable<HarnessEvent> {
@@ -105,7 +125,7 @@ export class ClaudeHarness implements Harness {
         let terminal: HarnessEvent | undefined;
         let failure: string | undefined;
         try {
-          const turn = query({ prompt, options: claudeQueryOptions(options, controller, (data) => { stderr = (stderr + data).slice(-STDERR_TAIL); }) });
+          const turn = query({ prompt, options: claudeQueryOptions(options, controller, (data) => { stderr = (stderr + data).slice(-STDERR_TAIL); }, launcher) });
           for await (const message of turn) {
             if (message.type === "assistant") {
               if (message.message.usage) callUsage.set(message.message.id, apiUsage(message.message.usage));
