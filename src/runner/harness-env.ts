@@ -1,5 +1,9 @@
 import type { Harness } from "./harness.js";
 
+export const DEFAULT_HARNESS: Harness["id"] = "codex";
+/** Each harness's default model; a harness without one needs `--model`. */
+export const DEFAULT_MODELS: Partial<Record<Harness["id"], string>> = { codex: "gpt-5.6-sol", claude: "opus" };
+
 /** The login variables each harness reads; subscription logins live in the per-run home instead. */
 export const HARNESS_LOGIN_VARS: Record<Harness["id"], readonly string[]> = {
   claude: ["ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"],

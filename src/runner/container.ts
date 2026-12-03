@@ -28,8 +28,8 @@ export const LEVERET_PACKAGE_DIR = resolve(dirname(fileURLToPath(import.meta.url
 /** How a harness inside the container starts `leveret-mcp-stdio`. */
 export const CONTAINER_MCP_COMMAND = { command: "node", args: [`${LEVERET_PACKAGE_MOUNT}/dist/runner/mcp-stdio-proxy.js`] };
 
-function onPath(name: string): boolean {
-  return (process.env.PATH ?? "").split(delimiter).some((dir) => {
+export function onPath(name: string, path = process.env.PATH): boolean {
+  return (path ?? "").split(delimiter).some((dir) => {
     try { accessSync(join(dir, name), constants.X_OK); return true; } catch { return false; }
   });
 }
@@ -40,7 +40,7 @@ export type SandboxChoice = { sandbox: "none" } | { sandbox: "container"; runtim
  * Picks the sandbox: `--sandbox=none` runs the harness on the host; otherwise a container runtime is required,
  * `--container-runtime` or the first of podman (rootless needs no root-equivalent daemon socket) and docker on PATH.
  */
-export function resolveSandbox(options: { sandbox?: Sandbox; runtime?: string }, has: (name: string) => boolean = onPath): SandboxChoice {
+export function resolveSandbox(options: { sandbox?: Sandbox; runtime?: string }, has: (name: string) => boolean = (name) => onPath(name)): SandboxChoice {
   if (options.sandbox === "none") return { sandbox: "none" };
   if (options.runtime !== undefined) {
     if (!RUNTIMES.includes(options.runtime as ContainerRuntime)) throw new Error(`--container-runtime must be docker or podman, not ${options.runtime}`);

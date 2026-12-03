@@ -329,7 +329,7 @@ export async function connectSerena(repo: string, runtimeRoot: string, command =
       stderr: "pipe",
       maxBufferSize: 16 * 1024 * 1024,
     });
-    const client = new Client({ name: "leveret-runner-pi", version: "0.1.0" });
+    const client = new Client({ name: "leveret-runner", version: "0.1.0" });
     await Promise.race([
       client.connect(transport),
       new Promise<never>((_, reject) => {

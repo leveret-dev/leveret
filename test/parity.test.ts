@@ -16,7 +16,7 @@ function fixture() {
     context_mode: "diff-only" as const,
     discovery_mode: "specialized/v1" as const,
     scheduler: { id: "bounded-concurrent/v1" as const, concurrency_bound: 3 },
-    routing: { schema: "leveret.model-routing/v1" as const, sha256: hash("1") },
+    routing: { schema: "leveret.model-routing/v2" as const, sha256: hash("1") },
     identities: { prompt_sha256: hash("2"), tool_sha256: hash("3"), policy_sha256: hash("4"), card_sha256: hash("5"), rule_sha256: hash("6"), cache_sha256: hash("7") },
     reference_hardware: "fixture-host",
     trial_ids: ["t1", "t2", "t3", "t4", "t5"],

@@ -1,4 +1,4 @@
-import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
+import type { LeveretTool } from "../src/runner/tools.js";
 import { Value } from "typebox/value";
 import { describe, expect, it, vi } from "vitest";
 import type { ChangeManifest } from "../src/change-evidence.js";
@@ -19,7 +19,7 @@ import {
   type DiscoveryLegPlan,
   specializedReviewOutput,
 } from "../src/runner/discovery-legs.js";
-import { piRuntimeConfig, singleDiscoveryInput } from "../src/runner/pi.js";
+import { runtimeConfig, singleDiscoveryInput } from "../src/runner/runner.js";
 import { MECHANISM_CHECKLISTS } from "../src/runner/mechanism-checklists.js";
 import { verifySchemaGaps } from "../src/runner/verify-output.js";
 
@@ -64,13 +64,13 @@ const disclosureFor = (
   checklists: plan.checklistIds.map((id) => ({ id, state: "examined" as const })),
   stopping: { rule: plan.definition.stoppingRule, reason: "complete" },
 });
-const tools = ["leveret_diff", "leveret_read", "leveret_grep", "leveret_find", "leveret_ast_search", "leveret_probe", "leveret_scan", "leveret_context", "leveret_memory", "leveret_java_references", "codegraph_explore", "lsp_find_declaration", "lsp_find_referencing_symbols"].map((name) => ({ name, label: name, description: name, parameters: {}, execute: vi.fn() })) as unknown as ToolDefinition[];
+const tools = ["leveret_diff", "leveret_read", "leveret_grep", "leveret_find", "leveret_ast_search", "leveret_probe", "leveret_scan", "leveret_context", "leveret_memory", "leveret_java_references", "codegraph_explore", "lsp_find_declaration", "lsp_find_referencing_symbols"].map((name) => ({ name, label: name, description: name, inputSchema: {}, execute: vi.fn() })) as unknown as LeveretTool[];
 
 describe("specialized discovery", () => {
   it("keeps discovery and scheduling host-owned and separate", () => {
     expect(discoveryMode(undefined)).toBe("single");
-    expect(piRuntimeConfig({}, {})).toMatchObject({ discoveryMode: "single", discoveryScheduler: { id: "serial/v1", concurrency_bound: 1 } });
-    expect(piRuntimeConfig({ discoveryMode: "specialized/v1", discoveryScheduler: "bounded-concurrent/v1", discoveryConcurrency: "2" }, {})).toMatchObject({ discoveryMode: "specialized/v1", discoveryScheduler: { id: "bounded-concurrent/v1", concurrency_bound: 2 } });
+    expect(runtimeConfig({}, {})).toMatchObject({ discoveryMode: "single", discoveryScheduler: { id: "serial/v1", concurrency_bound: 1 } });
+    expect(runtimeConfig({ discoveryMode: "specialized/v1", discoveryScheduler: "bounded-concurrent/v1", discoveryConcurrency: "2" }, {})).toMatchObject({ discoveryMode: "specialized/v1", discoveryScheduler: { id: "bounded-concurrent/v1", concurrency_bound: 2 } });
     expect(SPECIALIZED_DISCOVERY).toMatchObject({ requiredLegs: ["correctness", "test-honesty", "contract-operability"], verifier: { count: 1 } });
     expect(() => discoveryMode("from-pr")).toThrow(/invalid discovery mode/);
   });
@@ -167,9 +167,9 @@ describe("specialized discovery", () => {
       expect(verifierTools.map((tool) => tool.name)).not.toContain(forbidden);
     }
     const verifierDiff = verifierTools.find((tool) => tool.name === "leveret_diff")!;
-    expect(Value.Check(verifierDiff.parameters, { kind: "manifest" })).toBe(false);
-    expect(Value.Check(verifierDiff.parameters, { kind: "patch", paths: ["src/core.ts"] })).toBe(true);
-    expect(Value.Check(verifierDiff.parameters, { kind: "patch", paths: [] })).toBe(false);
+    expect(Value.Check(verifierDiff.inputSchema, { kind: "manifest" })).toBe(false);
+    expect(Value.Check(verifierDiff.inputSchema, { kind: "patch", paths: ["src/core.ts"] })).toBe(true);
+    expect(Value.Check(verifierDiff.inputSchema, { kind: "patch", paths: [] })).toBe(false);
     const gaps = verifySchemaGaps({ report: [], verdicts: [{ id: "correctness:R1", grade: "dropped", reason: "not grounded" }], coverage: { lenses: ["correctness-hostile-inputs", "contract-conformance", "test-honesty", "blast-radius", "leads-triage"].map((lens) => ({ lens, outcome: "checked" })), files: manifest.files.map((file) => ({ file: file.path, verdict: file.path === "src/core.ts" ? "findings" : "considered-fine" })) }, resolutions: [] }, { concerns: [{ id: "correctness:R1", file: "src/core.ts" }], leads: [], changedFiles: manifest.files.map((file) => file.path), priorThreadIds: ["prior-1"] });
     expect(gaps).toContain("resolutions:missing:prior-1");
   });

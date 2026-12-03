@@ -2,8 +2,7 @@ import { createHash } from "node:crypto";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it, vi } from "vitest";
-import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
+import { describe, expect, it } from "vitest";
 import {
   configurationSha256,
   discoveryScheduler,
@@ -13,8 +12,7 @@ import {
 } from "../src/runner/experiment.js";
 
 const hash = (value: Buffer | string) => createHash("sha256").update(value).digest("hex");
-const route = { provider: "openai", model: "gpt-5.6-sol", effort: "high" as const };
-const fakeRuntime = { getModel: vi.fn((provider: string, model: string) => provider === route.provider && model === route.model ? { provider, id: model } : undefined) } as unknown as ModelRuntime;
+const route = { harness: "codex" as const, model: "gpt-5.6-sol", effort: "high" as const };
 function deferred() { let resolve!: () => void; const promise = new Promise<void>((done) => { resolve = done; }); return { promise, resolve }; }
 
 describe("experiment scheduler and routing", () => {
@@ -65,18 +63,32 @@ describe("experiment scheduler and routing", () => {
     expect(signaled).toEqual(["b"]);
   });
 
-  it("loads only an outside-checkout hash-pinned host route and validates every model", async () => {
+  it("loads only an outside-checkout hash-pinned host route naming a harness per route", async () => {
     const root = mkdtempSync(join(tmpdir(), "leveret-routing-"));
     const path = join(root, "routing.json");
-    const config = { schema: "leveret.model-routing/v1", mode: "fixed", route };
+    const config = { schema: "leveret.model-routing/v2", mode: "fixed", route };
     const bytes = Buffer.from(JSON.stringify(config));
     writeFileSync(path, bytes);
     try {
-      const loaded = await loadModelRouting(process.cwd(), path, hash(bytes), route, fakeRuntime);
+      const loaded = await loadModelRouting(process.cwd(), path, hash(bytes), route);
       expect(loaded).toMatchObject({ source: "host-file", routes: { correctness: route, verifier: route } });
-      expect(fakeRuntime.getModel).toHaveBeenCalledTimes(4);
-      await expect(loadModelRouting(process.cwd(), path, "0".repeat(64), route, fakeRuntime)).rejects.toThrow(/SHA-256 mismatch/);
-      await expect(loadModelRouting(process.cwd(), path, undefined, route, fakeRuntime)).rejects.toThrow(/supplied together/);
+      await expect(loadModelRouting(process.cwd(), path, "0".repeat(64), route)).rejects.toThrow(/SHA-256 mismatch/);
+      await expect(loadModelRouting(process.cwd(), path, undefined, route)).rejects.toThrow(/supplied together/);
+      expect(await loadModelRouting(process.cwd(), undefined, undefined, route)).toMatchObject({ source: "runner-default", config: { schema: "leveret.model-routing/v2", mode: "fixed", route } });
+
+      const routed = { schema: "leveret.model-routing/v2", mode: "routed", routes: { correctness: { ...route, harness: "claude", model: "opus" }, "test-honesty": route, "contract-operability": { ...route, harness: "grok", model: "grok-code" }, verifier: route } };
+      const routedBytes = Buffer.from(JSON.stringify(routed));
+      writeFileSync(path, routedBytes);
+      expect((await loadModelRouting(process.cwd(), path, hash(routedBytes), route)).routes.correctness.harness).toBe("claude");
+      for (const [bad, message] of [
+        [{ ...config, route: { ...route, harness: "pi" } }, /harness/],
+        [{ ...config, route: { provider: "openai", model: "m", effort: "high" } }, /./],
+        [{ schema: "leveret.model-routing/v1", mode: "fixed", route: { provider: "openai", model: "m", effort: "high" } }, /rewrite it as leveret.model-routing\/v2/],
+      ] as const) {
+        const badBytes = Buffer.from(JSON.stringify(bad));
+        writeFileSync(path, badBytes);
+        await expect(loadModelRouting(process.cwd(), path, hash(badBytes), route)).rejects.toThrow(message);
+      }
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
@@ -88,7 +100,7 @@ describe("experiment scheduler and routing", () => {
       context_mode: "diff-only" as const,
       discovery_mode: "specialized/v1" as const,
       scheduler: { id: "serial/v1" as const, concurrency_bound: 1 },
-      routing: { schema: "leveret.model-routing/v1" as const, sha256: "1".repeat(64) },
+      routing: { schema: "leveret.model-routing/v2" as const, sha256: "1".repeat(64) },
       identities: { prompt_sha256: "2".repeat(64), tool_sha256: "3".repeat(64), policy_sha256: "4".repeat(64), card_sha256: "5".repeat(64), rule_sha256: "6".repeat(64), cache_sha256: "7".repeat(64) },
       reference_hardware: "fixture",
       trial_ids: ["t1", "t2", "t3", "t4", "t5"],

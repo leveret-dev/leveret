@@ -30,7 +30,7 @@ export interface ExecutableIdentity {
 export interface RunOpts {
   /** hard cap: the child is SIGTERM'd at the deadline (no orphaned waits) */
   timeoutMs?: number;
-  /** explicit child environment; Pi runner uses this to keep provider secrets out of tools */
+  /** explicit child environment; the runner uses this to keep provider secrets out of tools */
   env?: NodeJS.ProcessEnv;
   /** output cap; callers handling untrusted tools should keep this small */
   maxBuffer?: number;

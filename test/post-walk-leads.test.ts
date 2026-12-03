@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { EvidencePack } from "../src/evidence-pack.js";
 import type { GuidanceResult } from "../src/semantic-checks.js";
-import { singleDiscoveryInput } from "../src/runner/pi.js";
+import { singleDiscoveryInput } from "../src/runner/runner.js";
 import {
   accountPostWalkLeads,
   buildPostWalkLeadStream,

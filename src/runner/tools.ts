@@ -66,7 +66,7 @@ export interface ToolContext {
   signal?: AbortSignal;
 }
 
-/** A harness-neutral tool: Pi wraps it with `defineTool`, the MCP server lists and calls it directly. */
+/** A harness-neutral tool: the MCP server lists and calls it. */
 export interface LeveretTool<T extends TSchema = TSchema> {
   name: string;
   label: string;
@@ -151,7 +151,6 @@ export interface LeveretToolsOptions {
   sandboxed: boolean;
   serena?: SerenaBridge;
   inspectJava?: InspectJavaBridge;
-  hostSkills?: Array<{ name: string; filePath: string; baseDir: string }>;
   profilePath: string;
   rulesRoot: string;
   memoryRepo: string;
@@ -189,37 +188,7 @@ export interface LeveretToolsBundle {
 
 export async function buildLeveretTools(options: LeveretToolsOptions): Promise<LeveretToolsBundle> {
   const { repo } = options;
-  const hostSkills = new Map((options.hostSkills ?? []).map((skill) => [skill.name, skill]));
   const tools: LeveretTool[] = [
-    ...(hostSkills.size > 0
-      ? [tool({
-          name: "leveret_skill",
-          label: "Read host skill",
-          description: "Load trusted host-installed skill instructions or one of their referenced files. Use this instead of a filesystem read for skills listed in the system prompt.",
-          inputSchema: Type.Object({
-            name: Type.String(),
-            path: Type.Optional(Type.String()),
-          }),
-          async execute(params) {
-            const skill = hostSkills.get(params.name);
-            if (!skill) throw new Error(`unknown host skill: ${params.name}`);
-            const requested = params.path ?? relative(skill.baseDir, skill.filePath);
-            if (isAbsolute(requested)) throw new Error("host skill paths must be relative");
-            const baseDir = await realpath(skill.baseDir);
-            const path = await realpath(resolve(baseDir, requested));
-            if (!pathIsInside(baseDir, path)) throw new Error("host skill path escapes its skill directory");
-            const raw = await readFile(path);
-            if (raw.includes(0)) throw new Error("binary skill resources are not readable");
-            const limit = 100_000;
-            return text(raw.subarray(0, limit).toString("utf8"), {
-              skill: params.name,
-              path: relative(baseDir, path),
-              bytes: raw.length,
-              truncated: raw.length > limit,
-            });
-          },
-        })]
-      : []),
     tool({
       name: "leveret_read",
       label: "Read reviewed file",
