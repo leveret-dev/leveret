@@ -9,6 +9,37 @@ export interface Usage {
   reasoning?: number;
 }
 
+export const ZERO_USAGE: Readonly<Usage> = { input: 0, cachedInput: 0, cacheWrite: 0, output: 0, reasoning: 0 };
+
+/** Sums two usages, counting an absent cache-write or reasoning count as zero. */
+export function addUsage(a: Usage, b: Usage): Usage {
+  return {
+    input: a.input + b.input,
+    cachedInput: a.cachedInput + b.cachedInput,
+    cacheWrite: (a.cacheWrite ?? 0) + (b.cacheWrite ?? 0),
+    output: a.output + b.output,
+    reasoning: (a.reasoning ?? 0) + (b.reasoning ?? 0),
+  };
+}
+
+/** How much of a harness process's stderr a failed turn reports: its tail. */
+export const STDERR_TAIL = 2_000;
+export const appendTail = (tail: string, data: string): string => (tail + data).slice(-STDERR_TAIL);
+
+export const exitMessage = (command: string, code: number | null, signal: NodeJS.Signals | null): string =>
+  `${command} exited with ${signal ? `signal ${signal}` : `code ${code}`}`;
+
+/** Ends a child: SIGTERM, then SIGKILL after `graceMs` unless it exits first. The returned function acts once. */
+export function graceKill(child: ChildProcessWithoutNullStreams, graceMs: number): () => void {
+  let timer: NodeJS.Timeout | undefined;
+  child.once("exit", () => clearTimeout(timer));
+  return () => {
+    if (child.exitCode !== null || child.signalCode !== null || timer) return;
+    child.kill("SIGTERM");
+    timer = setTimeout(() => child.kill("SIGKILL"), graceMs).unref();
+  };
+}
+
 export type HarnessEvent =
   | { type: "tool"; name: string; status: "started" | "completed" | "failed" }
   | { type: "message"; text: string }
@@ -35,8 +66,10 @@ export interface HarnessSession {
   close(): Promise<void>;
 }
 
+export const HARNESS_IDS = ["claude", "codex", "grok", "antigravity"] as const;
+
 export interface Harness {
-  readonly id: "claude" | "codex" | "grok" | "antigravity";
+  readonly id: typeof HARNESS_IDS[number];
   open(options: HarnessOpenOptions): Promise<HarnessSession>;
 }
 

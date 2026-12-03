@@ -50,9 +50,12 @@ import {
   type LastCompleted,
 } from "../review-cache.js";
 
+/** The runner's harness as leveret-runner resolves it. */
+const runnerHarness = (): string => process.env.LEVERET_RUNNER_HARNESS ?? DEFAULT_HARNESS;
+
 /** The runner's model as leveret-runner resolves it: LEVERET_RUNNER_MODEL, else its harness's default. */
 function runnerModel(): string {
-  const harness = process.env.LEVERET_RUNNER_HARNESS ?? DEFAULT_HARNESS;
+  const harness = runnerHarness();
   return process.env.LEVERET_RUNNER_MODEL ?? DEFAULT_MODELS[harness as keyof typeof DEFAULT_MODELS] ?? `${harness} default`;
 }
 
@@ -151,7 +154,7 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
         host: {
           source: "process environment",
           runner: process.env.LEVERET_RUNNER ?? null,
-          harness: process.env.LEVERET_RUNNER_HARNESS ?? DEFAULT_HARNESS,
+          harness: runnerHarness(),
           model: runnerModel(),
           thinking: process.env.LEVERET_RUNNER_EFFORT ?? "high",
           discovery: {
@@ -500,7 +503,7 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
         guidance_sha256: guidanceFile.sha256,
         trusted_base: base,
         runner: process.env.LEVERET_RUNNER ?? "deterministic-only",
-        harness: process.env.LEVERET_RUNNER_HARNESS ?? DEFAULT_HARNESS,
+        harness: runnerHarness(),
         model: runnerModel(),
         effort: process.env.LEVERET_RUNNER_EFFORT ?? "high",
         system_prompt: JSON.parse(stableJson(runConfiguration.system_prompt ?? null)),

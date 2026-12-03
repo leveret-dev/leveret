@@ -51,7 +51,7 @@ describe.skipIf(built.length === 0).each(built.length ? built : (["claude"] as c
     await chmod(checkout, 0o755);
     await writeFile(join(checkout, "README.md"), "hello\n");
     run = await prepareRun({ harness, checkout, sandbox: "container" });
-    const ping = { name: "leveret_ping", label: "Ping", description: "Returns pong.", inputSchema: { type: "object", properties: {} }, async execute() { return { content: [{ type: "text" as const, text: "pong" }], details: {} }; } };
+    const ping = { name: "leveret_ping", description: "Returns pong.", inputSchema: { type: "object", properties: {} }, async execute() { return { content: [{ type: "text" as const, text: "pong" }], details: {} }; } };
     mcp = await startLeveretMcp({ tools: [ping], socketPath: run.socketPath });
     container = await startContainer({ runtime: runtime as "docker" | "podman", harness, run });
   });

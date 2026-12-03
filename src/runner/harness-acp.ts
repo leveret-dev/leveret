@@ -1,10 +1,8 @@
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import { posix } from "node:path";
 import { createInterface } from "node:readline";
-import { localLauncher, type Harness, type HarnessEvent, type HarnessOpenOptions, type HarnessSession, type ProcessLauncher, type Usage } from "./harness.js";
+import { addUsage, appendTail, exitMessage, graceKill, localLauncher, ZERO_USAGE, type Harness, type HarnessEvent, type HarnessOpenOptions, type HarnessSession, type ProcessLauncher, type Usage } from "./harness.js";
 
-const STDERR_TAIL = 2_000;
-const ZERO: Usage = { input: 0, cachedInput: 0, cacheWrite: 0, output: 0, reasoning: 0 };
 /** The name Leveret's MCP server gets in `session/new`; tool calls on it are pre-approved. */
 export const ACP_MCP_SERVER = "leveret";
 /** ACP tool kinds that write or execute: refused, whatever the call is named. */
@@ -61,11 +59,6 @@ export function acpUsage(u: AcpUsage, inputIncludesCache: boolean): Usage {
     reasoning: u.thoughtTokens ?? u.reasoningTokens ?? 0,
   };
 }
-
-const addUsage = (a: Usage, b: Usage): Usage => ({
-  input: a.input + b.input, cachedInput: a.cachedInput + b.cachedInput, cacheWrite: (a.cacheWrite ?? 0) + (b.cacheWrite ?? 0),
-  output: a.output + b.output, reasoning: (a.reasoning ?? 0) + (b.reasoning ?? 0),
-});
 
 /** `server.tool` for an MCP call (Antigravity's `ServerName`/`ToolName`, Grok's `use_tool` `server__tool`), else the ACP tool kind. */
 export function acpToolName(toolCall: Json): string {
@@ -197,14 +190,10 @@ export class AcpHarness implements Harness {
     let exit: Error | undefined;
     let session: Promise<{ sessionId: string }> | undefined;
     let turn: Turn | undefined;
-    let killTimer: NodeJS.Timeout | undefined;
+    let terminate: (() => void) | undefined;
     const stopping = new Set<() => void>();
 
-    const kill = () => {
-      if (!child || child.exitCode !== null || child.signalCode !== null || killTimer) return;
-      child.kill("SIGTERM");
-      killTimer = setTimeout(() => child?.kill("SIGKILL"), killGraceMs).unref();
-    };
+    const kill = () => terminate?.();
 
     const flushText = (current: Turn) => {
       if (!current.text) return;
@@ -240,7 +229,7 @@ export class AcpHarness implements Harness {
           break;
         }
         case "turn_completed": // Grok's per-turn usage notification.
-          if (update.usage) current.usage = addUsage(current.usage ?? ZERO, acpUsage(record(update.usage), flavor.inputIncludesCache));
+          if (update.usage) current.usage = addUsage(current.usage ?? ZERO_USAGE, acpUsage(record(update.usage), flavor.inputIncludesCache));
           break;
       }
     };
@@ -249,7 +238,8 @@ export class AcpHarness implements Harness {
       const env = flavor.env(options);
       const proc = launcher.spawn(command, flavor.args(options, launcher.contained), { cwd: options.cwd, env });
       child = proc;
-      proc.stderr.setEncoding("utf8").on("data", (data: string) => { stderr = (stderr + data).slice(-STDERR_TAIL); });
+      terminate = graceKill(proc, killGraceMs);
+      proc.stderr.setEncoding("utf8").on("data", (data: string) => { stderr = appendTail(stderr, data); });
       const connection = new Rpc(
         proc,
         (method, params) => (method === "session/request_permission" ? permissionOutcome(params, options.cwd, options.readable ?? [options.cwd]) : undefined),
@@ -258,11 +248,10 @@ export class AcpHarness implements Harness {
       rpc = connection;
       const ended = (error: Error) => {
         exit ??= error;
-        clearTimeout(killTimer);
         connection.close(exit);
       };
       proc.once("error", ended);
-      proc.once("close", (code, signal) => ended(new Error(`${command} exited with ${signal ? `signal ${signal}` : `code ${code}`}`)));
+      proc.once("close", (code, signal) => ended(new Error(exitMessage(command, code, signal))));
 
       await connection.request("initialize", {
         protocolVersion: 1,
@@ -326,7 +315,7 @@ export class AcpHarness implements Harness {
         if (turn === current) turn = undefined;
       }
       flushText(current);
-      const usage = current.usage ?? responseUsage ?? { ...ZERO };
+      const usage = current.usage ?? responseUsage ?? { ...ZERO_USAGE };
       if (cancelled || stopReason === "cancelled") {
         push({ type: "terminal", status: "interrupted", usage });
       } else if (!error && !current.error && stopReason === "end_turn") {

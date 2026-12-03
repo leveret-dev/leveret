@@ -3,7 +3,7 @@ import { readFile, realpath } from "node:fs/promises";
 import { resolve } from "node:path";
 import { z } from "zod";
 import { pathIsInside } from "../path.js";
-import type { Harness } from "./harness.js";
+import { HARNESS_IDS } from "./harness.js";
 import { checkEffort } from "./harness-env.js";
 
 export const DISCOVERY_SCHEDULERS = ["serial/v1", "bounded-concurrent/v1"] as const;
@@ -12,7 +12,7 @@ export interface DiscoveryScheduler { id: DiscoverySchedulerId; concurrency_boun
 
 const sha256 = z.string().regex(/^[a-f0-9]{64}$/);
 const effort = z.enum(["off", "minimal", "low", "medium", "high", "xhigh", "max"]);
-export const HARNESS_IDS = ["claude", "codex", "grok", "antigravity"] as const satisfies readonly Harness["id"][];
+
 /** A route names the harness that runs the phase; the harness implies the model provider. */
 const routeSchema = z.object({ harness: z.enum(HARNESS_IDS), model: z.string().min(1), effort }).strict();
 export const MODEL_ROUTING_SCHEMA = "leveret.model-routing/v2";

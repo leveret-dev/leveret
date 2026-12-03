@@ -1,9 +1,7 @@
 import { join } from "node:path";
 import { HARNESS_SETTINGS_DIR } from "./harness-env.js";
 import { createInterface } from "node:readline";
-import { localLauncher, type Harness, type HarnessEvent, type HarnessOpenOptions, type HarnessSession, type ProcessLauncher, type Usage } from "./harness.js";
-
-const STDERR_TAIL = 2_000;
+import { appendTail, exitMessage, graceKill, localLauncher, ZERO_USAGE, type Harness, type HarnessEvent, type HarnessOpenOptions, type HarnessSession, type ProcessLauncher, type Usage } from "./harness.js";
 
 /** A TOML basic string; JSON escapes are valid TOML escapes, except that TOML also forbids a raw DEL. */
 const toml = (value: string) => JSON.stringify(value).replace(/\x7f/g, "\\u007f");
@@ -81,7 +79,6 @@ export function codexUsage(u: CodexUsage): Usage {
   };
 }
 
-const ZERO: Usage = { input: 0, cachedInput: 0, cacheWrite: 0, output: 0, reasoning: 0 };
 const TOOL_ITEMS = new Set(["mcp_tool_call", "command_execution", "web_search", "file_change", "collab_tool_call"]);
 
 interface Item { id: string; type: string; text?: string; server?: string; tool?: string; status?: string; error?: unknown }
@@ -100,18 +97,16 @@ export class CodexHarness implements Harness {
       async *runTurn(prompt: string, signal: AbortSignal): AsyncIterable<HarnessEvent> {
         const child = launcher.spawn(command, codexArgs(options, launcher.contained), { cwd: options.cwd, env: codexEnv(options) });
         let stderr = "";
-        child.stderr.setEncoding("utf8").on("data", (data: string) => { stderr = (stderr + data).slice(-STDERR_TAIL); });
+        child.stderr.setEncoding("utf8").on("data", (data: string) => { stderr = appendTail(stderr, data); });
         const exited = new Promise<{ code: number | null; signal: NodeJS.Signals | null; error?: Error }>((resolve) => {
           child.once("error", (error) => resolve({ code: null, signal: null, error }));
           child.once("close", (code, sig) => resolve({ code, signal: sig }));
         });
-        let killTimer: NodeJS.Timeout | undefined;
         let stopped = false;
+        const terminate = graceKill(child, killGraceMs);
         const kill = () => {
           stopped = true;
-          if (child.exitCode !== null || child.signalCode !== null || killTimer) return;
-          child.kill("SIGTERM");
-          killTimer = setTimeout(() => child.kill("SIGKILL"), killGraceMs).unref();
+          terminate();
         };
         if (signal.aborted) kill();
         signal.addEventListener("abort", kill, { once: true });
@@ -157,15 +152,14 @@ export class CodexHarness implements Harness {
           running.delete(kill);
         }
         const exit = await exited;
-        clearTimeout(killTimer);
 
-        const turnUsage = usage ?? { ...ZERO };
+        const turnUsage = usage ?? { ...ZERO_USAGE };
         if (stopped) {
           yield { type: "terminal", status: "interrupted", usage: turnUsage };
           return;
         }
         if (exit.error) errors.push(exit.error.message);
-        else if (exit.code !== 0) errors.push(`codex exited with ${exit.signal ? `signal ${exit.signal}` : `code ${exit.code}`}`);
+        else if (exit.code !== 0) errors.push(exitMessage("codex", exit.code, exit.signal));
         if (errors.length === 0 && usage) {
           yield { type: "terminal", status: "completed", usage };
           return;

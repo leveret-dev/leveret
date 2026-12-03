@@ -44,7 +44,6 @@ import { cacheRunSchema } from "../review-cache.js";
 import {
   discoveryScheduler,
   experimentVariableIdentity,
-  HARNESS_IDS,
   loadModelRouting,
   stableSha256,
   type DiscoveryScheduler,
@@ -66,8 +65,8 @@ import {
   type DiscoveryMode,
   type SpecializedDiscoveryResult,
 } from "./discovery-legs.js";
-import { localLauncher, type Harness, type HarnessEvent, type ProcessLauncher, type Usage } from "./harness.js";
-import { checkEffort, DEFAULT_HARNESS, DEFAULT_MODELS, HARNESS_LOGIN_VARS, harnessEnv } from "./harness-env.js";
+import { addUsage, HARNESS_IDS, ZERO_USAGE, type Harness, type HarnessEvent, type ProcessLauncher, type Usage } from "./harness.js";
+import { checkEffort, DEFAULT_HARNESS, DEFAULT_MODELS, HARNESS_LOGIN_VARS, HARNESS_SETTINGS_DIR, harnessEnv } from "./harness-env.js";
 import { ClaudeHarness } from "./harness-claude.js";
 import { CodexHarness } from "./harness-codex.js";
 import { GrokHarness } from "./harness-grok.js";
@@ -225,19 +224,11 @@ export interface PhaseUsage extends Usage {
 
 /** Usage summed per phase and over the review. */
 export function usageSummary(usage: PhaseUsage[]): { phases: Record<string, Usage>; total: Usage } {
-  const add = (sum: Usage, u: Usage): Usage => ({
-    input: sum.input + u.input,
-    cachedInput: sum.cachedInput + u.cachedInput,
-    cacheWrite: (sum.cacheWrite ?? 0) + (u.cacheWrite ?? 0),
-    output: sum.output + u.output,
-    reasoning: (sum.reasoning ?? 0) + (u.reasoning ?? 0),
-  });
-  const zero = (): Usage => ({ input: 0, cachedInput: 0, cacheWrite: 0, output: 0, reasoning: 0 });
   const phases: Record<string, Usage> = {};
-  let total = zero();
+  let total = { ...ZERO_USAGE };
   for (const item of usage) {
-    phases[item.phase] = add(phases[item.phase] ?? zero(), item);
-    total = add(total, item);
+    phases[item.phase] = addUsage(phases[item.phase] ?? ZERO_USAGE, item);
+    total = addUsage(total, item);
   }
   return { phases, total };
 }
@@ -330,12 +321,12 @@ interface LoginFileSpec {
  * changed copy is written back after the review when it still names the same account (`loginAccount`).
  */
 export const LOGIN_FILES: Partial<Record<HarnessId, LoginFileSpec>> = {
-  codex: { override: "LEVERET_CODEX_AUTH", fallback: (env, home) => join(env.CODEX_HOME ?? join(home, ".codex"), "auth.json"), target: ".codex/auth.json" },
-  grok: { override: "LEVERET_GROK_AUTH", fallback: (env, home) => join(env.GROK_HOME ?? join(home, ".grok"), "auth.json"), target: ".grok/auth.json" },
+  codex: { override: "LEVERET_CODEX_AUTH", fallback: (env, home) => join(env.CODEX_HOME ?? join(home, ".codex"), "auth.json"), target: join(HARNESS_SETTINGS_DIR.codex, "auth.json") },
+  grok: { override: "LEVERET_GROK_AUTH", fallback: (env, home) => join(env.GROK_HOME ?? join(home, ".grok"), "auth.json"), target: join(HARNESS_SETTINGS_DIR.grok, "auth.json") },
   antigravity: {
     override: "LEVERET_ANTIGRAVITY_AUTH",
     fallback: (_env, home) => join(home, ".gemini", ANTIGRAVITY_APP_DIR, "acp_token.json"),
-    target: `.gemini/${ANTIGRAVITY_APP_DIR}/acp_token.json`,
+    target: join(HARNESS_SETTINGS_DIR.antigravity, ANTIGRAVITY_APP_DIR, "acp_token.json"),
   },
 };
 
@@ -414,9 +405,9 @@ export type HarnessFactory = (id: HarnessId, launcher: ProcessLauncher | undefin
 export const createHarness: HarnessFactory = (id, launcher) => {
   switch (id) {
     case "claude": return new ClaudeHarness(undefined, launcher);
-    case "codex": return new CodexHarness("codex", 5_000, launcher ?? localLauncher);
-    case "grok": return new GrokHarness("grok", 5_000, launcher ?? localLauncher);
-    case "antigravity": return new AntigravityHarness("agy", 5_000, launcher ?? localLauncher);
+    case "codex": return new CodexHarness(undefined, undefined, launcher);
+    case "grok": return new GrokHarness(undefined, undefined, launcher);
+    case "antigravity": return new AntigravityHarness(undefined, undefined, launcher);
   }
 };
 
@@ -589,6 +580,7 @@ export async function runPhase(options: RunPhaseOptions): Promise<unknown> {
   const toolNames = phaseToolIdentityWithSubmission(options.tools, options.submission).names;
   // The turn prompt: the phase's instructions, then its input, after the standing instructions when work/ has no file for them.
   const prompt = runtime.run.turnPrompt(`${options.instructions}\n${options.prompt}`);
+  const promptSha = sha256(prompt);
   for (let attempt = 1; attempt <= 2; attempt++) {
     if (options.attemptCounter) options.attemptCounter.count = attempt;
     const context = { phase: options.phase, attempt };
@@ -619,7 +611,7 @@ export async function runPhase(options: RunPhaseOptions): Promise<unknown> {
     try {
       await options.audit?.record("prompts", "attempt_started", {
         prompt,
-        prompt_sha256: sha256(prompt),
+        prompt_sha256: promptSha,
         phase_instructions_sha256: sha256(options.instructions),
         active_tools: toolNames,
       }, context);
@@ -628,7 +620,7 @@ export async function runPhase(options: RunPhaseOptions): Promise<unknown> {
         model: route.model,
         effort: route.effort,
         sandbox: runtime.container ? "container" : "none",
-        prompt_sha256: sha256(prompt),
+        prompt_sha256: promptSha,
       }, context);
       if (options.signal?.aborted) throw options.signal.reason ?? new Error("phase was aborted");
       const remainingMs = phaseDeadline - Date.now();
@@ -691,12 +683,13 @@ export async function runPhase(options: RunPhaseOptions): Promise<unknown> {
       }
       await session?.close().catch(() => {});
       await mcp.close();
-      const usage: Usage = terminal?.usage ?? { input: 0, cachedInput: 0, cacheWrite: 0, output: 0, reasoning: 0 };
-      options.usage.push({ phase: options.phase, attempt, harness: route.harness, model: route.model, status: terminal?.status ?? "missing", ...usage });
+      const usage: Usage = terminal?.usage ?? { ...ZERO_USAGE };
+      const status = terminal?.status ?? "missing";
+      options.usage.push({ phase: options.phase, attempt, harness: route.harness, model: route.model, status, ...usage });
       await options.audit?.record("provider", "response_metadata", {
         harness: route.harness,
         model: route.model,
-        status: terminal?.status ?? "missing",
+        status,
         error: terminal?.error,
         usage,
       }, context);
@@ -931,6 +924,9 @@ export async function runReview(options: ReviewOptions): Promise<void> {
       serenaBundleSha256,
     });
     const harnesses = [...new Set(Object.values(routing.routes).map((route) => route.harness))].sort();
+    const images = sandbox.sandbox === "container" ? Object.fromEntries(harnesses.map((harness) => [harness, LEVERET_IMAGES[harness]])) : null;
+    const sandboxIdentity = sandbox.sandbox === "container" ? { level: "container", runtime: sandbox.runtime, images } : { level: "none" };
+    const docNames = Object.keys(runtime.docs).sort();
     await audit?.writeCapabilities({
       provider_visibility: Object.fromEntries(harnesses.map((harness) => [harness, {
         assembled_request_payload: "unavailable-from-harness",
@@ -941,12 +937,10 @@ export async function runReview(options: ReviewOptions): Promise<void> {
         hidden_provider_reasoning: "unavailable",
       }])),
       model_routing: { schema: routing.config.schema, mode: routing.config.mode, sha256: routing.sha256, source: routing.source, routes: routing.routes },
-      sandbox: sandbox.sandbox === "container"
-        ? { level: "container", runtime: sandbox.runtime, images: Object.fromEntries(harnesses.map((harness) => [harness, LEVERET_IMAGES[harness]])) }
-        : { level: "none" },
+      sandbox: sandboxIdentity,
       resources: {
         reviewed_checkout: "material-under-work/project",
-        docs: Object.keys(runtime.docs).sort(),
+        docs: docNames,
         host_settings: "excluded-per-run-home",
       },
       tool_capabilities: { ...bundle.capabilities, evidence_pack: evidencePack.schema, guidance: guidance.schema },
@@ -999,8 +993,8 @@ export async function runReview(options: ReviewOptions): Promise<void> {
         verifier_role: "targeted-verifier",
         phase_deadline_ms: runtime.deadlineMs,
         sandbox: sandbox.sandbox,
-        harness_images: sandbox.sandbox === "container" ? Object.fromEntries(harnesses.map((harness) => [harness, LEVERET_IMAGES[harness]])) : null,
-        docs: Object.keys(runtime.docs).sort(),
+        harness_images: images,
+        docs: docNames,
         profile_config_sha256: evidencePack.provenance.profileConfigSha256,
         profile_source_sha256: evidencePack.provenance.profileSourceSha256,
         java_references: bundle.capabilities.java_references,
@@ -1243,10 +1237,8 @@ export async function runReview(options: ReviewOptions): Promise<void> {
     out.run_configuration = {
       harness: verifierRoute.harness,
       harnesses: harnesses,
-      sandbox: sandbox.sandbox === "container"
-        ? { level: "container", runtime: sandbox.runtime, images: Object.fromEntries(harnesses.map((harness) => [harness, LEVERET_IMAGES[harness]])) }
-        : { level: "none" },
-      docs: Object.keys(runtime.docs).sort(),
+      sandbox: sandboxIdentity,
+      docs: docNames,
       process: { pid: process.pid, hostname: hostname(), wall_time: new Date().toISOString(), monotonic_time_origin_ms: performance.timeOrigin },
       client: "leveret-runner",
       model: `${verifierRoute.harness}/${verifierRoute.model}`,

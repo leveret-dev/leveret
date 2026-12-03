@@ -72,7 +72,6 @@ export interface ToolContext {
 /** A harness-neutral tool: the MCP server lists and calls it. */
 export interface LeveretTool<T extends TSchema = TSchema> {
   name: string;
-  label: string;
   description: string;
   inputSchema: T;
   execute(params: Static<T>, ctx: ToolContext): Promise<ToolResult>;
@@ -115,7 +114,6 @@ export function phaseSubmissionTool<T>(
 ): LeveretTool {
   return tool({
     name: PHASE_SUBMISSION_TOOL,
-    label: "Submit phase result",
     description: "Submit the completed phase result. This is the terminal output channel; call it once after all required evidence and accounting are complete.",
     inputSchema: submission.parameters,
     async execute(params) {
@@ -197,7 +195,6 @@ export async function buildLeveretTools(options: LeveretToolsOptions): Promise<L
   const tools: LeveretTool[] = [
     tool({
       name: "leveret_read",
-      label: "Read reviewed file",
       description: "Read a UTF-8 text file contained by the reviewed checkout. Absolute paths and escaping symlinks are rejected.",
       inputSchema: Type.Object({
         path: Type.String(),
@@ -218,7 +215,6 @@ export async function buildLeveretTools(options: LeveretToolsOptions): Promise<L
     }),
     tool({
       name: "leveret_grep",
-      label: "Search reviewed text",
       description: "Regex-search files inside the reviewed checkout with ripgrep. Symlink escapes are rejected and symlinks are not followed.",
       inputSchema: Type.Object({ pattern: Type.String(), path: Type.Optional(Type.String()) }),
       async execute(params) {
@@ -234,7 +230,6 @@ export async function buildLeveretTools(options: LeveretToolsOptions): Promise<L
     }),
     tool({
       name: "leveret_find",
-      label: "Find reviewed files",
       description: "List files matching a glob inside the reviewed checkout. Symlinks are not followed.",
       inputSchema: Type.Object({ glob: Type.String(), path: Type.Optional(Type.String()) }),
       async execute(params) {
@@ -250,7 +245,6 @@ export async function buildLeveretTools(options: LeveretToolsOptions): Promise<L
     }),
     tool({
       name: "leveret_ls",
-      label: "List reviewed directory",
       description: "List one directory contained by the reviewed checkout. Escaping symlinks are rejected.",
       inputSchema: Type.Object({ path: Type.Optional(Type.String()) }),
       async execute(params) {
@@ -261,7 +255,6 @@ export async function buildLeveretTools(options: LeveretToolsOptions): Promise<L
     }),
     tool({
       name: "leveret_scan",
-      label: "Leveret scan",
       description: "Run Leveret's deterministic engines. Results are review leads, not verdicts.",
       inputSchema: Type.Object({
         base: Type.Optional(Type.String()),
@@ -291,7 +284,6 @@ export async function buildLeveretTools(options: LeveretToolsOptions): Promise<L
     }),
     tool({
       name: "leveret_diff",
-      label: "Scoped change evidence",
       description: "Return the compact pinned change manifest, or bounded patches for explicit manifest paths. Patch responses are paginated and never exceed the byte budget.",
       inputSchema: Type.Union([
         Type.Object({ kind: Type.Literal("manifest") }),
@@ -314,7 +306,6 @@ export async function buildLeveretTools(options: LeveretToolsOptions): Promise<L
     }),
     tool({
       name: "leveret_context",
-      label: "Leveret context",
       description: "Return complexity, churn, and recency for prioritization; never treat it as a finding.",
       inputSchema: Type.Object({ files: Type.Array(Type.String()) }),
       async execute(params) {
@@ -324,7 +315,6 @@ export async function buildLeveretTools(options: LeveretToolsOptions): Promise<L
     }),
     tool({
       name: "leveret_ast_search",
-      label: "Leveret AST search",
       description: "Find syntax-shaped occurrences with ast-grep. This does not establish dependency relationships.",
       inputSchema: Type.Object({
         pattern: Type.String(),
@@ -340,7 +330,6 @@ export async function buildLeveretTools(options: LeveretToolsOptions): Promise<L
     }),
     tool({
       name: "leveret_memory",
-      label: "Leveret memory",
       description: "List the reviewed repository's stored finding verdicts and human-taught conventions.",
       inputSchema: Type.Object({}),
       async execute() {
@@ -353,7 +342,6 @@ export async function buildLeveretTools(options: LeveretToolsOptions): Promise<L
     const bridge = options.inspectJava;
     tools.push(tool({
       name: "leveret_java_references",
-      label: "Checked Java method references",
       description: "Query checked references to one exact Java method outside the pinned diff. Returns independent unresolved coverage and bounded continuation; a method-reference expression is not a call.",
       inputSchema: Type.Object({
         side: Type.Union([Type.Literal("base"), Type.Literal("head")]),
@@ -391,7 +379,6 @@ export async function buildLeveretTools(options: LeveretToolsOptions): Promise<L
     tools.push(
       tool({
         name: "codegraph_explore",
-        label: "CodeGraph explore",
         description: "Return relevant symbols, source, and call paths for an architectural question.",
         inputSchema: Type.Object({ query: Type.String(), max_files: Type.Optional(Type.Number({ minimum: 1, maximum: 50 })) }),
         async execute(params) {
@@ -400,7 +387,6 @@ export async function buildLeveretTools(options: LeveretToolsOptions): Promise<L
       }),
       tool({
         name: "codegraph_node",
-        label: "CodeGraph node",
         description: "Return one symbol or file with its caller/callee or dependent trail.",
         inputSchema: Type.Object({ name: Type.String() }),
         async execute(params) {
@@ -409,7 +395,6 @@ export async function buildLeveretTools(options: LeveretToolsOptions): Promise<L
       }),
       tool({
         name: "codegraph_impact",
-        label: "CodeGraph impact",
         description: "Traverse the impact radius of changing a symbol.",
         inputSchema: Type.Object({ symbol: Type.String(), depth: Type.Optional(Type.Number({ minimum: 1, maximum: 10 })) }),
         async execute(params) {
@@ -418,7 +403,6 @@ export async function buildLeveretTools(options: LeveretToolsOptions): Promise<L
       }),
       tool({
         name: "codegraph_affected",
-        label: "CodeGraph affected tests",
         description: "Find tests affected by the supplied changed files.",
         inputSchema: Type.Object({ files: Type.Array(Type.String()), depth: Type.Optional(Type.Number({ minimum: 1, maximum: 10 })) }),
         async execute(params) {
@@ -433,7 +417,6 @@ export async function buildLeveretTools(options: LeveretToolsOptions): Promise<L
   if (options.sandboxed) {
     tools.push(tool({
       name: "leveret_probe",
-      label: "Bounded probe",
       description: "Execute one non-shell command inside the declared review sandbox. Exit, signal, timeout, stdout, and stderr are returned as structured evidence.",
       inputSchema: Type.Object({
         command: Type.String(),

@@ -34,7 +34,6 @@ async function scriptedRuntime(harness: Harness): Promise<HarnessRuntime> {
 
 const echo: LeveretTool = {
   name: "leveret_echo",
-  label: "Echo",
   description: "Echoes its input.",
   inputSchema: Type.Object({ text: Type.String() }),
   async execute(params) {

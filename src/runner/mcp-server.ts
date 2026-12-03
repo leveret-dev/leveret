@@ -5,13 +5,12 @@ import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { CallToolRequestSchema, ListToolsRequestSchema, type CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { Value } from "typebox/value";
-import { executeWithEvidence, phaseSubmissionTool, type LeveretTool, type PhaseSubmission, type ToolOutcome } from "./tools.js";
+import { executeWithEvidence, phaseSubmissionTool, type LeveretTool, type PhaseSubmission } from "./tools.js";
 
 export interface LeveretMcpOptions<T = unknown> {
   tools: LeveretTool[];
   submission?: PhaseSubmission<T>;
   onSubmit?: (value: T) => void;
-  onToolOutcome?: (evidenceId: string, outcome: ToolOutcome) => void;
   /** Unix socket to listen on; it is mounted into the harness container, so no network path to the host is needed. */
   socketPath: string;
   /** The harness's user, when it is not the host user (`Container.owner`): the socket is handed to it. */
@@ -58,7 +57,7 @@ export async function startLeveretMcp<T>(options: LeveretMcpOptions<T>): Promise
         const invalid = Value.Errors(tool.inputSchema, params)[0];
         if (invalid) return toolError(`invalid arguments for ${tool.name}: ${invalid.instancePath || "/"} ${invalid.message}`);
         const evidenceId = `ev-${++counter}-${randomBytes(3).toString("hex")}`;
-        return { content: (await executeWithEvidence(tool, params, { evidenceId, signal: extra.signal }, options.onToolOutcome)).content };
+        return { content: (await executeWithEvidence(tool, params, { evidenceId, signal: extra.signal })).content };
       } catch (error) {
         return toolError(error instanceof Error ? error.message : String(error));
       }

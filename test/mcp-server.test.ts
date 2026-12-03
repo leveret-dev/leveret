@@ -10,7 +10,7 @@ import { z } from "zod";
 import { materializeChangeEvidence } from "../src/change-evidence.js";
 import { startLeveretMcp, type LeveretMcp } from "../src/runner/mcp-server.js";
 import { MCP_SOCKET_URL, unixSocketFetch } from "../src/runner/mcp-socket.js";
-import { buildLeveretTools, zodPhaseSubmission, type LeveretTool, type LeveretToolsBundle, type ToolOutcome } from "../src/runner/tools.js";
+import { buildLeveretTools, zodPhaseSubmission, type LeveretTool, type LeveretToolsBundle } from "../src/runner/tools.js";
 
 const root = mkdtempSync(join(tmpdir(), "leveret-mcp-server-"));
 const repo = join(root, "repo");
@@ -25,10 +25,10 @@ const git = (args: string[]) => execFileSync("git", args, { cwd: repo, env, enco
 
 const throwing: LeveretTool = {
   name: "test_throw",
-  label: "Throw",
   description: "Always fails.",
   inputSchema: { type: "object", properties: { reason: { type: "string" } }, required: ["reason"] } as never,
-  async execute(params) {
+  async execute(params, ctx) {
+    thrownUnder.push(ctx.evidenceId);
     throw new Error(`boom: ${(params as { reason: string }).reason}`);
   },
 };
@@ -36,7 +36,7 @@ const throwing: LeveretTool = {
 let bundle: LeveretToolsBundle;
 let mcp: LeveretMcp;
 const submitted: unknown[] = [];
-const outcomes: Array<[string, ToolOutcome]> = [];
+const thrownUnder: string[] = [];
 
 async function connect(token = mcp.token): Promise<Client> {
   const client = new Client({ name: "leveret-test", version: "0.0.0" });
@@ -69,7 +69,6 @@ beforeAll(async () => {
     tools: [...bundle.tools, throwing],
     submission: zodPhaseSubmission(z.object({ concerns: z.array(z.string()) }).strict()),
     onSubmit: (value) => submitted.push(value),
-    onToolOutcome: (id, outcome) => outcomes.push([id, outcome]),
     socketPath: join(root, "mcp.sock"),
   });
 }, 30_000);
@@ -120,7 +119,7 @@ describe("Leveret MCP server", () => {
     await expect(connect("wrong")).rejects.toThrow();
   });
 
-  it("prefixes tool results with a server-minted evidence id and reports the outcome under it", async () => {
+  it("prefixes tool results with a server-minted evidence id", async () => {
     const client = await connect();
     try {
       const result = await client.callTool({ name: "leveret_diff", arguments: { kind: "manifest" } });
@@ -129,7 +128,6 @@ describe("Leveret MCP server", () => {
       const id = /^evidence_id: (ev-\d+-[0-9a-f]+)\n/.exec(text)?.[1];
       expect(id).toBeDefined();
       expect(text).toContain("a.txt");
-      expect(outcomes).toContainEqual([id, { timedOut: false, nonzeroExit: false }]);
       const again = firstText(await client.callTool({ name: "leveret_diff", arguments: { kind: "manifest" } }));
       expect(again).not.toContain(`evidence_id: ${id}\n`);
     } finally {
@@ -169,9 +167,7 @@ describe("Leveret MCP server", () => {
       const failed = await client.callTool({ name: "test_throw", arguments: { reason: "nope" } });
       expect(failed.isError).toBe(true);
       expect(firstText(failed)).toBe("boom: nope");
-      const outcome = outcomes.at(-1)!;
-      expect(outcome[0]).toMatch(/^ev-\d+-[0-9a-f]+$/);
-      expect(outcome[1]).toEqual({ timedOut: false, nonzeroExit: false });
+      expect(thrownUnder.at(-1)).toMatch(/^ev-\d+-[0-9a-f]+$/);
       const ok = await client.callTool({ name: "leveret_memory", arguments: {} });
       expect(ok.isError).toBeFalsy();
       expect(firstText(ok)).toMatch(/^evidence_id: ev-/);

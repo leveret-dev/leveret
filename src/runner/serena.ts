@@ -358,7 +358,6 @@ export async function connectSerena(repo: string, runtimeRoot: string, command =
       .filter((tool) => READ_ONLY_TOOLS.has(tool.name))
       .map((tool) => ({
         name: `lsp_${tool.name}`,
-        label: `LSP ${tool.name}`,
         description: tool.description ?? `Serena ${tool.name}`,
         inputSchema: tool.inputSchema as TSchema,
         async execute(params, { signal }) {

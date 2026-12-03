@@ -1,7 +1,7 @@
 import { query as sdkQuery, type EffortLevel, type ModelUsage, type Options, type SDKResultMessage } from "@anthropic-ai/claude-agent-sdk";
 import { join } from "node:path";
 import { HARNESS_SETTINGS_DIR } from "./harness-env.js";
-import type { Harness, HarnessEvent, HarnessOpenOptions, HarnessSession, ProcessLauncher, Usage } from "./harness.js";
+import { appendTail, type Harness, type HarnessEvent, type HarnessOpenOptions, type HarnessSession, type ProcessLauncher, type Usage } from "./harness.js";
 
 /** Read-only built-ins the reviewer may use; lenses look things up online, so the web tools stay. */
 export const CLAUDE_READ_ONLY_TOOLS = ["Read", "Grep", "Glob", "WebFetch", "WebSearch"];
@@ -11,21 +11,19 @@ export const CLAUDE_READ_ONLY_TOOLS = ["Read", "Grep", "Glob", "WebFetch", "WebS
  */
 export const CLAUDE_TOOLS = [...CLAUDE_READ_ONLY_TOOLS, "ToolSearch"];
 
-const STDERR_TAIL = 2_000;
 
 /**
  * Starts the `claude` CLI through the launcher (inside the review's container) instead of the SDK's bundled
  * binary on the host. The SDK does not read stderr from a custom process, so it is forwarded here.
  */
-function launcherSpawn(launcher: ProcessLauncher, stderr?: (data: string) => void): Pick<Options, "pathToClaudeCodeExecutable" | "spawnClaudeCodeProcess"> {
+function launcherSpawn(launcher: ProcessLauncher, stderr: (data: string) => void): Pick<Options, "pathToClaudeCodeExecutable" | "spawnClaudeCodeProcess"> {
   return {
     // A bare name is resolved on the container's PATH, where the image installs the matching CLI.
     pathToClaudeCodeExecutable: "claude",
     spawnClaudeCodeProcess: ({ command, args, cwd, env }) => {
       const defined = Object.fromEntries(Object.entries(env).filter((entry): entry is [string, string] => entry[1] !== undefined));
       const child = launcher.spawn(command, args, { cwd: cwd ?? "/", env: defined });
-      if (stderr) child.stderr.setEncoding("utf8").on("data", stderr);
-      else child.stderr.resume();
+      child.stderr.setEncoding("utf8").on("data", stderr);
       return child;
     },
   };
@@ -41,7 +39,7 @@ function readRules(o: HarnessOpenOptions, contained: boolean): string[] {
   return [...(o.readable ?? [o.cwd]).flatMap((path) => [`Read(/${path})`, `Read(/${path}/**)`]), "WebFetch", "WebSearch"];
 }
 
-export function claudeQueryOptions(o: HarnessOpenOptions, abortController: AbortController, stderr?: (data: string) => void, launcher?: ProcessLauncher): Options {
+export function claudeQueryOptions(o: HarnessOpenOptions, abortController: AbortController, stderr: (data: string) => void, launcher?: ProcessLauncher): Options {
   const configDir = join(o.home, HARNESS_SETTINGS_DIR.claude);
   return {
     cwd: o.cwd,
@@ -70,7 +68,7 @@ export function claudeQueryOptions(o: HarnessOpenOptions, abortController: Abort
       ENABLE_CLAUDEAI_MCP_SERVERS: "false",
     },
     abortController,
-    ...(stderr ? { stderr } : {}),
+    stderr,
     ...(launcher ? launcherSpawn(launcher, stderr) : {}),
   };
 }
@@ -144,7 +142,7 @@ export class ClaudeHarness implements Harness {
         let terminal: HarnessEvent | undefined;
         let failure: string | undefined;
         try {
-          const turn = query({ prompt, options: claudeQueryOptions(options, controller, (data) => { stderr = (stderr + data).slice(-STDERR_TAIL); }, launcher) });
+          const turn = query({ prompt, options: claudeQueryOptions(options, controller, (data) => { stderr = appendTail(stderr, data); }, launcher) });
           for await (const message of turn) {
             if (message.type === "assistant") {
               if (message.message.usage) callUsage.set(message.message.id, apiUsage(message.message.usage));
