@@ -7,7 +7,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { CONTAINER_MCP_COMMAND, LEVERET_IMAGES, LEVERET_PACKAGE_DIR, resolveSandbox, startContainer, type Container } from "../src/runner/container.js";
 import type { Harness } from "../src/runner/harness.js";
 import { startLeveretMcp, type LeveretMcp } from "../src/runner/mcp-server.js";
-import { HARNESS_SETTINGS_DIR } from "../src/runner/harness-env.js";
+import { HARNESS_INSTRUCTIONS_FILE, HARNESS_SETTINGS_DIR } from "../src/runner/harness-env.js";
 import { prepareRun, type RunDir } from "../src/runner/run-dir.js";
 
 // Needs Docker or Podman, the harness images (`npm run container:build`) and the built package (`npm run build`).
@@ -47,7 +47,7 @@ describe.skipIf(built.length === 0).each(built.length ? built : (["claude"] as c
   beforeAll(async () => {
     const checkout = await mkdtemp(join(tmpdir(), "leveret-checkout-"));
     await writeFile(join(checkout, "README.md"), "hello\n");
-    run = await prepareRun({ harness, checkout, sandbox: "container" });
+    run = await prepareRun({ harness, checkout, systemPrompt: "# Leveret\n", sandbox: "container" });
     const ping = { name: "leveret_ping", label: "Ping", description: "Returns pong.", inputSchema: { type: "object", properties: {} }, async execute() { return { content: [{ type: "text" as const, text: "pong" }], details: {} }; } };
     mcp = await startLeveretMcp({ tools: [ping], socketPath: run.socketPath });
     container = await startContainer({ runtime: runtime as "docker" | "podman", harness, run });
@@ -126,8 +126,10 @@ describe.skipIf(built.length === 0).each(built.length ? built : (["claude"] as c
     const write = (path: string) => inContainer("sh", ["-c", 'echo x > "$1"', "sh", path]);
     expect((await inContainer("sh", ["-c", 'pwd; echo "$HOME"'])).stdout).toBe("/home/leveret/work\n/home/leveret\n");
     expect((await inContainer("cat", ["project/README.md"])).stdout).toBe("hello\n");
-    expect((await inContainer("ls", ["-A"])).stdout.split("\n").filter(Boolean)).toEqual(["project"]);
+    const instructions = HARNESS_INSTRUCTIONS_FILE[harness];
+    expect((await inContainer("ls", ["-A"])).stdout.split("\n").filter(Boolean)).toEqual(instructions ? [instructions, "project"] : ["project"]);
     expect((await write("/home/leveret/work/project/README.md")).code).not.toBe(0);
+    if (instructions) expect((await write(`/home/leveret/work/${instructions}`)).code).not.toBe(0);
     expect((await write("/home/leveret/work/new")).code).not.toBe(0);
     expect((await write("/run/leveret/new")).code).not.toBe(0);
     expect((await write("/opt/leveret/package.json")).code).not.toBe(0);

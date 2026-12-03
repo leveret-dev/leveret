@@ -16,6 +16,17 @@ export const HARNESS_SETTINGS_DIR: Record<Harness["id"], string> = {
   antigravity: ".gemini",
 };
 
+/**
+ * The file in the working directory each harness loads Leveret's instructions (the system prompt) from,
+ * under the name it reads natively; `prepareRun` writes it. A harness without one gets the system prompt
+ * from its adapter: Claude Code through `systemPrompt` (with `settingSources: []` it loads no CLAUDE.md),
+ * Grok Build as the first prompt block (it loads AGENTS.md only in a trusted folder), Antigravity through
+ * its `_meta` system-prompt append.
+ */
+export const HARNESS_INSTRUCTIONS_FILE: Partial<Record<Harness["id"], string>> = {
+  codex: "AGENTS.md",
+};
+
 const PASSED = ["PATH", "LANG", "TZ"];
 
 /**

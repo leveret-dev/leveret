@@ -1,8 +1,8 @@
-import { mkdir, mkdtemp, rm, stat, symlink } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import type { Harness } from "./harness.js";
-import { HARNESS_SETTINGS_DIR } from "./harness-env.js";
+import { HARNESS_INSTRUCTIONS_FILE, HARNESS_SETTINGS_DIR } from "./harness-env.js";
 
 /** The harness user's home inside the container: the per-run home, with the working directory `work/` beneath it. */
 export const CONTAINER_HOME = "/home/leveret";
@@ -32,6 +32,11 @@ export interface PrepareRunOptions {
   harness: Harness["id"];
   /** The checkout under review; it is never copied, only mounted (or linked) at `work/project/`. */
   checkout: string;
+  /**
+   * Leveret's instructions. They become a file in `work/` only for a harness that loads them from one
+   * (`HARNESS_INSTRUCTIONS_FILE`), under the name it reads; `work/` holds no file the harness does not read.
+   */
+  systemPrompt: string;
   /** Local documentation (`--docs <name>=<path>`), read-only at `work/docs/<name>`. */
   docs?: Record<string, string>;
   sandbox: Sandbox;
@@ -52,6 +57,7 @@ async function directory(path: string, what: string): Promise<string> {
  * <run>/home/                the per-run home (container: /home/leveret, writable)
  * <run>/home/.claude/        the harness's settings and login directory (.claude, .codex, .grok or .gemini)
  * <run>/work/                the harness's working directory (container: /home/leveret/work, read-only)
+ * <run>/work/AGENTS.md       Leveret's instructions, for a harness that loads them from a file (Codex)
  * <run>/work/project/        the checkout (bind mount point, or a symlink with --sandbox=none)
  * <run>/work/docs/<name>/    local documentation
  * <run>/mcp/mcp.sock         Leveret's MCP server (container: /run/leveret/mcp.sock)
@@ -79,6 +85,8 @@ export async function prepareRun(options: PrepareRunOptions): Promise<RunDir> {
     await mkdir(join(home, HARNESS_SETTINGS_DIR[options.harness]), { mode: 0o700 });
     await mkdir(work);
     await mkdir(mcpDir, { mode: 0o700 });
+    const instructions = HARNESS_INSTRUCTIONS_FILE[options.harness];
+    if (instructions) await writeFile(join(work, instructions), options.systemPrompt, { mode: 0o600 });
     const linked = options.sandbox === "none";
     // In the container these are mount points; read-only mounts cannot create them, so they exist up front.
     const place = (target: string, at: string) => linked ? symlink(target, at, "dir") : mkdir(at);

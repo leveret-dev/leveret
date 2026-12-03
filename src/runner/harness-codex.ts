@@ -11,9 +11,8 @@ const toml = (value: string) => JSON.stringify(value).replace(/\x7f/g, "\\u007f"
 /**
  * The `codex exec` arguments of one turn; the prompt follows on stdin (`-`).
  *
- * The system prompt goes in `developer_instructions`, a developer message added after Codex's own base
- * instructions. `model_instructions_file` would replace those base instructions (tool guidance tuned per
- * model), and no file form of `developer_instructions` exists; a single argument may hold 128 KiB on Linux.
+ * The system prompt is not on the argv: Codex loads it natively from `AGENTS.md` in the working directory,
+ * which `prepareRun` writes (`HARNESS_INSTRUCTIONS_FILE`).
  */
 export function codexArgs(o: HarnessOpenOptions, contained = false): string[] {
   const mcp = [
@@ -38,12 +37,13 @@ export function codexArgs(o: HarnessOpenOptions, contained = false): string[] {
     // container, its read-only mounts, dropped capabilities and network lock are the sandbox instead.
     "-c", `sandbox_mode=${contained ? '"danger-full-access"' : '"read-only"'}`,
     "-c", 'approval_policy="never"',
-    // Instruction discovery stops at the cwd: an AGENTS.md in work/ would load, `project/` and parents do not.
+    // Instruction discovery stops at the cwd: work/AGENTS.md (Leveret's) loads, `project/` and parents do not.
     "-c", "project_root_markers=[]",
+    // Codex cuts AGENTS.md at 32 KiB by default; Leveret's instructions are never truncated silently.
+    "-c", "project_doc_max_bytes=1048576",
     "-c", 'history.persistence="none"',
     "-c", "skills.bundled.enabled=false",
     "--disable", "hooks", "--disable", "plugins", "--disable", "apps", "--disable", "memories",
-    "-c", `developer_instructions=${toml(o.systemPrompt)}`,
     "-c", `mcp_servers.leveret={ ${mcp.join(", ")} }`,
     "-",
   ];
