@@ -1,0 +1,37 @@
+> Pre-walk by a quick scout. Not complete, possibly wrong, and no limit on where the reviewer looks.
+
+- `tests/dns_proxy/conftest.py:20` — shared module-directory setup, boot/shutdown, specialized fixture ordering, and certificate lifetime.
+- `tests/dns_proxy/frontend_helpers.py:45` — listener setup, fake resolver/authority behavior, client timeouts, concurrent exchanges, and subprocess lifetime.
+- `tests/dns_proxy/test_integration_unbound.py:71` — generated Unbound configuration, Docker image reuse, host networking, readiness, shared state, and teardown.
+- `tests/dns_proxy/test_unbound_clause_shape.py:51` — separate container runner, socket inventory, fixed ports, and PHP clause extraction.
+- `tests/dns_proxy/dot_helpers.py:23` — released port probe, OpenSSL invocation, XML fixture construction, and TLS client teardown.
+- `tests/dns_proxy/hang_guard.py:18` — process-wide alarm setup, handler restoration, and platform assumptions.
+- `tests/conftest.py:1` — inherited builtins injection, import paths, autouse reset, and session timing sink.
+- `pyproject.toml:100` — default collection and xdist worker behavior shared by these fixtures.
+- `.github/workflows/test.yml:70` — CI Python matrix, runner environment, canonical pytest command, and skip gate.
+- `tests/skip-allowlist.txt:79` — UID-conditioned privilege-test IDs checked by CI.
+- `tests/dns_proxy/test_privilege_drop.py:161` — test account and interpreter discovery, temporary module files, process ownership observation, and cleanup.
+- `tests/dns_proxy/test_connection_limits.py:33` — listener parametrization, synthetic accept state, client close detection, handshake/idle timing, and log matching.
+- `tests/dns_proxy/test_listen_errors.py:37` — occupied-port fixture, boot stand-ins, and process-exit observations.
+- `tests/dns_proxy/test_dot.py:152` — file-mode checks during SSL setup, temporary key cleanup, version-specific clients, and encrypted-key subprocess behavior.
+- `tests/dns_proxy/test_frontend_e2e.py:49` — helpers for wire and log observations, callback patches, module shutdown, and real listener lifetimes.
+- `tests/dns_proxy/test_hostile.py:76` — test time measurements, mocked descriptor failures, socket/stream stand-ins, and alarm subprocess.
+- `tests/dns_proxy/test_upstream_observer.py:48` — injected callback environment, synthetic response objects, Unix socket lifecycle, and log readiness.
+- `tests/dns_proxy/test_no_module.py:232` — startup recorder, observer-socket observation, and subprocess readiness and termination without a module.
+- `tests/dns_proxy/test_safesearch.py` — target-answer stand-ins, fixture variants, and lookup expectations.
+- `tests/dns_proxy/test_unbound_shim.py` — synthetic qstate and return-message objects, import setup, and callback registrations.
+- `tests/dns_proxy/test_dnswire.py:15` — hand-built packet fixtures, computed expected bytes, and generated truncation cases.
+- `tests/dns_proxy/test_proxyv2.py` — hand-encoded headers and address family fixture expectations.
+- `tests/dns_proxy/frontend_constants.py` — shared module paths, fixture inputs, and callback/boot records.
+- `stubs/python/unboundmodule.py` — repository-wide stand-in for Unbound functions, constants, and DNS object attributes.
+- `tests/test_pfb_unbound.py` — other consumers of the injected Unbound stand-ins and reset state.
+- `src/usr/local/pkg/pfblockerng/pfb_unbound.py:1526` — actual boot, global state, input loading, callback registration, and filesystem effects exercised by the boot fixture.
+- `src/usr/local/pkg/pfblockerng/pfb_unbound.py:3835` — real callbacks and deinit for comparison with test recorders and teardown.
+- `src/usr/local/pkg/pfblockerng/pfb_unbound.py:7387` — real operate state transitions to compare with simulated qstate and events.
+- `src/usr/local/pkg/pfblockerng/dns_proxy/unbound_shim.py:437` — module installation and restoration to compare with inherited import state.
+- `src/usr/local/pkg/pfblockerng/dns_proxy/pfb_dns_proxy.py:707` — service startup and teardown to compare with helper wrappers and monkeypatch ordering.
+- `src/usr/local/pkg/pfblockerng/dns_proxy/pfsense_dot.py:97` — TLS context and temporary key work observed by SSL stand-ins.
+- `src/usr/local/pkg/pfblockerng/dns_proxy/pfb_upstream_observer.py:47` — real registration and response relay inputs used by observer fixtures.
+- `src/usr/local/pkg/pfblockerng/pfblockerng.inc:12290` — real observer selection and resolver configuration to compare with container configuration.
+- `tests/smoke/test_smoke_dns_proxy.py` — live-pfSense environment and service setup to compare with hermetic and container assumptions.
+- `.agents/policy/testing.md:52` — documented test environment, test selection, and JUnit skip policy.

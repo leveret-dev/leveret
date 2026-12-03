@@ -1,0 +1,42 @@
+> Pre-walk by a quick scout. Not complete, possibly wrong, and no limit on where the reviewer looks.
+
+- `src/usr/local/pkg/pfblockerng/dns_proxy/pfb_dns_proxy.py` (327–419) — Client query admission, filtering decisions, CNAME follow-ups, response selection.
+- `src/usr/local/pkg/pfblockerng/dns_proxy/pfb_dns_proxy.py` (505–590) — TCP and UDP peer metadata, framing, concurrency, receive and send limits.
+- `src/usr/local/pkg/pfblockerng/dns_proxy/pfb_dns_proxy.py` (599–665) — Upstream transport, response matching, deadlines, socket lifetime.
+- `src/usr/local/pkg/pfblockerng/dns_proxy/pfb_dns_proxy.py` (267–294, 420–459) — Observer datagram interpretation and Unix socket ownership, permissions and lifecycle.
+- `src/usr/local/pkg/pfblockerng/dns_proxy/pfb_upstream_observer.py` (47–end) — Other end of report schema, source of metadata, socket send path.
+- `src/usr/local/pkg/pfblockerng/dns_proxy/dnswire.py` (131–299) — Wire and presentation name decoding, compression, type-specific record decoding.
+- `src/usr/local/pkg/pfblockerng/dns_proxy/dnswire.py` (299–end) — Response serialization and records derived from module return text.
+- `src/usr/local/pkg/pfblockerng/dns_proxy/pfb_dns_proxy.py` (104–162, 670–end) — CLI, startup environment, module import and privilege transitions.
+- `src/usr/local/pkg/pfblockerng/dns_proxy/unbound_shim.py` (437–end) — Origin and lifetime of the dynamically loaded policy module and its support symbols.
+- `src/usr/local/pkg/pfblockerng/dns_proxy/unbound_shim.py` (168–287, 326–end) — Translation of peer identity, query names, answers and EDNS into the policy API.
+- `src/usr/local/pkg/pfblockerng/dns_proxy/pfsense_dot.py` (39–end) — XML-derived TLS settings and temporary handling of the private key.
+- `src/usr/local/pkg/pfblockerng/dns_proxy/proxyv2.py` (header) and `pfb_dns_proxy.py` (163–178) — Peer and listener endpoint normalization and forwarding metadata.
+- `src/usr/local/pkg/pfblockerng/pfblockerng.inc` (pfb_dns_proxy_listen, pfb_dns_proxy_service) — Generated service arguments, bind addresses, startup identity, log and PID files.
+- `src/usr/local/pkg/pfblockerng/pfblockerng.inc` (pfb_dns_proxy_acl_networks, pfb_dns_proxy_resolver_locked) — Saved resolver policy, access rules, and upstream listener configuration.
+- `src/usr/local/pkg/pfblockerng/pfblockerng.inc` (9860–9990) — Generator for the resolver script and configuration that consume the new Python interfaces.
+- `src/usr/local/pkg/pfblockerng/pfb_python.sh` — Interpreter environment and argument handoff from the generated service.
+- `src/usr/local/pkg/pfblockerng/pfb_unbound.py` (init_standard) — Files and settings read by the filtering module, shared runtime initialization.
+- `src/usr/local/pkg/pfblockerng/pfb_unbound.py` (get_q_name_qstate, get_q_ip, operate) — Consumer of shim identity metadata and query policy state.
+- `src/usr/local/pkg/pfblockerng/pfb_unbound.py` (pfb_apply_control_command, pfb_reload_watcher) — Local control and reload inputs used by the policy module.
+- `src/usr/local/pkg/pfblockerng/pfb_unbound.py` (3891–3947) — Callback consumer of observer-derived metadata and response options.
+- `src/usr/local/pkg/pfblockerng/pfb_unbound.py` (3354–3479) — Persistent query logging, filtering and queue handling.
+- `src/usr/local/pkg/pfblockerng/pfb_unbound.py` (5775–6130) — Manifest and feed-path constraints on indirect input to policy.
+- `src/usr/local/pkg/pfblockerng/pfb_unbound.py` (7193–7386) — SafeSearch auxiliary files and interpretation of CNAME answers.
+- `src/usr/local/pkg/pfblockerng/pfblockerng.inc` (11434 onward) — Producer and ownership contract for module control files.
+- `src/usr/local/www/pfblockerng/pfblockerng_dnsbl.php` (851–1034, 2873–2876) — Administrative settings entry and stored proxy configuration.
+- `src/usr/local/pkg/pfblockerng.xml` (49–53) — Service name, generated entry point and status check.
+- `src/usr/local/pkg/pfblockerng/pfblockerng_install.inc` — Service and runtime file installation and teardown.
+- `stubs/python/unboundmodule.py` — Reference surface for the Unbound objects reproduced by the shim.
+- `tests/dns_proxy/test_hostile.py`, `tests/dns_proxy/test_dnswire.py` — Malformed inputs and wire assumptions exercised by tests.
+- `tests/dns_proxy/test_connection_limits.py` — Admission and resource-limit assertions.
+- `tests/dns_proxy/test_privilege_drop.py`, `tests/dns_proxy/test_listen_errors.py` — Startup ordering and listener failure assertions.
+- `tests/dns_proxy/test_dot.py`, `tests/dns_proxy/dot_helpers.py` — TLS setting and certificate-handling fixtures.
+- `tests/dns_proxy/test_upstream_observer.py` — Report handling and socket assumptions.
+- `tests/dns_proxy/test_proxyv2.py`, `tests/dns_proxy/test_integration_unbound.py` — Peer address forwarding and real resolver integration.
+- `tests/dns_proxy/test_unbound_clause_shape.py` — Test copy of the generated resolver configuration contract.
+- `tests/dns_proxy/test_unbound_shim.py`, `tests/dns_proxy/test_no_module.py` — Module API and startup assumptions.
+- `tests/dns_proxy/test_frontend_e2e.py`, `tests/dns_proxy/frontend_helpers.py`, `tests/dns_proxy/conftest.py` — End-to-end listener and upstream fixture boundaries.
+- `tests/dns_proxy/test_safesearch.py` — Filter policy assertions during upstream CNAME follow-ups.
+- `tests/smoke/test_smoke_dns_proxy.py` — pfSense service wiring exercised outside the Python unit suite.
+- `AGENTS.md`, `CONTRIBUTING.md`, `.agents/context/lang-python.md`, `.agents/context/pfsense-live.md` — Project review, runtime and platform rules.
