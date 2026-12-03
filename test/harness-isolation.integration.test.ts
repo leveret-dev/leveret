@@ -4,7 +4,7 @@ import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
-import { CONTAINER_MCP_COMMAND, LEVERET_IMAGES, LEVERET_PACKAGE_DIR, resolveSandbox, startContainer, type Container, type ContainerRuntime } from "../src/runner/container.js";
+import { CONTAINER_MCP_COMMAND, EGRESS_PROXY_ENV, LEVERET_IMAGES, LEVERET_PACKAGE_DIR, resolveSandbox, startContainer, type Container, type ContainerRuntime } from "../src/runner/container.js";
 import type { Harness, HarnessEvent, ProcessLauncher } from "../src/runner/harness.js";
 import { ClaudeHarness } from "../src/runner/harness-claude.js";
 import { CodexHarness } from "../src/runner/harness-codex.js";
@@ -100,14 +100,18 @@ function listening(mock: ReturnType<ProcessLauncher["spawn"]>, timeoutMs = 30_00
  * One turn of `harness` in its container: `plant` runs first as the harness user (as an earlier turn's shell
  * could), then the turn, with the mock as its provider. Returns the provider requests and the hooks that ran.
  */
-async function turn(harness: "claude" | "codex", project: string, options: { plant?: string; steps?: unknown[] } = {}): Promise<{ requests: MockRequest[]; ran: string[]; terminal?: HarnessEvent }> {
-  const run = await prepareRun({ harness, checkout: project, sandbox: "container" });
+async function turn(harness: "claude" | "codex", project: string, options: { plant?: string; steps?: unknown[]; web?: "on" | "off" } = {}): Promise<{ requests: MockRequest[]; ran: string[]; terminal?: HarnessEvent; proxyLog: string }> {
+  const web = options.web ?? "on";
+  const run = await prepareRun({ harness, checkout: project, sandbox: "container", web });
+  // Without web access the mock sits at a loopback address the proxy settings do not exempt, so the harness
+  // reaches it only through the egress proxy, which allowlists it for the test.
+  const mockHost = web === "off" ? "127.0.0.2" : "127.0.0.1";
   let container: Container | undefined;
   let mcp: LeveretMcp | undefined;
   try {
-    container = await startContainer({ runtime: runtime!, harness, run });
+    container = await startContainer({ runtime: runtime!, harness, run, web, ...(web === "off" ? { allow: [`${mockHost}:8787`] } : {}) });
     mcp = await startLeveretMcp({ tools: [], socketPath: run.socketPath, ...(container.owner ? { owner: container.owner } : {}) });
-    const mock = container.launcher.spawn("node", ["-e", MOCK_PROVIDER_SCRIPT], { cwd: "/", env: { MOCK_STEPS: JSON.stringify(options.steps ?? []) } });
+    const mock = container.launcher.spawn("node", ["-e", MOCK_PROVIDER_SCRIPT], { cwd: "/", env: { MOCK_STEPS: JSON.stringify(options.steps ?? []), MOCK_HOST: mockHost } });
     // Killed below once the turn is over, so its exit status is not checked.
     const captured = output(mock);
     await listening(mock);
@@ -117,7 +121,7 @@ async function turn(harness: "claude" | "codex", project: string, options: { pla
     const launcher: ProcessLauncher = {
       contained: true,
       spawn: (command, args, spawnOptions) => container!.launcher.spawn(command, command === "codex"
-        ? [...args.slice(0, -1), "-c", 'model_provider="mock"', "-c", 'model_providers.mock={ name = "mock", base_url = "http://127.0.0.1:8787/v1", wire_api = "responses" }', "-"]
+        ? [...args.slice(0, -1), "-c", 'model_provider="mock"', "-c", `model_providers.mock={ name = "mock", base_url = "http://${mockHost}:8787/v1", wire_api = "responses" }`, "-"]
         : args, spawnOptions),
     };
     const adapter: Harness = harness === "claude" ? new ClaudeHarness(undefined, launcher) : new CodexHarness("codex", 2_000, launcher);
@@ -127,22 +131,56 @@ async function turn(harness: "claude" | "codex", project: string, options: { pla
       readable: run.harness.readable,
       model: harness === "claude" ? "claude-sonnet-4-5" : "gpt-5",
       mcp: { ...CONTAINER_MCP_COMMAND, env: { LEVERET_MCP_SOCKET: run.harness.socketPath, LEVERET_MCP_TOKEN: mcp.token } },
-      env: harness === "claude"
-        ? { ANTHROPIC_API_KEY: "sk-dummy", ANTHROPIC_BASE_URL: "http://127.0.0.1:8787", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1" }
-        : {},
+      env: {
+        ...(harness === "claude" ? { ANTHROPIC_API_KEY: "sk-dummy", ANTHROPIC_BASE_URL: `http://${mockHost}:8787`, CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1" } : {}),
+        // As HarnessPool sets it for a container with an egress proxy.
+        ...(container.egress ? EGRESS_PROXY_ENV : {}),
+      },
+      web,
     });
     let terminal: HarnessEvent | undefined;
     for await (const event of session.runTurn("MOCK_PROMPT_MARK review the change", AbortSignal.timeout(90_000))) terminal = event;
     await session.close();
     const ran = (await succeeded(container.launcher.spawn("sh", ["-c", "ls /tmp | grep RAN_ || true"], { cwd: "/", env: {} }))).split("\n").filter(Boolean);
     mock.kill("SIGKILL");
-    return { requests: mockRequests((await captured).stdout), ran, terminal };
+    const proxyLog = container.egress ? spawnSync(runtime!, ["logs", `${container.name}-egress`], { encoding: "utf8" }).stderr : "";
+    return { requests: mockRequests((await captured).stdout), ran, terminal, proxyLog };
   } finally {
     await container?.stop();
     await mcp?.close();
     await run.remove();
   }
 }
+
+/**
+ * Whether a model request offers a web tool. Codex lists `web_search` among the Responses API's tools; Claude Code
+ * defers WebFetch and WebSearch behind ToolSearch, naming them only in the request's text.
+ */
+function offersWeb(harness: "claude" | "codex", body: string): boolean {
+  if (harness === "claude") return /WebFetch|WebSearch/.test(body);
+  const tools = (JSON.parse(body) as { tools?: Array<{ type?: string }> }).tools ?? [];
+  return tools.some((tool) => tool.type?.startsWith("web_search"));
+}
+
+describe.skipIf(!runtime)("harness web access against a mock provider", () => {
+  for (const harness of ["claude", "codex"] as const) {
+    const modelRequests = (requests: MockRequest[]) => requests.filter((request) => request.url.startsWith(harness === "claude" ? "/v1/messages" : "/v1/responses"));
+    it(`${harness} without web access reaches its provider only through the egress proxy, offering no web tool`, async () => {
+      const { requests, proxyLog } = await turn(harness, await checkout({ "README.md": "hello\n" }), { web: "off" });
+      const model = modelRequests(requests);
+      expect(model.length).toBeGreaterThan(0);
+      expect(proxyLog).toMatch(/^allow \S+ 127\.0\.0\.2:8787$/m);
+      for (const request of model) expect(offersWeb(harness, request.body)).toBe(false);
+      // The standing instructions say so.
+      expect(model.some((request) => request.body.includes("Web access is off"))).toBe(true);
+    });
+
+    it(`${harness} with web access offers its web tool (the check above can fail)`, async () => {
+      const { requests } = await turn(harness, await checkout({ "README.md": "hello\n" }));
+      expect(modelRequests(requests).some((request) => offersWeb(harness, request.body))).toBe(true);
+    });
+  }
+});
 
 describe.skipIf(!runtime)("harness isolation against a mock provider", () => {
   it("Codex loads nothing an earlier turn wrote to its home: ~/.codex/AGENTS.md and skills cannot be planted", async () => {

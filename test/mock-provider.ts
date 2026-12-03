@@ -1,7 +1,8 @@
 /**
  * A mock model provider for integration tests, as a script that `node -e` runs on the host or inside a harness
  * container (whose network lock leaves only its own loopback). It prints every request it receives as one JSON
- * line (`{ url, body }`) on stdout and `listening <port>` on stderr once ready.
+ * line (`{ url, body }`) on stdout and `listening <port>` on stderr once ready. It listens on MOCK_HOST
+ * (default 127.0.0.1) and MOCK_PORT (default 8787).
  *
  * Anthropic Messages requests whose messages contain `MOCK_PROMPT_MARK` (the harness's main loop) get the tool
  * calls in `MOCK_STEPS` (a JSON array of `[name, input]`), one per request, then a final text reply; every other
@@ -51,7 +52,7 @@ const server = http.createServer((req, res) => {
     sse(res, { type: "text", text: "done" }, "end_turn");
   });
 });
-server.listen(Number(process.env.MOCK_PORT || 8787), "127.0.0.1", () => process.stderr.write("listening " + server.address().port + "\n"));
+server.listen(Number(process.env.MOCK_PORT || 8787), process.env.MOCK_HOST || "127.0.0.1", () => process.stderr.write("listening " + server.address().port + "\n"));
 `;
 
 export interface MockRequest { url: string; body: string }

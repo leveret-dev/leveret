@@ -4,7 +4,8 @@ import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { EGRESS_PROXY_ENV, EGRESS_PROXY_PORT, LEVERET_IMAGES, LEVERET_PACKAGE_DIR, PROXY_UID, resolveSandbox, startContainer, type Container } from "../src/runner/container.js";
+import { startLeveretMcp, type LeveretMcp } from "../src/runner/mcp-server.js";
+import { CONTAINER_MCP_COMMAND, EGRESS_PROXY_ENV, EGRESS_PROXY_PORT, LEVERET_IMAGES, LEVERET_PACKAGE_DIR, PROXY_UID, resolveSandbox, startContainer, type Container } from "../src/runner/container.js";
 import { prepareRun, type RunDir } from "../src/runner/run-dir.js";
 
 // Needs Docker or Podman, the Claude Code image (`npm run container:build claude`) and the built package (`npm run build`).
@@ -23,6 +24,7 @@ if (skip) console.warn(`web-off container integration tests skipped: ${skip}`);
 let run: RunDir;
 let checkout: string;
 let container: Container;
+let mcp: LeveretMcp;
 
 /** A Node script run as the harness user inside the container; its stdout is JSON. */
 function node(script: string, env: Record<string, string> = {}): Promise<unknown> {
@@ -55,10 +57,13 @@ describe.skipIf(!runtime)("a container without web access", () => {
     run = await prepareRun({ harness: "claude", checkout, sandbox: "container", web: "off" });
     // 169.254.169.254 is allowlisted here only to show that the proxy cannot reach it either.
     container = await startContainer({ runtime: runtime!, harness: "claude", run, web: "off", allow: ["169.254.169.254:80"] });
+    const ping = { name: "leveret_ping", description: "Returns pong.", inputSchema: { type: "object", properties: {} }, async execute() { return { content: [{ type: "text" as const, text: "pong" }], details: {} }; } };
+    mcp = await startLeveretMcp({ tools: [ping], socketPath: run.socketPath, ...(container.owner ? { owner: container.owner } : {}) });
   }, 60_000);
 
   afterAll(async () => {
     await container?.stop();
+    await mcp?.close();
     await run?.remove();
     if (checkout) await rm(checkout, { recursive: true, force: true });
   });
@@ -101,6 +106,31 @@ describe.skipIf(!runtime)("a container without web access", () => {
     // Any HTTP status from the provider proves the tunnel; the other host never answers.
     expect(typeof result.provider).toBe("number");
     expect(result.other).toMatch(/^failed: /);
+  });
+
+  it("still serves Leveret's MCP tools over the socket to a harness whose environment names the proxy", async () => {
+    const child = container.launcher.spawn(CONTAINER_MCP_COMMAND.command, CONTAINER_MCP_COMMAND.args, {
+      cwd: run.harness.cwd, env: { HOME: run.harness.home, LEVERET_MCP_SOCKET: run.harness.socketPath, LEVERET_MCP_TOKEN: mcp.token, ...EGRESS_PROXY_ENV },
+    });
+    const replies = new Map<number, { result?: { content?: Array<{ text: string }> } }>();
+    let buffer = "";
+    const done = new Promise<void>((resolve) => child.stdout.setEncoding("utf8").on("data", (data: string) => {
+      buffer += data;
+      for (let i = buffer.indexOf("\n"); i >= 0; i = buffer.indexOf("\n")) {
+        const message = JSON.parse(buffer.slice(0, i));
+        buffer = buffer.slice(i + 1);
+        replies.set(message.id, message);
+        if (message.id === 1) {
+          child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" })}\n`);
+          child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "leveret_ping", arguments: {} } })}\n`);
+        }
+        if (message.id === 2) resolve();
+      }
+    }));
+    child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "t", version: "1" } } })}\n`);
+    await done;
+    child.stdin.end();
+    expect(replies.get(2)!.result!.content!.map((c) => c.text)).toContain("pong");
   });
 
   it("keeps the proxy uid out of the harness user's reach", async () => {
