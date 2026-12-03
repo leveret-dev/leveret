@@ -442,6 +442,8 @@ export class HarnessPool {
 
 /** How long a harness may keep its turn after an accepted submission before Leveret ends it (it reports usage only when the turn ends). */
 export const SUBMIT_GRACE_MS = 30_000;
+/** How long a turn aborted at its phase deadline may take to report its terminal event, and with it its usage. */
+export const TERMINAL_GRACE_MS = 10_000;
 
 export interface RunPhaseOptions {
   phase: string;
@@ -460,6 +462,7 @@ export interface RunPhaseOptions {
   attemptCounter?: { count: number };
   signal?: AbortSignal;
   submitGraceMs?: number;
+  terminalGraceMs?: number;
 }
 
 function toolServer(name: string): ToolMetric["server"] {
@@ -554,6 +557,7 @@ export async function runPhase(options: RunPhaseOptions): Promise<unknown> {
     let terminal: Extract<HarnessEvent, { type: "terminal" }> | undefined;
     const deadline = new AbortController();
     let session: Awaited<ReturnType<Harness["open"]>> | undefined;
+    let consumed: Promise<void> | undefined;
     try {
       await options.audit?.record("prompts", "attempt_started", {
         prompt,
@@ -584,7 +588,7 @@ export async function runPhase(options: RunPhaseOptions): Promise<unknown> {
       });
       const signal = AbortSignal.any([turn.signal, deadline.signal, ...(options.signal ? [options.signal] : [])]);
       const opened = session;
-      await withDeadline((async () => {
+      consumed = (async () => {
         for await (const event of opened.runTurn(prompt, signal)) {
           events.push(event);
           if (event.type === "message") {
@@ -601,7 +605,8 @@ export async function runPhase(options: RunPhaseOptions): Promise<unknown> {
             terminal = event;
           }
         }
-      })(), remainingMs, async () => {
+      })();
+      await withDeadline(consumed, remainingMs, async () => {
         deadline.abort();
         await opened.close();
       });
@@ -619,6 +624,12 @@ export async function runPhase(options: RunPhaseOptions): Promise<unknown> {
       if (options.signal?.aborted || /exceeded .*ms/.test(String(error)) || attempt === 2) throw error;
     } finally {
       clearTimeout(graceTimer);
+      if (consumed && !terminal) {
+        // Aborted at the deadline: the turn's terminal event carries its usage, so wait for it, but not forever.
+        let wait: ReturnType<typeof setTimeout> | undefined;
+        await Promise.race([consumed.catch(() => {}), new Promise<void>((resolve) => { wait = setTimeout(resolve, options.terminalGraceMs ?? TERMINAL_GRACE_MS); })]);
+        clearTimeout(wait);
+      }
       await session?.close().catch(() => {});
       await mcp.close();
       const usage: Usage = terminal?.usage ?? { input: 0, cachedInput: 0, cacheWrite: 0, output: 0, reasoning: 0 };

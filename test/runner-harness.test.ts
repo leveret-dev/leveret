@@ -7,6 +7,7 @@ import { Type } from "typebox";
 import { auditConfig, createAuditRun } from "../src/audit.js";
 import { SPECIALIZED_LEG_DEFINITIONS } from "../src/runner/discovery-legs.js";
 import { HarnessPool, loginFile, runPhase, runReview, usageSummary, type HarnessRuntime, type PhaseUsage, type RunPhaseOptions, type ToolMetric } from "../src/runner/runner.js";
+import type { Harness } from "../src/runner/harness.js";
 import type { LeveretTool } from "../src/runner/tools.js";
 import { aborted, ScriptedHarness, type ScriptedTurn } from "./scripted-harness.js";
 
@@ -24,7 +25,7 @@ function scratch(prefix: string): string {
 }
 
 /** A harness runtime on the host (`--sandbox=none`), with a scripted harness in place of a real one. */
-async function scriptedRuntime(harness: ScriptedHarness): Promise<HarnessRuntime> {
+async function scriptedRuntime(harness: Harness): Promise<HarnessRuntime> {
   const checkout = scratch("leveret-runner-checkout-");
   const pool = new HarnessPool({ checkout, docs: {}, sandbox: { sandbox: "none" }, env: { PATH: "/usr/bin:/bin", CODEX_API_KEY: "test-key" }, factory: () => harness });
   pools.push(pool);
@@ -161,6 +162,29 @@ describe("runPhase through a harness", () => {
     await expect(runPhase(options)).rejects.toThrow(/phase exceeded \d+ms and was aborted/);
     expect(Date.now() - started).toBeLessThan(5_000);
     expect(harness.opened).toHaveLength(1);
+  });
+
+  it("keeps the usage a turn reports after its phase deadline aborted it", async () => {
+    const usage = { input: 7, cachedInput: 70, cacheWrite: 0, output: 3, reasoning: 1 };
+    let closed = false;
+    // Like Codex after turn.completed: the usage arrives only once the aborted process has exited.
+    const harness: Harness = {
+      id: "codex",
+      async open() {
+        return {
+          async *runTurn(_prompt, signal) {
+            await aborted(signal);
+            await new Promise((resolve) => setTimeout(resolve, 100));
+            yield { type: "terminal", status: "interrupted", usage };
+          },
+          async close() { closed = true; },
+        };
+      },
+    };
+    const options = phaseOptions(await scriptedRuntime(harness), { deadlineMs: 100 });
+    await expect(runPhase(options)).rejects.toThrow(/phase exceeded \d+ms and was aborted/);
+    expect(closed).toBe(true);
+    expect(options.usage).toEqual([{ phase: "review", attempt: 1, harness: "codex", model: "gpt-test", status: "interrupted", ...usage }]);
   });
 
   it("stops at once when the caller aborts, as the scheduler does after a failed leg", async () => {
