@@ -833,6 +833,18 @@ export async function runReview(options: ReviewOptions): Promise<void> {
   // Refuses to start without a container runtime unless --sandbox=none.
   const sandbox = resolveSandbox({ sandbox: runtime.sandbox, runtime: runtime.containerRuntime }, (name) => onPath(name, env.PATH));
 
+  const evidencePath = env.LEVERET_CHANGE_MANIFEST ?? join(runtimeDir, "change-evidence.v1.json");
+  const evidence = await ensureChangeEvidence(repo, base, evidencePath);
+  const pinnedBase = evidence.manifest.base;
+  await audit?.record("repository", "change_manifest", evidence.manifest);
+  if (Boolean(env.LEVERET_TRUSTED_MEMORY) !== Boolean(env.LEVERET_TRUSTED_MEMORY_SHA256)) {
+    throw new Error("trusted memory path and SHA-256 must be supplied together");
+  }
+  const trustedMemory = env.LEVERET_TRUSTED_MEMORY
+    ? { path: env.LEVERET_TRUSTED_MEMORY, sha256: env.LEVERET_TRUSTED_MEMORY_SHA256! }
+    : undefined;
+  const trusted: TrustedReviewState = await materializeTrustedReviewState(repo, pinnedBase, trustedMemory);
+  // Serena connects only now, right before the cleanup below owns it: no earlier startup failure can leave it running.
   let serena: Awaited<ReturnType<typeof connectSerena>> | undefined;
   let lspError: string | undefined;
   const serenaCommand = env.LEVERET_SERENA_BIN ?? "serena";
@@ -850,24 +862,6 @@ export async function runReview(options: ReviewOptions): Promise<void> {
     lspError = `${serenaCommand} not found`;
   }
 
-  const evidencePath = env.LEVERET_CHANGE_MANIFEST ?? join(runtimeDir, "change-evidence.v1.json");
-  const evidence = await ensureChangeEvidence(repo, base, evidencePath);
-  const pinnedBase = evidence.manifest.base;
-  await audit?.record("repository", "change_manifest", evidence.manifest);
-  if (Boolean(env.LEVERET_TRUSTED_MEMORY) !== Boolean(env.LEVERET_TRUSTED_MEMORY_SHA256)) {
-    await serena?.close();
-    throw new Error("trusted memory path and SHA-256 must be supplied together");
-  }
-  const trustedMemory = env.LEVERET_TRUSTED_MEMORY
-    ? { path: env.LEVERET_TRUSTED_MEMORY, sha256: env.LEVERET_TRUSTED_MEMORY_SHA256! }
-    : undefined;
-  let trusted: TrustedReviewState;
-  try {
-    trusted = await materializeTrustedReviewState(repo, pinnedBase, trustedMemory);
-  } catch (error) {
-    await serena?.close();
-    throw error;
-  }
   let bundle: LeveretToolsBundle | undefined;
   let inspectJava: InspectJavaBridge | undefined;
   let pool: HarnessPool | undefined;

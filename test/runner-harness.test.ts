@@ -568,6 +568,30 @@ describe("runReview with a scripted harness", () => {
     });
   }
 
+  it("closes Serena when preparing the change evidence fails", async () => {
+    const { repo } = fixtureRepo();
+    const tmp = realpathSync(scratch("leveret-runner-serena-"));
+    const bundle = join(tmp, "bundle");
+    mkdirSync(join(bundle, "language_servers", "static"), { recursive: true });
+    // No language to index: Serena starts no process, and its shadow project under TMPDIR is what closing removes.
+    writeFileSync(join(bundle, "leveret-lsp-manifest.json"), JSON.stringify({ languages: [], ls_paths: {} }));
+    mkdirSync(join(tmp, "tmp"));
+    const runtimeDir = scratch("leveret-runner-runtime-");
+    const saved = { TMPDIR: process.env.TMPDIR, LEVERET_SERENA_BUNDLE: process.env.LEVERET_SERENA_BUNDLE };
+    Object.assign(process.env, { TMPDIR: join(tmp, "tmp"), LEVERET_SERENA_BUNDLE: bundle });
+    try {
+      await expect(runReview({
+        runtimeDir,
+        env: { PATH: process.env.PATH, LEVERET_REPO: repo, LEVERET_BASE: "0".repeat(40), LEVERET_SANDBOX: "none", LEVERET_SERENA_BUNDLE: bundle, LEVERET_SERENA_BIN: process.execPath, CODEX_API_KEY: "k" },
+        argv: [],
+        write: () => {},
+      })).rejects.toThrow();
+      expect(readdirSync(join(tmp, "tmp"))).toEqual([]);
+    } finally {
+      for (const [name, value] of Object.entries(saved)) if (value === undefined) delete process.env[name]; else process.env[name] = value;
+    }
+  });
+
   it("refuses to start without a container runtime unless --sandbox=none", async () => {
     const { repo, base } = fixtureRepo();
     await expect(runReview({
