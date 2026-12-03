@@ -324,6 +324,19 @@ describe("harness pool and logins", () => {
       expect(notices.join("")).toMatch(/not written back.*changed on the host/);
     });
 
+    it("writes back nothing when the copy changed more than the rotated tokens", async () => {
+      for (const after of [
+        codexLogin("old", { OPENAI_API_KEY: "sk-planted" }),
+        codexLogin("new", { OPENAI_API_KEY: "sk-planted" }),
+        codexLogin("new", { auth_mode: "apikey" }),
+        codexLogin("new", { extra: 1 }),
+      ]) {
+        const { auth, notices } = await rotate(after);
+        expect(readFileSync(auth, "utf8"), after).toBe(before);
+        expect(notices.join(""), after).toMatch(/not written back.*more than its tokens/);
+      }
+    });
+
     it("writes the rotation back even when stopping the container fails", async () => {
       const { auth } = await rotate(codexLogin("new"), (runtime) => {
         runtime.container = { stop: async () => { throw new Error("stop failed"); } } as unknown as Container;

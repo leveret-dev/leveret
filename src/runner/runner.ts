@@ -4,6 +4,7 @@ import { existsSync } from "node:fs";
 import { chmod, chown, mkdir, mkdtemp, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import { homedir, hostname, tmpdir } from "node:os";
 import { basename, dirname, join, posix, resolve } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { fileURLToPath } from "node:url";
 import { auditConfig, openRunnerAudit, withAuditTrace, type AuditWriter } from "../audit.js";
 import { ensureChangeEvidence } from "../change-evidence.js";
@@ -318,7 +319,7 @@ interface LoginFileSpec {
 /**
  * Subscription logins. The harness gets a copy in its per-run home, never the host file: a shell in the
  * container could otherwise overwrite the operator's login. Harnesses rotate their tokens in place, so a
- * changed copy is written back after the review when it still names the same account (`loginAccount`).
+ * copy whose tokens rotated is written back after the review (`returnLogin`).
  */
 export const LOGIN_FILES: Partial<Record<HarnessId, LoginFileSpec>> = {
   codex: { override: "LEVERET_CODEX_AUTH", fallback: (env, home) => join(env.CODEX_HOME ?? join(home, ".codex"), "auth.json"), target: join(HARNESS_SETTINGS_DIR.codex, "auth.json") },
@@ -365,9 +366,17 @@ export function loginAccount(harness: HarnessId, text: string): string | undefin
 /** A login copied into the per-run home, and the host file it came from. */
 interface LoginCopy { source: string; copy: string; original: string }
 
+/** A login without the fields a harness rotates on its own: Codex's three tokens and `last_refresh`. */
+function withoutRotated(text: string): unknown {
+  const login = JSON.parse(text) as { last_refresh?: unknown; tokens?: Record<string, unknown> };
+  delete login.last_refresh;
+  for (const field of ["access_token", "refresh_token", "id_token"]) delete login.tokens?.[field];
+  return login;
+}
+
 /**
- * Writes a rotated copy back to the host file when it still names the same account and the host file is
- * still the one copied (compare-and-swap). The write goes to a temporary
+ * Writes a rotated copy back to the host file when it still names the same account, changed nothing but the
+ * rotated fields, and the host file is still the one copied (compare-and-swap). The write goes to a temporary
  * file beside the host file's real path and renames over it, so a symlinked source stays a link.
  */
 async function returnLogin(id: HarnessId, login: LoginCopy): Promise<void> {
@@ -376,6 +385,7 @@ async function returnLogin(id: HarnessId, login: LoginCopy): Promise<void> {
   const account = loginAccount(id, login.original);
   const why = account === undefined ? "Leveret cannot tell which account it names"
     : loginAccount(id, after) !== account ? "it no longer names the same account"
+    : !isDeepStrictEqual(withoutRotated(after), withoutRotated(login.original)) ? "it changed more than its tokens"
     : await readFile(login.source, "utf8").catch(() => undefined) !== login.original ? "the login changed on the host during the review"
     : undefined;
   if (why) {
