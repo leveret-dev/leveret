@@ -608,12 +608,14 @@ describe("runner result and metrics parsing", () => {
     });
   });
 
-  it("reports the deadline even when the abort hook wedges", async () => {
+  it("calls the abort hook at the deadline and reports the deadline even when the hook wedges", async () => {
     const started = Date.now();
+    let aborted = 0;
     await expect(
-      withDeadline(new Promise<never>(() => {}), 40, () => new Promise<void>(() => {})),
+      withDeadline(new Promise<never>(() => {}), 40, () => { aborted++; return new Promise<void>(() => {}); }),
     ).rejects.toThrow(/exceeded/);
     expect(Date.now() - started).toBeLessThan(1000);
+    expect(aborted).toBe(1);
   });
 });
 
