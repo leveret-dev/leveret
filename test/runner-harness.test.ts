@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -8,6 +8,7 @@ import { Type } from "typebox";
 import { auditConfig, createAuditRun } from "../src/audit.js";
 import { SPECIALIZED_LEG_DEFINITIONS } from "../src/runner/discovery-legs.js";
 import { HarnessPool, loginFile, runPhase, type HarnessId, runReview, usageSummary, type HarnessRuntime, type PhaseUsage, type RunPhaseOptions, type ToolMetric } from "../src/runner/runner.js";
+import type { Container } from "../src/runner/container.js";
 import type { Harness } from "../src/runner/harness.js";
 import type { LeveretTool } from "../src/runner/tools.js";
 import { aborted, ScriptedHarness, type ScriptedTurn } from "./scripted-harness.js";
@@ -280,6 +281,42 @@ describe("harness pool and logins", () => {
     } finally {
       stderr.mockRestore();
     }
+  });
+
+  describe("login write-back", () => {
+    const jwt = (account: string) => `h.${Buffer.from(JSON.stringify({ "https://api.openai.com/auth": { chatgpt_account_id: account } })).toString("base64url")}.s`;
+    const codexLogin = (access: string, extra: Record<string, unknown> = {}) =>
+      JSON.stringify({ OPENAI_API_KEY: null, auth_mode: "chatgpt", ...extra, tokens: { account_id: "acct-1", id_token: jwt("acct-1"), access_token: access, refresh_token: `r-${access}` }, last_refresh: `t-${access}` });
+    const before = codexLogin("old");
+
+    /** Runs a Codex review whose harness leaves `after` in its login copy; `during` runs before the pool closes. */
+    async function rotate(after: string, during?: (runtime: HarnessRuntime, auth: string) => void, link = false): Promise<{ auth: string; notices: string[] }> {
+      const dir = scratch("leveret-login-");
+      const auth = join(dir, "auth.json");
+      writeFileSync(link ? join(dir, "real.json") : auth, before);
+      if (link) symlinkSync(join(dir, "real.json"), auth);
+      const pool = new HarnessPool({
+        checkout: scratch("leveret-pool-checkout-"), docs: {}, sandbox: { sandbox: "none" }, env: { PATH: "/bin", LEVERET_CODEX_AUTH: auth },
+        factory: (harness) => new ScriptedHarness(async () => {}, undefined, harness),
+      });
+      const runtime = await pool.get("codex");
+      writeFileSync(runtime.login!.copy, after);
+      during?.(runtime, auth);
+      const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+      try {
+        await pool.close();
+        return { auth, notices: stderr.mock.calls.map(([text]) => String(text)) };
+      } finally {
+        stderr.mockRestore();
+      }
+    }
+
+    it("writes the rotation back even when stopping the container fails", async () => {
+      const { auth } = await rotate(codexLogin("new"), (runtime) => {
+        runtime.container = { stop: async () => { throw new Error("stop failed"); } } as unknown as Container;
+      });
+      expect(readFileSync(auth, "utf8")).toBe(codexLogin("new"));
+    });
   });
 
   it("mounts a subscription login only when no API key is set, and refuses a named file that is missing", () => {

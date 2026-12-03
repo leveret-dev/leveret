@@ -478,8 +478,11 @@ export class HarnessPool {
       if (result.status !== "fulfilled") return;
       const { id, container, login, run } = result.value;
       try {
-        await container?.stop();
-        if (login) await returnLogin(id, login);
+        try {
+          await container?.stop();
+        } finally {
+          if (login) await returnLogin(id, login);
+        }
       } finally {
         await run.remove();
       }
