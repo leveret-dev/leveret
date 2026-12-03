@@ -4,11 +4,11 @@ import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
-import { CONTAINER_MCP_COMMAND, LEVERET_IMAGES, LEVERET_PACKAGE_DIR, resolveSandbox, startContainer, type ContainerRuntime } from "../src/runner/container.js";
+import { CONTAINER_MCP_COMMAND, LEVERET_IMAGES, LEVERET_PACKAGE_DIR, resolveSandbox, startContainer, type Container, type ContainerRuntime } from "../src/runner/container.js";
 import type { Harness, HarnessEvent, ProcessLauncher } from "../src/runner/harness.js";
 import { ClaudeHarness } from "../src/runner/harness-claude.js";
 import { CodexHarness } from "../src/runner/harness-codex.js";
-import { startLeveretMcp } from "../src/runner/mcp-server.js";
+import { startLeveretMcp, type LeveretMcp } from "../src/runner/mcp-server.js";
 import { CONTAINER_HOME, prepareRun } from "../src/runner/run-dir.js";
 import { MOCK_PROVIDER_SCRIPT, mockRequests, type MockRequest } from "./mock-provider.js";
 
@@ -66,11 +66,34 @@ async function checkout(files: Record<string, string>): Promise<string> {
   return dir;
 }
 
-function output(child: ReturnType<ProcessLauncher["spawn"]>): Promise<string> {
+function output(child: ReturnType<ProcessLauncher["spawn"]>): Promise<{ code: number | null; stdout: string; stderr: string }> {
   let stdout = "";
+  let stderr = "";
   child.stdout.setEncoding("utf8").on("data", (data: string) => { stdout += data; });
-  child.stderr.resume();
-  return new Promise((resolve) => child.on("close", () => resolve(stdout)));
+  child.stderr.setEncoding("utf8").on("data", (data: string) => { stderr += data; });
+  return new Promise((resolve) => child.on("close", (code) => resolve({ code, stdout, stderr })));
+}
+
+/** The stdout of a command that must succeed. */
+async function succeeded(child: ReturnType<ProcessLauncher["spawn"]>): Promise<string> {
+  const { code, stdout, stderr } = await output(child);
+  if (code !== 0) throw new Error(`exited with ${code}: ${stderr}`);
+  return stdout;
+}
+
+/** Resolves once the mock provider says it listens; rejects if it fails, exits or takes too long first. */
+function listening(mock: ReturnType<ProcessLauncher["spawn"]>, timeoutMs = 30_000): Promise<void> {
+  return new Promise((resolve, reject) => {
+    let stderr = "";
+    const timer = setTimeout(() => reject(new Error(`mock provider not listening after ${timeoutMs}ms: ${stderr}`)), timeoutMs);
+    const settle = (end: () => void) => { clearTimeout(timer); end(); };
+    mock.stderr.on("data", (data: string) => {
+      stderr += data;
+      if (/^listening \d+$/m.test(stderr)) settle(resolve);
+    });
+    mock.once("error", (error) => settle(() => reject(error)));
+    mock.once("close", (code) => settle(() => reject(new Error(`mock provider exited with ${code} before listening: ${stderr}`))));
+  });
 }
 
 /**
@@ -79,17 +102,21 @@ function output(child: ReturnType<ProcessLauncher["spawn"]>): Promise<string> {
  */
 async function turn(harness: "claude" | "codex", project: string, options: { plant?: string; steps?: unknown[] } = {}): Promise<{ requests: MockRequest[]; ran: string[]; terminal?: HarnessEvent }> {
   const run = await prepareRun({ harness, checkout: project, sandbox: "container" });
-  const container = await startContainer({ runtime: runtime!, harness, run });
-  const mcp = await startLeveretMcp({ tools: [], socketPath: run.socketPath, ...(container.owner ? { owner: container.owner } : {}) });
+  let container: Container | undefined;
+  let mcp: LeveretMcp | undefined;
   try {
+    container = await startContainer({ runtime: runtime!, harness, run });
+    mcp = await startLeveretMcp({ tools: [], socketPath: run.socketPath, ...(container.owner ? { owner: container.owner } : {}) });
     const mock = container.launcher.spawn("node", ["-e", MOCK_PROVIDER_SCRIPT], { cwd: "/", env: { MOCK_STEPS: JSON.stringify(options.steps ?? []) } });
+    // Killed below once the turn is over, so its exit status is not checked.
     const captured = output(mock);
-    await new Promise((resolve) => mock.stderr.once("data", resolve));
+    await listening(mock);
+    // The plant may fail: the home is read-only where it matters, which is what the test is about.
     if (options.plant) await output(container.launcher.spawn("sh", ["-c", options.plant], { cwd: run.harness.cwd, env: { HOME: CONTAINER_HOME } }));
     // Codex reaches the mock through a provider of its own, given on the command line before the prompt's `-`.
     const launcher: ProcessLauncher = {
       contained: true,
-      spawn: (command, args, spawnOptions) => container.launcher.spawn(command, command === "codex"
+      spawn: (command, args, spawnOptions) => container!.launcher.spawn(command, command === "codex"
         ? [...args.slice(0, -1), "-c", 'model_provider="mock"', "-c", 'model_providers.mock={ name = "mock", base_url = "http://127.0.0.1:8787/v1", wire_api = "responses" }', "-"]
         : args, spawnOptions),
     };
@@ -107,12 +134,12 @@ async function turn(harness: "claude" | "codex", project: string, options: { pla
     let terminal: HarnessEvent | undefined;
     for await (const event of session.runTurn("MOCK_PROMPT_MARK review the change", AbortSignal.timeout(90_000))) terminal = event;
     await session.close();
-    const ran = (await output(container.launcher.spawn("sh", ["-c", "ls /tmp | grep RAN_ || true"], { cwd: "/", env: {} }))).split("\n").filter(Boolean);
+    const ran = (await succeeded(container.launcher.spawn("sh", ["-c", "ls /tmp | grep RAN_ || true"], { cwd: "/", env: {} }))).split("\n").filter(Boolean);
     mock.kill("SIGKILL");
-    return { requests: mockRequests(await captured), ran, terminal };
+    return { requests: mockRequests((await captured).stdout), ran, terminal };
   } finally {
-    await container.stop();
-    await mcp.close();
+    await container?.stop();
+    await mcp?.close();
     await run.remove();
   }
 }
