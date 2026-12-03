@@ -3,8 +3,10 @@ import { join } from "node:path";
 import { HARNESS_SETTINGS_DIR } from "./harness-env.js";
 import { appendTail, type Harness, type HarnessEvent, type HarnessOpenOptions, type HarnessSession, type ProcessLauncher, type Usage } from "./harness.js";
 
-/** Read-only built-ins the reviewer may use; lenses look things up online, so the web tools stay. */
-export const CLAUDE_READ_ONLY_TOOLS = ["Read", "Grep", "Glob", "WebFetch", "WebSearch"];
+/** Read-only built-ins the reviewer may use; lenses look things up online, so the web tools stay unless web access is off. */
+const CLAUDE_FILE_TOOLS = ["Read", "Grep", "Glob"];
+const CLAUDE_WEB_TOOLS = ["WebFetch", "WebSearch"];
+export const CLAUDE_READ_ONLY_TOOLS = [...CLAUDE_FILE_TOOLS, ...CLAUDE_WEB_TOOLS];
 /**
  * The only built-ins in the model's context: the read-only ones, and ToolSearch, behind which Claude Code may
  * defer MCP tools. Every other built-in (writes, shell, subagents, skills, scheduling) never loads.
@@ -35,8 +37,9 @@ function launcherSpawn(launcher: ProcessLauncher, stderr: (data: string) => void
  * a `Read` rule also covers Grep and Glob, and `//` marks an absolute path.
  */
 function readRules(o: HarnessOpenOptions, contained: boolean): string[] {
-  if (contained) return CLAUDE_READ_ONLY_TOOLS;
-  return [...(o.readable ?? [o.cwd]).flatMap((path) => [`Read(/${path})`, `Read(/${path}/**)`]), "WebFetch", "WebSearch"];
+  const web = o.web === "off" ? [] : CLAUDE_WEB_TOOLS;
+  if (contained) return [...CLAUDE_FILE_TOOLS, ...web];
+  return [...(o.readable ?? [o.cwd]).flatMap((path) => [`Read(/${path})`, `Read(/${path}/**)`]), ...web];
 }
 
 export function claudeQueryOptions(o: HarnessOpenOptions, abortController: AbortController, stderr: (data: string) => void, launcher?: ProcessLauncher): Options {
@@ -54,7 +57,7 @@ export function claudeQueryOptions(o: HarnessOpenOptions, abortController: Abort
     persistSession: false,
     permissionMode: "dontAsk",
     mcpServers: { leveret: { type: "stdio", command: o.mcp.command, args: o.mcp.args, env: o.mcp.env } },
-    tools: CLAUDE_TOOLS,
+    tools: o.web === "off" ? CLAUDE_TOOLS.filter((tool) => !CLAUDE_WEB_TOOLS.includes(tool)) : CLAUDE_TOOLS,
     allowedTools: [...readRules(o, launcher?.contained === true), "mcp__leveret__*"],
     // The login sits outside the working directory, but in the container the `Read` allow rule above covers
     // every path; a path-scoped deny rule wins over it (and applies to Grep and Glob as well). /proc holds

@@ -169,3 +169,13 @@ describe("ClaudeHarness", () => {
     expect(calls[0].options).not.toHaveProperty("pathToClaudeCodeExecutable");
   });
 });
+
+describe("Claude Code with web access off", () => {
+  it("loads and allows neither WebFetch nor WebSearch, in the container or on the host", () => {
+    for (const contained of [true, false]) {
+      const options = claudeQueryOptions({ ...open, web: "off" }, new AbortController(), () => {}, { contained, spawn: () => { throw new Error("unused"); } });
+      expect(options.tools).toEqual(["Read", "Grep", "Glob", "ToolSearch"]);
+      expect(options.allowedTools!.filter((rule) => /^Web/.test(rule))).toEqual([]);
+    }
+  });
+});

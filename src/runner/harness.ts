@@ -58,6 +58,8 @@ export interface HarnessOpenOptions {
   mcp: { command: string; args: string[]; env: Record<string, string> };
   /** The full environment of the harness process; the caller builds the allowlist. */
   env: Record<string, string>;
+  /** `off` turns the harness's own web tools off (default `on`); the container's egress proxy blocks the rest. */
+  web?: "on" | "off";
 }
 
 export interface HarnessSession {

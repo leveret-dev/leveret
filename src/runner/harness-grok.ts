@@ -23,6 +23,8 @@ export const grokFlavor: AcpFlavor = {
   args: (o, contained) => [
     ...(contained ? [] : ["--sandbox", "read-only"]),
     "--no-subagents", "--no-memory", "--no-plan",
+    // Grok Build 2.0.9: "Disable web search and web fetch tools".
+    ...(o.web === "off" ? ["--disable-web-search"] : []),
     "--disallowed-tools", GROK_DISALLOWED_TOOLS,
     "agent", "--no-leader",
     "-m", o.model,
@@ -38,7 +40,7 @@ export const grokFlavor: AcpFlavor = {
     GROK_MEMORY: "0",
     GROK_WRITE_FILE: "0",
     // Lenses look things up online, as with Claude's WebFetch; Grok turns web fetch off by default.
-    GROK_WEB_FETCH: "1",
+    GROK_WEB_FETCH: o.web === "off" ? "0" : "1",
     ...COMPAT_OFF,
   }),
   // Without an API key, the login `grok login` cached in GROK_HOME.

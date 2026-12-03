@@ -42,6 +42,8 @@ export function codexArgs(o: HarnessOpenOptions, contained = false): string[] {
     "-c", "project_doc_max_bytes=1048576",
     "-c", 'history.persistence="none"',
     "-c", "skills.bundled.enabled=false",
+    // Codex 0.173 takes disabled, cached, indexed or live; disabled offers the model no web_search tool.
+    ...(o.web === "off" ? ["-c", 'web_search="disabled"'] : []),
     "--disable", "hooks", "--disable", "plugins", "--disable", "apps", "--disable", "memories",
     "-c", `mcp_servers.leveret={ ${mcp.join(", ")} }`,
     "-",
