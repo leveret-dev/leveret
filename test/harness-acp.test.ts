@@ -312,6 +312,13 @@ describe("permissionOutcome", () => {
     expect(answer({ kind: "read", locations: [{ path: join(work, "link.json") }] })).toBe("no");
   });
 
+  it("refuses a path Leveret cannot resolve the way the agent does: home-relative or a URI", () => {
+    for (const path of ["~/.codex/auth.json", "~leveret/src", "file:///etc/passwd", "file:src/a.ts", "https://example.com/a.ts", "src/x://y"]) {
+      expect(answer({ kind: "read", rawInput: { path } }), path).toBe("no");
+      expect(answer({ kind: "search", locations: [{ path }] }), path).toBe("no");
+    }
+  });
+
   it("allows reads and searches whose every path stays inside, and refuses those naming none", () => {
     expect(answer({ kind: "search", rawInput: { pattern: "x", dir_path: "src" } })).toBe("yes");
     expect(answer({ kind: "read", rawInput: { paths: ["src/a.ts"], File: join(work, "missing.ts") }, locations: [{ path: work }] })).toBe("yes");

@@ -104,6 +104,8 @@ export function permissionOutcome(params: Json, cwd: string, readable: readonly 
   const kind = String(toolCall.kind ?? MCP_KIND);
   const roots = readable.map(realPath);
   const inside = (path: string) => {
+    // The agent may expand `~` or read a URI; Leveret resolves neither, so it refuses both.
+    if (/^~|^file:|:\/\//.test(path)) return false;
     const absolute = realPath(posix.resolve(cwd, path));
     return roots.some((root) => absolute === root || absolute.startsWith(`${root}/`));
   };
