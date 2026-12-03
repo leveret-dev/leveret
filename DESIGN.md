@@ -296,7 +296,9 @@ removed, with its loading of host skills, prompt templates and OMP extensions.
 `--harness claude|codex|grok|antigravity` picks the harness (Codex by default). Model
 routing (`leveret.model-routing/v2`) names a harness, model and effort per discovery
 leg and for the verifier, so one review can mix harnesses. The caller chooses harness,
-model, effort and per-phase deadline; no raw harness passthrough exists.
+model, effort and per-phase deadline; no raw harness passthrough exists. The effort is
+checked against the harness at startup: Codex takes `minimal` through `xhigh` (`off` is
+sent as its `none`), Claude Code `low` through `max`.
 
 **Instructions.** Every harness keeps its own system prompt: Claude Code runs with its
 `claude_code` preset, Codex gets neither `developer_instructions` nor a model
@@ -319,33 +321,43 @@ the runner consumes the accepted arguments directly, never parses assistant text
 JSON, and ends the turn itself (Codex has no end-turn-on-tool option) after a short
 grace period that lets the harness end on its own and report its token usage. A phase
 that ends without a submission is retried once; one that exceeds its deadline or is
-aborted is not.
+aborted is not. A turn aborted at its deadline gets a bounded grace to report its
+terminal event, so a timed-out phase keeps its token usage.
 
 **Tools over MCP.** Leveret's tools (scan, diff, context, AST search, memory, Java
 references, the CodeGraph adapters, the read-only Serena proxy, the contained
-read/grep/find/ls tools, the bounded probe when the host declares an isolated
-sandbox, and the submission tool) are served by one MCP server per phase inside the
+read/grep/find/ls tools, the bounded probe, and the submission tool) are served by one MCP server per phase inside the
 runner process, over streamable HTTP on a Unix socket in the run directory, behind a
 per-phase bearer token. The harness starts `leveret-mcp-stdio` inside its sandbox as a
 stdio MCP server that forwards to that socket, so no network path to the host is
 needed. Tools that need host binaries (engines, ast-grep, Serena, CodeGraph) run in
 the runner, outside the harness sandbox, and every call's evidence id is the
-runner's own. Native harness tools return no evidence id; the instructions tell the
+runner's own. The exception is `leveret_probe`, which runs the checkout's code: with
+the container sandbox it runs inside the review's container as the harness user, never
+on the host; with `--sandbox=none` it is offered only when the operator sets
+`LEVERET_SANDBOXED=1`. Native harness tools return no evidence id; the instructions tell the
 reviewer to read code it cites through `leveret_read`.
 
 **Run layout.** Each harness gets its own run directory, reused by every phase of
 that harness in the review:
 
 ```
-<run>/home/             per-run HOME (container: /home/leveret, writable)
-  .claude/ | .codex/ | .grok/ | .gemini/   that harness's settings and login only
+<run>/home/             per-run HOME (container: /home/leveret; writable, but read-only for Codex)
+  .claude/ | .codex/ | .grok/ | .gemini/   that harness's settings and a copy of its login only
     CLAUDE.md           standing instructions (Claude Code only)
 <run>/work/             harness working directory (container: /home/leveret/work, read-only)
   AGENTS.md             standing instructions (Codex only)
   project/              the checkout under review, read-only, never copied
   docs/<name>/          operator documentation mounts (--docs name=path), read-only
-<run>/mcp/<phase>-<attempt>.sock  the phase attempt's MCP socket (container: /run/leveret, read-only directory)
+<run>/mcp/p<n>.sock     a phase attempt's MCP socket, mode 0600 (container: /run/leveret, read-only directory)
 ```
+
+Codex reads `AGENTS.md` and skills from `~/.codex` and `~/.agents`, and its shell runs
+in the same container for every turn, so one turn could leave instructions for the
+next. Its home is therefore mounted read-only, with only `auth.json` and
+`installation_id` writable and tmpfs scratch directories for its temporary files,
+shell snapshots and SQLite state (`CODEX_SQLITE_HOME`), none of which it loads as
+instructions.
 
 All four harnesses discover instruction files from their working directory upward,
 so the checkout's own `AGENTS.md`, `.claude/`, `.agents/`, `.cursor/` and the like
@@ -357,15 +369,27 @@ secrets stay out of the session. Autonomous reviews still materialize `.leveret.
 and repo rulings from the trusted base commit outside the checkout; PR-head policy
 cannot disable review, add an engine, or suppress its own findings.
 
+For Claude Code and Codex this is tested end to end against a mock provider inside
+their containers (`test/harness-isolation.integration.test.ts`): a checkout carrying
+`AGENTS.md`, `CLAUDE.md` (nested too), `.claude/` settings, hooks and skills,
+`.mcp.json`, `.codex/config.toml`, `.agents/skills` and `.cursor/hooks.json` puts none
+of them in a request and runs no hook, while Leveret's standing instructions arrive.
+For Grok Build and Antigravity the same test is open: their isolation rests on the
+flags and environment above, not yet on a run against a hostile checkout.
+
 **Sandbox.** By default each harness runs in a container of its own (Docker or
 Podman, `--container-runtime`, detected when not given; rootless Podman is preferred),
 from a per-harness image built by `npm run container:build` that pins the harness
 version (`leveret-claude`, `leveret-codex`, `leveret-grok`, `leveret-antigravity`).
 The image tag is part of the reviewer identity. A review starts each harness's
 container on first use, reuses it across that harness's phases and legs, and removes
-it at the end or on abort. The container runs as the host user with every capability
-dropped, a read-only root, and only the run directory, the checkout, the docs mounts,
-Leveret's package (read-only) and the subscription login file mounted. Its network
+it at the end or on abort. The container runs with every capability dropped, a
+read-only root, and only the run directory, the checkout, the docs mounts and
+Leveret's package (`dist/`, `node_modules/` and `package.json`, read-only) mounted. The
+harness runs as the host user, mapped to the same uid under rootless Podman; as `0:0`
+under rootless Docker, where container root is the host user; and as the fixed
+non-root uid 10001 when Leveret runs as root, which the run's home, `work/` and socket
+directory are handed to (the checkout and docs must then be readable by others). Its network
 reaches the open internet (lenses look things up online) but not local networks:
 before the harness starts, a short-lived helper with `NET_ADMIN` joins the
 container's network namespace and blocks RFC 1918 ranges, `100.64.0.0/10`,
@@ -377,11 +401,17 @@ is not used.
 
 **Logins.** API keys pass through the environment allowlist (`ANTHROPIC_API_KEY` or
 `CLAUDE_CODE_OAUTH_TOKEN`, `CODEX_API_KEY`, `XAI_API_KEY`, `GEMINI_API_KEY`).
-Subscription logins are files mounted read-write into the per-run home (a copy would
-go stale on token rotation and log the host out): Codex `$CODEX_HOME/auth.json`,
-Grok `~/.grok/auth.json`, and the Antigravity profile's `acp_token.json`, each
-overridable with `LEVERET_CODEX_AUTH`, `LEVERET_GROK_AUTH` and
-`LEVERET_ANTIGRAVITY_AUTH`. Subscription use is at the user's own risk.
+Subscription logins are files: Codex `$CODEX_HOME/auth.json`, Grok
+`~/.grok/auth.json`, and the Antigravity profile's `acp_token.json`, each overridable
+with `LEVERET_CODEX_AUTH`, `LEVERET_GROK_AUTH` and `LEVERET_ANTIGRAVITY_AUTH`, and
+skipped when any of the harness's login variables is set. The harness gets a private
+copy (mode 0600) in its per-run home, never the host file, which a shell in the
+container could otherwise overwrite. Harnesses rotate their tokens in place, so after
+the review a changed copy is written back to the host file only when it still parses
+and names the same account (Codex: `tokens.account_id`, matching the id_token's
+claim). Grok's and Antigravity's login files name no account Leveret can check, so
+their copies are never written back and a rotation there may log the host out; the
+runner says so on stderr. Subscription use is at the user's own risk.
 
 **Accepted risks.** With web access open, a prompt-injected reviewer could send code
 it can read to an outside address; for public repositories this exposes nothing new,

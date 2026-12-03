@@ -244,7 +244,7 @@ node dist/app/server.js
 | --- | --- | --- |
 | `--harness` | `LEVERET_RUNNER_HARNESS` | `codex` (`claude`, `codex`, `grok`, `antigravity`) |
 | `--model` | `LEVERET_RUNNER_MODEL` | `gpt-5.6-sol` for Codex, `opus` for Claude Code; required for Grok Build and Antigravity |
-| `--effort` | `LEVERET_RUNNER_EFFORT` | `high` |
+| `--effort` | `LEVERET_RUNNER_EFFORT` | `high` (Codex: `off`, `minimal` to `xhigh`; Claude Code: `low` to `max`) |
 | `--max-time` | `LEVERET_RUNNER_MAX_TIME` | `30m` per phase |
 | `--sandbox` | `LEVERET_SANDBOX` | `container` (`none` runs the harness on the host) |
 | `--container-runtime` | `LEVERET_CONTAINER_RUNTIME` | detected: `podman`, then `docker` |
@@ -276,8 +276,8 @@ has the full isolation model.
 API keys pass through to the harness from the server's environment:
 `ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN` (Claude Code), `CODEX_API_KEY` or
 `OPENAI_API_KEY` (Codex), `XAI_API_KEY` (Grok Build), `GEMINI_API_KEY`
-(Antigravity). Without one, the runner mounts the host's subscription login file
-read-write into the per-run home, so token refreshes reach the host copy:
+(Antigravity). Without any of the harness's variables, the runner gives the harness a
+private copy of the host's subscription login file in its per-run home:
 
 | harness | login file | override |
 | --- | --- | --- |
@@ -285,8 +285,13 @@ read-write into the per-run home, so token refreshes reach the host copy:
 | Grok Build | `$GROK_HOME/auth.json` (default `~/.grok/auth.json`) | `LEVERET_GROK_AUTH` |
 | Antigravity | `~/.gemini/antigravity-acp/acp_token.json` | `LEVERET_ANTIGRAVITY_AUTH` |
 
-The harness can read its own login inside the container, so a prompt-injected
-reviewer could send it out; use limited keys where possible. Subscription use is at
+The harness rotates its tokens in that copy. After the review, a changed Codex copy is
+written back to the host file only when it still names the same account; Grok Build
+and Antigravity copies are never written back (Leveret cannot check their account),
+which the runner reports on stderr, so a rotation there may log the host out. When
+Leveret runs as root, the harness runs as uid 10001, and the checkout and docs must be
+readable by other users. The harness can read its own login inside the container, so a
+prompt-injected reviewer could send it out; use limited keys where possible. Subscription use is at
 your own risk.
 
 A custom
