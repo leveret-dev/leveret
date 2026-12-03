@@ -537,7 +537,8 @@ function measuredTool(tool: LeveretTool, options: RunPhaseOptions, attempt: numb
       let result: ToolResult | undefined;
       let failure: unknown;
       try {
-        result = await tool.execute(params, ctx);
+        const { container } = options.runtime;
+        result = await tool.execute(params, container ? { ...ctx, container: { launcher: container.launcher, checkout: posix.join(options.runtime.run.harness.cwd, "project") } } : ctx);
         return result;
       } catch (error) {
         failure = error;
@@ -917,7 +918,9 @@ export async function runReview(options: ReviewOptions): Promise<void> {
       repo,
       graphLive: env.LEVERET_GRAPH === "1",
       codegraphBin: env.LEVERET_CODEGRAPH_BIN ?? "codegraph",
-      sandboxed: env.LEVERET_SANDBOXED === "1",
+      // Probes run inside the review's container; on the host only when the operator vouches for it as a sandbox.
+      sandboxed: sandbox.sandbox === "container" || env.LEVERET_SANDBOXED === "1",
+      probeInContainer: sandbox.sandbox === "container",
       serena,
       inspectJava,
       profilePath: trusted.profilePath,

@@ -164,6 +164,20 @@ describe("runPhase through a harness", () => {
     expect(harness.opened).toHaveLength(1);
   });
 
+  it("hands Leveret's tools the phase's container, where leveret_probe runs", async () => {
+    const seen: unknown[] = [];
+    const where: LeveretTool = { ...echo, name: "leveret_where", async execute(_params, ctx) { seen.push(ctx.container); return { content: [{ type: "text", text: "ok" }], details: {} }; } };
+    const harness = new ScriptedHarness(async (turn) => {
+      await turn.call("leveret_where", { text: "x" });
+      await turn.call("leveret_submit_phase", { ids: ["R1", "R2"] });
+    });
+    const runtime = await scriptedRuntime(harness);
+    const launcher = { contained: true, spawn: () => { throw new Error("unused"); } };
+    await runPhase(phaseOptions({ ...runtime, container: { runtime: "docker", name: "c", launcher, stop: async () => {} } }, { tools: [where] }));
+    await runPhase(phaseOptions(runtime, { tools: [where] }));
+    expect(seen).toEqual([{ launcher, checkout: join(runtime.run.harness.cwd, "project") }, undefined]);
+  });
+
   it("keeps the usage a turn reports after its phase deadline aborted it", async () => {
     const usage = { input: 7, cachedInput: 70, cacheWrite: 0, output: 3, reasoning: 1 };
     let closed = false;

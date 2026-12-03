@@ -31,6 +31,8 @@ import {
   serenaPrefetchFixtures,
 } from "../src/runner/serena.js";
 import { buildEvidenceTools } from "./evidence-tools.js";
+import { localLauncher, type ProcessLauncher } from "../src/runner/harness.js";
+import { buildLeveretTools } from "../src/runner/tools.js";
 import { createPullRequestWorkItem, writeWorkItem } from "../src/work-item.js";
 
 const TEST_CHANGE_MANIFEST: ChangeManifest = {
@@ -185,6 +187,29 @@ describe("runner configuration and tools", () => {
     expect(tools.tools.map((tool) => tool.name)).toContain("leveret_probe");
     await tools.close();
   });
+  it("runs probes inside the review container in container mode, and never on the host there", async () => {
+    const repo = mkdtempSync(join(tmpdir(), "leveret-probe-container-"));
+    const bundle = await buildLeveretTools({ ...toolOptions(repo, true), probeInContainer: true });
+    const probe = bundle.tools.find((tool) => tool.name === "leveret_probe")!;
+    const spawned: Array<{ command: string; args: string[]; cwd: string }> = [];
+    const launcher: ProcessLauncher = {
+      contained: true,
+      spawn: (command, args, options) => {
+        spawned.push({ command, args, cwd: options.cwd });
+        return localLauncher.spawn(process.execPath, ["-e", "console.log('in the container')"], { cwd: "/", env: {} });
+      },
+    };
+    try {
+      const result = await probe.execute({ command: "./run.sh", args: ["a"], cwd: "sub" }, { evidenceId: "p1", container: { launcher, checkout: "/home/leveret/work/project" } });
+      expect(spawned).toEqual([{ command: "/home/leveret/work/project/sub/run.sh", args: ["a"], cwd: "/home/leveret/work/project/sub" }]);
+      expect(toolPayload(result)).toMatchObject({ outcome: "exited", code: 0, stdout: "in the container\n" });
+      await expect(probe.execute({ command: "node", args: ["-e", "1"] }, { evidenceId: "p2" })).rejects.toThrow(/only inside the review container/);
+    } finally {
+      await bundle.close();
+      rmSync(repo, { recursive: true, force: true });
+    }
+  });
+
   it("returns nonzero probe exits as structured evidence without credentials", async () => {
     const repo = mkdtempSync(join(tmpdir(), "leveret-probe-"));
     const priorSecret = process.env.OPENAI_API_KEY;

@@ -1,6 +1,6 @@
 import { Type, type Static, type TSchema } from "typebox";
 import { createHash } from "node:crypto";
-import { isAbsolute, relative, resolve } from "node:path";
+import { isAbsolute, posix, relative, resolve } from "node:path";
 import { readFile, readdir, realpath } from "node:fs/promises";
 import type { ChangeEvidence } from "../change-evidence.js";
 import { astSearch } from "../astsearch.js";
@@ -10,6 +10,7 @@ import { memoryList } from "../memory.js";
 import { scan } from "../scan.js";
 import { ENGINES } from "../engines/registry.js";
 import type { SerenaBridge } from "./serena.js";
+import type { ProcessLauncher } from "./harness.js";
 import { InspectJavaError, type InspectJavaBridge } from "../inspect-java.js";
 import { z } from "zod";
 import { pathIsInside } from "../path.js";
@@ -64,6 +65,8 @@ export interface ToolResult {
 export interface ToolContext {
   evidenceId: string;
   signal?: AbortSignal;
+  /** The review's container, when the phase's harness runs in one: `leveret_probe` runs there. */
+  container?: { launcher: ProcessLauncher; checkout: string };
 }
 
 /** A harness-neutral tool: the MCP server lists and calls it. */
@@ -148,7 +151,10 @@ export interface LeveretToolsOptions {
   repo: string;
   graphLive: boolean;
   codegraphBin?: string;
+  /** Offers `leveret_probe`: the review runs in a container, or the operator vouches for the host (LEVERET_SANDBOXED=1). */
   sandboxed: boolean;
+  /** Runs `leveret_probe` only inside the review's container (`ToolContext.container`), never on the host. */
+  probeInContainer?: boolean;
   serena?: SerenaBridge;
   inspectJava?: InspectJavaBridge;
   profilePath: string;
@@ -435,7 +441,9 @@ export async function buildLeveretTools(options: LeveretToolsOptions): Promise<L
         cwd: Type.Optional(Type.String()),
         timeout_ms: Type.Optional(Type.Number({ minimum: 1, maximum: 120_000 })),
       }),
-      async execute(params) {
+      async execute(params, ctx) {
+        const { container } = ctx;
+        if (options.probeInContainer && !container) throw new ToolExecutionError("leveret_probe runs only inside the review container");
         const cwd = resolve(repo, params.cwd ?? ".");
         if (!pathIsInside(repo, cwd)) throw new Error("probe cwd must stay inside the reviewed checkout");
         let command = params.command;
@@ -443,11 +451,15 @@ export async function buildLeveretTools(options: LeveretToolsOptions): Promise<L
           command = resolve(cwd, command);
           if (!pathIsInside(repo, command)) throw new Error("probe command path must stay inside the reviewed checkout");
         }
+        // The same place inside the container, where the checkout is mounted read-only.
+        const inside = (path: string) => (container ? posix.join(container.checkout, relative(repo, path)) : path);
         const startedAt = Date.now();
-        const result = await runStreaming(command, params.args ?? [], cwd, {
+        const result = await runStreaming(command === params.command ? command : inside(command), params.args ?? [], inside(cwd), {
           timeoutMs: params.timeout_ms ?? 30_000,
-          env: safeChildEnvironment(),
+          // In the container, the image's PATH and nothing of the host's environment.
+          env: container ? {} : safeChildEnvironment(),
           maxBuffer: PROBE_AUDIT_MAX_BYTES,
+          ...(container ? { spawn: container.launcher.spawn } : {}),
         });
         if (result.spawnError) throw new ToolExecutionError(`probe spawn failed: ${result.spawnError}`);
         const timedOut = result.timedOut === true;

@@ -252,6 +252,7 @@ node dist/app/server.js
 | `--discovery-scheduler` | `LEVERET_DISCOVERY_SCHEDULER` | `serial/v1` |
 | `--discovery-concurrency` | `LEVERET_DISCOVERY_CONCURRENCY` | `3` (1 to 3; `bounded-concurrent/v1` only) |
 | `--docs name=path` | none | none; repeatable, mounts local documentation read-only |
+| none | `LEVERET_SANDBOXED` | unset; `1` offers `leveret_probe` with `--sandbox none` (see below) |
 
 `--provider` was removed: the harness implies the provider. Each harness runs from
 its pinned image (`leveret-claude`, `leveret-codex`, `leveret-grok`,
@@ -261,7 +262,13 @@ holds Leveret's standing instructions and the checkout under `project/`, so the
 checkout's own `AGENTS.md`, `CLAUDE.md`, skills, hooks and settings are material to
 review, never instructions. Without a container runtime the runner refuses to start
 unless `--sandbox none` is given. The container reaches the internet but not local
-networks. [DESIGN.md](../DESIGN.md#runner-standardization-owner-decision-updated-2026-12-03)
+networks.
+
+`leveret_probe` runs one command from the reviewed checkout. With the container
+sandbox it runs inside the review's container, as the harness's user, and never on
+the host. With `--sandbox none` it is offered only when `LEVERET_SANDBOXED=1`: set it
+only when the host running Leveret is itself a disposable sandbox, since the probe
+then runs the checkout's code on that host. [DESIGN.md](../DESIGN.md#runner-standardization-owner-decision-updated-2026-12-03)
 has the full isolation model.
 
 #### Logins
