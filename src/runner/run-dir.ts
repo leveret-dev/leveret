@@ -71,7 +71,8 @@ async function directory(path: string, what: string): Promise<string> {
  * <run>/home/                the per-run home (container: /home/leveret, writable)
  * <run>/home/.claude/        the harness's settings and login directory (.claude, .codex, .grok or .gemini)
  * <run>/work/                the harness's working directory (container: /home/leveret/work, read-only)
- * <run>/work/AGENTS.md       Leveret's standing instructions, for a harness that loads them from a file (Codex)
+ * <run>/home/.claude/CLAUDE.md  Leveret's standing instructions for Claude Code (its user-level memory)
+ * <run>/work/AGENTS.md       Leveret's standing instructions for Codex
  * <run>/work/project/        the checkout (bind mount point, or a symlink with --sandbox=none)
  * <run>/work/docs/<name>/    local documentation
  * <run>/mcp/mcp.sock         Leveret's MCP server (container: /run/leveret/mcp.sock)
@@ -101,7 +102,8 @@ export async function prepareRun(options: PrepareRunOptions): Promise<RunDir> {
     await mkdir(mcpDir, { mode: 0o700 });
     const standing = standingInstructions(Object.keys(docs));
     const instructions = HARNESS_INSTRUCTIONS_FILE[options.harness];
-    if (instructions) await writeFile(join(work, instructions), standing, { mode: 0o600 });
+    // Relative to the per-run home, where work/ is the run directory's own work/ (mounted beneath the home in the container).
+    if (instructions) await writeFile(instructions.startsWith("work/") ? join(work, instructions.slice(5)) : join(home, instructions), standing, { mode: 0o600 });
     const linked = options.sandbox === "none";
     // In the container these are mount points; read-only mounts cannot create them, so they exist up front.
     const place = (target: string, at: string) => linked ? symlink(target, at, "dir") : mkdir(at);

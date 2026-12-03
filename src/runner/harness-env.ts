@@ -17,14 +17,17 @@ export const HARNESS_SETTINGS_DIR: Record<Harness["id"], string> = {
 };
 
 /**
- * The file in the working directory each harness loads Leveret's standing instructions from (the same for
- * every phase of every review), under the name it reads natively; `prepareRun` writes it. A harness that
- * loads no such file under Leveret's isolation settings gets the standing text at the start of each turn
- * prompt (`RunDir.turnPrompt`): Claude Code (`settingSources: []`; the `project` source would also load
- * nested CLAUDE.md files from project/), Grok Build (AGENTS.md only in a trusted folder) and Antigravity.
+ * The file each harness loads Leveret's standing instructions from (the same for every phase of every review),
+ * under the name it reads natively, relative to the per-run home; `prepareRun` writes it. Codex reads
+ * `AGENTS.md` from its working directory `work/`. Claude Code reads the user-level `CLAUDE.md` in its config
+ * directory (`settingSources: ["user"]`); the `project` source would also load nested CLAUDE.md files from
+ * project/, so it stays off. A harness that loads no such file under Leveret's isolation settings gets the
+ * standing text at the start of each turn prompt (`RunDir.turnPrompt`): Grok Build (AGENTS.md only in a
+ * trusted folder) and Antigravity.
  */
 export const HARNESS_INSTRUCTIONS_FILE: Partial<Record<Harness["id"], string>> = {
-  codex: "AGENTS.md",
+  codex: "work/AGENTS.md",
+  claude: ".claude/CLAUDE.md",
 };
 
 const PASSED = ["PATH", "LANG", "TZ"];

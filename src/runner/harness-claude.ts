@@ -38,7 +38,9 @@ export function claudeQueryOptions(o: HarnessOpenOptions, abortController: Abort
     ...(o.effort ? { effort: o.effort as EffortLevel } : {}),
     // Claude Code's own system prompt, unchanged: a string would replace it, and Leveret's instructions open the turn prompt.
     systemPrompt: { type: "preset", preset: "claude_code" },
-    settingSources: [],
+    // Only the user source, whose directory is the per-run CLAUDE_CONFIG_DIR: it loads Leveret's standing
+    // CLAUDE.md there and nothing else of ours (no settings.json, hooks, skills, agents or commands).
+    settingSources: ["user"],
     strictMcpConfig: true,
     persistSession: false,
     permissionMode: "dontAsk",

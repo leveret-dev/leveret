@@ -126,7 +126,7 @@ describe.skipIf(built.length === 0).each(built.length ? built : (["claude"] as c
     const write = (path: string) => inContainer("sh", ["-c", 'echo x > "$1"', "sh", path]);
     expect((await inContainer("sh", ["-c", 'pwd; echo "$HOME"'])).stdout).toBe("/home/leveret/work\n/home/leveret\n");
     expect((await inContainer("cat", ["project/README.md"])).stdout).toBe("hello\n");
-    const instructions = HARNESS_INSTRUCTIONS_FILE[harness];
+    const instructions = HARNESS_INSTRUCTIONS_FILE[harness]?.startsWith("work/") ? HARNESS_INSTRUCTIONS_FILE[harness]!.slice(5) : undefined;
     expect((await inContainer("ls", ["-A"])).stdout.split("\n").filter(Boolean)).toEqual(instructions ? [instructions, "project"] : ["project"]);
     expect((await write("/home/leveret/work/project/README.md")).code).not.toBe(0);
     if (instructions) expect((await write(`/home/leveret/work/${instructions}`)).code).not.toBe(0);

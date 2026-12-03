@@ -67,9 +67,19 @@ describe("prepareRun", () => {
     expect(standingInstructions([])).not.toContain("docs/");
   });
 
+  it("gives Claude Code the standing instructions as its user-level CLAUDE.md and nothing else in its config directory", async () => {
+    const checkout = await mkdtemp(join(tmpdir(), "leveret-checkout-"));
+    const run = await prepareRun({ harness: "claude", checkout, sandbox: "container" });
+    runs.push(run);
+    expect(await readdir(join(run.home, ".claude"))).toEqual(["CLAUDE.md"]);
+    expect(await readFile(join(run.home, ".claude", "CLAUDE.md"), "utf8")).toBe(standingInstructions([]));
+    expect(await readdir(run.work)).toEqual(["project"]);
+    expect(run.turnPrompt("PHASE")).toBe("PHASE");
+  });
+
   it("writes no instructions file for a harness that loads none, and opens its turn prompts with the standing text", async () => {
     const checkout = await mkdtemp(join(tmpdir(), "leveret-checkout-"));
-    for (const harness of ["claude", "grok", "antigravity"] as const) {
+    for (const harness of ["grok", "antigravity"] as const) {
       const run = await prepareRun({ harness, checkout, sandbox: "container" });
       runs.push(run);
       expect(await readdir(run.home)).toEqual([HARNESS_SETTINGS_DIR[harness], "work"]);

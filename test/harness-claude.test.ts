@@ -55,7 +55,7 @@ describe("ClaudeHarness", () => {
       model: "claude-haiku-5-5",
       effort: "low",
       systemPrompt: { type: "preset", preset: "claude_code" },
-      settingSources: [],
+      settingSources: ["user"],
       strictMcpConfig: true,
       persistSession: false,
       permissionMode: "dontAsk",
