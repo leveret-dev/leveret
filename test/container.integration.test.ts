@@ -4,11 +4,13 @@ import { mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { CONTAINER_MCP_COMMAND, LEVERET_IMAGE, LEVERET_PACKAGE_DIR, resolveSandbox, startContainer, type Container } from "../src/runner/container.js";
+import { CONTAINER_MCP_COMMAND, LEVERET_IMAGES, LEVERET_PACKAGE_DIR, resolveSandbox, startContainer, type Container } from "../src/runner/container.js";
+import type { Harness } from "../src/runner/harness.js";
 import { startLeveretMcp, type LeveretMcp } from "../src/runner/mcp-server.js";
+import { HARNESS_SETTINGS_DIR } from "../src/runner/harness-env.js";
 import { prepareRun, type RunDir } from "../src/runner/run-dir.js";
 
-// Needs Docker or Podman, the image (`npm run container:build`) and the built package (`npm run build`).
+// Needs Docker or Podman, the harness images (`npm run container:build`) and the built package (`npm run build`).
 function available(): string | undefined {
   let runtime: string;
   try {
@@ -16,11 +18,12 @@ function available(): string | undefined {
     if (choice.sandbox !== "container") return undefined;
     runtime = choice.runtime;
   } catch { return undefined; }
-  if (spawnSync(runtime, ["image", "inspect", LEVERET_IMAGE], { stdio: "ignore" }).status !== 0) return undefined;
   if (!existsSync(join(LEVERET_PACKAGE_DIR, "dist/runner/mcp-stdio-proxy.js"))) return undefined;
   return runtime;
 }
 const runtime = available();
+const built = (Object.keys(LEVERET_IMAGES) as Harness["id"][])
+  .filter((harness) => runtime && spawnSync(runtime, ["image", "inspect", LEVERET_IMAGES[harness]], { stdio: "ignore" }).status === 0);
 
 let run: RunDir;
 let mcp: LeveretMcp;
@@ -39,14 +42,15 @@ function inContainer(command: string, args: string[], env: Record<string, string
 
 const node = (script: string) => inContainer("node", ["-e", script]);
 
-describe.skipIf(!runtime)("harness container", () => {
+// `each` needs a case even when every image is missing; that case is skipped.
+describe.skipIf(built.length === 0).each(built.length ? built : (["claude"] as const))("%s harness container", (harness) => {
   beforeAll(async () => {
     const checkout = await mkdtemp(join(tmpdir(), "leveret-checkout-"));
     await writeFile(join(checkout, "README.md"), "hello\n");
-    run = await prepareRun({ harness: "claude", checkout, sandbox: "container" });
+    run = await prepareRun({ harness, checkout, sandbox: "container" });
     const ping = { name: "leveret_ping", label: "Ping", description: "Returns pong.", inputSchema: { type: "object", properties: {} }, async execute() { return { content: [{ type: "text" as const, text: "pong" }], details: {} }; } };
     mcp = await startLeveretMcp({ tools: [ping], socketPath: run.socketPath });
-    container = await startContainer({ runtime: runtime as "docker" | "podman", run });
+    container = await startContainer({ runtime: runtime as "docker" | "podman", harness, run });
   });
 
   afterAll(async () => {
@@ -130,7 +134,7 @@ describe.skipIf(!runtime)("harness container", () => {
     expect((await write("/usr/local/bin/x")).code).not.toBe(0);
     expect((await write("/home/leveret/note")).code).toBe(0);
     // Only this harness's settings directory is in the home.
-    expect((await inContainer("ls", ["-A", "/home/leveret"])).stdout.split("\n").filter((name) => name.startsWith("."))).toEqual([".claude"]);
+    expect((await inContainer("ls", ["-A", "/home/leveret"])).stdout.split("\n").filter((name) => name.startsWith("."))).toEqual([HARNESS_SETTINGS_DIR[harness]]);
   });
 
   it("stops the process inside the container when the launched process is killed", async () => {

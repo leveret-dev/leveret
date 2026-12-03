@@ -5,14 +5,22 @@ import { networkInterfaces } from "node:os";
 import { delimiter, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import type { ProcessLauncher } from "./harness.js";
+import type { Harness, ProcessLauncher } from "./harness.js";
 import { CONTAINER_HOME, CONTAINER_MCP_DIR, type RunDir, type Sandbox } from "./run-dir.js";
 
 export type ContainerRuntime = "docker" | "podman";
 const RUNTIMES: readonly ContainerRuntime[] = ["podman", "docker"];
 
-/** Built from `container/` by `npm run container:build`; bump with any change there, since it is part of the reviewer identity. */
-export const LEVERET_IMAGE = "leveret-harness:1";
+/**
+ * One image per harness, built from `container/` by `npm run container:build`; bump a tag with any change to
+ * its stage or the shared base, since the image is part of the reviewer identity.
+ */
+export const LEVERET_IMAGES: Record<Harness["id"], string> = {
+  claude: "leveret-claude:1",
+  codex: "leveret-codex:1",
+  grok: "leveret-grok:1",
+  antigravity: "leveret-antigravity:1",
+};
 /** Leveret's package (dist/ and node_modules/) is mounted here read-only, not baked into the image. */
 export const LEVERET_PACKAGE_MOUNT = "/opt/leveret";
 /** The package root: two levels above this module, in src/ and dist/ alike. */
@@ -181,6 +189,8 @@ export interface Container {
 
 export interface StartContainerOptions {
   runtime: ContainerRuntime;
+  /** Picks the harness's image; each harness runs in a container of its own. */
+  harness: Harness["id"];
   run: RunDir;
   image?: string;
   packageDir?: string;
@@ -201,9 +211,9 @@ async function runtimeCall(runtime: ContainerRuntime, args: string[]): Promise<s
 /** Starts the review's container, then locks its network; nothing runs in it before the lock is in place. */
 export async function startContainer(options: StartContainerOptions): Promise<Container> {
   const { runtime } = options;
-  const image = options.image ?? LEVERET_IMAGE;
+  const image = options.image ?? LEVERET_IMAGES[options.harness];
   await runtimeCall(runtime, ["image", "inspect", image]).catch(() => {
-    throw new Error(`container image ${image} not found: build it with \`npm run container:build\``);
+    throw new Error(`container image ${image} not found: build it with \`npm run container:build ${options.harness}\``);
   });
   const keepId = runtime === "podman" && (await runtimeCall(runtime, ["info", "--format", "{{.Host.Security.Rootless}}"])).trim() === "true";
   const spec: ContainerSpec = {

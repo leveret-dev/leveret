@@ -20,7 +20,7 @@
     "build": "tsc",
     "build:inspect": "./inspect/gradlew -p inspect build",
     "build:all": "npm run build && npm run build:inspect",
-    "container:build": "${LEVERET_CONTAINER_RUNTIME:-docker} build -t leveret-harness:1 container",
+    "container:build": "sh container/build.sh",
     "dev": "tsx src/server.ts",
     "test": "vitest run",
     "test:inspect": "./inspect/gradlew -p inspect test",

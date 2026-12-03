@@ -2,7 +2,7 @@ import { lstat, mkdtemp, readdir, readFile, readlink, stat } from "node:fs/promi
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
-import { containerLauncher, execArgs, netLockArgs, resolveSandbox, runArgs, type ContainerSpec } from "../src/runner/container.js";
+import { containerLauncher, execArgs, LEVERET_IMAGES, netLockArgs, resolveSandbox, runArgs, type ContainerSpec } from "../src/runner/container.js";
 import { harnessEnv } from "../src/runner/harness-env.js";
 import { localLauncher } from "../src/runner/harness.js";
 import { prepareRun, type RunDir } from "../src/runner/run-dir.js";
@@ -100,7 +100,7 @@ describe("container argv", () => {
     remove: async () => {},
   };
   const spec: ContainerSpec = {
-    runtime: "docker", name: "leveret-abc", image: "leveret-harness:1", user: "1000:1000", run, packageDir: "/opt/pkg",
+    runtime: "docker", name: "leveret-abc", image: "leveret-codex:1", user: "1000:1000", run, packageDir: "/opt/pkg",
     mounts: [{ source: "/home/u/.codex/auth.json", target: "/home/leveret/.codex/auth.json" }],
   };
 
@@ -116,7 +116,7 @@ describe("container argv", () => {
       "-v", "/tmp/leveret-run-1/mcp:/run/leveret:ro",
       "-v", "/opt/pkg:/opt/leveret:ro",
       "-v", "/home/u/.codex/auth.json:/home/leveret/.codex/auth.json",
-      "leveret-harness:1", "sleep", "infinity",
+      "leveret-codex:1", "sleep", "infinity",
     ]);
     expect(runArgs({ ...spec, runtime: "podman", keepId: true })).toContain("keep-id");
   });
@@ -129,7 +129,7 @@ describe("container argv", () => {
     expect(netLockArgs(spec, ["203.0.113.5"])).toEqual([
       "run", "--rm", "--pull", "never", "--network", "container:leveret-abc",
       "--cap-drop", "ALL", "--cap-add", "NET_ADMIN", "--cap-add", "NET_RAW", "--security-opt", "no-new-privileges", "--user", "0:0",
-      "leveret-harness:1", "sh", "/opt/net-lock.sh", "203.0.113.5",
+      "leveret-codex:1", "sh", "/opt/net-lock.sh", "203.0.113.5",
     ]);
   });
 
@@ -144,6 +144,13 @@ describe("container argv", () => {
     expect(argv.join(" ")).not.toMatch(/sk-secret|tok\b|\/host\/bin/);
     expect(clientEnv).toMatchObject({ ANTHROPIC_API_KEY: "sk-secret", LEVERET_MCP_TOKEN: "tok" });
     expect(clientEnv.PATH).toBe(process.env.PATH);
+  });
+
+  it("builds one image per harness under the tag the runner starts", async () => {
+    const script = await readFile(join(import.meta.dirname, "../container/build.sh"), "utf8");
+    for (const [harness, image] of Object.entries(LEVERET_IMAGES)) expect(script).toContain(`${harness}) tag=${image} ;;`);
+    const dockerfile = await readFile(join(import.meta.dirname, "../container/Dockerfile"), "utf8");
+    for (const harness of Object.keys(LEVERET_IMAGES)) expect(dockerfile).toMatch(new RegExp(`^FROM base AS ${harness}$`, "m"));
   });
 
   it("marks the container launcher as contained and the local one as not", () => {
