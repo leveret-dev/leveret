@@ -103,6 +103,12 @@ describe.skipIf(built.length === 0).each(built.length ? built : (["claude"] as c
     for (const line of caps) expect(line.split(/\s+/)[1], line).toBe("0000000000000000");
   });
 
+  it("bounds the processes the harness can start and the size of /tmp", async () => {
+    expect((await inContainer("cat", ["/sys/fs/cgroup/pids.max"])).stdout.trim()).toBe("1024");
+    const tmp = (await inContainer("sh", ["-c", "awk '$2 == \"/tmp\" { print $4 }' /proc/self/mounts"])).stdout;
+    expect(tmp).toMatch(/(^|,)size=1048576k(,|$)/m);
+  });
+
   it("serves the host's MCP tools to leveret-mcp-stdio through the mounted socket", async () => {
     const lines = [
       { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "t", version: "1" } } },

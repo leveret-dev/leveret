@@ -118,7 +118,8 @@ export function runArgs(spec: ContainerSpec): string[] {
     "run", "-d", "--rm", "--init", "--pull", "never", "--name", spec.name,
     "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--user", spec.user,
     ...(spec.keepId ? ["--userns", "keep-id"] : []),
-    "--read-only", "--tmpfs", "/tmp",
+    // A hostile checkout can make the harness fork or fill /tmp (host memory): both are bounded.
+    "--read-only", "--tmpfs", "/tmp:size=1g", "--pids-limit", "1024",
     // The home is writable, unless only some paths under it are; the working directory beneath it is not, so the
     // harness can neither rewrite Leveret's instructions nor the checkout. The socket's directory is read-only so it
     // cannot be replaced; connecting to a Unix socket needs write permission on the socket, which a read-only

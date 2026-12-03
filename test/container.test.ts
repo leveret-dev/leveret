@@ -147,7 +147,7 @@ describe("container argv", () => {
     expect(runArgs(spec)).toEqual([
       "run", "-d", "--rm", "--init", "--pull", "never", "--name", "leveret-abc",
       "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--user", "1000:1000",
-      "--read-only", "--tmpfs", "/tmp",
+      "--read-only", "--tmpfs", "/tmp:size=1g", "--pids-limit", "1024",
       "-v", "/tmp/leveret-run-1/home:/home/leveret",
       "-v", "/tmp/leveret-run-1/work:/home/leveret/work:ro",
       "-v", "/src/repo:/home/leveret/work/project:ro",
