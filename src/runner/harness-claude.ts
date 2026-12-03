@@ -31,6 +31,7 @@ function launcherSpawn(launcher: ProcessLauncher, stderr?: (data: string) => voi
 }
 
 export function claudeQueryOptions(o: HarnessOpenOptions, abortController: AbortController, stderr?: (data: string) => void, launcher?: ProcessLauncher): Options {
+  const configDir = join(o.home, HARNESS_SETTINGS_DIR.claude);
   return {
     cwd: o.cwd,
     model: o.model,
@@ -42,12 +43,14 @@ export function claudeQueryOptions(o: HarnessOpenOptions, abortController: Abort
     permissionMode: "dontAsk",
     mcpServers: { leveret: { type: "stdio", command: o.mcp.command, args: o.mcp.args, env: o.mcp.env } },
     allowedTools: [...CLAUDE_READ_ONLY_TOOLS, "mcp__leveret__*"],
-    disallowedTools: CLAUDE_DISALLOWED_TOOLS,
+    // The login sits outside the working directory, but the `Read` allow rule above covers every path;
+    // a path-scoped deny rule wins over it (and applies to Grep and Glob as well).
+    disallowedTools: [...CLAUDE_DISALLOWED_TOOLS, `Read(/${configDir}/**)`],
     // The SDK replaces the child environment instead of merging, so this is all the harness sees.
     env: {
       ...o.env,
       HOME: o.home,
-      CLAUDE_CONFIG_DIR: join(o.home, HARNESS_SETTINGS_DIR.claude),
+      CLAUDE_CONFIG_DIR: configDir,
       CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1",
       ENABLE_CLAUDEAI_MCP_SERVERS: "false",
     },

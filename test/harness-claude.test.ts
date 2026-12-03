@@ -73,6 +73,8 @@ describe("ClaudeHarness", () => {
     });
     expect(disallowedTools).toEqual(expect.arrayContaining(["Bash", "Write", "Edit", "NotebookEdit", "PowerShell", "Agent", "Skill"]));
     for (const kept of ["Read", "Grep", "Glob", "WebFetch", "WebSearch"]) expect(disallowedTools).not.toContain(kept);
+    // The login directory is denied by path: `//` marks an absolute path in a permission rule.
+    expect(disallowedTools).toContain("Read(//home/leveret/.claude/**)");
   });
 
   it("leaves effort unset when none is given", async () => {
