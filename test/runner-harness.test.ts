@@ -537,7 +537,7 @@ describe("runReview with a scripted harness", () => {
       let output = "";
       await runReview({
         runtimeDir,
-        env: { PATH: process.env.PATH, LEVERET_REPO: repo, LEVERET_BASE: base, LEVERET_SANDBOX: "none", LEVERET_SERENA_BIN: "/nonexistent/serena", CODEX_API_KEY: "test-key" },
+        env: { PATH: process.env.PATH, LEVERET_REPO: repo, LEVERET_BASE: base, LEVERET_SANDBOX: "none", LEVERET_SANDBOXED: "1", LEVERET_SERENA_BIN: "/nonexistent/serena", CODEX_API_KEY: "test-key" },
         argv: ["--discovery-mode", mode, "--model", "gpt-test", "--effort", "low"],
         factory: () => harness,
         write: (text) => { output += text; },
@@ -583,7 +583,7 @@ describe("runReview with a scripted harness", () => {
     try {
       await expect(runReview({
         runtimeDir,
-        env: { PATH: process.env.PATH, LEVERET_REPO: repo, LEVERET_BASE: "0".repeat(40), LEVERET_SANDBOX: "none", LEVERET_SERENA_BUNDLE: bundle, LEVERET_SERENA_BIN: process.execPath, CODEX_API_KEY: "k" },
+        env: { PATH: process.env.PATH, LEVERET_REPO: repo, LEVERET_BASE: "0".repeat(40), LEVERET_SANDBOX: "none", LEVERET_SANDBOXED: "1", LEVERET_SERENA_BUNDLE: bundle, LEVERET_SERENA_BIN: process.execPath, CODEX_API_KEY: "k" },
         argv: [],
         write: () => {},
       })).rejects.toThrow();
@@ -591,6 +591,22 @@ describe("runReview with a scripted harness", () => {
     } finally {
       for (const [name, value] of Object.entries(saved)) if (value === undefined) delete process.env[name]; else process.env[name] = value;
     }
+  });
+
+  it("runs only Claude on the host with --sandbox=none, unless the operator vouches for the host as a sandbox", async () => {
+    const { repo } = fixtureRepo();
+    const review = (argv: string[], extra: Record<string, string> = {}) => runReview({
+      runtimeDir: scratch("leveret-runner-runtime-"),
+      // A base that does not resolve: a review the host check lets through fails on it instead.
+      env: { PATH: process.env.PATH, LEVERET_REPO: repo, LEVERET_BASE: "0".repeat(40), LEVERET_SANDBOX: "none", LEVERET_SERENA_BIN: "/nonexistent/serena", ...extra },
+      argv,
+      write: () => {},
+    });
+    for (const harness of ["codex", "grok", "antigravity"]) {
+      await expect(review(["--harness", harness, "--model", "m"]), harness).rejects.toThrow(new RegExp(`--sandbox=none would run ${harness} on the host.*LEVERET_SANDBOXED=1`));
+      await expect(review(["--harness", harness, "--model", "m"], { LEVERET_SANDBOXED: "1" }), harness).rejects.not.toThrow(/--sandbox=none would run/);
+    }
+    await expect(review(["--harness", "claude"])).rejects.not.toThrow(/--sandbox=none would run/);
   });
 
   it("refuses to start without a container runtime unless --sandbox=none", async () => {

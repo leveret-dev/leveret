@@ -252,7 +252,7 @@ node dist/app/server.js
 | `--discovery-scheduler` | `LEVERET_DISCOVERY_SCHEDULER` | `serial/v1` |
 | `--discovery-concurrency` | `LEVERET_DISCOVERY_CONCURRENCY` | `3` (1 to 3; `bounded-concurrent/v1` only) |
 | `--docs name=path` | none | none; repeatable, mounts local documentation read-only |
-| none | `LEVERET_SANDBOXED` | unset; `1` offers `leveret_probe` with `--sandbox none` (see below) |
+| none | `LEVERET_SANDBOXED` | unset; `1` lets Codex, Grok and Antigravity run and offers `leveret_probe` with `--sandbox none` (see below) |
 
 `--provider` and `LEVERET_RUNNER_PROVIDER` were removed and are refused: the harness
 implies the provider. Each harness runs from
@@ -264,6 +264,14 @@ checkout's own `AGENTS.md`, `CLAUDE.md`, skills, hooks and settings are material
 review, never instructions. Without a container runtime the runner refuses to start
 unless `--sandbox none` is given. The container reaches the internet but not local
 networks.
+
+With `--sandbox none` the runner runs only Claude Code, unless `LEVERET_SANDBOXED=1`
+is set. On the host only Claude Code confines its file reads to `work/`, the checkout
+and the docs, through path-scoped read rules. Codex's read-only sandbox reads the whole
+filesystem, and Grok's and Antigravity's own tools are not confined either, so a
+prompt-injected checkout could make them read the host user's files. Set
+`LEVERET_SANDBOXED=1` only when the host running Leveret is itself a disposable
+sandbox.
 
 `leveret_probe` runs one command from the reviewed checkout. With the container
 sandbox it runs inside the review's container, as the harness's user, and never on

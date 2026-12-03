@@ -396,8 +396,10 @@ container's network namespace and blocks RFC 1918 ranges, `100.64.0.0/10`,
 link-local (cloud metadata), the host, multicast and the IPv6 equivalents; the harness
 container itself never holds a capability that could undo the rules. Without a
 container runtime the runner refuses to start unless `--sandbox=none` is passed,
-which runs the harness on the host; the result records the sandbox level. Bubblewrap
-is not used.
+which runs the harness on the host; the result records the sandbox level. On the host
+only Claude Code confines its reads to the review's roots, so `--sandbox=none` refuses
+Codex, Grok and Antigravity unless the operator sets `LEVERET_SANDBOXED=1` to assert an
+outer sandbox. Bubblewrap is not used.
 
 **Logins.** API keys pass through the environment allowlist (`ANTHROPIC_API_KEY` or
 `CLAUDE_CODE_OAUTH_TOKEN`, `CODEX_API_KEY`, `XAI_API_KEY`, `GEMINI_API_KEY`).

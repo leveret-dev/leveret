@@ -832,6 +832,14 @@ export async function runReview(options: ReviewOptions): Promise<void> {
   if (runtime.discoveryMode === "single" && routing.config.mode === "routed") throw new Error("per-phase model routing requires specialized/v1 discovery");
   // Refuses to start without a container runtime unless --sandbox=none.
   const sandbox = resolveSandbox({ sandbox: runtime.sandbox, runtime: runtime.containerRuntime }, (name) => onPath(name, env.PATH));
+  if (sandbox.sandbox === "none" && env.LEVERET_SANDBOXED !== "1") {
+    // On the host only Claude confines its file reads to work/, the checkout and the docs (path-scoped read rules);
+    // Codex's read-only sandbox and the ACP agents' own tools read anywhere the host user can.
+    const unconfined = [...new Set(Object.values(routing.routes).map((route) => route.harness))].filter((id) => id !== "claude").sort();
+    if (unconfined.length) {
+      throw new Error(`--sandbox=none would run ${unconfined.join(", ")} on the host, where only Claude confines its reads to the checkout and docs: run in a container, or set LEVERET_SANDBOXED=1 if this host is itself a sandbox`);
+    }
+  }
 
   const evidencePath = env.LEVERET_CHANGE_MANIFEST ?? join(runtimeDir, "change-evidence.v1.json");
   const evidence = await ensureChangeEvidence(repo, base, evidencePath);
