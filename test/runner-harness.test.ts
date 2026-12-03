@@ -1,8 +1,8 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterAll, describe, expect, it, vi } from "vitest";
 import { Type } from "typebox";
 import { auditConfig, createAuditRun } from "../src/audit.js";
@@ -325,6 +325,24 @@ describe("harness pool and logins", () => {
     expect(existsSync(first.run.dir)).toBe(false);
     expect(existsSync(claude.run.dir)).toBe(false);
     await expect(pool.get("codex")).rejects.toThrow(/closed/);
+  });
+
+  it("closes the pool, removing its run directories, before dying of SIGINT, SIGTERM or SIGHUP", async () => {
+    const runner = pathToFileURL(join(import.meta.dirname, "../src/runner/runner.ts")).href;
+    const script = `
+const { HarnessPool } = await import(${JSON.stringify(runner)});
+const pool = new HarnessPool({ checkout: process.argv[1], docs: {}, sandbox: { sandbox: "none" }, env: { PATH: "/bin" }, factory: () => ({ id: "codex", open: async () => { throw new Error("unused"); } }) });
+console.log((await pool.get("codex")).run.dir);
+setInterval(() => {}, 1000);`;
+    for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) {
+      const child = spawn(process.execPath, ["--import", "tsx", "--input-type=module", "-e", script, scratch("leveret-signal-checkout-")], { cwd: join(import.meta.dirname, ".."), stdio: ["ignore", "pipe", "inherit"] });
+      const runDir = await new Promise<string>((resolve) => child.stdout.setEncoding("utf8").once("data", (data: string) => resolve(data.trim())));
+      expect(existsSync(runDir), signal).toBe(true);
+      const exited = new Promise<NodeJS.Signals | null>((resolve) => child.once("close", (_code, sig) => resolve(sig)));
+      child.kill(signal);
+      expect(await exited, signal).toBe(signal);
+      expect(existsSync(runDir), signal).toBe(false);
+    }
   });
 
   it("writes a rotated login back to the host only when it still names the same account", async () => {

@@ -72,7 +72,7 @@ import { ClaudeHarness } from "./harness-claude.js";
 import { CodexHarness } from "./harness-codex.js";
 import { GrokHarness } from "./harness-grok.js";
 import { AntigravityHarness, ANTIGRAVITY_APP_DIR } from "./harness-antigravity.js";
-import { CONTAINER_MCP_COMMAND, LEVERET_IMAGES, onPath, resolveSandbox, startContainer, type Container, type SandboxChoice } from "./container.js";
+import { CONTAINER_MCP_COMMAND, LEVERET_IMAGES, onPath, onSignal, resolveSandbox, startContainer, type Container, type SandboxChoice } from "./container.js";
 import { prepareRun, type RunDir, type Sandbox } from "./run-dir.js";
 
 export type HarnessId = Harness["id"];
@@ -477,12 +477,16 @@ export interface HarnessPoolOptions {
 export class HarnessPool {
   private readonly started = new Map<HarnessId, Promise<HarnessRuntime>>();
   private closed = false;
+  private closing?: Promise<void>;
+  /** A signal closes the pool too: the login write-back and the run directories are not left behind. */
+  private unhookSignals?: () => void;
   constructor(private readonly options: HarnessPoolOptions) {}
 
   get(id: HarnessId): Promise<HarnessRuntime> {
     if (this.closed) return Promise.reject(new Error("harness pool is closed"));
     let runtime = this.started.get(id);
     if (!runtime) {
+      this.unhookSignals ??= onSignal(() => this.close());
       runtime = this.start(id);
       this.started.set(id, runtime);
     }
@@ -522,8 +526,14 @@ export class HarnessPool {
     }
   }
 
-  async close(): Promise<void> {
+  /** Stops everything once; a second call (the signal's and the review's) waits for the first. */
+  close(): Promise<void> {
+    return this.closing ??= this.stopAll();
+  }
+
+  private async stopAll(): Promise<void> {
     this.closed = true;
+    this.unhookSignals?.();
     const runtimes = await Promise.allSettled(this.started.values());
     await Promise.allSettled(runtimes.map(async (result) => {
       if (result.status !== "fulfilled") return;

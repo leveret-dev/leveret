@@ -212,6 +212,7 @@ export function containerLauncher(spec: Pick<ContainerSpec, "runtime" | "name" |
 }
 
 const live = new Map<string, ContainerRuntime>();
+const signalCleanups = new Set<() => Promise<void>>();
 let exitHooked = false;
 
 function removeLive(): void {
@@ -219,7 +220,10 @@ function removeLive(): void {
   live.clear();
 }
 
-/** Containers left running would sleep forever: remove them when the process exits or is signalled. */
+/**
+ * Containers left running would sleep forever: remove them when the process exits or is signalled. On a signal,
+ * the registered cleanups (`onSignal`) run after that.
+ */
 function hookExit(): void {
   if (exitHooked) return;
   exitHooked = true;
@@ -227,10 +231,19 @@ function hookExit(): void {
   for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) {
     process.once(signal, () => {
       removeLive();
-      // Without other listeners, die of the signal as Node would have.
-      if (process.listenerCount(signal) === 0) process.kill(process.pid, signal);
+      void Promise.allSettled([...signalCleanups].map((cleanup) => cleanup())).then(() => {
+        // Without other listeners, die of the signal as Node would have.
+        if (process.listenerCount(signal) === 0) process.kill(process.pid, signal);
+      });
     });
   }
+}
+
+/** Runs `cleanup` when the process is signalled, after its containers are removed; returns the unregistration. */
+export function onSignal(cleanup: () => Promise<void>): () => void {
+  hookExit();
+  signalCleanups.add(cleanup);
+  return () => signalCleanups.delete(cleanup);
 }
 
 export interface Container {
