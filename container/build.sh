@@ -1,10 +1,23 @@
 #!/bin/sh
 # Builds the harness images: all of them, or the ones named (claude, codex, grok, antigravity).
 # The tags match LEVERET_IMAGES in src/runner/container.ts.
-# Runtime: LEVERET_CONTAINER_RUNTIME (docker or podman), docker by default.
+# Runtime: LEVERET_CONTAINER_RUNTIME (docker or podman), else podman, else docker, as the runner picks it.
 set -eu
 
-runtime=${LEVERET_CONTAINER_RUNTIME:-docker}
+if [ -n "${LEVERET_CONTAINER_RUNTIME:-}" ]; then
+  runtime=$LEVERET_CONTAINER_RUNTIME
+  case $runtime in
+    docker|podman) ;;
+    *) echo "LEVERET_CONTAINER_RUNTIME must be docker or podman, not $runtime" >&2; exit 2 ;;
+  esac
+elif command -v podman >/dev/null 2>&1; then
+  runtime=podman
+elif command -v docker >/dev/null 2>&1; then
+  runtime=docker
+else
+  echo "No container runtime found: install Podman or Docker" >&2
+  exit 1
+fi
 dir=$(dirname "$0")
 [ "$#" -gt 0 ] || set -- claude codex grok antigravity
 
