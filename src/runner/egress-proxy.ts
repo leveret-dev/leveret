@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { createServer, request, type Server } from "node:http";
-import { connect } from "node:net";
+import { connect, type Socket } from "node:net";
 import { isEntryPoint } from "../path.js";
 
 /**
@@ -55,23 +55,32 @@ export function clientHelloServerName(data: Buffer): string | null | undefined {
     need(2);
     const extensionsEnd = at + 2 + data.readUInt16BE(at);
     at += 2;
+    let name: string | undefined;
+    let names = 0;
     while (at + 4 <= Math.min(extensionsEnd, end)) {
       const type = data.readUInt16BE(at);
       const length = data.readUInt16BE(at + 2);
       at += 4;
       need(length);
+      // Encrypted Client Hello: the server name above is only a cover, and the edge serves the encrypted one.
+      if (type === 0xfe0d) return undefined;
       if (type === 0x0000) {
+        names++;
         // server_name: a list length, then entries of name_type (0: host_name) and a length-prefixed name.
         let entry = at + 2;
         while (entry + 3 <= at + length) {
           const nameLength = data.readUInt16BE(entry + 1);
-          if (data[entry] === 0 && entry + 3 + nameLength <= at + length) return data.toString("latin1", entry + 3, entry + 3 + nameLength);
+          if (data[entry] === 0 && entry + 3 + nameLength <= at + length) {
+            name = data.toString("latin1", entry + 3, entry + 3 + nameLength);
+            break;
+          }
           entry += 3 + nameLength;
         }
-        return undefined;
       }
       at += length;
     }
+    // A second server_name extension makes the name ambiguous.
+    return names === 1 ? name : undefined;
   } catch { /* a truncated or malformed hello */ }
   return undefined;
 }
@@ -107,6 +116,8 @@ export async function startEgressProxy(options: EgressProxyOptions): Promise<Ser
     const headers = { ...req.headers };
     delete headers["proxy-connection"];
     delete headers["proxy-authorization"];
+    // The host forwarded to is the one checked: a client's own Host header would front another site.
+    headers.host = url.host;
     const upstream = request({ host: url.hostname, port: url.port || 80, method: req.method, path: `${url.pathname}${url.search}`, headers }, (reply) => {
       res.writeHead(reply.statusCode ?? 502, reply.headers);
       reply.pipe(res);
@@ -125,17 +136,23 @@ export async function startEgressProxy(options: EgressProxyOptions): Promise<Ser
     // The tunnel opens before the client sends its ClientHello; nothing reaches the host until the hello names it.
     socket.write("HTTP/1.1 200 Connection Established\r\n\r\n");
     let hello = head;
+    // A client that never completes its hello does not hold the proxy's socket.
+    let deciding = true;
+    (socket as Socket).setTimeout(10_000, () => socket.destroy());
+    socket.once("end", () => { if (deciding) socket.destroy(); });
     const onData = (chunk: Buffer) => {
       hello = Buffer.concat([hello, chunk]);
       const name = clientHelloServerName(hello);
       if (name === null) return;
       socket.off("data", onData);
+      deciding = false;
       if (name === undefined || target(name, authority.port) !== authority.key) {
         log(`deny CONNECT ${authority.key}: TLS server name ${name === undefined ? "missing" : name}`);
         socket.destroy();
         return;
       }
       log(`allow CONNECT ${authority.key}`);
+      (socket as Socket).setTimeout(0);
       socket.pause();
       const upstream = connect(authority.port, authority.host, () => {
         upstream.write(hello);

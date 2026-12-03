@@ -11,7 +11,7 @@ let proxyPort: number;
 const log: string[] = [];
 
 beforeAll(async () => {
-  upstream = createServer((req, res) => res.end(`upstream ${req.method} ${req.url} ${req.headers["proxy-authorization"] ?? "-"}`));
+  upstream = createServer((req, res) => res.end(`upstream ${req.method} ${req.url} ${req.headers.host} ${req.headers["proxy-authorization"] ?? "-"}`));
   await new Promise<void>((resolve) => upstream.listen(0, "127.0.0.1", resolve));
   upstreamPort = (upstream.address() as AddressInfo).port;
   // `localhost` is allowlisted at the upstream's port, 127.0.0.1 only at 443.
@@ -33,6 +33,32 @@ function raw(text: string, until = /\r\n\r\n[\s\S]*upstream|^HTTP\/1\.1 [45]\d\d
     socket.write(text);
   });
 }
+
+/** A minimal TLS ClientHello record carrying `extensions` (type, body). */
+function hello(extensions: Array<[number, Buffer]>): Buffer {
+  const u16 = (n: number) => Buffer.from([n >> 8, n & 0xff]);
+  const ext = Buffer.concat(extensions.map(([type, body]) => Buffer.concat([u16(type), u16(body.length), body])));
+  const body = Buffer.concat([Buffer.from([3, 3]), Buffer.alloc(32), Buffer.from([0]), u16(2), Buffer.from([0x13, 0x01]), Buffer.from([1, 0]), u16(ext.length), ext]);
+  const handshake = Buffer.concat([Buffer.from([1, 0, body.length >> 8, body.length & 0xff]), body]);
+  return Buffer.concat([Buffer.from([0x16, 3, 1]), u16(handshake.length), handshake]);
+}
+/** A server_name extension body naming `host`. */
+function sni(host: string): Buffer {
+  const name = Buffer.from(host);
+  return Buffer.concat([Buffer.from([0, name.length + 3, 0, 0, name.length]), name]);
+}
+
+describe("ClientHello server name", () => {
+  it("reads the server name, and refuses a hello with Encrypted Client Hello or two server names", () => {
+    expect(clientHelloServerName(hello([[0x000a, Buffer.from([0, 0])], [0x0000, sni("chatgpt.com")]]))).toBe("chatgpt.com");
+    // ECH: the outer name is only a cover for the encrypted one.
+    expect(clientHelloServerName(hello([[0x0000, sni("chatgpt.com")], [0xfe0d, Buffer.alloc(8)]]))).toBeUndefined();
+    expect(clientHelloServerName(hello([[0x0000, sni("chatgpt.com")], [0x0000, sni("discord.com")]]))).toBeUndefined();
+    expect(clientHelloServerName(hello([[0x000a, Buffer.from([0, 0])]]))).toBeUndefined();
+    const whole = hello([[0x0000, sni("chatgpt.com")]]);
+    expect(clientHelloServerName(whole.subarray(0, whole.length - 1))).toBeNull();
+  });
+});
 
 describe("egress proxy", () => {
   it("tunnels a CONNECT to an allowlisted host and port, matching the host without case, once the TLS server name is that host", async () => {
@@ -58,6 +84,21 @@ describe("egress proxy", () => {
       expect(received[0]![0]).toBe(0x16);
       expect(clientHelloServerName(received[0]!)).toBe("LocalHost");
       expect(log).toContain(`allow CONNECT localhost:${port}`);
+
+      /** Sends CONNECT and `parts`, each in its own write; resolves with what the upstream received, once it closes. */
+      const raw = (parts: Buffer[]) => new Promise<Buffer>((resolve) => {
+        const before = received.length;
+        const socket = connect((tunnelProxy.address() as AddressInfo).port, "127.0.0.1", async () => {
+          for (const part of parts) { socket.write(part); await new Promise((r) => setTimeout(r, 20)); }
+        });
+        socket.on("data", () => {}).on("error", () => {}).on("close", () => resolve(Buffer.concat(received.slice(before))));
+      });
+      const connectLine = Buffer.from(`CONNECT localhost:${port} HTTP/1.1\r\nHost: x\r\n\r\n`);
+      const named = hello([[0x0000, sni("localhost")]]);
+      // The hello in the CONNECT request's own packet (the server's `head`), and a hello split across writes.
+      expect(await raw([Buffer.concat([connectLine, named])])).toEqual(named);
+      expect(await raw([connectLine, named.subarray(0, 7), named.subarray(7)])).toEqual(named);
+      expect(await raw([connectLine, hello([[0x0000, sni("localhost")], [0xfe0d, Buffer.alloc(8)]])])).toHaveLength(0);
     } finally {
       tunnelProxy.close();
       tcp.close();
@@ -104,7 +145,7 @@ describe("egress proxy", () => {
         res.setEncoding("utf8").on("data", (chunk: string) => { body += chunk; }).on("end", () => resolve({ status: res.statusCode!, body }));
       }).on("error", reject).end();
     });
-    expect(await get(`http://localhost:${upstreamPort}/plain?q=1`)).toEqual({ status: 200, body: "upstream GET /plain?q=1 -" });
+    expect(await get(`http://localhost:${upstreamPort}/plain?q=1`)).toEqual({ status: 200, body: `upstream GET /plain?q=1 localhost:${upstreamPort} -` });
     expect((await get("http://example.com/")).status).toBe(403);
     expect((await get(`http://127.0.0.1:${upstreamPort}/`)).status).toBe(403);
     // Not a proxy request at all.

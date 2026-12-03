@@ -317,7 +317,11 @@ fails the review.
   names the `CONNECT` host: the provider hosts sit on shared CDN edges (Cloudflare,
   Google's front end) that serve any of their sites by server name, so checking the
   host alone would let the harness reach those sites through an allowlisted address
-  (domain fronting). The proxy resolves names itself, so the harness needs no
+  (domain fronting). It refuses a hello with Encrypted Client Hello, whose real server
+  name is hidden. Fronting by the HTTP `Host` header inside TLS is out of the proxy's
+  sight; it relies on the edges refusing a `Host` that differs from the server name,
+  which `chatgpt.com` and `api.x.ai` were seen to do (403), Anthropic's edge restricts
+  its addresses, and Google's front end has done since 2018. The proxy resolves names itself, so the harness needs no
   DNS, and the local network rules still apply to it. The harness gets `HTTPS_PROXY`,
   `HTTP_PROXY` (both spellings), `NO_PROXY=localhost,127.0.0.1` and
   `NODE_USE_ENV_PROXY=1`. A client that ignores them fails closed.

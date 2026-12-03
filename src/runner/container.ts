@@ -375,8 +375,9 @@ export async function startContainer(options: StartContainerOptions): Promise<Co
   try {
     await runtimeCall(runtime, netLockArgs(spec, hostAddresses(), allow ? PROXY_UID : undefined));
     if (allow) {
-      await runtimeCall(runtime, egressProxyArgs(spec, allow));
+      // Tracked before it starts: a signal or a failure during `run` must not leave it behind.
       live.set(sidecar, runtime);
+      await runtimeCall(runtime, egressProxyArgs(spec, allow));
       await runtimeCall(runtime, ["exec", "--user", spec.user, spec.name, "node", "-e", PROXY_READY, String(EGRESS_PROXY_PORT)])
         .catch((error: Error) => { throw new Error(`the egress proxy did not start: ${error.message}`); });
     }
