@@ -4,13 +4,14 @@ import { chmod, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { CONTAINER_MCP_COMMAND, CONTAINER_UID, containerIdentity, LEVERET_IMAGES, LEVERET_PACKAGE_DIR, resolveSandbox, startContainer, type Container, type ContainerRuntime } from "../src/runner/container.js";
+import { CONTAINER_MCP_COMMAND, CONTAINER_UID, containerIdentity, LEVERET_IMAGE, LEVERET_PACKAGE_DIR, resolveSandbox, startContainer, type Container, type ContainerRuntime } from "../src/runner/container.js";
 import type { Harness } from "../src/runner/harness.js";
+import { HARNESS_INSTALL, latestArchives } from "../src/runner/harness-install.js";
 import { startLeveretMcp, type LeveretMcp } from "../src/runner/mcp-server.js";
 import { HARNESS_INSTRUCTIONS_FILE, HARNESS_SETTINGS_DIR, HARNESS_WRITABLE_HOME } from "../src/runner/harness-env.js";
 import { prepareRun, type RunDir } from "../src/runner/run-dir.js";
 
-// Needs Docker or Podman, the harness images (`npm run container:build`) and the built package (`npm run build`).
+// Needs Docker or Podman, the harness image (`npm run container:build`), the harnesses (`leveret-harness install`) and the built package (`npm run build`).
 function available(): { runtime?: string; skip?: string } {
   let runtime: string;
   try {
@@ -22,10 +23,17 @@ function available(): { runtime?: string; skip?: string } {
   return { runtime };
 }
 const { runtime, skip } = available();
-const built = (Object.keys(LEVERET_IMAGES) as Harness["id"][])
-  .filter((harness) => runtime && spawnSync(runtime, ["image", "inspect", LEVERET_IMAGES[harness]], { stdio: "ignore" }).status === 0);
-const unbuilt = runtime ? (Object.keys(LEVERET_IMAGES) as Harness["id"][]).filter((harness) => !built.includes(harness)) : [];
-if (skip || unbuilt.length) console.warn(`container integration tests skipped: ${skip ?? `images not built: ${unbuilt.join(", ")} (npm run container:build)`}`);
+const imageBuilt = Boolean(runtime) && spawnSync(runtime!, ["image", "inspect", LEVERET_IMAGE], { stdio: "ignore" }).status === 0;
+const archives: Partial<Record<Harness["id"], string>> = {};
+if (imageBuilt) {
+  for (const harness of Object.keys(HARNESS_INSTALL) as Harness["id"][]) {
+    const found = await latestArchives(runtime as ContainerRuntime, [harness]).catch(() => undefined);
+    if (found) archives[harness] = found[harness]!.archive;
+  }
+}
+const built = Object.keys(archives) as Harness["id"][];
+const unbuilt = (Object.keys(HARNESS_INSTALL) as Harness["id"][]).filter((harness) => !built.includes(harness));
+if (skip || unbuilt.length) console.warn(`container integration tests skipped: ${skip ?? (imageBuilt ? `harnesses not installed: ${unbuilt.join(", ")} (leveret-harness install)` : `${LEVERET_IMAGE} not built (npm run container:build)`)}`);
 
 let run: RunDir;
 let mcp: LeveretMcp;
@@ -53,7 +61,7 @@ describe.skipIf(built.length === 0).each(built.length ? built : (["claude"] as c
     run = await prepareRun({ harness, checkout, sandbox: "container" });
     const ping = { name: "leveret_ping", description: "Returns pong.", inputSchema: { type: "object", properties: {} }, async execute() { return { content: [{ type: "text" as const, text: "pong" }], details: {} }; } };
     mcp = await startLeveretMcp({ tools: [ping], socketPath: run.socketPath });
-    container = await startContainer({ runtime: runtime as "docker" | "podman", harness, run });
+    container = await startContainer({ runtime: runtime as "docker" | "podman", harness, run, archive: archives[harness] });
   });
 
   afterAll(async () => {
@@ -166,8 +174,9 @@ describe.skipIf(built.length === 0).each(built.length ? built : (["claude"] as c
     expect((await write("/home/leveret/note")).code !== 0).toBe(writable !== undefined);
     for (const path of writable?.files ?? []) expect((await inContainer("sh", ["-c", 'echo x >> "$1"', "sh", `/home/leveret/${path}`])).code, path).toBe(0);
     for (const path of writable?.dirs ?? []) expect((await write(`/home/leveret/${path}/note`)).code, path).toBe(0);
-    // Only this harness's settings directory is in the home.
-    expect((await inContainer("ls", ["-A", "/home/leveret"])).stdout.split("\n").filter((name) => name.startsWith("."))).toEqual([HARNESS_SETTINGS_DIR[harness]]);
+    // Only this harness's settings directory and its CLI (from the archive, linked in ~/.local/bin) are in the home.
+    expect((await inContainer("ls", ["-A", "/home/leveret"])).stdout.split("\n").filter((name) => name.startsWith(".")).sort()).toEqual([HARNESS_SETTINGS_DIR[harness], ".local"].sort());
+    expect((await inContainer(HARNESS_INSTALL[harness].bin, ["--version"])).code).toBe(0);
   });
 
   it("stops the process inside the container when the launched process is killed", async () => {

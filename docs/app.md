@@ -10,13 +10,27 @@ Prerequisites: Node 22.19+, git, the [reviewer toolbelt](../README.md#the-review
 Docker or Podman, and a login for one of the supported agent harnesses: Claude Code,
 Codex, Grok Build or Antigravity.
 
-**1. Build** Leveret and the harness container images:
+**1. Build** Leveret and the harness container image, then install the harnesses:
 
 ```sh
 git clone https://github.com/leveret-dev/leveret && cd leveret
 npm install && npm run build
 npm run container:build
+npx leveret-harness install            # or name some: claude codex grok antigravity
 ```
+
+The image contains no harness CLI. `leveret-harness install` runs each vendor's
+official installer, at its latest version, in a container whose home is a volume of
+its own (`leveret-harness-home-<harness>`), and archives the installed CLI into the
+volume `leveret-harness-archives`. Running it again updates each harness with its own
+update command (`claude update`, `codex update`, `grok update`, `agy update`) and
+archives a new version. A review picks each harness's latest archive once, at its
+start, and extracts it into each fresh per-run home, so reviews never share a home and
+an update never changes a running review. The archive name and its SHA-256 are part
+of the reviewer identity. Deleting a `leveret-harness-home-<harness>` volume resets
+that harness: the next install starts from its installer again. The three newest
+archives of each harness are kept. Per-run homes live under `TMPDIR`; with the CLI
+extracted there, each takes 300 to 700 MB per harness container.
 
 Log in once with the harness's own command on the host (for example `codex login`),
 or set its API key in the server's environment. See [Logins](#logins) for what the
@@ -248,6 +262,7 @@ node dist/app/server.js
 | `--max-time` | `LEVERET_RUNNER_MAX_TIME` | `30m` per phase |
 | `--sandbox` | `LEVERET_SANDBOX` | `container` (`none` runs the harness on the host) |
 | `--container-runtime` | `LEVERET_CONTAINER_RUNTIME` | detected: `podman`, then `docker` |
+| none | `LEVERET_CLAUDE_AUTOUPDATE`, `LEVERET_CODEX_AUTOUPDATE`, `LEVERET_GROK_AUTOUPDATE`, `LEVERET_ANTIGRAVITY_AUTOUPDATE` | `never`; `hourly` or `daily` makes the App server run `leveret-harness install <harness>` on that interval (any other value refuses to start) |
 | none | `LEVERET_CONTAINER_MEMORY` | `4g` per harness container, in the runtime's notation, with no swap beyond it; the phases and concurrent legs that share a container share it |
 | none | `LEVERET_CONTAINER_CPUS` | `2`, or the container runtime's CPU count when lower, per harness container; unbounded under rootless Docker or Podman, whose `cpu` cgroup controller is not delegated by default (setting it there needs that controller delegated to the user) |
 | `--discovery-mode` | `LEVERET_DISCOVERY_MODE` | `single` |
@@ -259,9 +274,9 @@ node dist/app/server.js
 | none | `LEVERET_SANDBOXED` | unset; `1` lets Codex, Grok and Antigravity run and offers `leveret_probe` with `--sandbox none` (see below) |
 
 `--provider` and `LEVERET_RUNNER_PROVIDER` were removed and are refused: the harness
-implies the provider. Each harness runs from
-its pinned image (`leveret-claude`, `leveret-codex`, `leveret-grok`,
-`leveret-antigravity`, built by `npm run container:build`) with a per-run home, so
+implies the provider. Each harness runs in the
+`leveret-harness` image (built by `npm run container:build`), from its archive
+extracted into a per-run home (step 1 above), so
 host settings, skills, hooks, plugins and memory never load. Its working directory
 holds Leveret's standing instructions and the checkout under `project/`, so the
 checkout's own `AGENTS.md`, `CLAUDE.md`, skills, hooks and settings are material to

@@ -14,15 +14,12 @@ export type ContainerRuntime = "docker" | "podman";
 const RUNTIMES: readonly ContainerRuntime[] = ["podman", "docker"];
 
 /**
- * One image per harness, built from `container/` by `npm run container:build`; bump a tag with any change to
- * its stage or the shared base, since the image is part of the reviewer identity.
+ * The harness image, built from `container/` by `npm run container:build`: no harness CLI inside (each arrives as an
+ * archive, src/runner/harness-install.ts). Bump the tag with any change to it, since it is part of the reviewer identity.
  */
-export const LEVERET_IMAGES: Record<Harness["id"], string> = {
-  claude: "leveret-claude:2",
-  codex: "leveret-codex:2",
-  grok: "leveret-grok:2",
-  antigravity: "leveret-antigravity:2",
-};
+export const LEVERET_IMAGE = "leveret-harness:1";
+/** The volume holding the harness archives; never mounted into a review container. */
+export const ARCHIVE_VOLUME = "leveret-harness-archives";
 /** Leveret's package (dist/, node_modules/ and package.json) is mounted here read-only, not baked into the image. */
 export const LEVERET_PACKAGE_MOUNT = "/opt/leveret";
 /** The package root: two levels above this module, in src/ and dist/ alike. */
@@ -190,6 +187,17 @@ function volume(source: string, target: string, readOnly: boolean): string[] {
   return ["-v", `${source}:${target}${readOnly ? ":ro" : ""}`];
 }
 
+/** The `run` argv that extracts a harness archive into a per-run home, offline, as the harness user, keeping files already there. */
+export function extractArgs(archive: string, home: string, user: string, keepId: boolean, image = LEVERET_IMAGE): string[] {
+  if (!/^[a-z]+-[0-9][0-9A-Za-z.+-]*\.tar\.zst$/.test(archive)) throw new Error(`not a harness archive: ${archive}`);
+  return [
+    "run", "--rm", "--pull", "never", "--network", "none", "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--user", user,
+    ...(keepId ? ["--userns", "keep-id"] : []),
+    "-v", `${ARCHIVE_VOLUME}:/archives:ro`, ...volume(home, CONTAINER_HOME, false),
+    image, "tar", "--zstd", "-xf", `/archives/${archive}`, "-C", CONTAINER_HOME, "--no-same-owner", "--skip-old-files",
+  ];
+}
+
 /** The `run` argv of the long-lived harness container: no capabilities, read-only root, only the run's mounts. */
 export function runArgs(spec: ContainerSpec): string[] {
   const { run, writable } = spec;
@@ -355,9 +363,11 @@ export interface Container {
 
 export interface StartContainerOptions {
   runtime: ContainerRuntime;
-  /** Picks the harness's image; each harness runs in a container of its own. */
+  /** Each harness runs in a container of its own. */
   harness: Harness["id"];
   run: RunDir;
+  /** The harness archive (`latestArchives`) extracted into the run's home before the container starts. */
+  archive?: string;
   image?: string;
   packageDir?: string;
   /** `off`: only the egress proxy's allowlist is reachable (default `on`). */
@@ -385,7 +395,7 @@ async function runtimeCall(runtime: ContainerRuntime, args: string[]): Promise<s
  */
 export async function startContainer(options: StartContainerOptions): Promise<Container> {
   const { runtime, run } = options;
-  const image = options.image ?? LEVERET_IMAGES[options.harness];
+  const image = options.image ?? LEVERET_IMAGE;
   const packageDir = options.packageDir ?? LEVERET_PACKAGE_DIR;
   const web = options.web ?? "on";
   for (const script of ["mcp-stdio-proxy.js", ...(web === "off" ? ["egress-proxy.js"] : [])]) {
@@ -394,7 +404,7 @@ export async function startContainer(options: StartContainerOptions): Promise<Co
   }
   await runtimeCall(runtime, ["image", "inspect", image]).catch((error: Error) => {
     // Docker says "No such image", Podman "image not known"; anything else (a stopped daemon) is reported as it is.
-    if (/no such image|image not known/i.test(error.message)) throw new Error(`container image ${image} not found: build it with \`npm run container:build ${options.harness}\``);
+    if (/no such image|image not known/i.test(error.message)) throw new Error(`container image ${image} not found: build it with \`npm run container:build\``);
     throw error;
   });
   const identity = await containerIdentity(runtime);
@@ -410,6 +420,8 @@ export async function startContainer(options: StartContainerOptions): Promise<Co
     }
     for (const dir of [run.home, run.work, run.mcpDir]) await chownTree(dir, identity.owner);
   }
+  // As the harness user, into the home it now owns; what Leveret already wrote there (settings, logins) is kept.
+  if (options.archive) await runtimeCall(runtime, extractArgs(options.archive, run.home, identity.user, identity.keepId, image));
   const spec: ContainerSpec = {
     runtime, image, run, packageDir,
     keepId: identity.keepId,

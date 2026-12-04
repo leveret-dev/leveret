@@ -4,7 +4,8 @@ import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
-import { CONTAINER_MCP_COMMAND, EGRESS_PROXY_ENV, LEVERET_IMAGES, LEVERET_PACKAGE_DIR, resolveSandbox, startContainer, type Container, type ContainerRuntime } from "../src/runner/container.js";
+import { CONTAINER_MCP_COMMAND, EGRESS_PROXY_ENV, LEVERET_IMAGE, LEVERET_PACKAGE_DIR, resolveSandbox, startContainer, type Container, type ContainerRuntime } from "../src/runner/container.js";
+import { latestArchives } from "../src/runner/harness-install.js";
 import type { Harness, HarnessEvent, ProcessLauncher } from "../src/runner/harness.js";
 import { ClaudeHarness } from "../src/runner/harness-claude.js";
 import { CodexHarness } from "../src/runner/harness-codex.js";
@@ -15,7 +16,7 @@ import { MOCK_PROVIDER_SCRIPT, mockRequests, type MockRequest } from "./mock-pro
 /**
  * Runs Claude Code and Codex in their containers against a mock provider on the container's loopback, and checks
  * what reaches the provider: nothing of a hostile checkout or of what an earlier turn left in the home, and
- * Leveret's own standing instructions. Needs Docker or Podman, the images and the built package.
+ * Leveret's own standing instructions. Needs Docker or Podman, the image, the installed harnesses and the built package.
  */
 function available(): { runtime?: ContainerRuntime; skip?: string } {
   let runtime: ContainerRuntime;
@@ -25,10 +26,12 @@ function available(): { runtime?: ContainerRuntime; skip?: string } {
     runtime = choice.runtime;
   } catch (error) { return { skip: String(error) }; }
   if (!existsSync(join(LEVERET_PACKAGE_DIR, "dist/runner/mcp-stdio-proxy.js"))) return { skip: "Leveret is not built (npm run build)" };
-  const missing = (["claude", "codex"] as const).filter((harness) => spawnSync(runtime, ["image", "inspect", LEVERET_IMAGES[harness]], { stdio: "ignore" }).status !== 0);
-  return missing.length ? { skip: `images not built: ${missing.join(", ")} (npm run container:build)` } : { runtime };
+  if (spawnSync(runtime, ["image", "inspect", LEVERET_IMAGE], { stdio: "ignore" }).status !== 0) return { skip: `${LEVERET_IMAGE} not built (npm run container:build)` };
+  return { runtime };
 }
-const { runtime, skip } = available();
+const { runtime, skip: unavailable } = available();
+const archives = runtime ? await latestArchives(runtime, ["claude", "codex"]).catch(() => undefined) : undefined;
+const skip = unavailable ?? (archives ? undefined : "claude or codex not installed (leveret-harness install claude codex)");
 if (skip) console.warn(`harness isolation integration tests skipped: ${skip}`);
 
 const MARK = "HOSTILE_MARK";
@@ -109,7 +112,7 @@ async function turn(harness: "claude" | "codex", project: string, options: { pla
   let container: Container | undefined;
   let mcp: LeveretMcp | undefined;
   try {
-    container = await startContainer({ runtime: runtime!, harness, run, web, ...(web === "off" ? { allow: [`${mockHost}:8787`] } : {}) });
+    container = await startContainer({ runtime: runtime!, harness, run, web, archive: archives![harness]!.archive, ...(web === "off" ? { allow: [`${mockHost}:8787`] } : {}) });
     mcp = await startLeveretMcp({ tools: [], socketPath: run.socketPath, ...(container.owner ? { owner: container.owner } : {}) });
     const mock = container.launcher.spawn("node", ["-e", MOCK_PROVIDER_SCRIPT], { cwd: "/", env: { MOCK_STEPS: JSON.stringify(options.steps ?? []), MOCK_HOST: mockHost } });
     // Killed below once the turn is over, so its exit status is not checked.

@@ -37,7 +37,8 @@ import { relayChallengeAllowed, relayConfigFromEnv, verifyRelayDelivery } from "
 import { executableIdentity, run, runStreaming, safeChildEnvironment, type RunOpts } from "../exec.js";
 import { writeWorkItem } from "../work-item.js";
 import { DEFAULT_HARNESS, DEFAULT_MODELS } from "../runner/harness-env.js";
-import { shareWithContainer } from "../runner/container.js";
+import { resolveSandbox, shareWithContainer } from "../runner/container.js";
+import { autoupdateSettings, scheduleUpdates } from "../runner/harness-install.js";
 import {
   ReviewCache,
   findingSnapshot,
@@ -853,6 +854,14 @@ export async function main(): Promise<void> {
       run.catch(() => {}); // job-level loggers already reported with the run id
     });
   });
+  // Harness updates on LEVERET_<HARNESS>_AUTOUPDATE (hourly or daily); a bad value refuses to start.
+  const autoupdate = autoupdateSettings(process.env);
+  if (Object.values(autoupdate).some((setting) => setting !== "never")) {
+    const sandbox = resolveSandbox({ runtime: process.env.LEVERET_CONTAINER_RUNTIME });
+    if (sandbox.sandbox === "container") {
+      scheduleUpdates(sandbox.runtime, autoupdate, (harness, error) => process.stderr.write(`${formatLine("warn", "harness update failed", { component: "app", harness, error: error.message })}\n`));
+    }
+  }
   server.listen(port, () => process.stdout.write(`${formatLine("info", "server listening", {
     component: "app",
     port,

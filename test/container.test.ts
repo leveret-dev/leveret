@@ -4,7 +4,7 @@ import { lstat, mkdtemp, readdir, readFile, readlink, stat } from "node:fs/promi
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { CONTAINER_UID, containerIdentity, containerLimits, containerLauncher, effectiveLimits, EGRESS_PROXY_ENV, egressProxyArgs, execArgs, LEVERET_IMAGES, LEVERET_PACKAGE_DIR, netLockArgs, PROXY_UID, resolveSandbox, runArgs, shareWithContainer, startContainer, type ContainerLimits, type ContainerSpec } from "../src/runner/container.js";
+import { CONTAINER_UID, containerIdentity, containerLimits, containerLauncher, effectiveLimits, EGRESS_PROXY_ENV, egressProxyArgs, execArgs, extractArgs, LEVERET_IMAGE, LEVERET_PACKAGE_DIR, netLockArgs, PROXY_UID, resolveSandbox, runArgs, shareWithContainer, startContainer, type ContainerLimits, type ContainerSpec } from "../src/runner/container.js";
 import { HarnessPool } from "../src/runner/runner.js";
 import { ScriptedHarness } from "./scripted-harness.js";
 import { HARNESS_PROVIDER_HOSTS, HARNESS_SETTINGS_DIR, HARNESS_WRITABLE_HOME, harnessEnv } from "../src/runner/harness-env.js";
@@ -249,11 +249,23 @@ describe("container argv", () => {
     expect(clientEnv.PATH).toBe(process.env.PATH);
   });
 
-  it("builds one image per harness under the tag the runner starts", async () => {
+  it("builds one image, with no harness CLI in it, under the tag the runner starts", async () => {
     const script = await readFile(join(import.meta.dirname, "../container/build.sh"), "utf8");
-    for (const [harness, image] of Object.entries(LEVERET_IMAGES)) expect(script).toContain(`${harness}) tag=${image} ;;`);
+    expect(script).toContain(`build -t ${LEVERET_IMAGE} `);
     const dockerfile = await readFile(join(import.meta.dirname, "../container/Dockerfile"), "utf8");
-    for (const harness of Object.keys(LEVERET_IMAGES)) expect(dockerfile).toMatch(new RegExp(`^FROM base AS ${harness}$`, "m"));
+    expect(dockerfile).not.toMatch(/claude-code|@openai\/codex|x\.ai\/cli|antigravity-cli/);
+    expect(dockerfile).toMatch(/^ENV PATH=\/home\/leveret\/\.local\/bin:/m);
+  });
+
+  it("extracts a harness archive offline, as the harness user, keeping what Leveret wrote into the home", () => {
+    expect(extractArgs("claude-2.1.337.tar.zst", "/runs/r/home", "1000:1000", false)).toEqual([
+      "run", "--rm", "--pull", "never", "--network", "none", "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--user", "1000:1000",
+      "-v", "leveret-harness-archives:/archives:ro", "-v", "/runs/r/home:/home/leveret",
+      LEVERET_IMAGE, "tar", "--zstd", "-xf", "/archives/claude-2.1.337.tar.zst", "-C", "/home/leveret", "--no-same-owner", "--skip-old-files",
+    ]);
+    expect(extractArgs("codex-0.174.0.tar.zst", "/h", "1000:1000", true)).toContain("keep-id");
+    for (const bad of ["../x-1.tar.zst", "claude-1.0/../../x.tar.zst", "claude-latest.tar.zst", "claude-1.0.tar"]) expect(() => extractArgs(bad, "/h", "1:1", false)).toThrow(/not a harness archive/);
+    expect(() => extractArgs("claude-1.0.tar.zst", "/a:b", "1:1", false)).toThrow(/containing ':'/);
   });
 
   it("marks the container launcher as contained and the local one as not", () => {
@@ -378,10 +390,23 @@ esac
     expect(execFileSync("git", ["rev-parse", "--git-dir"], { cwd: clone, encoding: "utf8" }).trim()).toBe(".git");
   });
 
+  it("extracts the review's harness archive into the home before the container starts, and nothing without one", async () => {
+    const run = await newRun();
+    await (await startContainer({ runtime: "docker", harness: "codex", run, packageDir: pkg, archive: "codex-0.174.0.tar.zst" })).stop();
+    const lines = calls();
+    const extract = lines.findIndex((line) => line.includes("tar --zstd -xf /archives/codex-0.174.0.tar.zst"));
+    expect(extract).toBeGreaterThan(-1);
+    expect(lines[extract]).toContain(`${run.home}:/home/leveret`);
+    expect(extract).toBeLessThan(lines.findIndex((line) => line.startsWith("run -d")));
+    writeFileSync(log, "");
+    await (await startContainer({ runtime: "docker", harness: "codex", run: await newRun(), packageDir: pkg })).stop();
+    expect(calls().some((line) => line.includes("tar --zstd"))).toBe(false);
+  });
+
   it("says to build a missing image, but reports any other runtime failure as it is", async () => {
     const run = await newRun();
-    process.env.FAKE_IMAGE_ERROR = "Error: No such image: leveret-codex:2";
-    await expect(startContainer({ runtime: "docker", harness: "codex", run, packageDir: pkg })).rejects.toThrow(/leveret-codex:2 not found: build it/);
+    process.env.FAKE_IMAGE_ERROR = "Error: No such image: leveret-harness:1";
+    await expect(startContainer({ runtime: "docker", harness: "codex", run, packageDir: pkg })).rejects.toThrow(/leveret-harness:1 not found: build it with `npm run container:build`/);
     process.env.FAKE_IMAGE_ERROR = "Cannot connect to the Docker daemon at unix:///var/run/docker.sock";
     await expect(startContainer({ runtime: "docker", harness: "codex", run, packageDir: pkg })).rejects.toThrow(/docker image failed: Cannot connect to the Docker daemon/);
   });

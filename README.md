@@ -96,7 +96,8 @@ replies on findings feed `learn`. Getting started + diagram: [docs/app.md](docs/
 the vendors' own agent harnesses: Claude Code, Codex, Grok Build or Antigravity
 (`--harness claude|codex|grok|antigravity`, default `codex`). Each harness runs with
 its own system prompt and native read/search tools inside a locked-down container
-(Docker or Podman; one image per harness, built with `npm run container:build`), and
+(Docker or Podman; one image built with `npm run container:build`, each harness CLI
+installed at its latest version by `leveret-harness install`), and
 reaches Leveret's review tools over MCP. Models submit phase results through
 `leveret_submit_phase`; assistant text is not parsed as JSON. The harness starts in a
 working directory beside the checkout, with a per-run home holding only its own
