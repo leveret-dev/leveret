@@ -1,5 +1,5 @@
-import { lstatSync, realpathSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { existsSync, lstatSync, readdirSync, realpathSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
 import { defaultChildEnvironment, run, scratchPath, which } from "../exec.js";
 import { pathIsInside } from "../path.js";
 import type { Finding, Severity } from "../findings.js";
@@ -306,8 +306,26 @@ export function goModuleRoot(repo: string, file: string): string | null {
   }
 }
 
-/** Directories the go command itself skips in `./...` patterns. */
-const goIgnored = (root: string) => root.split("/").some((d) => d === "testdata" || d === "vendor" || /^[._]./.test(d));
+/** Module root of a changed Go file, or null when there is none to scan: no go.mod above it,
+ * or a fixture module under testdata/, which the go command never builds. */
+function goScanRoot(repo: string, file: string): string | null {
+  const root = goModuleRoot(repo, file);
+  return root === null || root.split("/").includes("testdata") ? null : root;
+}
+
+/** Throws unless every Go input under `dir` is a regular file: the checkout is hostile, and a
+ * go.mod, go.sum or .go file that is a symlink (to /dev/zero, a FIFO or a host file) would be read. */
+function assertRegularGoInputs(dir: string, shown: string): void {
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const name = entry.name;
+    // The go command skips these directories in ./... patterns.
+    if (entry.isDirectory()) {
+      if (!/^[._]/.test(name) && name !== "testdata") assertRegularGoInputs(join(dir, name), `${shown}/${name}`);
+    } else if ((name.endsWith(".go") || name === "go.mod" || name === "go.sum") && !entry.isFile()) {
+      throw new Error(`govulncheck: ${shown}/${name} is not a regular file`);
+    }
+  }
+}
 
 interface GovulnFrame {
   module: string;
@@ -328,27 +346,41 @@ const govulncheck: Engine = {
   id: "govulncheck",
   bin: "govulncheck",
   // Reachability changes with any Go source edit, not only go.mod, so every Go file selects.
-  select: (ctx) => ctx.files.filter((f) => f.endsWith(".go") || ["go.mod", "go.sum"].includes(f.split("/").pop() ?? "")),
+  select: (ctx) =>
+    ctx.files.filter(
+      (f) => (f.endsWith(".go") || ["go.mod", "go.sum"].includes(f.split("/").pop() ?? "")) && goScanRoot(ctx.repo, f) !== null,
+    ),
   async scan(ctx, selected) {
-    const roots = [...new Set(selected.map((f) => goModuleRoot(ctx.repo, f)))].filter(
-      (r): r is string => r !== null && !goIgnored(r),
-    );
+    const roots = [...new Set(selected.map((f) => goScanRoot(ctx.repo, f)!))];
     // GOTOOLCHAIN=local: a reviewed go.mod must not make the scan download and run another
-    // Go toolchain. CGO_ENABLED=0: package loading must not feed the checkout's C to the host compiler.
-    const env = { ...defaultChildEnvironment(), GOTOOLCHAIN: "local", CGO_ENABLED: "0" };
+    // Go toolchain. CGO_ENABLED=0: package loading must not feed the checkout's C to the host
+    // compiler. GOWORK=off: a go.work in or above the checkout must not pull in outside modules.
+    const env = { ...defaultChildEnvironment(), GOTOOLCHAIN: "local", CGO_ENABLED: "0", GOWORK: "off" };
     const repoReal = realpathSync(ctx.repo);
     const findings = [];
     const seen = new Set<string>();
     for (const root of roots) {
       const dir = join(ctx.repo, root);
-      // The checkout is hostile: a go.mod that is a symlink (to /dev/zero, say) or a module
-      // directory that leads outside the repository is refused before anything reads it.
-      if (!pathIsInside(repoReal, realpathSync(dir)) || !lstatSync(join(dir, "go.mod")).isFile()) {
+      // The checkout is hostile: a module directory that leads outside the repository, or a
+      // non-regular go.mod, is refused before anything reads it.
+      const dirReal = realpathSync(dir);
+      if (!pathIsInside(repoReal, dirReal) || !lstatSync(join(dir, "go.mod")).isFile()) {
         throw new Error(`govulncheck: ${root}/go.mod is not a regular file inside the repository`);
       }
       const mod = await run("go", ["mod", "edit", "-json"], dir, { env });
       if (mod.code !== 0) throw new Error(`go mod edit rc=${mod.code} in ${root}: ${mod.stderr.slice(0, 300)}`);
-      const modulePath = (JSON.parse(mod.stdout) as { Module?: { Path?: string } }).Module?.Path;
+      const modFile = JSON.parse(mod.stdout) as {
+        Module?: { Path?: string };
+        Replace?: { New: { Path: string; Version?: string } }[] | null;
+      };
+      const modulePath = modFile.Module?.Path;
+      // A replace with a local path makes go load that directory as source; it must stay inside.
+      const localDirs = (modFile.Replace ?? []).filter((r) => !r.New.Version).map((r) => resolve(dirReal, r.New.Path));
+      for (const local of localDirs) {
+        const real = existsSync(local) ? realpathSync(local) : local;
+        if (!pathIsInside(repoReal, real)) throw new Error(`govulncheck: ${root}/go.mod replaces a module with a path outside the repository`);
+      }
+      for (const d of [dirReal, ...localDirs.filter((l) => existsSync(l))]) assertRegularGoInputs(d, root);
       const r = await run("govulncheck", ["-format", "json", "./..."], dir, { env });
       if (r.code !== 0) throw new Error(`govulncheck rc=${r.code} in ${root}: ${r.stderr.slice(0, 300)}`);
       const summaries = new Map<string, string | undefined>();

@@ -114,14 +114,15 @@ async function runEngines(
       }
     }),
   );
-  // osv-scanner reports a Go advisory at go.mod:1 whether or not the code calls it. When
-  // govulncheck shows the same advisory reached in that module, its call site supersedes it.
-  const reached = new Set(
-    findings.filter((f) => f.engine === "govulncheck").map((f) => `${goModuleRoot(ctx.repo, f.file)}\0${f.rule}`),
-  );
-  return findings.filter(
-    (f) => !(f.engine === "osv-scanner" && basename(f.file) === "go.mod" && reached.has(`${dirname(f.file)}\0${f.rule}`)),
-  );
+  return findings;
+}
+
+/** go.mod of each Go module the changed files belong to. */
+function goModFiles(repo: string, files: string[]): string[] {
+  return files.flatMap((f) => {
+    const root = f.endsWith(".go") ? goModuleRoot(repo, f) : null;
+    return root === null ? [] : [root === "." ? "go.mod" : `${root}/go.mod`];
+  });
 }
 
 export async function scan(opts: {
@@ -180,6 +181,21 @@ export async function scan(opts: {
     reports,
   );
 
+  // osv-scanner reports a Go advisory at go.mod:1 whether or not the code calls it. When
+  // govulncheck shows the same advisory reached in that module, its call site supersedes it.
+  // Head only: the base keeps its osv finding, so a change in reachability alone never makes
+  // the advisory read as introduced.
+  const reached = new Set(
+    findings.filter((f) => f.engine === "govulncheck").map((f) => `${goModuleRoot(opts.repo, f.file)}\0${f.rule}`),
+  );
+  findings.splice(
+    0,
+    findings.length,
+    ...findings.filter(
+      (f) => !(f.engine === "osv-scanner" && basename(f.file) === "go.mod" && reached.has(`${dirname(f.file)}\0${f.rule}`)),
+    ),
+  );
+
   // Delta: everything the base tree already produced is pre-existing. Range engines
   // (gitleaks) are inherently delta and deselect themselves without a base.
   let preExisting = 0;
@@ -192,7 +208,9 @@ export async function scan(opts: {
         {
           repo: baseRepo,
           // renamed files exist at base only under their OLD names — scan those too
-          files: [...files, ...renames.keys()].filter((f) => existsSync(join(baseRepo, f))),
+          // govulncheck scans whole modules: a change that only adds Go files must still scan
+          // the module at base, or every finding already there would read as introduced
+          files: [...files, ...renames.keys(), ...goModFiles(opts.repo, files)].filter((f) => existsSync(join(baseRepo, f))),
         },
         profile,
         wanted,

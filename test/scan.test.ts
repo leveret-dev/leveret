@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { beforeAll, describe, expect, it } from "vitest";
 import { astSearch } from "../src/astsearch.js";
 import { memoryList, remember } from "../src/memory.js";
@@ -313,6 +313,63 @@ describe("P4 engines", () => {
       writeFileSync(join(repo, "gonew/x.go"), "package x\n");
       const result = await scan({ repo, files: ["gonew/x.go"], engines: ["govulncheck"] });
       expect(result.engines[0]).toMatchObject({ status: "error", detail: expect.stringContaining("GOTOOLCHAIN=local") });
+    });
+
+    it("refuses a module whose Go sources include a symlink", async () => {
+      const outside = mkdtempSync(join(tmpdir(), "leveret-gosrc-"));
+      writeFileSync(join(outside, "x.go"), "package lib\n");
+      mkdirSync(join(repo, "gosym/lib"), { recursive: true });
+      writeFileSync(join(repo, "gosym/go.mod"), "module example.com/gosym\n\ngo 1.21\n");
+      writeFileSync(join(repo, "gosym/main.go"), "package main\n\nfunc main() {}\n");
+      symlinkSync(join(outside, "x.go"), join(repo, "gosym/lib/x.go"));
+      const result = await scan({ repo, files: ["gosym/main.go"], engines: ["govulncheck"] });
+      expect(result.engines[0]).toMatchObject({ status: "error", detail: expect.stringContaining("gosym/lib/x.go is not a regular file") });
+    });
+
+    it("refuses a local replace that points outside the repository", async () => {
+      const outside = mkdtempSync(join(tmpdir(), "leveret-gorepl-"));
+      writeFileSync(join(outside, "go.mod"), "module example.com/z\n\ngo 1.21\n");
+      mkdirSync(join(repo, "gorepl"), { recursive: true });
+      writeFileSync(join(repo, "gorepl/go.mod"), `module example.com/gorepl\n\ngo 1.21\n\nreplace example.com/z => ${outside}\n`);
+      writeFileSync(join(repo, "gorepl/main.go"), "package main\n\nfunc main() {}\n");
+      const result = await scan({ repo, files: ["gorepl/main.go"], engines: ["govulncheck"] });
+      expect(result.engines[0]).toMatchObject({ status: "error", detail: expect.stringContaining("outside the repository") });
+    });
+
+    it("is not applicable to Go files outside any module", async () => {
+      writeFileSync(join(repo, "loose.go"), "package loose\n");
+      const result = await scan({ repo, files: ["loose.go"], engines: ["govulncheck"] });
+      expect(result.engines[0]).toMatchObject({ status: "not-applicable" });
+    });
+
+    it("ignores a go.work that does not list the module", async () => {
+      const ws = mkdtempSync(join(tmpdir(), "leveret-gowork-"));
+      mkdirSync(join(ws, "m"));
+      writeFileSync(join(ws, "go.work"), "go 1.21\n\nuse ./other\n");
+      writeFileSync(join(ws, "m/go.mod"), "module example.com/m\n\ngo 1.21\n");
+      writeFileSync(join(ws, "m/main.go"), "package main\n\nfunc main() {}\n");
+      const result = await scan({ repo: ws, files: ["m/main.go"], engines: ["govulncheck"] });
+      expect(result.engines[0]).toMatchObject({ status: "clean" });
+    });
+
+    it("keeps a reachable vulnerability pre-existing when the change only adds Go files", async () => {
+      const r = mkdtempSync(join(tmpdir(), "leveret-godelta-"));
+      const g = (args: string[]) =>
+        execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", ...args], { cwd: r });
+      g(["init", "-b", "main"]);
+      for (const f of ["go.mod", "go.sum", "lib/lib.go"]) {
+        mkdirSync(join(r, dirname(f)), { recursive: true });
+        writeFileSync(join(r, f), readFileSync(join(repo, "gosvc", f), "utf8"));
+      }
+      g(["add", "."]);
+      g(["commit", "-m", "base"]);
+      g(["branch", "base"]);
+      writeFileSync(join(r, "new.go"), 'package main\n\nimport "example.com/gosvc/lib"\n\nfunc main() { _ = lib.Tag("en") }\n');
+      g(["add", "."]);
+      g(["commit", "-m", "head"]);
+      const result = await scan({ repo: r, base: "base", engines: ["govulncheck"] });
+      expect(result.findings.filter((f) => f.rule === "GO-2021-0113")).toEqual([]);
+      expect(result.preExisting).toBeGreaterThan(0);
     });
 
     it("refuses a go.mod that is a symlink", async () => {
