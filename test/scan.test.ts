@@ -323,7 +323,18 @@ describe("P4 engines", () => {
       writeFileSync(join(repo, "gosym/main.go"), "package main\n\nfunc main() {}\n");
       symlinkSync(join(outside, "x.go"), join(repo, "gosym/lib/x.go"));
       const result = await scan({ repo, files: ["gosym/main.go"], engines: ["govulncheck"] });
-      expect(result.engines[0]).toMatchObject({ status: "error", detail: expect.stringContaining("gosym/lib/x.go is not a regular file") });
+      expect(result.engines[0]).toMatchObject({ status: "error", detail: expect.stringContaining("gosym/lib/x.go is a symlink") });
+    });
+
+    it("refuses a symlinked directory, even where ./... would not look", async () => {
+      const outside = mkdtempSync(join(tmpdir(), "leveret-godir-"));
+      writeFileSync(join(outside, "x.go"), "package priv\n");
+      mkdirSync(join(repo, "gosymdir"), { recursive: true });
+      writeFileSync(join(repo, "gosymdir/go.mod"), "module example.com/gosymdir\n\ngo 1.21\n");
+      writeFileSync(join(repo, "gosymdir/main.go"), 'package main\n\nimport _ "example.com/gosymdir/_priv"\n\nfunc main() {}\n');
+      symlinkSync(outside, join(repo, "gosymdir/_priv"));
+      const result = await scan({ repo, files: ["gosymdir/main.go"], engines: ["govulncheck"] });
+      expect(result.engines[0]).toMatchObject({ status: "error", detail: expect.stringContaining("gosymdir/_priv is a symlink") });
     });
 
     it("refuses a local replace that points outside the repository", async () => {
@@ -365,6 +376,28 @@ describe("P4 engines", () => {
       g(["commit", "-m", "base"]);
       g(["branch", "base"]);
       writeFileSync(join(r, "new.go"), 'package main\n\nimport "example.com/gosvc/lib"\n\nfunc main() { _ = lib.Tag("en") }\n');
+      g(["add", "."]);
+      g(["commit", "-m", "head"]);
+      const result = await scan({ repo: r, base: "base", engines: ["govulncheck"] });
+      expect(result.findings.filter((f) => f.rule === "GO-2021-0113")).toEqual([]);
+      expect(result.preExisting).toBeGreaterThan(0);
+    });
+
+    it("scans the base module when the change splits a new module out of it", async () => {
+      const r = mkdtempSync(join(tmpdir(), "leveret-gosplit-"));
+      const g = (args: string[]) =>
+        execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", ...args], { cwd: r });
+      g(["init", "-b", "main"]);
+      mkdirSync(join(r, "svc"));
+      writeFileSync(join(r, "go.mod"), "module example.com/root\n\ngo 1.21\n\nrequire golang.org/x/text v0.3.5\n");
+      writeFileSync(join(r, "go.sum"), GO_SUM);
+      writeFileSync(join(r, "svc/a.go"), 'package svc\n\nimport "golang.org/x/text/language"\n\nfunc Tag() string { return language.MustParse("en").String() }\n');
+      g(["add", "."]);
+      g(["commit", "-m", "base"]);
+      g(["branch", "base"]);
+      writeFileSync(join(r, "svc/go.mod"), "module example.com/svc\n\ngo 1.21\n\nrequire golang.org/x/text v0.3.5\n");
+      writeFileSync(join(r, "svc/go.sum"), GO_SUM);
+      writeFileSync(join(r, "svc/new.go"), "package svc\n");
       g(["add", "."]);
       g(["commit", "-m", "head"]);
       const result = await scan({ repo: r, base: "base", engines: ["govulncheck"] });

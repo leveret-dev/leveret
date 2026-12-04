@@ -1,5 +1,6 @@
 import { existsSync, lstatSync, readdirSync, realpathSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { readdir } from "node:fs/promises";
+import { dirname, join, relative, resolve } from "node:path";
 import { defaultChildEnvironment, run, scratchPath, which } from "../exec.js";
 import { pathIsInside } from "../path.js";
 import type { Finding, Severity } from "../findings.js";
@@ -313,17 +314,16 @@ function goScanRoot(repo: string, file: string): string | null {
   return root === null || root.split("/").includes("testdata") ? null : root;
 }
 
-/** Throws unless every Go input under `dir` is a regular file: the checkout is hostile, and a
- * go.mod, go.sum or .go file that is a symlink (to /dev/zero, a FIFO or a host file) would be read. */
-function assertRegularGoInputs(dir: string, shown: string): void {
-  for (const entry of readdirSync(dir, { withFileTypes: true })) {
-    const name = entry.name;
-    // The go command skips these directories in ./... patterns.
-    if (entry.isDirectory()) {
-      if (!/^[._]/.test(name) && name !== "testdata") assertRegularGoInputs(join(dir, name), `${shown}/${name}`);
-    } else if ((name.endsWith(".go") || name === "go.mod" || name === "go.sum") && !entry.isFile()) {
-      throw new Error(`govulncheck: ${shown}/${name} is not a regular file`);
-    }
+/** Throws if the module tree under `dir` holds a symlink. A git checkout holds only regular
+ * files, directories and symlinks, and the checkout is hostile: a symlink is how it would make
+ * go read /dev/zero or a host file. Nested modules are left out; go loads them only through a
+ * local replace, and those targets are walked on their own. */
+async function assertNoSymlinks(dir: string, shown: string, top = true): Promise<void> {
+  const entries = await readdir(dir, { withFileTypes: true });
+  if (!top && entries.some((e) => e.name === "go.mod")) return;
+  for (const entry of entries) {
+    if (entry.isSymbolicLink()) throw new Error(`govulncheck: ${shown}/${entry.name} is a symlink`);
+    if (entry.isDirectory() && entry.name !== ".git") await assertNoSymlinks(join(dir, entry.name), `${shown}/${entry.name}`, false);
   }
 }
 
@@ -380,7 +380,7 @@ const govulncheck: Engine = {
         const real = existsSync(local) ? realpathSync(local) : local;
         if (!pathIsInside(repoReal, real)) throw new Error(`govulncheck: ${root}/go.mod replaces a module with a path outside the repository`);
       }
-      for (const d of [dirReal, ...localDirs.filter((l) => existsSync(l))]) assertRegularGoInputs(d, root);
+      for (const d of [dirReal, ...localDirs.filter((l) => existsSync(l))]) await assertNoSymlinks(d, relative(repoReal, d) || ".");
       const r = await run("govulncheck", ["-format", "json", "./..."], dir, { env });
       if (r.code !== 0) throw new Error(`govulncheck rc=${r.code} in ${root}: ${r.stderr.slice(0, 300)}`);
       const summaries = new Map<string, string | undefined>();

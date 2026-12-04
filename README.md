@@ -151,7 +151,7 @@ with `LEVERET_SERENA_BUNDLE` set to that path (the installed package also expose
 `leveret-prefetch-serena`). Runtime downloads are refused.
 
 `govulncheck` also needs the `go` command. It runs with `GOTOOLCHAIN=local`, `CGO_ENABLED=0` and
-`GOWORK=off`, and refuses a module with symlinked Go inputs or a local `replace` outside the
+`GOWORK=off`, and refuses a module that holds a symlink or has a local `replace` outside the
 repository. A module whose `go.mod` asks for a newer Go than the installed one, or that needs a
 `go.work` or a package made only of cgo files to build, fails as an engine error; call sites in
 cgo files are not seen. It downloads the reviewed module's dependencies through the

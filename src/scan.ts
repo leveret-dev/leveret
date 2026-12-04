@@ -210,7 +210,7 @@ export async function scan(opts: {
           // renamed files exist at base only under their OLD names — scan those too
           // govulncheck scans whole modules: a change that only adds Go files must still scan
           // the module at base, or every finding already there would read as introduced
-          files: [...files, ...renames.keys(), ...goModFiles(opts.repo, files)].filter((f) => existsSync(join(baseRepo, f))),
+          files: [...files, ...renames.keys(), ...goModFiles(baseRepo, files)].filter((f) => existsSync(join(baseRepo, f))),
         },
         profile,
         wanted,
