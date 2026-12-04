@@ -192,12 +192,11 @@ describe("container argv", () => {
     expect(containerLimits({ LEVERET_CONTAINER_MEMORY: "", LEVERET_CONTAINER_CPUS: "" })).toEqual({ memory: "4g" });
     expect(containerLimits({ LEVERET_CONTAINER_MEMORY: "512m", LEVERET_CONTAINER_CPUS: "0.5" })).toEqual({ memory: "512m", cpus: "0.5" });
     // The runtime reads a zero, or a value it rounds to zero, as no limit at all.
-    expect(() => containerLimits({ LEVERET_CONTAINER_MEMORY: "0.5" })).toThrow(/LEVERET_CONTAINER_MEMORY/);
+    for (const tiny of ["0.5", "0.5b", "0.0000000001g"]) expect(() => containerLimits({ LEVERET_CONTAINER_MEMORY: tiny })).toThrow(/LEVERET_CONTAINER_MEMORY/);
+    expect(containerLimits({ LEVERET_CONTAINER_MEMORY: "0.5g" })).toEqual({ memory: "0.5g" });
     expect(() => containerLimits({ LEVERET_CONTAINER_CPUS: "0.009" })).toThrow(/LEVERET_CONTAINER_CPUS/);
-    for (const zero of ["0", "0g", "0.0", "-1", "none", "Infinity", "1e-12"]) {
-      expect(() => containerLimits({ LEVERET_CONTAINER_MEMORY: zero })).toThrow(/LEVERET_CONTAINER_MEMORY/);
-      expect(() => containerLimits({ LEVERET_CONTAINER_CPUS: zero })).toThrow(/LEVERET_CONTAINER_CPUS/);
-    }
+    for (const zero of ["0", "0g", "0.0"]) expect(() => containerLimits({ LEVERET_CONTAINER_MEMORY: zero })).toThrow(/LEVERET_CONTAINER_MEMORY/);
+    for (const zero of ["0", "0.0", "-1", "none", "Infinity", "1e-12"]) expect(() => containerLimits({ LEVERET_CONTAINER_CPUS: zero })).toThrow(/LEVERET_CONTAINER_CPUS/);
     expect(runArgs({ ...spec, limits: { memory: "4g" } }).join(" ")).toContain("--memory 4g --memory-swap 4g -v");
   });
 
@@ -276,7 +275,8 @@ case "$1 $2" in
   "image inspect") if [ -n "\${FAKE_IMAGE_ERROR:-}" ]; then echo "$FAKE_IMAGE_ERROR" >&2; exit 1; fi; echo "[]" ;;
   "info --format") case "$3" in *CPU*) echo "\${FAKE_CPUS:-1}" ;; *) echo "$FAKE_INFO" ;; esac ;;
   "run -d") echo 0123abcd ;;
-  "exec --user") if [ -n "\${FAKE_EXEC_ERROR:-}" ]; then echo "$FAKE_EXEC_ERROR" >&2; exit 1; fi ;;
+  "exec --user") case "$*" in *memory.max*) echo "\${FAKE_MEMORY_MAX:-4294967296}"; exit 0 ;; esac
+    if [ -n "\${FAKE_EXEC_ERROR:-}" ]; then echo "$FAKE_EXEC_ERROR" >&2; exit 1; fi ;;
 esac
 `;
   for (const name of ["docker", "podman"]) writeFileSync(join(fake, name), script, { mode: 0o755 });
@@ -295,7 +295,7 @@ esac
     Object.assign(process.env, { PATH: `${fake}:${saved.PATH}`, FAKE_RUNTIME_LOG: log, FAKE_INFO: '["name=seccomp,profile=builtin"]', FAKE_IMAGE_ERROR: "", FAKE_EXEC_ERROR: "" });
   });
   afterEach(() => {
-    for (const name of ["PATH", "FAKE_RUNTIME_LOG", "FAKE_INFO", "FAKE_CPUS", "FAKE_IMAGE_ERROR", "FAKE_EXEC_ERROR"]) {
+    for (const name of ["PATH", "FAKE_RUNTIME_LOG", "FAKE_INFO", "FAKE_CPUS", "FAKE_MEMORY_MAX", "FAKE_IMAGE_ERROR", "FAKE_EXEC_ERROR"]) {
       if (saved[name] === undefined) delete process.env[name];
       else process.env[name] = saved[name];
     }
@@ -333,6 +333,14 @@ esac
     process.env.FAKE_INFO = '["name=rootless"]';
     expect(await started()).not.toContain("--cpus");
     expect(await started({ memory: "1g", cpus: "0.5" })).toContain("--memory 1g --memory-swap 1g --cpus 0.5 ");
+  });
+
+  it("refuses a container whose runtime dropped the memory limit, and removes it", async () => {
+    const run = await newRun("claude");
+    process.env.FAKE_MEMORY_MAX = "max";
+    await expect(startContainer({ runtime: "docker", harness: "claude", run, packageDir: pkg })).rejects.toThrow(/did not apply the container memory limit/);
+    const name = /--name (\S+)/.exec(calls().find((line) => line.startsWith("run -d"))!)![1];
+    expect(calls()).toContain(`rm -f ${name}`);
   });
 
   it.skipIf(!root)("hands the run's home, work/ and socket directory to the container user", async () => {
