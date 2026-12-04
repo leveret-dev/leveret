@@ -130,5 +130,10 @@ describe.skipIf(!runtime)("the update script", () => {
     expect(inArchives("cat /archives/fake.latest; ls /archives | sort")).toBe(
       "fake-1.3.0.tar.zst\nfake-1.1.0.tar.zst\nfake-1.1.0.tar.zst.sha256\nfake-1.2.0.tar.zst\nfake-1.2.0.tar.zst.sha256\nfake-1.3.0.tar.zst\nfake-1.3.0.tar.zst.sha256\nfake.latest\n",
     );
+    // A vendor rollback to a kept, older version: latest points at it and the prune keeps it.
+    expect(update("1.1.0")).toBe("fake-1.1.0.tar.zst");
+    update("1.4.0");
+    expect(update("1.1.0")).toBe("fake-1.1.0.tar.zst");
+    expect(inArchives("ls /archives/*.tar.zst | sort")).toBe("/archives/fake-1.1.0.tar.zst\n/archives/fake-1.3.0.tar.zst\n/archives/fake-1.4.0.tar.zst\n");
   }, 120_000);
 });

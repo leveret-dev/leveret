@@ -448,7 +448,8 @@ export async function startContainer(options: StartContainerOptions): Promise<Co
     const paths = HARNESS_CLI_PATHS[options.harness];
     for (const path of paths) {
       if (!existsSync(join(dir, path))) throw new Error(`${options.archive.archive} has no ${path}: reinstall the harness with \`leveret-harness install ${options.harness}\``);
-      await mkdir(join(run.home, path), { recursive: true });
+      const made = await mkdir(join(run.home, path), { recursive: true });
+      if (made && identity.owner) await chownTree(made, identity.owner);
     }
     cli = { dir, paths };
   }

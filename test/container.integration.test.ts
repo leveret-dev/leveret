@@ -174,6 +174,8 @@ describe.skipIf(built.length === 0).each(built.length ? built : (["claude"] as c
     expect((await write("/home/leveret/note")).code !== 0).toBe(writable !== undefined);
     for (const path of writable?.files ?? []) expect((await inContainer("sh", ["-c", 'echo x >> "$1"', "sh", `/home/leveret/${path}`])).code, path).toBe(0);
     for (const path of writable?.dirs ?? []) expect((await write(`/home/leveret/${path}/note`)).code, path).toBe(0);
+    // The CLI's mount points leave the rest of a writable home's ~/.local to the harness (Claude keeps state there).
+    if (!writable) expect((await inContainer("mkdir", ["-p", "/home/leveret/.local/state/x"])).code).toBe(0);
     // Only this harness's settings directory and its CLI (from the archive, linked in ~/.local/bin) are in the home.
     expect((await inContainer("ls", ["-A", "/home/leveret"])).stdout.split("\n").filter((name) => name.startsWith(".")).sort()).toEqual([HARNESS_SETTINGS_DIR[harness], ".local"].sort());
     expect((await inContainer(HARNESS_INSTALL[harness].bin, ["--version"])).code).toBe(0);
