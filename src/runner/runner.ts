@@ -74,7 +74,7 @@ import { ClaudeHarness } from "./harness-claude.js";
 import { CodexHarness } from "./harness-codex.js";
 import { GrokHarness } from "./harness-grok.js";
 import { AntigravityHarness, ANTIGRAVITY_APP_DIR } from "./harness-antigravity.js";
-import { CONTAINER_MCP_COMMAND, containerLimits, DEFAULT_CONTAINER_LIMITS, EGRESS_PROXY_ENV, type ContainerLimits, LEVERET_IMAGES, onPath, onSignal, resolveSandbox, startContainer, type Container, type SandboxChoice } from "./container.js";
+import { CONTAINER_MCP_COMMAND, containerLimits, EGRESS_PROXY_ENV, type ContainerLimits, LEVERET_IMAGES, onPath, onSignal, resolveSandbox, startContainer, type Container, type SandboxChoice } from "./container.js";
 import { prepareRun, type RunDir, type Sandbox } from "./run-dir.js";
 
 export type HarnessId = Harness["id"];
@@ -175,8 +175,7 @@ export function runtimeConfig(params: RunnerParams, env: Record<string, string |
     ...(containerRuntime ? { containerRuntime } : {}),
     docs: parseDocs(params.docs ?? [], cwd),
     web: operatorWeb(params, env),
-    // Only a container has limits: a review on the host ignores the settings rather than failing on them.
-    limits: sandbox === "container" ? containerLimits(env) : DEFAULT_CONTAINER_LIMITS,
+    limits: containerLimits(env),
   };
 }
 
@@ -527,7 +526,7 @@ export class HarnessPool {
         await chmod(copy, 0o600);
         login = { source: found.source, copy, original };
       }
-      if (options.sandbox.sandbox === "container") container = await startContainer({ runtime: options.sandbox.runtime, harness: id, run, web, limits: options.limits ?? containerLimits(env) });
+      if (options.sandbox.sandbox === "container") container = await startContainer({ runtime: options.sandbox.runtime, harness: id, run, web, limits: options.limits });
       return {
         id,
         run,
@@ -1108,7 +1107,6 @@ export async function runReview(options: ReviewOptions): Promise<void> {
         phase_deadline_ms: runtime.deadlineMs,
         sandbox: sandbox.sandbox,
         harness_images: images,
-        container_limits: sandbox.sandbox === "container" ? runtime.limits : null,
         web: Object.fromEntries(WEB_AGENTS.map((agent) => [agent, web[agent].web])),
         egress_allowlist: egressAllowlist ?? null,
         docs: docNames,

@@ -4,7 +4,7 @@ import { lstat, mkdtemp, readdir, readFile, readlink, stat } from "node:fs/promi
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { CONTAINER_UID, containerIdentity, containerLimits, containerLauncher, EGRESS_PROXY_ENV, egressProxyArgs, execArgs, LEVERET_IMAGES, LEVERET_PACKAGE_DIR, netLockArgs, PROXY_UID, resolveSandbox, runArgs, shareWithContainer, startContainer, type ContainerSpec } from "../src/runner/container.js";
+import { CONTAINER_UID, containerIdentity, containerLimits, containerLauncher, EGRESS_PROXY_ENV, egressProxyArgs, execArgs, LEVERET_IMAGES, LEVERET_PACKAGE_DIR, netLockArgs, PROXY_UID, resolveSandbox, runArgs, shareWithContainer, startContainer, type ContainerLimits, type ContainerSpec } from "../src/runner/container.js";
 import { HarnessPool } from "../src/runner/runner.js";
 import { ScriptedHarness } from "./scripted-harness.js";
 import { HARNESS_PROVIDER_HOSTS, HARNESS_SETTINGS_DIR, HARNESS_WRITABLE_HOME, harnessEnv } from "../src/runner/harness-env.js";
@@ -189,12 +189,8 @@ describe("container argv", () => {
 
   it("bounds memory at 4g, and CPUs only by default, unless LEVERET_CONTAINER_MEMORY and LEVERET_CONTAINER_CPUS say otherwise", () => {
     expect(containerLimits({})).toEqual({ memory: "4g" });
-    expect(containerLimits({ LEVERET_CONTAINER_MEMORY: "512M", LEVERET_CONTAINER_CPUS: "0.5" })).toEqual({ memory: "512m", cpus: "0.5" });
-    expect(containerLimits({ LEVERET_CONTAINER_MEMORY: "64m", LEVERET_CONTAINER_CPUS: "0.01" })).toEqual({ memory: "64m", cpus: "0.01" });
-    expect(containerLimits({ LEVERET_CONTAINER_CPUS: "02.0" })).toEqual({ memory: "4g", cpus: "2" });
-    // No unit means bytes to the runtime, and below 6 MB it refuses to start.
-    for (const memory of ["0", "4096", "63m", "99999999999999999999g", "4 g", "4gb", "1b", "-1g", "unlimited", ""]) expect(() => containerLimits({ LEVERET_CONTAINER_MEMORY: memory })).toThrow(/LEVERET_CONTAINER_MEMORY/);
-    for (const cpus of ["0", "0.0", "0.001", "-1", "2 ", "two", ""]) expect(() => containerLimits({ LEVERET_CONTAINER_CPUS: cpus })).toThrow(/LEVERET_CONTAINER_CPUS/);
+    expect(containerLimits({ LEVERET_CONTAINER_MEMORY: "", LEVERET_CONTAINER_CPUS: "" })).toEqual({ memory: "4g" });
+    expect(containerLimits({ LEVERET_CONTAINER_MEMORY: "512m", LEVERET_CONTAINER_CPUS: "0.5" })).toEqual({ memory: "512m", cpus: "0.5" });
     expect(runArgs({ ...spec, limits: { memory: "4g" } }).join(" ")).toContain("--memory 4g --memory-swap 4g -v");
   });
 
@@ -318,9 +314,9 @@ esac
   });
 
   it("bounds CPUs by default under a rootful runtime only, and always when LEVERET_CONTAINER_CPUS is set", async () => {
-    const started = async (limits?: { memory: string; cpus?: string }) => {
+    const started = async (limits?: ContainerLimits) => {
       const run = await newRun();
-      await (await startContainer({ runtime: "docker", harness: "claude", run, packageDir: pkg, ...(limits ? { limits } : {}) })).stop();
+      await (await startContainer({ runtime: "docker", harness: "claude", run, packageDir: pkg, limits })).stop();
       return calls().filter((line) => line.startsWith("run -d")).at(-1)!;
     };
     // Two, or the daemon's count when lower: Docker Desktop's VM may have fewer CPUs than this host.

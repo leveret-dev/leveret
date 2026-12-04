@@ -93,10 +93,7 @@ export interface ContainerIdentity {
   user: string;
   /** Rootless Podman maps the host user to the same uid inside (`--userns keep-id`). */
   keepId: boolean;
-  /**
-   * The daemon's CPU count, which may differ from this host's (a VM, a remote daemon), for the default CPU limit.
-   * Absent for a rootless runtime: CPU limits need the `cpu` cgroup controller delegated to the user, which is not the default.
-   */
+  /** The daemon's CPU count (a VM's or a remote daemon's may differ from this host's); absent under a rootless runtime. */
   cpus?: number;
   /** Set when the run's files must be handed to `CONTAINER_UID` (the runner runs as root). */
   owner?: Owner;
@@ -157,20 +154,10 @@ function withDefaultCpus(limits: ContainerLimits, daemonCpus: number | undefined
   return limits.cpus || !daemonCpus ? limits : { ...limits, cpus: String(Math.min(2, daemonCpus)) };
 }
 
-/** The limits `LEVERET_CONTAINER_MEMORY` and `LEVERET_CONTAINER_CPUS` set, refusing values the runtime would not take. */
+/** The limits `LEVERET_CONTAINER_MEMORY` and `LEVERET_CONTAINER_CPUS` set; the runtime checks the values. */
 export function containerLimits(env: Record<string, string | undefined>): ContainerLimits {
-  let memory = env.LEVERET_CONTAINER_MEMORY ?? DEFAULT_CONTAINER_LIMITS.memory;
-  const size = /^([1-9]\d{0,6})([mg])$/i.exec(memory);
-  if (!size || (size[2]!.toLowerCase() === "m" && Number(size[1]) < 64)) {
-    throw new Error(`LEVERET_CONTAINER_MEMORY must be at least 64m and at most 7 digits, with an m or g unit (4g), not ${JSON.stringify(memory)}`);
-  }
-  const cpus = env.LEVERET_CONTAINER_CPUS;
-  // One spelling per value (4G is 4g, 2.0 is 2), so equal values hash alike in the run's identity.
-  memory = memory.toLowerCase();
-  if (cpus === undefined) return { memory };
-  // Docker's smallest CPU quota is 0.01.
-  if (!/^\d+(?:\.\d{1,2})?$/.test(cpus) || Number(cpus) === 0) throw new Error(`LEVERET_CONTAINER_CPUS must be a positive number with at most 2 decimals (2, 0.5), not ${JSON.stringify(cpus)}`);
-  return { memory, cpus: String(Number(cpus)) };
+  const memory = env.LEVERET_CONTAINER_MEMORY || DEFAULT_CONTAINER_LIMITS.memory;
+  return env.LEVERET_CONTAINER_CPUS ? { memory, cpus: env.LEVERET_CONTAINER_CPUS } : { memory };
 }
 
 function volume(source: string, target: string, readOnly: boolean): string[] {
