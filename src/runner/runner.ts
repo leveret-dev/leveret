@@ -1038,8 +1038,9 @@ export async function runReview(options: ReviewOptions): Promise<void> {
     const egressAllowlist = sandbox.sandbox === "container" && webOff
       ? Object.fromEntries([...new Set(active.filter((agent) => web[agent].web === "off").map((agent) => routing.routes[agent].harness))].sort().map((harness) => [harness, HARNESS_PROVIDER_HOSTS[harness]]))
       : undefined;
-    // Resolved once, so the record shows the default CPUs the containers get.
-    const limits = sandbox.sandbox === "container" ? await effectiveLimits(sandbox.runtime, runtime.limits) : runtime.limits;
+    // Resolved once, so the record shows the default CPUs the containers get. An unreachable daemon fails the
+    // first container start instead, and records only the configured limits.
+    const limits = sandbox.sandbox === "container" ? await effectiveLimits(sandbox.runtime, runtime.limits).catch(() => runtime.limits) : runtime.limits;
     const sandboxIdentity = sandbox.sandbox === "container" ? { level: "container", runtime: sandbox.runtime, images, limits, ...(egressAllowlist ? { egress_allowlist: egressAllowlist } : {}) } : { level: "none" };
     const docNames = Object.keys(runtime.docs).sort();
     await audit?.writeCapabilities({

@@ -148,8 +148,8 @@ export interface ContainerLimits {
   cpus?: string;
 }
 
-/** The container's memory limit in bytes: cgroup v2, then v1; unlimited reads as `max` or a near-2^63 number. */
-const MEMORY_MAX = "cat /sys/fs/cgroup/memory.max 2>/dev/null || cat /sys/fs/cgroup/memory/memory.limit_in_bytes";
+/** The container's memory limit in bytes: cgroup v2, then v1; unlimited reads as `max` or a near-2^63 number, no controller as `missing`. */
+const MEMORY_MAX = "cat /sys/fs/cgroup/memory.max 2>/dev/null || cat /sys/fs/cgroup/memory/memory.limit_in_bytes 2>/dev/null || echo missing";
 
 export const DEFAULT_CONTAINER_LIMITS: ContainerLimits = { memory: "4g" };
 
@@ -162,6 +162,12 @@ export async function effectiveLimits(runtime: ContainerRuntime, limits: Contain
   return withDefaultCpus(limits, (await containerIdentity(runtime)).cpus);
 }
 
+/** A size in the runtime's own notation (go-units RAMInBytes, binary units) in bytes; undefined when the runtime would refuse it. */
+function memoryBytes(size: string): number | undefined {
+  const match = /^(\d+(?:\.\d+)?) ?([kmgtp])?i?b?$/i.exec(size);
+  return match ? Math.floor(Number(match[1]) * 1024 ** "bkmgtp".indexOf(match[2]?.toLowerCase() ?? "b")) : undefined;
+}
+
 /**
  * The limits `LEVERET_CONTAINER_MEMORY` and `LEVERET_CONTAINER_CPUS` set. The runtime checks their notation, but
  * reads a zero as no limit at all, and rounds memory to whole bytes and CPUs to a quota, so a value that would
@@ -170,9 +176,8 @@ export async function effectiveLimits(runtime: ContainerRuntime, limits: Contain
 export function containerLimits(env: Record<string, string | undefined>): ContainerLimits {
   const memory = env.LEVERET_CONTAINER_MEMORY || DEFAULT_CONTAINER_LIMITS.memory;
   const cpus = env.LEVERET_CONTAINER_CPUS;
-  // The runtime's own size notation (go-units RAMInBytes, binary units); one it cannot parse, it refuses itself.
-  const size = /^(\d+(?:\.\d+)?) ?([kmgtp])?i?b?$/i.exec(memory);
-  if (size && Math.floor(Number(size[1]) * 1024 ** "bkmgtp".indexOf(size[2]?.toLowerCase() ?? "b")) < 1) {
+  const bytes = memoryBytes(memory);
+  if (bytes !== undefined && bytes < 1) {
     throw new Error(`LEVERET_CONTAINER_MEMORY must be at least 1 byte, not ${JSON.stringify(memory)}`);
   }
   if (cpus && !(Number(cpus) >= 0.01 && Number.isFinite(Number(cpus)))) throw new Error(`LEVERET_CONTAINER_CPUS must be at least 0.01, not ${JSON.stringify(cpus)}`);
@@ -426,12 +431,13 @@ export async function startContainer(options: StartContainerOptions): Promise<Co
     await runtimeCall(runtime, ["rm", "-f", spec.name]).catch(() => {});
   };
   try {
-    // A runtime that cannot limit memory (rootless on cgroup v1, or without systemd) drops --memory with a warning.
-    const memoryMax = (await runtimeCall(runtime, ["exec", "--user", spec.user, spec.name, "sh", "-c", MEMORY_MAX])).trim();
-    if (!/^\d+$/.test(memoryMax) || Number(memoryMax) >= 2 ** 62) {
-      throw new Error(`${runtime} did not apply the container memory limit (the cgroup reports ${JSON.stringify(memoryMax)}): a rootless runtime needs cgroup v2 with systemd`);
-    }
     await runtimeCall(runtime, netLockArgs(spec, hostAddresses(), allow ? PROXY_UID : undefined));
+    // A runtime that cannot limit memory (rootless on cgroup v1, or without systemd) drops --memory with a warning.
+    // The kernel rounds the limit down to a page, so an applied one is at most what was asked for.
+    const memoryMax = (await runtimeCall(runtime, ["exec", "--user", spec.user, spec.name, "sh", "-c", MEMORY_MAX])).trim();
+    if (!/^\d+$/.test(memoryMax) || Number(memoryMax) > (memoryBytes(spec.limits.memory) ?? 2 ** 62)) {
+      throw new Error(`${runtime} did not apply the container memory limit of ${spec.limits.memory} (the cgroup reports ${JSON.stringify(memoryMax)}): a rootless runtime needs cgroup v2 with systemd`);
+    }
     if (allow) {
       // Tracked before it starts: a signal or a failure during `run` must not leave it behind.
       live.set(sidecar, runtime);

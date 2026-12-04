@@ -4,7 +4,7 @@ import { lstat, mkdtemp, readdir, readFile, readlink, stat } from "node:fs/promi
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { CONTAINER_UID, containerIdentity, containerLimits, containerLauncher, EGRESS_PROXY_ENV, egressProxyArgs, execArgs, LEVERET_IMAGES, LEVERET_PACKAGE_DIR, netLockArgs, PROXY_UID, resolveSandbox, runArgs, shareWithContainer, startContainer, type ContainerLimits, type ContainerSpec } from "../src/runner/container.js";
+import { CONTAINER_UID, containerIdentity, containerLimits, containerLauncher, effectiveLimits, EGRESS_PROXY_ENV, egressProxyArgs, execArgs, LEVERET_IMAGES, LEVERET_PACKAGE_DIR, netLockArgs, PROXY_UID, resolveSandbox, runArgs, shareWithContainer, startContainer, type ContainerLimits, type ContainerSpec } from "../src/runner/container.js";
 import { HarnessPool } from "../src/runner/runner.js";
 import { ScriptedHarness } from "./scripted-harness.js";
 import { HARNESS_PROVIDER_HOSTS, HARNESS_SETTINGS_DIR, HARNESS_WRITABLE_HOME, harnessEnv } from "../src/runner/harness-env.js";
@@ -275,7 +275,7 @@ case "$1 $2" in
   "image inspect") if [ -n "\${FAKE_IMAGE_ERROR:-}" ]; then echo "$FAKE_IMAGE_ERROR" >&2; exit 1; fi; echo "[]" ;;
   "info --format") case "$3" in *CPU*) echo "\${FAKE_CPUS:-1}" ;; *) echo "$FAKE_INFO" ;; esac ;;
   "run -d") echo 0123abcd ;;
-  "exec --user") case "$*" in *memory.max*) echo "\${FAKE_MEMORY_MAX:-4294967296}"; exit 0 ;; esac
+  "exec --user") case "$*" in *memory.max*) echo "\${FAKE_MEMORY_MAX:-1048576}"; exit 0 ;; esac
     if [ -n "\${FAKE_EXEC_ERROR:-}" ]; then echo "$FAKE_EXEC_ERROR" >&2; exit 1; fi ;;
 esac
 `;
@@ -326,21 +326,29 @@ esac
       await (await startContainer({ runtime: "docker", harness: "claude", run, packageDir: pkg, limits })).stop();
       return calls().filter((line) => line.startsWith("run -d")).at(-1)!;
     };
+    expect(await effectiveLimits("docker", { memory: "4g" })).toEqual({ memory: "4g", cpus: "1" });
     // Two, or the daemon's count when lower: Docker Desktop's VM may have fewer CPUs than this host.
     expect(await started()).toContain("--memory 4g --memory-swap 4g --cpus 1 ");
     process.env.FAKE_CPUS = "8";
     expect(await started()).toContain("--memory 4g --memory-swap 4g --cpus 2 ");
     process.env.FAKE_INFO = '["name=rootless"]';
     expect(await started()).not.toContain("--cpus");
+    expect(await effectiveLimits("docker", { memory: "4g" })).toEqual({ memory: "4g" });
     expect(await started({ memory: "1g", cpus: "0.5" })).toContain("--memory 1g --memory-swap 1g --cpus 0.5 ");
   });
 
   it("refuses a container whose runtime dropped the memory limit, and removes it", async () => {
     const run = await newRun("claude");
-    process.env.FAKE_MEMORY_MAX = "max";
-    await expect(startContainer({ runtime: "docker", harness: "claude", run, packageDir: pkg })).rejects.toThrow(/did not apply the container memory limit/);
-    const name = /--name (\S+)/.exec(calls().find((line) => line.startsWith("run -d"))!)![1];
-    expect(calls()).toContain(`rm -f ${name}`);
+    // cgroup v2 unlimited, cgroup v1 unlimited, no memory controller, and a parent slice's larger limit.
+    for (const reported of ["max", "9223372036854771712", "missing", String(32 * 1024 ** 3)]) {
+      process.env.FAKE_MEMORY_MAX = reported;
+      await expect(startContainer({ runtime: "docker", harness: "claude", run, packageDir: pkg })).rejects.toThrow(/did not apply the container memory limit of 4g/);
+      const name = /--name (\S+)/.exec(calls().filter((line) => line.startsWith("run -d")).at(-1)!)![1];
+      expect(calls()).toContain(`rm -f ${name}`);
+    }
+    // The kernel rounds the limit down to a page.
+    process.env.FAKE_MEMORY_MAX = String(4 * 1024 ** 3 - 4096);
+    await (await startContainer({ runtime: "docker", harness: "claude", run, packageDir: pkg })).stop();
   });
 
   it.skipIf(!root)("hands the run's home, work/ and socket directory to the container user", async () => {
