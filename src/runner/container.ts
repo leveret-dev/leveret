@@ -214,6 +214,11 @@ export function extractArgs({ archive, sha256 }: HarnessArchive, dir: string, us
   ];
 }
 
+/** Every proper ancestor of the CLI paths under the home, parents first. */
+function cliAncestors(paths: readonly string[]): string[] {
+  return [...new Set(paths.flatMap((path) => path.split("/").slice(0, -1).map((_, i, parts) => parts.slice(0, i + 1).join("/"))))].sort();
+}
+
 /** The `run` argv of the long-lived harness container: no capabilities, read-only root, only the run's mounts. */
 export function runArgs(spec: ContainerSpec): string[] {
   const { run, writable, cli } = spec;
@@ -233,6 +238,9 @@ export function runArgs(spec: ContainerSpec): string[] {
     ...volume(run.home, CONTAINER_HOME, writable !== undefined),
     ...(writable?.files ?? []).flatMap((path) => volume(join(run.home, path), `${CONTAINER_HOME}/${path}`, false)),
     ...(writable?.dirs ?? []).flatMap((path) => ["--tmpfs", `${CONTAINER_HOME}/${path}:mode=1777`]),
+    // In a writable home, renaming an ancestor of a CLI mount would carry the mount away and free its path for a
+    // planted command; each ancestor is mounted onto itself, and a mount point cannot be renamed or removed.
+    ...(cli && !writable ? cliAncestors(cli.paths).flatMap((path) => volume(join(run.home, path), `${CONTAINER_HOME}/${path}`, false)) : []),
     ...(cli ? cli.paths.flatMap((path) => volume(join(cli.dir, path), `${CONTAINER_HOME}/${path}`, true)) : []),
     ...volume(run.work, `${CONTAINER_HOME}/work`, true),
     ...volume(run.checkout, `${CONTAINER_HOME}/work/project`, true),

@@ -276,10 +276,16 @@ describe("container argv", () => {
   it("mounts the extracted CLI paths read-only over the home, so the harness cannot replace them or put a command on PATH", () => {
     const argv = runArgs({ ...spec, cli: { dir: "/tmp/leveret-run-1/cli", paths: [".local/bin", ".local/share/claude"] } });
     const home = argv.indexOf("/tmp/leveret-run-1/home:/home/leveret");
-    expect(argv.slice(home + 1, home + 5)).toEqual([
+    // In a writable home each ancestor is a mount point, which cannot be renamed to carry a CLI mount away.
+    expect(argv.slice(home + 1, home + 9)).toEqual([
+      "-v", "/tmp/leveret-run-1/home/.local:/home/leveret/.local",
+      "-v", "/tmp/leveret-run-1/home/.local/share:/home/leveret/.local/share",
       "-v", "/tmp/leveret-run-1/cli/.local/bin:/home/leveret/.local/bin:ro",
       "-v", "/tmp/leveret-run-1/cli/.local/share/claude:/home/leveret/.local/share/claude:ro",
     ]);
+    // A read-only home needs none.
+    const readOnlyHome = runArgs({ ...spec, writable: { files: [], dirs: [] }, cli: { dir: "/tmp/leveret-run-1/cli", paths: [".local/bin", ".codex/packages"] } });
+    expect(readOnlyHome.filter((arg) => arg.startsWith("/tmp/leveret-run-1/home/."))).toEqual([]);
   });
 
   it("marks the container launcher as contained and the local one as not", () => {

@@ -29,8 +29,10 @@ function available(): { runtime?: ContainerRuntime; skip?: string } {
   if (spawnSync(runtime, ["image", "inspect", LEVERET_IMAGE], { stdio: "ignore" }).status !== 0) return { skip: `${LEVERET_IMAGE} not built (npm run container:build)` };
   return { runtime };
 }
+/** Only a harness that is not installed skips; any other failure to read the archives fails the run. */
+const notInstalled = (error: Error): undefined => { if (/harness is not installed/.test(error.message)) return undefined; throw error; };
 const { runtime, skip: unavailable } = available();
-const archives = runtime ? await latestArchives(runtime, ["claude", "codex"]).catch(() => undefined) : undefined;
+const archives = runtime ? await latestArchives(runtime, ["claude", "codex"]).catch(notInstalled) : undefined;
 const skip = unavailable ?? (archives ? undefined : "claude or codex not installed (leveret-harness install claude codex)");
 if (skip) console.warn(`harness isolation integration tests skipped: ${skip}`);
 

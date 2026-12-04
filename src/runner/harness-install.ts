@@ -1,3 +1,4 @@
+#!/usr/bin/env node
 import { isEntryPoint } from "../path.js";
 import { ARCHIVE_VOLUME, CONTAINER_HOSTNAME, type HarnessArchive, LEVERET_IMAGE, resolveSandbox, runtimeCall, type ContainerRuntime } from "./container.js";
 import { HARNESS_IDS, type Harness } from "./harness.js";

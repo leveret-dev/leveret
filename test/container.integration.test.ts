@@ -23,11 +23,13 @@ function available(): { runtime?: string; skip?: string } {
   return { runtime };
 }
 const { runtime, skip } = available();
+/** Only a harness that is not installed skips; any other failure to read the archives fails the run. */
+const notInstalled = (error: Error): undefined => { if (/harness is not installed/.test(error.message)) return undefined; throw error; };
 const imageBuilt = Boolean(runtime) && spawnSync(runtime!, ["image", "inspect", LEVERET_IMAGE], { stdio: "ignore" }).status === 0;
 const archives: Partial<Record<Harness["id"], HarnessArchive>> = {};
 if (imageBuilt) {
   for (const harness of HARNESS_IDS) {
-    const found = await latestArchives(runtime as ContainerRuntime, [harness]).catch(() => undefined);
+    const found = await latestArchives(runtime as ContainerRuntime, [harness]).catch(notInstalled);
     if (found) archives[harness] = found[harness];
   }
 }
@@ -181,6 +183,8 @@ describe.skipIf(built.length === 0).each(built.length ? built : (["claude"] as c
     expect((await inContainer(HARNESS_INSTALL[harness].bin, ["--version"])).code).toBe(0);
     // The CLI is mounted read-only: a checkout script the harness runs can neither replace it nor put a command on PATH.
     for (const path of HARNESS_CLI_PATHS[harness]) expect((await write(`/home/leveret/${path}/node`)).code, path).not.toBe(0);
+    // Nor can it carry a CLI mount away by renaming an ancestor and plant a command in its place.
+    for (const path of HARNESS_CLI_PATHS[harness]) expect((await inContainer("mv", [`/home/leveret/${path.split("/")[0]}`, "/home/leveret/moved"])).code, path).not.toBe(0);
   });
 
   it("stops the process inside the container when the launched process is killed", async () => {
