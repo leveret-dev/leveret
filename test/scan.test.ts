@@ -432,6 +432,27 @@ describe("P4 engines", () => {
         expect(result.engines[0]).toMatchObject({ status: "clean" });
       });
 
+      it("reports an advisory the change newly reaches as introduced", async () => {
+        const unused = 'package main\n\nimport "golang.org/x/text/language"\n\nfunc tag() string { return language.MustParse("en").String() }\n\nfunc main() {}\n';
+        const result = await scan({
+          repo: (() => {
+            const r = tree({ "go.mod": gomod("m", XTEXT), "go.sum": GO_SUM, "main.go": unused });
+            git(r, ["init", "-q", "-b", "main"]);
+            git(r, ["add", "."]);
+            git(r, ["commit", "-qm", "base"]);
+            git(r, ["branch", "base"]);
+            writeFileSync(join(r, "main.go"), unused.replace("func main() {}", "func main() { _ = tag() }"));
+            writeFileSync(join(r, "go.mod"), `${gomod("m", XTEXT)}// touched\n`);
+            git(r, ["commit", "-qam", "head"]);
+            return r;
+          })(),
+          base: "base",
+          engines: ["govulncheck", "osv-scanner"],
+        });
+        const hits = result.findings.filter((f) => f.rule === "GO-2021-0113");
+        expect(hits).toEqual([expect.objectContaining({ engine: "govulncheck", file: "main.go", line: 5, provenance: "introduced" })]);
+      });
+
       it("scans the base module when the change merges a nested module back", async () => {
         const result = await deltaScan(
           { "go.mod": gomod("root", XTEXT), "go.sum": GO_SUM, "a.go": VULN, "svc/go.mod": gomod("svc"), "svc/b.go": "package svc\n" },

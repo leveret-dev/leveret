@@ -183,8 +183,9 @@ export async function scan(opts: {
 
   // osv-scanner reports a Go advisory at go.mod:1 whether or not the code calls it. When
   // govulncheck shows the same advisory reached in that module, its call site supersedes it.
-  // Head only: the base keeps its osv finding, so a change in reachability alone never makes
-  // the advisory read as introduced.
+  // Head only, so the base keeps its osv finding: an advisory the change stops reaching stays
+  // pre-existing on go.mod. One the change newly reaches is introduced at its call site, as
+  // intended: the change made the vulnerable code reachable.
   const reached = new Set(
     findings.filter((f) => f.engine === "govulncheck").map((f) => `${goModuleRoot(opts.repo, f.file)}\0${f.rule}`),
   );
