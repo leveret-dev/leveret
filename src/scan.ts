@@ -1,9 +1,9 @@
 import { existsSync, realpathSync } from "node:fs";
-import { join, matchesGlob, resolve } from "node:path";
+import { basename, dirname, join, matchesGlob, resolve } from "node:path";
 import { buildChangeManifest, validateChangeManifestCheckout, type ChangeManifest } from "./change-evidence.js";
 import { parseSarif } from "./sarif.js";
 import { baseFindingKeys, consumeKey, findingKey } from "./delta.js";
-import { ENGINES, which, type Engine, type ScanContext } from "./engines/registry.js";
+import { ENGINES, goModuleRoot, which, type Engine, type ScanContext } from "./engines/registry.js";
 import { run } from "./exec.js";
 import type { EngineReport, Finding, ScanResult } from "./findings.js";
 import { applyMemory } from "./memory.js";
@@ -117,6 +117,14 @@ async function runEngines(
   return findings;
 }
 
+/** go.mod of each Go module the changed files belong to. */
+function goModFiles(repo: string, files: string[]): string[] {
+  return files.flatMap((f) => {
+    const root = f.endsWith(".go") ? goModuleRoot(repo, f) : null;
+    return root === null ? [] : [root === "." ? "go.mod" : `${root}/go.mod`];
+  });
+}
+
 export async function scan(opts: {
   repo: string;
   base?: string;
@@ -173,6 +181,22 @@ export async function scan(opts: {
     reports,
   );
 
+  // osv-scanner reports a Go advisory at go.mod:1 whether or not the code calls it. When
+  // govulncheck shows the same advisory reached in that module, its call site supersedes it.
+  // Head only, so the base keeps its osv finding: an advisory the change stops reaching stays
+  // pre-existing on go.mod. One the change newly reaches is introduced at its call site, as
+  // intended: the change made the vulnerable code reachable.
+  const reached = new Set(
+    findings.filter((f) => f.engine === "govulncheck").map((f) => `${goModuleRoot(opts.repo, f.file)}\0${f.rule}`),
+  );
+  findings.splice(
+    0,
+    findings.length,
+    ...findings.filter(
+      (f) => !(f.engine === "osv-scanner" && basename(f.file) === "go.mod" && reached.has(`${dirname(f.file)}\0${f.rule}`)),
+    ),
+  );
+
   // Delta: everything the base tree already produced is pre-existing. Range engines
   // (gitleaks) are inherently delta and deselect themselves without a base.
   let preExisting = 0;
@@ -185,7 +209,10 @@ export async function scan(opts: {
         {
           repo: baseRepo,
           // renamed files exist at base only under their OLD names — scan those too
-          files: [...files, ...renames.keys()].filter((f) => existsSync(join(baseRepo, f))),
+          // govulncheck scans whole modules: a change that only adds Go files, or moves a module
+          // boundary, must still scan the base module the files belong to on either side, or
+          // every finding already there would read as introduced
+          files: [...files, ...renames.keys(), ...goModFiles(opts.repo, files), ...goModFiles(baseRepo, files)].filter((f) => existsSync(join(baseRepo, f))),
         },
         profile,
         wanted,

@@ -15,7 +15,7 @@ server.registerTool(
   {
     description:
       "Run the applicable static-analysis engines (semgrep security rules, gitleaks secrets, " +
-      "shellcheck, ruff, actionlint, zizmor, osv-scanner, typos, jscpd, ast-grep rule packs, " +
+      "shellcheck, ruff, actionlint, zizmor, osv-scanner, govulncheck, typos, jscpd, ast-grep rule packs, " +
       "custom SARIF) over a " +
       "change set and return normalized findings plus per-engine status " +
       "(findings | clean | filtered | not-applicable | missing | error, with found/kept counts). " +

@@ -1,4 +1,8 @@
-import { run, scratchPath, which } from "../exec.js";
+import { existsSync, lstatSync, realpathSync } from "node:fs";
+import { readdir, realpath } from "node:fs/promises";
+import { dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { defaultChildEnvironment, run, scratchPath, which } from "../exec.js";
+import { pathIsInside } from "../path.js";
 import type { Finding, Severity } from "../findings.js";
 
 export interface ScanContext {
@@ -263,6 +267,7 @@ const osvScanner: Engine = {
         packages: {
           package: { name: string; version: string };
           vulnerabilities: { id: string; summary?: string }[];
+          groups?: { ids: string[] }[];
         }[];
       }[];
     };
@@ -273,16 +278,158 @@ const osvScanner: Engine = {
         ? res.source.path.slice(ctx.repo.length + 1)
         : res.source.path;
       for (const p of res.packages) {
-        for (const v of p.vulnerabilities) {
+        // One advisory often has several records (GO-2021-0113 and its GHSA alias);
+        // osv groups them, and each group is one finding, named by its Go ID when it has one.
+        const groups = p.groups ?? p.vulnerabilities.map((v) => ({ ids: [v.id] }));
+        for (const { ids } of groups) {
+          const id = ids.find((i) => i.startsWith("GO-")) ?? ids[0]!;
+          const summary = p.vulnerabilities.find((v) => ids.includes(v.id) && v.summary)?.summary ?? id;
           findings.push({
             engine: "osv-scanner",
-            rule: v.id,
+            rule: id,
             severity: "warning" as Severity,
             file,
             line: 1, // lockfiles have no meaningful line for a dependency
-            message: `${p.package.name}@${p.package.version}: ${v.summary ?? v.id}`,
+            message: `${p.package.name}@${p.package.version}: ${summary}`,
           });
         }
+      }
+    }
+    return findings;
+  },
+};
+
+function hasEntry(path: string): boolean {
+  try {
+    return lstatSync(path, { throwIfNoEntry: false }) !== undefined;
+  } catch (err) {
+    // ENOTDIR: a parent is a file on this side (base or head), so nothing exists below it.
+    if ((err as NodeJS.ErrnoException).code === "ENOTDIR") return false;
+    throw err;
+  }
+}
+
+/** Nearest directory at or above `file` (repo-relative) that holds a go.mod, or null. */
+export function goModuleRoot(repo: string, file: string): string | null {
+  for (let dir = dirname(file); ; dir = dirname(dir)) {
+    if (hasEntry(join(repo, dir, "go.mod"))) return dir;
+    if (dir === "." || dir === "/") return null;
+  }
+}
+
+/** Module root of a changed Go file, or null when there is none to scan: no go.mod above it,
+ * or a fixture module under testdata/, which the go command never builds. */
+function goScanRoot(repo: string, file: string): string | null {
+  // A caller-supplied path that leaves the repository has no module here to scan.
+  if (isAbsolute(file) || file.split("/").includes("..")) return null;
+  const root = goModuleRoot(repo, file);
+  return root === null || root.split("/").includes("testdata") ? null : root;
+}
+
+/** Throws if any path in the checkout resolves outside it. The checkout is hostile, and go
+ * reads more than .go files (go.mod, go.sum, vendor/modules.txt, replace targets, headers), so
+ * the rule covers every path rather than guessing which ones go opens: a symlink whose target
+ * leaves the repository (/dev/zero, a host file or directory) or a FIFO or device is refused. */
+async function assertCheckoutContained(repoReal: string, dir = repoReal): Promise<void> {
+  for (const entry of await readdir(dir, { withFileTypes: true })) {
+    const path = join(dir, entry.name);
+    if (entry.isDirectory()) {
+      if (entry.name !== ".git") await assertCheckoutContained(repoReal, path);
+    } else if (entry.isSymbolicLink()) {
+      // A dangling link resolves nowhere, so go cannot read through it either.
+      const real = await realpath(path).catch(() => null);
+      if (real && !pathIsInside(repoReal, real)) {
+        throw new Error(`govulncheck: ${relative(repoReal, path)} links outside the repository`);
+      }
+    } else if (!entry.isFile()) {
+      throw new Error(`govulncheck: ${relative(repoReal, path)} is not a regular file`);
+    }
+  }
+}
+
+interface GovulnFrame {
+  module: string;
+  version?: string | null;
+  package?: string | null;
+  function?: string | null;
+  receiver?: string | null;
+  position?: { filename: string; line: number } | null;
+}
+
+interface GovulnFinding {
+  osv: string;
+  fixed_version?: string;
+  trace: GovulnFrame[];
+}
+
+const govulncheck: Engine = {
+  id: "govulncheck",
+  bin: "govulncheck",
+  // Reachability changes with any Go source edit, not only go.mod, so every Go file selects.
+  select: (ctx) =>
+    ctx.files.filter(
+      (f) => (f.endsWith(".go") || ["go.mod", "go.sum"].includes(f.split("/").pop() ?? "")) && goScanRoot(ctx.repo, f) !== null,
+    ),
+  async scan(ctx, selected) {
+    const roots = [...new Set(selected.map((f) => goScanRoot(ctx.repo, f)!))];
+    // GOTOOLCHAIN=local: a reviewed go.mod must not make the scan download and run another
+    // Go toolchain. CGO_ENABLED=0: package loading must not feed the checkout's C to the host
+    // compiler. GOWORK=off: a go.work in or above the checkout must not pull in outside modules.
+    const env = { ...defaultChildEnvironment(), GOTOOLCHAIN: "local", CGO_ENABLED: "0", GOWORK: "off" };
+    const repoReal = realpathSync(ctx.repo);
+    await assertCheckoutContained(repoReal);
+    const findings = [];
+    const seen = new Set<string>();
+    for (const root of roots) {
+      const dir = join(ctx.repo, root);
+      const dirReal = realpathSync(dir);
+      const mod = await run("go", ["mod", "edit", "-json"], dir, { env });
+      if (mod.code !== 0) throw new Error(`go mod edit rc=${mod.code} in ${root}: ${mod.stderr.slice(0, 300)}`);
+      const modFile = JSON.parse(mod.stdout) as {
+        Module?: { Path?: string };
+        Replace?: { New: { Path: string; Version?: string } }[] | null;
+      };
+      const modulePath = modFile.Module?.Path;
+      // A replace with a local path makes go load that directory as source; it must stay inside.
+      const localDirs = (modFile.Replace ?? []).filter((r) => !r.New.Version).map((r) => resolve(dirReal, r.New.Path));
+      for (const local of localDirs) {
+        const real = existsSync(local) ? realpathSync(local) : local;
+        if (!pathIsInside(repoReal, real)) throw new Error(`govulncheck: ${root}/go.mod replaces a module with a path outside the repository`);
+      }
+      const r = await run("govulncheck", ["-format", "json", "./..."], dir, { env });
+      if (r.code !== 0) throw new Error(`govulncheck rc=${r.code} in ${root}: ${r.stderr.slice(0, 300)}`);
+      const summaries = new Map<string, string | undefined>();
+      const hits: GovulnFinding[] = [];
+      // The output is a stream of pretty-printed JSON objects, not one document.
+      for (const chunk of r.stdout.split(/\n(?=\{)/).filter((c) => c.trim())) {
+        const msg = JSON.parse(chunk) as { osv?: { id: string; summary?: string }; finding?: GovulnFinding };
+        if (msg.osv) summaries.set(msg.osv.id, msg.osv.summary);
+        if (msg.finding) hits.push(msg.finding);
+      }
+      for (const hit of hits) {
+        const [vuln, ...callers] = hit.trace;
+        // Standard-library hits describe the Go toolchain installed beside Leveret, not the
+        // reviewed project. Module- and package-level hits have no caller, so only reachable
+        // (symbol-level) hits get past the call-site lookup below.
+        if (!vuln || vuln.module === "stdlib") continue;
+        // The nearest frame in the scanned module is the call site the reviewer can act on.
+        const pos = callers.find((c) => c.module === modulePath && c.position)?.position;
+        if (!pos) continue;
+        const file = root === "." ? pos.filename : `${root}/${pos.filename}`;
+        const key = `${hit.osv}\0${file}\0${pos.line}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        const where = `${vuln.module}${vuln.version ? `@${vuln.version}` : ""}`;
+        const symbol = `${vuln.package}.${vuln.receiver ? `${vuln.receiver}.` : ""}${vuln.function}`;
+        const fixed = hit.fixed_version ? ` (fixed in ${hit.fixed_version})` : "";
+        findings.push({
+          engine: "govulncheck",
+          rule: hit.osv,
+          severity: "warning" as Severity,
+          file,
+          line: pos.line,
+          message: `${where} ${symbol}: ${summaries.get(hit.osv) ?? hit.osv}${fixed}`,
+        });
       }
     }
     return findings;
@@ -410,5 +557,5 @@ const jscpd: Engine = {
   },
 };
 
-export const ENGINES: Engine[] = [gitleaks, semgrep, shellcheck, ruff, actionlint, zizmor, osvScanner, astGrep, typos, jscpd];
+export const ENGINES: Engine[] = [gitleaks, semgrep, shellcheck, ruff, actionlint, zizmor, osvScanner, govulncheck, astGrep, typos, jscpd];
 export { which };

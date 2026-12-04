@@ -50,7 +50,8 @@ flowchart TD
 1. **Deterministic first pass.** Engines run only against what the change touches:
    semgrep (registry security + per-language rulesets, offline-capable), gitleaks
    (secrets over the commit range), shellcheck, ruff, actionlint, zizmor (workflow
-   security), osv-scanner (lockfile CVEs), typos, jscpd (duplication, corpus-gated),
+   security), osv-scanner (lockfile CVEs), govulncheck (Go
+   vulnerabilities the code can reach), typos, jscpd (duplication, corpus-gated),
    custom semgrep/ast-grep rule packs, and any SARIF-emitting command via profile
    `custom:` entries ([recipes](docs/recipes.md): psalm taint, hadolint, trivy, …).
    **Delta scanning** is on by default with a base ref: findings already present at
@@ -143,11 +144,19 @@ MCP tools: `scan`, `ast_search` (structural search via ast-grep), `context`
 The engines and structural indexes are capabilities of the reviewer, not the
 reviewed repository: install them beside Leveret. Full belt: `codegraph`,
 `semgrep`, `gitleaks`, `shellcheck`, `ruff`, `actionlint`, `zizmor`,
-`osv-scanner`, `typos`, `jscpd`, `ast-grep`, `lizard`, and a pre-staged Serena
+`osv-scanner`, `govulncheck`, `typos`, `jscpd`, `ast-grep`, `lizard`, and a pre-staged Serena
 LSP bundle for semantic navigation. From a clone, build one with
 `node dist/runner/prefetch-serena.js --bundle /opt/leveret/serena-bundle` and run
 with `LEVERET_SERENA_BUNDLE` set to that path (the installed package also exposes
 `leveret-prefetch-serena`). Runtime downloads are refused.
+
+`govulncheck` also needs the `go` command. It runs with `GOTOOLCHAIN=local`, `CGO_ENABLED=0` and
+`GOWORK=off`. It refuses a checkout holding a symlink whose target is outside the repository, or
+a FIFO or device, anywhere outside `.git`, and a `go.mod` with a local `replace` outside it. A module whose `go.mod` asks for a newer Go than the installed one, or that needs a
+`go.work` or a package made only of cgo files to build, fails as an engine error; call sites in
+cgo files are not seen. It downloads the reviewed module's dependencies through the
+configured Go proxy; set `GOPRIVATE` (with `go env -w` when `LEVERET_SANITIZE_CHILD_ENV=1` strips
+the environment) so private module paths stay off the public proxy.
 
 Before autonomous model work, Leveret builds and validates exact-checkout
 CodeGraph index, then warms one Serena symbol query per
