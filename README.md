@@ -50,7 +50,8 @@ flowchart TD
 1. **Deterministic first pass.** Engines run only against what the change touches:
    semgrep (registry security + per-language rulesets, offline-capable), gitleaks
    (secrets over the commit range), shellcheck, ruff, actionlint, zizmor (workflow
-   security), osv-scanner (lockfile CVEs), typos, jscpd (duplication, corpus-gated),
+   security), osv-scanner (lockfile CVEs), govulncheck (Go
+   vulnerabilities the code can reach), typos, jscpd (duplication, corpus-gated),
    custom semgrep/ast-grep rule packs, and any SARIF-emitting command via profile
    `custom:` entries ([recipes](docs/recipes.md): psalm taint, hadolint, trivy, …).
    **Delta scanning** is on by default with a base ref: findings already present at
@@ -143,7 +144,7 @@ MCP tools: `scan`, `ast_search` (structural search via ast-grep), `context`
 The engines and structural indexes are capabilities of the reviewer, not the
 reviewed repository: install them beside Leveret. Full belt: `codegraph`,
 `semgrep`, `gitleaks`, `shellcheck`, `ruff`, `actionlint`, `zizmor`,
-`osv-scanner`, `typos`, `jscpd`, `ast-grep`, `lizard`, and a pre-staged Serena
+`osv-scanner`, `govulncheck`, `typos`, `jscpd`, `ast-grep`, `lizard`, and a pre-staged Serena
 LSP bundle for semantic navigation. From a clone, build one with
 `node dist/runner/prefetch-serena.js --bundle /opt/leveret/serena-bundle` and run
 with `LEVERET_SERENA_BUNDLE` set to that path (the installed package also exposes

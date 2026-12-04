@@ -244,6 +244,34 @@ describe("P4 engines", () => {
     expect(result.findings[0]!.message).toMatch(/lodash@4\.17\.15/);
   });
 
+  it("govulncheck reports a reachable Go vulnerability at the module's call site", async () => {
+    mkdirSync(join(repo, "gosvc/cmd"), { recursive: true });
+    writeFileSync(
+      join(repo, "gosvc/go.mod"),
+      "module example.com/gosvc\n\ngo 1.21\n\nrequire golang.org/x/text v0.3.5\n",
+    );
+    writeFileSync(
+      join(repo, "gosvc/go.sum"),
+      "golang.org/x/text v0.3.5 h1:i6eZZ+zk0SOf0xgBpEpPD18qWcJda6q1sxt3S0kzyUQ=\n" +
+        "golang.org/x/text v0.3.5/go.mod h1:5Zoc/QRtKVWzQhOtBMvqHzDpF6irO9z98xDceosuGiQ=\n" +
+        "golang.org/x/tools v0.0.0-20180917221912-90fa682c2a6e/go.mod h1:n7NCudcB/nEzxVGmLbDWY5pfWTLqBcC2KZ6jyYvM4mQ=\n",
+    );
+    writeFileSync(
+      join(repo, "gosvc/cmd/main.go"),
+      'package main\n\nimport (\n\t"fmt"\n\t"net/http"\n\n\t"golang.org/x/text/language"\n)\n\nfunc main() {\n\tt, _ := language.Parse("en")\n\tfmt.Println(t, http.CanonicalHeaderKey("x"))\n}\n',
+    );
+    const result = await scan({ repo, files: ["gosvc/cmd/main.go"], engines: ["govulncheck"] });
+    expect(result.findings.find((f) => f.rule === "GO-2021-0113")).toMatchObject({
+      engine: "govulncheck",
+      file: "gosvc/cmd/main.go",
+      line: 11,
+      message: expect.stringMatching(/^golang\.org\/x\/text@v0\.3\.5 golang\.org\/x\/text\/language\.Parse: .*\(fixed in v0\.3\.7\)$/),
+    });
+    // The net/http call reaches stdlib vulnerabilities while the host Go is older than
+    // their fix; those describe Leveret's toolchain, not the reviewed module.
+    expect(result.findings.filter((f) => f.message.startsWith("stdlib@"))).toEqual([]);
+  });
+
   it("profile-declared custom semgrep rules surface with their own rule id", async () => {
     mkdirSync(join(repo, "rules"), { recursive: true });
     writeFileSync(
