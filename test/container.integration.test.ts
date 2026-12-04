@@ -184,7 +184,16 @@ describe.skipIf(built.length === 0).each(built.length ? built : (["claude"] as c
     // The CLI is mounted read-only: a checkout script the harness runs can neither replace it nor put a command on PATH.
     for (const path of HARNESS_CLI_PATHS[harness]) expect((await write(`/home/leveret/${path}/node`)).code, path).not.toBe(0);
     // Nor can it carry a CLI mount away by renaming an ancestor and plant a command in its place.
-    for (const path of HARNESS_CLI_PATHS[harness]) expect((await inContainer("mv", [`/home/leveret/${path.split("/")[0]}`, "/home/leveret/moved"])).code, path).not.toBe(0);
+    for (const path of HARNESS_CLI_PATHS[harness]) {
+      const parts = path.split("/");
+      for (let depth = 1; depth < parts.length; depth++) {
+        const ancestor = parts.slice(0, depth).join("/");
+        // Into its own parent, so the rename stays on one mount (across mounts, mv copies and cannot move a mount).
+        await inContainer("mv", [`/home/leveret/${ancestor}`, `/home/leveret/${[...parts.slice(0, depth - 1), "moved"].join("/")}`]);
+        expect((await inContainer("test", ["-d", `/home/leveret/${path}`])).code, ancestor).toBe(0);
+        expect((await write(`/home/leveret/${path}/node`)).code, ancestor).not.toBe(0);
+      }
+    }
   });
 
   it("stops the process inside the container when the launched process is killed", async () => {

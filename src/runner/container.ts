@@ -239,7 +239,7 @@ export function runArgs(spec: ContainerSpec): string[] {
     ...(writable?.files ?? []).flatMap((path) => volume(join(run.home, path), `${CONTAINER_HOME}/${path}`, false)),
     ...(writable?.dirs ?? []).flatMap((path) => ["--tmpfs", `${CONTAINER_HOME}/${path}:mode=1777`]),
     // In a writable home, renaming an ancestor of a CLI mount would carry the mount away and free its path for a
-    // planted command; each ancestor is mounted onto itself, and a mount point cannot be renamed or removed.
+    // planted command; each ancestor is mounted onto itself, and rename(2) refuses a mount point (EBUSY).
     ...(cli && !writable ? cliAncestors(cli.paths).flatMap((path) => volume(join(run.home, path), `${CONTAINER_HOME}/${path}`, false)) : []),
     ...(cli ? cli.paths.flatMap((path) => volume(join(cli.dir, path), `${CONTAINER_HOME}/${path}`, true)) : []),
     ...volume(run.work, `${CONTAINER_HOME}/work`, true),
