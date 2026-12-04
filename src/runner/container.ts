@@ -156,13 +156,15 @@ function withDefaultCpus(limits: ContainerLimits, daemonCpus: number | undefined
 
 /**
  * The limits `LEVERET_CONTAINER_MEMORY` and `LEVERET_CONTAINER_CPUS` set. The runtime checks their notation, but
- * reads a zero as no limit at all, so that is refused here.
+ * reads a zero as no limit at all, and rounds memory to whole bytes and CPUs to a quota, so a value that would
+ * round to zero (`0.5` bytes, `1e-12` CPUs) is refused here: memory below 1 of its unit, CPUs below 0.01.
  */
 export function containerLimits(env: Record<string, string | undefined>): ContainerLimits {
   const memory = env.LEVERET_CONTAINER_MEMORY || DEFAULT_CONTAINER_LIMITS.memory;
   const cpus = env.LEVERET_CONTAINER_CPUS;
-  for (const [name, value] of [["LEVERET_CONTAINER_MEMORY", memory], ["LEVERET_CONTAINER_CPUS", cpus]]) {
-    if (value && !(Number.parseFloat(value) > 0)) throw new Error(`${name} must be a positive limit, not ${JSON.stringify(value)}`);
+  for (const [name, value, min] of [["LEVERET_CONTAINER_MEMORY", memory, 1], ["LEVERET_CONTAINER_CPUS", cpus, 0.01]] as const) {
+    const n = Number.parseFloat(value ?? "");
+    if (value && !(Number.isFinite(n) && n >= min)) throw new Error(`${name} must be at least ${min}, not ${JSON.stringify(value)}`);
   }
   return cpus ? { memory, cpus } : { memory };
 }
