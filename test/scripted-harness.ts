@@ -43,27 +43,31 @@ export class ScriptedHarness implements Harness {
         let error: string | undefined;
         try {
           // A prompt `onStop` returns continues the same turn, as the real harnesses do.
-          for (let text: string | undefined = prompt; text !== undefined; text = signal.aborted ? undefined : options.onStop?.()) await script({
-            prompt: text,
-            options,
-            signal,
-            async call(name, args) {
-              events.push({ type: "tool", name: `leveret.${name}`, status: "started" });
-              const result = await client.callTool({ name, arguments: args });
-              const text = (result.content as Array<{ type: string; text?: string }>).map((item) => item.text ?? "").join("\n");
-              events.push({ type: "tool", name: `leveret.${name}`, status: result.isError ? "failed" : "completed" });
-              return { isError: result.isError === true, text };
-            },
-            async listTools() {
-              return (await client.listTools()).tools.map((tool) => tool.name);
-            },
-            native(name, failed = false) {
-              events.push({ type: "tool", name, status: "started" }, { type: "tool", name, status: failed ? "failed" : "completed" });
-            },
-            message(text) {
-              events.push({ type: "message", text });
-            },
-          });
+          let text: string | undefined = prompt;
+          while (text !== undefined) {
+            await script({
+              prompt: text,
+              options,
+              signal,
+              async call(name, args) {
+                events.push({ type: "tool", name: `leveret.${name}`, status: "started" });
+                const result = await client.callTool({ name, arguments: args });
+                const text = (result.content as Array<{ type: string; text?: string }>).map((item) => item.text ?? "").join("\n");
+                events.push({ type: "tool", name: `leveret.${name}`, status: result.isError ? "failed" : "completed" });
+                return { isError: result.isError === true, text };
+              },
+              async listTools() {
+                return (await client.listTools()).tools.map((tool) => tool.name);
+              },
+              native(name, failed = false) {
+                events.push({ type: "tool", name, status: "started" }, { type: "tool", name, status: failed ? "failed" : "completed" });
+              },
+              message(text) {
+                events.push({ type: "message", text });
+              },
+            });
+            text = signal.aborted ? undefined : options.onStop?.();
+          }
         } catch (failure) {
           error = String(failure);
         } finally {

@@ -562,10 +562,10 @@ export class HarnessPool {
   }
 }
 
-/** How long a harness may keep its turn after an accepted submission before Leveret ends it (it reports usage only when the turn ends). */
 /** What a turn that ends without a submission is told, once, in the same conversation. */
 export const SUBMISSION_NUDGE = `You ended your turn without calling \`leveret_submit_phase\`. Call it now with your result; produce nothing else.`;
 
+/** How long a harness may keep its turn after an accepted submission before Leveret ends it (it reports usage only when the turn ends). */
 export const SUBMIT_GRACE_MS = 30_000;
 /** How long a turn aborted at its phase deadline may take to report its terminal event, and with it its usage. */
 export const TERMINAL_GRACE_MS = 10_000;
@@ -726,6 +726,7 @@ export async function runPhase(options: RunPhaseOptions): Promise<unknown> {
         onStop: () => {
           if (submitted || nudged || signal.aborted) return undefined;
           nudged = true;
+          // Recorded when handed over: a cancel landing right after it can still keep the harness from sending it.
           backgroundAudit(options.audit?.record("result", "submission_nudged", {}, context));
           return SUBMISSION_NUDGE;
         },

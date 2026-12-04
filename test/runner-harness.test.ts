@@ -164,7 +164,8 @@ describe("runPhase through a harness", () => {
       turns++;
       await turn.call("leveret_submit_phase", { ids: ["R1", "R2"] });
     });
-    await expect(runPhase(phaseOptions(await scriptedRuntime(harness), { submitGraceMs: 0 }))).resolves.toEqual({ ids: ["R1", "R2"] });
+    // The turn ends on its own, inside the submit grace, so the runner is asked and must decline.
+    await expect(runPhase(phaseOptions(await scriptedRuntime(harness)))).resolves.toEqual({ ids: ["R1", "R2"] });
     expect(turns).toBe(1);
   });
 

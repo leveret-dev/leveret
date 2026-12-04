@@ -334,7 +334,7 @@ export class AcpHarness implements Harness {
           stopReason = response.stopReason;
           if (response.usage) responseUsage = addUsage(responseUsage ?? ZERO_USAGE, acpUsage(record(response.usage), flavor.inputIncludesCache));
           flushText(current);
-          text = stopReason === "end_turn" && !current.error ? options.onStop?.() : undefined;
+          text = stopReason === "end_turn" && !current.error ? options.onStop?.() || undefined : undefined;
         }
       } catch (caught) {
         error = caught as Error;

@@ -276,6 +276,26 @@ describe("AcpHarness stop reminder", () => {
     ]);
   });
 
+  it("does not remind a turn Antigravity reports as failed in its text, though it ends with end_turn", async () => {
+    const fake = fakeAgent(`handlers["session/prompt"] = (m) => { notify({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "⚠ agent executor error: boom" } }); reply(m.id, { stopReason: "end_turn" }); };`);
+    let asked = 0;
+    const session = await new AntigravityHarness(fake.command).open({ ...open, onStop: () => { asked++; return "submit now"; } });
+    expect((await collect(session.runTurn("review", never))).at(-1)).toMatchObject({ status: "failed" });
+    await session.close();
+    expect(asked).toBe(0);
+  });
+
+  it("sends no reminder once the turn is cancelled, nor an empty one", async () => {
+    const fake = fakeAgent(`handlers["session/prompt"] = (m) => reply(m.id, { stopReason: "end_turn" });`);
+    const turn = new AbortController();
+    const session = await new AntigravityHarness(fake.command).open({ ...open, onStop: () => { turn.abort(); return "submit now"; } });
+    await collect(session.runTurn("review", turn.signal));
+    const empty = await new AntigravityHarness(fake.command).open({ ...open, onStop: () => "" });
+    expect((await collect(empty.runTurn("review", never))).at(-1)).toMatchObject({ status: "completed" });
+    await Promise.all([session.close(), empty.close()]);
+    expect(sent(fake.record(), "session/prompt")).toHaveLength(1);
+  });
+
   it("does not remind a turn that failed", async () => {
     const fake = fakeAgent(`handlers["session/prompt"] = (m) => reply(m.id, { stopReason: "refusal" });`);
     let asked = 0;
