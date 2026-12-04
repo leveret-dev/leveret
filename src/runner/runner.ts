@@ -74,7 +74,7 @@ import { ClaudeHarness } from "./harness-claude.js";
 import { CodexHarness } from "./harness-codex.js";
 import { GrokHarness } from "./harness-grok.js";
 import { AntigravityHarness, ANTIGRAVITY_APP_DIR } from "./harness-antigravity.js";
-import { CONTAINER_MCP_COMMAND, containerLimits, EGRESS_PROXY_ENV, type ContainerLimits, LEVERET_IMAGES, onPath, onSignal, resolveSandbox, startContainer, type Container, type SandboxChoice } from "./container.js";
+import { CONTAINER_MCP_COMMAND, containerLimits, DEFAULT_CONTAINER_LIMITS, EGRESS_PROXY_ENV, type ContainerLimits, LEVERET_IMAGES, onPath, onSignal, resolveSandbox, startContainer, type Container, type SandboxChoice } from "./container.js";
 import { prepareRun, type RunDir, type Sandbox } from "./run-dir.js";
 
 export type HarnessId = Harness["id"];
@@ -175,7 +175,8 @@ export function runtimeConfig(params: RunnerParams, env: Record<string, string |
     ...(containerRuntime ? { containerRuntime } : {}),
     docs: parseDocs(params.docs ?? [], cwd),
     web: operatorWeb(params, env),
-    limits: containerLimits(env),
+    // Only a container has limits: a review on the host ignores the settings rather than failing on them.
+    limits: sandbox === "container" ? containerLimits(env) : DEFAULT_CONTAINER_LIMITS,
   };
 }
 

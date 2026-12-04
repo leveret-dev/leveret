@@ -154,10 +154,17 @@ function withDefaultCpus(limits: ContainerLimits, daemonCpus: number | undefined
   return limits.cpus || !daemonCpus ? limits : { ...limits, cpus: String(Math.min(2, daemonCpus)) };
 }
 
-/** The limits `LEVERET_CONTAINER_MEMORY` and `LEVERET_CONTAINER_CPUS` set; the runtime checks the values. */
+/**
+ * The limits `LEVERET_CONTAINER_MEMORY` and `LEVERET_CONTAINER_CPUS` set. The runtime checks their notation, but
+ * reads a zero as no limit at all, so that is refused here.
+ */
 export function containerLimits(env: Record<string, string | undefined>): ContainerLimits {
   const memory = env.LEVERET_CONTAINER_MEMORY || DEFAULT_CONTAINER_LIMITS.memory;
-  return env.LEVERET_CONTAINER_CPUS ? { memory, cpus: env.LEVERET_CONTAINER_CPUS } : { memory };
+  const cpus = env.LEVERET_CONTAINER_CPUS;
+  for (const [name, value] of [["LEVERET_CONTAINER_MEMORY", memory], ["LEVERET_CONTAINER_CPUS", cpus]]) {
+    if (value && !(Number.parseFloat(value) > 0)) throw new Error(`${name} must be a positive limit, not ${JSON.stringify(value)}`);
+  }
+  return cpus ? { memory, cpus } : { memory };
 }
 
 function volume(source: string, target: string, readOnly: boolean): string[] {

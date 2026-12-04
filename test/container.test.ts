@@ -191,6 +191,11 @@ describe("container argv", () => {
     expect(containerLimits({})).toEqual({ memory: "4g" });
     expect(containerLimits({ LEVERET_CONTAINER_MEMORY: "", LEVERET_CONTAINER_CPUS: "" })).toEqual({ memory: "4g" });
     expect(containerLimits({ LEVERET_CONTAINER_MEMORY: "512m", LEVERET_CONTAINER_CPUS: "0.5" })).toEqual({ memory: "512m", cpus: "0.5" });
+    // The runtime reads a zero as no limit at all.
+    for (const zero of ["0", "0g", "0.0", "-1", "none"]) {
+      expect(() => containerLimits({ LEVERET_CONTAINER_MEMORY: zero })).toThrow(/LEVERET_CONTAINER_MEMORY/);
+      expect(() => containerLimits({ LEVERET_CONTAINER_CPUS: zero })).toThrow(/LEVERET_CONTAINER_CPUS/);
+    }
     expect(runArgs({ ...spec, limits: { memory: "4g" } }).join(" ")).toContain("--memory 4g --memory-swap 4g -v");
   });
 
