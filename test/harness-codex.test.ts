@@ -219,3 +219,14 @@ setInterval(() => {}, 1000);
     expect(argv).not.toContain('sandbox_mode="read-only"');
   });
 });
+
+describe("Codex with web access off", () => {
+  it("disables its web search tool, and only then", async () => {
+    const { codexArgs } = await import("../src/runner/harness-codex.js");
+    const off = codexArgs({ ...open, web: "off" }, true);
+    const at = off.indexOf('web_search="disabled"');
+    expect(off[at - 1]).toBe("-c");
+    expect(at).toBeLessThan(off.indexOf("-"));
+    expect(codexArgs(open, true).join(" ")).not.toContain("web_search");
+  });
+});

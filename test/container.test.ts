@@ -3,11 +3,11 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, 
 import { lstat, mkdtemp, readdir, readFile, readlink, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, afterEach, beforeEach, describe, expect, it } from "vitest";
-import { CONTAINER_UID, containerIdentity, containerLauncher, execArgs, LEVERET_IMAGES, LEVERET_PACKAGE_DIR, netLockArgs, resolveSandbox, runArgs, shareWithContainer, startContainer, type ContainerSpec } from "../src/runner/container.js";
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { CONTAINER_UID, containerIdentity, containerLauncher, EGRESS_PROXY_ENV, egressProxyArgs, execArgs, LEVERET_IMAGES, LEVERET_PACKAGE_DIR, netLockArgs, PROXY_UID, resolveSandbox, runArgs, shareWithContainer, startContainer, type ContainerSpec } from "../src/runner/container.js";
 import { HarnessPool } from "../src/runner/runner.js";
 import { ScriptedHarness } from "./scripted-harness.js";
-import { HARNESS_SETTINGS_DIR, HARNESS_WRITABLE_HOME, harnessEnv } from "../src/runner/harness-env.js";
+import { HARNESS_PROVIDER_HOSTS, HARNESS_SETTINGS_DIR, HARNESS_WRITABLE_HOME, harnessEnv } from "../src/runner/harness-env.js";
 import { localLauncher } from "../src/runner/harness.js";
 import { ANTIGRAVITY_TMPDIR } from "../src/runner/harness-antigravity.js";
 import { prepareRun, standingInstructions, type RunDir } from "../src/runner/run-dir.js";
@@ -70,6 +70,17 @@ describe("prepareRun", () => {
     expect(text).toContain("leveret_submit_phase");
     expect(text).toContain("`docs/node/`, `docs/react/`");
     expect(standingInstructions([])).not.toContain("docs/");
+    expect(text).not.toMatch(/web access is off/i);
+  });
+
+  it("tells an agent without web access so, and points it at the docs instead", async () => {
+    const text = standingInstructions(["node"], "off");
+    expect(text).toMatch(/Web access is off/);
+    expect(text).not.toContain("Prefer it over the web");
+    const checkout = await mkdtemp(join(tmpdir(), "leveret-checkout-"));
+    const run = await prepareRun({ harness: "codex", checkout, sandbox: "container", web: "off" });
+    runs.push(run);
+    expect(await readFile(join(run.work, "AGENTS.md"), "utf8")).toBe(standingInstructions([], "off"));
   });
 
   it("gives Claude Code the standing instructions as its user-level CLAUDE.md and nothing else in its config directory", async () => {
@@ -186,6 +197,30 @@ describe("container argv", () => {
     ]);
   });
 
+  it("without web access, lets only the proxy uid leave the network namespace", () => {
+    const argv = netLockArgs(spec, ["203.0.113.5"], PROXY_UID);
+    expect(argv.slice(argv.indexOf("leveret-claude:1") - 2)).toEqual(["-e", `LEVERET_PROXY_UID=${PROXY_UID}`, "leveret-claude:1", "sh", "/opt/net-lock.sh", "203.0.113.5"]);
+  });
+
+  it("runs the egress proxy as its own uid in the harness's network namespace, without capabilities, from Leveret's built package", () => {
+    expect(egressProxyArgs(spec, ["api.anthropic.com", "platform.claude.com"])).toEqual([
+      "run", "-d", "--rm", "--init", "--pull", "never", "--name", "leveret-abc-egress", "--network", "container:leveret-abc",
+      "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--user", `${PROXY_UID}:${PROXY_UID}`,
+      "--read-only", "--pids-limit", "64",
+      "-v", "/opt/pkg/dist:/opt/leveret/dist:ro",
+      "-v", "/opt/pkg/package.json:/opt/leveret/package.json:ro",
+      "leveret-claude:1", "node", "/opt/leveret/dist/runner/egress-proxy.js", "3128", "api.anthropic.com", "platform.claude.com",
+    ]);
+    // Every client the harnesses use finds it, and talks to its own loopback directly.
+    expect(EGRESS_PROXY_ENV).toMatchObject({ HTTPS_PROXY: "http://127.0.0.1:3128", https_proxy: "http://127.0.0.1:3128", HTTP_PROXY: "http://127.0.0.1:3128", NO_PROXY: "localhost,127.0.0.1", NODE_USE_ENV_PROXY: "1" });
+  });
+
+  it("allowlists each harness's provider hosts and nothing broader", () => {
+    expect(HARNESS_PROVIDER_HOSTS.claude).toContain("api.anthropic.com");
+    expect(HARNESS_PROVIDER_HOSTS.codex).toEqual(expect.arrayContaining(["api.openai.com", "chatgpt.com", "auth.openai.com"]));
+    for (const hosts of Object.values(HARNESS_PROVIDER_HOSTS)) for (const host of hosts) expect(host).toMatch(/^[a-z0-9.-]+\.[a-z]+$/);
+  });
+
   it("execs with variable names only, never their values, and keeps the image's PATH", () => {
     const env = { PATH: "/host/bin", HOME: "/home/leveret", ANTHROPIC_API_KEY: "sk-secret", LEVERET_MCP_TOKEN: "tok" };
     const { argv, env: clientEnv } = execArgs(spec, "claude", ["--print"], { cwd: "/home/leveret/work", env }, "/tmp/p.pid");
@@ -225,6 +260,7 @@ case "$1 $2" in
   "image inspect") if [ -n "\${FAKE_IMAGE_ERROR:-}" ]; then echo "$FAKE_IMAGE_ERROR" >&2; exit 1; fi; echo "[]" ;;
   "info --format") echo "$FAKE_INFO" ;;
   "run -d") echo 0123abcd ;;
+  "exec --user") if [ -n "\${FAKE_EXEC_ERROR:-}" ]; then echo "$FAKE_EXEC_ERROR" >&2; exit 1; fi ;;
 esac
 `;
   for (const name of ["docker", "podman"]) writeFileSync(join(fake, name), script, { mode: 0o755 });
@@ -232,6 +268,7 @@ esac
   const pkg = mkdtempSync(join(tmpdir(), "leveret-fake-package-"));
   mkdirSync(join(pkg, "dist", "runner"), { recursive: true });
   writeFileSync(join(pkg, "dist", "runner", "mcp-stdio-proxy.js"), "");
+  writeFileSync(join(pkg, "dist", "runner", "egress-proxy.js"), "");
   mkdirSync(join(pkg, "store"));
   symlinkSync(join(pkg, "store"), join(pkg, "node_modules"));
   writeFileSync(join(pkg, "package.json"), "{}");
@@ -239,10 +276,10 @@ esac
   const root = process.getuid!() === 0;
   beforeEach(() => {
     writeFileSync(log, "");
-    Object.assign(process.env, { PATH: `${fake}:${saved.PATH}`, FAKE_RUNTIME_LOG: log, FAKE_INFO: '["name=seccomp,profile=builtin"]', FAKE_IMAGE_ERROR: "" });
+    Object.assign(process.env, { PATH: `${fake}:${saved.PATH}`, FAKE_RUNTIME_LOG: log, FAKE_INFO: '["name=seccomp,profile=builtin"]', FAKE_IMAGE_ERROR: "", FAKE_EXEC_ERROR: "" });
   });
   afterEach(() => {
-    for (const name of ["PATH", "FAKE_RUNTIME_LOG", "FAKE_INFO", "FAKE_IMAGE_ERROR"]) {
+    for (const name of ["PATH", "FAKE_RUNTIME_LOG", "FAKE_INFO", "FAKE_IMAGE_ERROR", "FAKE_EXEC_ERROR"]) {
       if (saved[name] === undefined) delete process.env[name];
       else process.env[name] = saved[name];
     }
@@ -296,10 +333,60 @@ esac
 
   it("says to build a missing image, but reports any other runtime failure as it is", async () => {
     const run = await newRun();
-    process.env.FAKE_IMAGE_ERROR = "Error: No such image: leveret-codex:1";
-    await expect(startContainer({ runtime: "docker", harness: "codex", run, packageDir: pkg })).rejects.toThrow(/leveret-codex:1 not found: build it/);
+    process.env.FAKE_IMAGE_ERROR = "Error: No such image: leveret-codex:2";
+    await expect(startContainer({ runtime: "docker", harness: "codex", run, packageDir: pkg })).rejects.toThrow(/leveret-codex:2 not found: build it/);
     process.env.FAKE_IMAGE_ERROR = "Cannot connect to the Docker daemon at unix:///var/run/docker.sock";
     await expect(startContainer({ runtime: "docker", harness: "codex", run, packageDir: pkg })).rejects.toThrow(/docker image failed: Cannot connect to the Docker daemon/);
+  });
+
+  it("without web access, locks the network for the proxy uid, starts the proxy and waits for it before returning, and stops both", async () => {
+    const run = await newRun("claude");
+    const container = await startContainer({ runtime: "docker", harness: "claude", run, packageDir: pkg, web: "off", allow: ["127.0.0.2:8787"] });
+    expect(container.egress).toEqual({ allow: [...HARNESS_PROVIDER_HOSTS.claude, "127.0.0.2:8787"] });
+    const lines = calls();
+    const lock = lines.findIndex((line) => line.includes("/opt/net-lock.sh"));
+    const proxy = lines.findIndex((line) => line.includes("egress-proxy.js"));
+    const ready = lines.findIndex((line) => line.startsWith("exec ") && line.includes("3128"));
+    expect(lines[lock]).toContain(`LEVERET_PROXY_UID=${PROXY_UID}`);
+    expect(lines[proxy]).toContain(`--network container:${container.name}`);
+    expect(lines[proxy]).toContain(`${HARNESS_PROVIDER_HOSTS.claude.join(" ")} 127.0.0.2:8787`);
+    expect(lock).toBeLessThan(proxy);
+    expect(proxy).toBeLessThan(ready);
+    await container.stop();
+    expect(calls()).toEqual(expect.arrayContaining([`rm -f ${container.name}-egress`, `rm -f ${container.name}`]));
+  });
+
+  it("stops the proxy, then the container, when the proxy never accepts connections", async () => {
+    const run = await newRun("claude");
+    process.env.FAKE_EXEC_ERROR = "connect ECONNREFUSED";
+    await expect(startContainer({ runtime: "docker", harness: "claude", run, packageDir: pkg, web: "off" })).rejects.toThrow(/the egress proxy did not start/);
+    const name = /--name (\S+)/.exec(calls().find((line) => line.startsWith("run -d"))!)![1];
+    const removed = calls().filter((line) => line.startsWith("rm -f"));
+    expect(removed).toEqual([`rm -f ${name}-egress`, `rm -f ${name}`]);
+  });
+
+  it("refuses to review without web access when the harness would run as the proxy's uid", async () => {
+    const run = await newRun("claude");
+    const uid = vi.spyOn(process, "getuid").mockReturnValue(PROXY_UID);
+    const gid = vi.spyOn(process, "getgid").mockReturnValue(PROXY_UID);
+    try {
+      await expect(startContainer({ runtime: "docker", harness: "claude", run, packageDir: pkg, web: "off" })).rejects.toThrow(/would run as uid 10002, the egress proxy's/);
+      // Rootless Podman's keep-id keeps the host uid inside the container: the same uid the rule names.
+      process.env.FAKE_INFO = "true";
+      await expect(startContainer({ runtime: "podman", harness: "claude", run, packageDir: pkg, web: "off" })).rejects.toThrow(/would run as uid 10002, the egress proxy's/);
+    } finally {
+      uid.mockRestore();
+      gid.mockRestore();
+    }
+    expect(calls().some((line) => line.startsWith("run -d"))).toBe(false);
+  });
+
+  it("starts no proxy for a container with web access", async () => {
+    const run = await newRun();
+    const container = await startContainer({ runtime: "docker", harness: "codex", run, packageDir: pkg });
+    expect(container.egress).toBeUndefined();
+    expect(calls().join("\n")).not.toMatch(/egress-proxy|LEVERET_PROXY_UID/);
+    await container.stop();
   });
 
   it("refuses to start without the built MCP proxy", async () => {
@@ -309,6 +396,19 @@ esac
   });
 
   const built = existsSync(join(LEVERET_PACKAGE_DIR, "dist", "runner", "mcp-stdio-proxy.js"));
+  it.skipIf(!built)("starts a second container for a harness's agents without web access, and points only their harness at the proxy", async () => {
+    const checkout = await mkdtemp(join(tmpdir(), "leveret-checkout-"));
+    chmodSync(checkout, 0o755);
+    const pool = new HarnessPool({ checkout, docs: {}, sandbox: { sandbox: "container", runtime: "docker" }, env: { PATH: "/bin" }, factory: (id) => new ScriptedHarness(async () => {}, undefined, id) });
+    const [on, off] = await Promise.all([pool.get("claude", "on"), pool.get("claude", "off")]);
+    expect(off.container!.name).not.toBe(on.container!.name);
+    expect(calls().filter((line) => line.startsWith("run -d") && !line.includes("egress-proxy"))).toHaveLength(2);
+    expect(calls().filter((line) => line.includes("egress-proxy"))).toHaveLength(1);
+    expect(off.env).toMatchObject(EGRESS_PROXY_ENV);
+    expect(on.env).not.toHaveProperty("HTTPS_PROXY");
+    await pool.close();
+  });
+
   it.skipIf(!built)("stops the container on close, and when the harness fails to start after it", async () => {
     const checkout = await mkdtemp(join(tmpdir(), "leveret-checkout-"));
     chmodSync(checkout, 0o755);

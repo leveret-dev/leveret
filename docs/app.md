@@ -252,6 +252,8 @@ node dist/app/server.js
 | `--discovery-scheduler` | `LEVERET_DISCOVERY_SCHEDULER` | `serial/v1` |
 | `--discovery-concurrency` | `LEVERET_DISCOVERY_CONCURRENCY` | `3` (1 to 3; `bounded-concurrent/v1` only) |
 | `--docs name=path` | none | none; repeatable, mounts local documentation read-only |
+| `--web` | `LEVERET_WEB` | `on` for every agent (`off`: see [Web access](#web-access)) |
+| `--web-agent name=on\|off` | `LEVERET_WEB_AGENTS` (comma list, `verifier=off,correctness=off`) | none; repeatable, overrides `--web` for one agent |
 | none | `LEVERET_SANDBOXED` | unset; `1` lets Codex, Grok and Antigravity run and offers `leveret_probe` with `--sandbox none` (see below) |
 
 `--provider` and `LEVERET_RUNNER_PROVIDER` were removed and are refused: the harness
@@ -279,6 +281,92 @@ the host. With `--sandbox none` it is offered only when `LEVERET_SANDBOXED=1`: s
 only when the host running Leveret is itself a disposable sandbox, since the probe
 then runs the checkout's code on that host. [DESIGN.md](../DESIGN.md#runner-standardization-owner-decision-updated-2026-12-03)
 has the full isolation model.
+
+#### Web access
+
+Web access is set per agent. An agent is one harness launch, named as the model
+routing file names its route: `correctness`, `test-honesty` and
+`contract-operability` (the discovery legs) and `verifier`. Single discovery runs its
+review phase on the verifier's route, so under the verifier's setting. An unknown
+name is refused with the valid list. For each agent the runner takes, in order,
+`--web-agent`, `LEVERET_WEB_AGENTS`, `--web`, `LEVERET_WEB`, then `on`. The App passes
+`LEVERET_WEB` and `LEVERET_WEB_AGENTS` from its environment to the runner.
+
+The trusted base commit's `.leveret.yml` can turn web access off, never on; the pull
+request head's copy is never read:
+
+```yaml
+review:
+  web: off          # every agent
+  webAgents:
+    verifier: off   # one agent
+```
+
+`on` there changes nothing, and any value but `on` or `off`, or an unknown agent,
+fails the review.
+
+`off` means:
+
+- **Network.** The agent's container reaches only its harness's model provider. A
+  sidecar container in the same network namespace runs Leveret's egress proxy
+  (`dist/runner/egress-proxy.js`, Node's standard library only) on `127.0.0.1:3128` as
+  uid 10002, with every capability dropped and a read-only root. After the usual local
+  network rules, the network lock lets only that uid's traffic out, DNS included, and
+  rejects every other non-loopback packet. The proxy tunnels `CONNECT` (and forwards
+  plain HTTP) only to its allowlist, and a tunnel carries only TLS whose ClientHello
+  names the `CONNECT` host: the provider hosts sit on shared CDN edges (Cloudflare,
+  Google's front end) that serve any of their sites by server name, so checking the
+  host alone would let the harness reach those sites through an allowlisted address
+  (domain fronting). It refuses a hello with Encrypted Client Hello, whose real server
+  name is hidden. Fronting by the HTTP `Host` header inside TLS is out of the proxy's
+  sight; it relies on the edges refusing a `Host` that differs from the server name,
+  which `chatgpt.com` and `api.x.ai` were seen to do (403), Anthropic's edge restricts
+  its addresses, and Google's front end has done since 2018. The proxy resolves names itself, so the harness needs no
+  DNS, and the local network rules still apply to it. The harness gets `HTTPS_PROXY`,
+  `HTTP_PROXY` (both spellings), `NO_PROXY=localhost,127.0.0.1` and
+  `NODE_USE_ENV_PROXY=1`. A client that ignores them fails closed.
+- **Tools.** Claude Code loads neither `WebFetch` nor `WebSearch`; Codex runs with
+  `web_search="disabled"`; Grok Build runs with `--disable-web-search` and
+  `GROK_WEB_FETCH=0`. Antigravity has no setting Leveret could verify that removes its
+  web tools (`search_web`, `read_url_content`), and its search may run at the provider,
+  so the runner refuses an agent without web access whose route is Antigravity.
+- **Instructions.** The standing instructions tell the agent that web access is off,
+  so it does not spend turns trying.
+
+| harness | allowlist (port 443) | proxy honoured (checked) |
+| --- | --- | --- |
+| Claude Code | `api.anthropic.com`, `platform.claude.com` (subscription token refresh) | yes: mock provider test, and its API calls reach the proxy |
+| Codex | `api.openai.com`, `chatgpt.com` (ChatGPT login backend), `auth.openai.com` (token refresh) | yes: mock provider test, and its API calls reach the proxy |
+| Grok Build | `api.x.ai`, `cli-chat-proxy.grok.com` (subscription login), `auth.x.ai` (token refresh) | yes: its API calls reach the proxy |
+| Antigravity | `daily-cloudcode-pa.googleapis.com` (the CLI's default endpoint), `cloudcode-pa.googleapis.com`, `generativelanguage.googleapis.com` (API key), `oauth2.googleapis.com` (token refresh) | yes: its calls reach the proxy |
+
+The hosts come from each pinned CLI's binary. Claude Code's and Codex's provider
+hosts were confirmed by watching the proxy; the Grok Build and Antigravity login
+hosts are unverified against a live login. The list lives in
+`HARNESS_PROVIDER_HOSTS` (`src/runner/harness-env.ts`). Base URL overrides such as
+`ANTHROPIC_BASE_URL` do not pass the harness environment allowlist, so they add no
+host.
+
+Mixed policies run a harness in two containers, one per policy. The run configuration
+and the audit record each agent's policy and its source (`default`, `flag`, `env` or
+`.leveret.yml`); the sandbox identity records the allowlist when an agent is off.
+
+Limitations: the provider's own server-side tools (a search the provider runs for
+the model, if its API offers one to that harness) are outside the container and not
+controlled. Claude Code and Codex were checked to offer the model no web tool with
+web access off; Grok Build's `--disable-web-search` is its own help text's switch,
+not checked against a request. The provider hosts themselves stay
+reachable, so a prompt-injected reviewer can still send what it reads to its own
+provider account. `--sandbox none` cannot block the network: the runner refuses an
+agent without web access there unless `LEVERET_SANDBOXED=1` asserts that the host is
+itself a sandbox whose network the operator controls, and even then it only turns the
+web tools off. The proxy's uid rule is tested under Docker; under rootless Podman
+the helper and the proxy share the default user namespace so the rule names the same
+uid, but this is untested. Leveret refuses to run without web access when the
+harness itself would run as uid 10002. A harness whose agents run under both policies runs
+in two containers, each with its own copy of a subscription login; when both refresh
+it during one review, the provider may refuse the second refresh, and only the first
+rotation is written back.
 
 #### Logins
 

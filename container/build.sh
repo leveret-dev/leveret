@@ -23,10 +23,10 @@ dir=$(dirname "$0")
 
 for harness in "$@"; do
   case $harness in
-    claude) tag=leveret-claude:1 ;;
-    codex) tag=leveret-codex:1 ;;
-    grok) tag=leveret-grok:1 ;;
-    antigravity) tag=leveret-antigravity:1 ;;
+    claude) tag=leveret-claude:2 ;;
+    codex) tag=leveret-codex:2 ;;
+    grok) tag=leveret-grok:2 ;;
+    antigravity) tag=leveret-antigravity:2 ;;
     *) echo "unknown harness: $harness (claude, codex, grok or antigravity)" >&2; exit 2 ;;
   esac
   "$runtime" build --target "$harness" -t "$tag" "$dir"

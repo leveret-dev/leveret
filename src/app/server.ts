@@ -54,6 +54,9 @@ import {
 /** The runner's harness as leveret-runner resolves it. */
 const runnerHarness = (): string => process.env.LEVERET_RUNNER_HARNESS ?? DEFAULT_HARNESS;
 
+/** The operator's web settings as leveret-runner reads them (the trusted base .leveret.yml may narrow them further). */
+const runnerWeb = () => ({ web: process.env.LEVERET_WEB ?? "on", agents: process.env.LEVERET_WEB_AGENTS ?? null });
+
 /** The runner's model as leveret-runner resolves it: LEVERET_RUNNER_MODEL, else its harness's default. */
 function runnerModel(): string {
   const harness = runnerHarness();
@@ -160,6 +163,7 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
           harness: runnerHarness(),
           model: runnerModel(),
           thinking: process.env.LEVERET_RUNNER_EFFORT ?? "high",
+          web: runnerWeb(),
           discovery: {
             mode: process.env.LEVERET_DISCOVERY_MODE ?? "single",
             scheduler: process.env.LEVERET_DISCOVERY_SCHEDULER ?? "serial/v1",
@@ -509,6 +513,8 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
         harness: runnerHarness(),
         model: runnerModel(),
         effort: process.env.LEVERET_RUNNER_EFFORT ?? "high",
+        // A result reviewed with other web access is not this one; unset settings keep earlier keys.
+        ...(process.env.LEVERET_WEB || process.env.LEVERET_WEB_AGENTS ? { web: runnerWeb() } : {}),
         system_prompt: JSON.parse(stableJson(runConfiguration.system_prompt ?? null)),
       }, boundary);
       const priorResult = await cache.get(resultKey);

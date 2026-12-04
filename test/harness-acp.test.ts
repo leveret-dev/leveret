@@ -466,3 +466,16 @@ handlers["session/cancel"] = () => reply(pending, { stopReason: "cancelled" });`
     expect(missing).toEqual([expect.objectContaining({ type: "terminal", status: "failed", error: expect.stringContaining("ENOENT") })]);
   });
 });
+
+describe("Grok Build with web access off", () => {
+  it("removes its web search and web fetch tools, and only then", async () => {
+    const { grokFlavor } = await import("../src/runner/harness-grok.js");
+    const off = grokFlavor.args({ ...open, web: "off" }, true);
+    // A global flag: before the agent subcommand.
+    expect(off.indexOf("--disable-web-search")).toBeGreaterThanOrEqual(0);
+    expect(off.indexOf("--disable-web-search")).toBeLessThan(off.indexOf("agent"));
+    expect(grokFlavor.env({ ...open, web: "off" }).GROK_WEB_FETCH).toBe("0");
+    expect(grokFlavor.args(open, true)).not.toContain("--disable-web-search");
+    expect(grokFlavor.env(open).GROK_WEB_FETCH).toBe("1");
+  });
+});
