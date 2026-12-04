@@ -1,7 +1,7 @@
 # The sandbox image for Leveret's harnesses: Node (which runs leveret-mcp-stdio and the egress proxy), the
 # network-lock script and the tools the official harness installers need. No harness CLI is baked in: each is
-# installed with its vendor's installer into a volume and reaches a review as an archive extracted into the
-# per-run home (src/runner/harness-install.ts). `npm run container:build` builds it.
+# installed with its vendor's installer into a volume and reaches a review as an archive, extracted beside the
+# per-run home and mounted read-only over it (src/runner/harness-install.ts). `npm run container:build` builds it.
 # Leveret itself is not baked in; the runner bind-mounts its package read-only at /opt/leveret.
 # The image tag (LEVERET_IMAGE in src/runner/container.ts) is part of the reviewer identity: bump it with any
 # change here.

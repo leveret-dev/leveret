@@ -1,7 +1,7 @@
 import { execFile, spawn, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { accessSync, constants, existsSync } from "node:fs";
-import { chmod, chown, lchown, mkdir, readdir, realpath, stat } from "node:fs/promises";
+import { chmod, chown, lchown, lstat, mkdir, readdir, realpath, stat } from "node:fs/promises";
 import { networkInterfaces } from "node:os";
 import { delimiter, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -23,7 +23,7 @@ export const LEVERET_IMAGE = "leveret-harness:1";
  * the host, so only the same name lets a review reuse the archived runtime from its read-only mount.
  */
 export const CONTAINER_HOSTNAME = "leveret";
-/** The volume holding the harness archives; never mounted into a review container. */
+/** The volume holding the harness archives; never mounted into a harness container (a review's extraction mounts it read-only). */
 export const ARCHIVE_VOLUME = "leveret-harness-archives";
 /** Leveret's package (dist/, node_modules/ and package.json) is mounted here read-only, not baked into the image. */
 export const LEVERET_PACKAGE_MOUNT = "/opt/leveret";
@@ -447,7 +447,8 @@ export async function startContainer(options: StartContainerOptions): Promise<Co
     await runtimeCall(runtime, extractArgs(options.archive, dir, identity.user, identity.keepId, image));
     const paths = HARNESS_CLI_PATHS[options.harness];
     for (const path of paths) {
-      if (!existsSync(join(dir, path))) throw new Error(`${options.archive.archive} has no ${path}: reinstall the harness with \`leveret-harness install ${options.harness}\``);
+      // A real directory, never a link: a mount source link would resolve on the host.
+      if (!(await lstat(join(dir, path)).catch(() => undefined))?.isDirectory()) throw new Error(`${options.archive.archive} has no ${path}: reinstall the harness with \`leveret-harness install ${options.harness}\``);
       const made = await mkdir(join(run.home, path), { recursive: true });
       if (made && identity.owner) await chownTree(made, identity.owner);
     }

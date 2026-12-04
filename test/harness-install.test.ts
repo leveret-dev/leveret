@@ -57,20 +57,20 @@ describe("scheduleUpdates", () => {
   beforeEach(() => { vi.useFakeTimers(); });
   afterEach(() => { vi.useRealTimers(); });
 
-  it("updates hourly and daily harnesses on their interval, never the others, reports failures and stops", async () => {
+  it("updates hourly and daily harnesses at start and on their interval, never the others, reports failures and stops", async () => {
     const update = vi.fn(async (_runtime: string, harness: string) => { if (harness === "codex") throw new Error("offline"); });
     const report = vi.fn();
     const stop = scheduleUpdates("docker", { claude: "hourly", codex: "daily", grok: "never", antigravity: "never" }, report, update);
-    expect(update).not.toHaveBeenCalled();
+    expect(update.mock.calls.map((call) => call[1])).toEqual(["claude", "codex"]);
     await vi.advanceTimersByTimeAsync(3_600_000);
-    expect(update.mock.calls.map((call) => call[1])).toEqual(["claude"]);
+    expect(update.mock.calls.map((call) => call[1])).toEqual(["claude", "codex", "claude"]);
     await vi.advanceTimersByTimeAsync(23 * 3_600_000);
-    expect(update.mock.calls.filter((call) => call[1] === "claude")).toHaveLength(24);
-    expect(update.mock.calls.filter((call) => call[1] === "codex")).toHaveLength(1);
+    expect(update.mock.calls.filter((call) => call[1] === "claude")).toHaveLength(25);
+    expect(update.mock.calls.filter((call) => call[1] === "codex")).toHaveLength(2);
     expect(report).toHaveBeenCalledWith("codex", expect.objectContaining({ message: "offline" }));
     stop();
     await vi.advanceTimersByTimeAsync(86_400_000);
-    expect(update).toHaveBeenCalledTimes(25);
+    expect(update).toHaveBeenCalledTimes(27);
   });
 
   it("skips a tick while that harness's previous update still runs", async () => {

@@ -109,7 +109,7 @@ export function autoupdateSettings(env: Record<string, string | undefined>): Rec
 }
 
 /**
- * Updates each harness whose setting is hourly or daily on that interval, from the first tick on; a tick is skipped
+ * Updates each harness whose setting is hourly or daily at once and then on that interval; a tick is skipped
  * while the harness's previous update still runs, and a failed update keeps the latest archive and is reported.
  * Returns the stop function.
  */
@@ -120,11 +120,14 @@ export function scheduleUpdates(
   const running = new Set<HarnessId>();
   const timers = (Object.entries(settings) as [HarnessId, Autoupdate][]).flatMap(([harness, setting]) => {
     if (setting === "never") return [];
-    const timer = setInterval(() => {
+    const tick = () => {
       if (running.has(harness)) return;
       running.add(harness);
       update(runtime, harness).catch((error: Error) => report(harness, error)).finally(() => running.delete(harness));
-    }, INTERVAL_MS[setting]);
+    };
+    // At once too: a server restarted more often than the interval would otherwise never update.
+    tick();
+    const timer = setInterval(tick, INTERVAL_MS[setting]);
     timer.unref();
     return [timer];
   });

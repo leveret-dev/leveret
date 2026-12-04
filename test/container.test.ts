@@ -297,8 +297,10 @@ describe("startContainer and the harness pool with a fake runtime", () => {
   const log = join(fake, "log");
   const script = `#!/bin/sh
 echo "$*" >> "$FAKE_RUNTIME_LOG"
-# An extraction lays out every harness's CLI paths in the directory mounted as the home, unless FAKE_EMPTY_ARCHIVE.
+# An extraction lays out every harness's CLI paths in the directory mounted as the home, unless FAKE_EMPTY_ARCHIVE;
+# FAKE_LINKED_ARCHIVE makes .local/bin a link to /usr/bin instead.
 case "$*" in *"sha256sum -c"*) [ -n "\${FAKE_EMPTY_ARCHIVE:-}" ] && exit 0
+  if [ -n "\${FAKE_LINKED_ARCHIVE:-}" ]; then for a; do case "$a" in *:/home/leveret) d=\${a%:/home/leveret}; mkdir -p "$d/.local"; ln -s /usr/bin "$d/.local/bin" ;; esac; done; exit 0; fi
   for a; do case "$a" in *:/home/leveret) d=\${a%:/home/leveret}; mkdir -p ${[...new Set(Object.values(HARNESS_CLI_PATHS).flat())].map((path) => `"$d/${path}"`).join(" ")} ;; esac; done; exit 0 ;; esac
 case "$1 $2" in
   "image inspect") if [ -n "\${FAKE_IMAGE_ERROR:-}" ]; then echo "$FAKE_IMAGE_ERROR" >&2; exit 1; fi; echo "[]" ;;
@@ -324,7 +326,7 @@ esac
     Object.assign(process.env, { PATH: `${fake}:${saved.PATH}`, FAKE_RUNTIME_LOG: log, FAKE_INFO: '["name=seccomp,profile=builtin"]', FAKE_IMAGE_ERROR: "", FAKE_EXEC_ERROR: "" });
   });
   afterEach(() => {
-    for (const name of ["PATH", "FAKE_RUNTIME_LOG", "FAKE_INFO", "FAKE_CPUS", "FAKE_MEMORY_MAX", "FAKE_IMAGE_ERROR", "FAKE_EXEC_ERROR", "FAKE_EMPTY_ARCHIVE"]) {
+    for (const name of ["PATH", "FAKE_RUNTIME_LOG", "FAKE_INFO", "FAKE_CPUS", "FAKE_MEMORY_MAX", "FAKE_IMAGE_ERROR", "FAKE_EXEC_ERROR", "FAKE_EMPTY_ARCHIVE", "FAKE_LINKED_ARCHIVE"]) {
       if (saved[name] === undefined) delete process.env[name];
       else process.env[name] = saved[name];
     }
@@ -428,6 +430,12 @@ esac
     process.env.FAKE_EMPTY_ARCHIVE = "1";
     await expect(startContainer({ runtime: "docker", harness: "grok", run: await newRun(), packageDir: pkg, archive: { archive: "grok-2.0.9.tar.zst", sha256: SHA } }))
       .rejects.toThrow("grok-2.0.9.tar.zst has no .local/bin: reinstall the harness with `leveret-harness install grok`");
+    expect(calls().some((line) => line.startsWith("run -d"))).toBe(false);
+    // A link would be resolved on the host as the mount's source.
+    delete process.env.FAKE_EMPTY_ARCHIVE;
+    process.env.FAKE_LINKED_ARCHIVE = "1";
+    await expect(startContainer({ runtime: "docker", harness: "antigravity", run: await newRun(), packageDir: pkg, archive: { archive: "antigravity-1.5.24.tar.zst", sha256: SHA } }))
+      .rejects.toThrow("antigravity-1.5.24.tar.zst has no .local/bin");
     expect(calls().some((line) => line.startsWith("run -d"))).toBe(false);
   });
 
