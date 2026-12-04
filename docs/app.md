@@ -25,15 +25,17 @@ its own (`leveret-harness-home-<harness>`), and archives the CLI's own files (it
 binaries and the runtime it unpacks, never its settings, logins or caches) into the
 volume `leveret-harness-archives`. Running it again updates each harness with its own
 update command (`claude update`, `codex update`, `grok update`, `agy update`) and
-archives a new version. A review picks each harness's latest archive once, at its
-start, extracts it into each harness container's run directory and mounts those files
-read-only at their places in the fresh per-run home, so reviews never share a home,
+archives a new version, unpacked once into one volume per CLI path
+(`leveret-harness-cli-<harness>-<digest>-<n>`). A review picks each harness's latest
+archive once, at its start, and mounts those volumes read-only at their places in the
+fresh per-run home, so reviews never share a home,
 the harness can neither change its CLI nor put a command on `PATH`, and an update
 never changes a running review. The archive name and its SHA-256 are part
 of the reviewer identity. Deleting a `leveret-harness-home-<harness>` volume resets
 that harness: the next install starts from its installer again. The three newest
-archives of each harness are kept. Run directories live under `TMPDIR`; with the CLI
-extracted there, each takes 300 to 700 MB per harness container.
+archives of each harness, and their volumes, are kept; a volume a running review
+mounts is removed by a later update. Deleting the `leveret-harness-archives` volume
+and the `leveret-harness-cli-*` volumes resets every archive.
 
 Log in once with the harness's own command on the host (for example `codex login`),
 or set its API key in the server's environment. See [Logins](#logins) for what the

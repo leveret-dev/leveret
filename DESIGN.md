@@ -386,8 +386,9 @@ home is a per-harness volume, then archives the CLI's own files (binaries and un
 harness; never settings, logins or caches). Updates run the CLI's
 own update command in that volume, on demand or hourly or daily
 (`LEVERET_<HARNESS>_AUTOUPDATE`), and archive only a new version. A review picks each
-harness's latest archive at its start, extracts it into each container's run directory
-and mounts those files read-only into the per-run home, so all its containers run one
+harness's latest archive at its start; the archive is unpacked once, when it is made,
+into one volume per CLI path, which every container mounts read-only into the per-run
+home, so no review copies a CLI, all its containers run one
 version, no two reviews share a home, and the harness cannot change its CLI or add a
 command to `PATH`. Every harness container, update containers included, has the
 hostname `leveret` and the archives keep nanosecond mtimes (pax format): Grok reuses

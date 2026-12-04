@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { isEntryPoint } from "../path.js";
-import { ARCHIVE_VOLUME, CONTAINER_HOSTNAME, type HarnessArchive, LEVERET_IMAGE, resolveSandbox, runtimeCall, type ContainerRuntime } from "./container.js";
+import { ARCHIVE_VOLUME, cliVolume, CONTAINER_HOSTNAME, type HarnessArchive, LEVERET_IMAGE, resolveSandbox, runtimeCall, type ContainerRuntime } from "./container.js";
 import { HARNESS_IDS, type Harness } from "./harness.js";
 import { HARNESS_CLI_PATHS } from "./harness-env.js";
 import { CONTAINER_HOME } from "./run-dir.js";
@@ -11,8 +11,9 @@ type HarnessId = Harness["id"];
  * Harness CLIs reach a review as archives (#113). Each is installed with its vendor's official installer, at its
  * latest version, into a home of its own in a volume that only install and update containers mount; deleting that
  * volume resets it. After an install, or an update that changed the version, the CLI's paths in that home
- * (`HARNESS_CLI_PATHS`) are archived into the archive volume. A review picks each harness's latest archive once,
- * at its start, and mounts its contents read-only into every container of that harness.
+ * (`HARNESS_CLI_PATHS`) are archived into the archive volume and unpacked once into one volume per path
+ * (`cliVolume`). A review picks each harness's latest archive once, at its start, and every container of that
+ * harness mounts its volumes read-only.
  */
 export const homeVolume = (harness: HarnessId): string => `leveret-harness-home-${harness}`;
 
@@ -39,7 +40,8 @@ const KEEP = 3;
  * Installs the harness when its home has none, else updates it, and archives the CLI's paths (the arguments) when
  * that version has no archive yet. POSIX sh, run as `sh -c SCRIPT sh <paths...>` with the spec in the environment.
  * `flock` keeps two updates of one harness from running at once. The pax format keeps sub-second mtimes, which Grok
- * checks before it reuses its unpacked runtime. Prints the latest archive's name.
+ * checks before it reuses its unpacked runtime. Prints the archive's name and SHA-256; `POPULATE_SCRIPT` then makes
+ * it the latest.
  */
 export const UPDATE_SCRIPT = `set -eu
 exec 9>"$HOME/.leveret-update.lock"
@@ -54,10 +56,29 @@ if [ ! -e "/archives/$name" ]; then
   mv "/archives/.$name.sha256.tmp" "/archives/$name.sha256"
   mv "/archives/.$name.tmp" "/archives/$name"
 fi
+ls -t /archives/"$LEVERET_HARNESS"-*.tar.zst | tail -n +${KEEP + 1} | while read -r old; do rm -f "$old" "$old.sha256" "/archives/.\${old##*/}.populated"; done
+printf '%s %s\\n' "$name" "$(cat "/archives/$name.sha256")"
+`;
+
+/**
+ * Fills the archive's CLI volumes, mounted at `/cli/<path>` for each CLI path (the arguments after the name and
+ * SHA-256), once: the `.populated` marker, written last, skips it later, while reviews may run from them. Then
+ * points `latest` at the archive and prints the first 16 digits of every kept archive's SHA-256.
+ */
+export const POPULATE_SCRIPT = `set -eu
+name=$1 sha=$2
+shift 2
+filled=1
+for path; do [ -n "$(ls -A "/cli/$path")" ] || filled=; done
+if [ ! -e "/archives/.$name.populated" ] || [ -z "$filled" ]; then
+  echo "$sha  /archives/$name" | sha256sum -c --status -
+  tar --zstd -xf "/archives/$name" -C /cli
+  for path; do [ -n "$(ls -A "/cli/$path")" ] || { echo "$name has no $path: delete it and reinstall" >&2; exit 1; }; done
+  touch "/archives/.$name.populated"
+fi
 printf '%s\\n' "$name" > "/archives/.$LEVERET_HARNESS.latest.tmp"
 mv "/archives/.$LEVERET_HARNESS.latest.tmp" "/archives/$LEVERET_HARNESS.latest"
-ls -t /archives/"$LEVERET_HARNESS"-*.tar.zst | tail -n +${KEEP + 1} | while read -r old; do rm -f "$old" "$old.sha256"; done
-printf '%s\\n' "$name"
+for f in /archives/"$LEVERET_HARNESS"-*.tar.zst.sha256; do cut -c 1-16 "$f"; done
 `;
 
 /** The `run` argv that installs or updates a harness in its home volume and archives it. */
@@ -75,10 +96,29 @@ export function updateArgs(harness: HarnessId): string[] {
   ];
 }
 
-/** Installs or updates `harness` and returns its latest archive's name. */
+/** The `run` argv that fills `archive`'s CLI volumes, offline, and makes it the harness's latest. */
+export function populateArgs(harness: HarnessId, { archive, sha256 }: HarnessArchive): string[] {
+  const paths = HARNESS_CLI_PATHS[harness];
+  return [
+    "run", "--rm", "--pull", "never", "--network", "none", "-v", `${ARCHIVE_VOLUME}:/archives`,
+    ...paths.flatMap((path, index) => ["-v", `${cliVolume(harness, sha256, index)}:/cli/${path}`]),
+    "-e", `LEVERET_HARNESS=${harness}`, LEVERET_IMAGE, "sh", "-c", POPULATE_SCRIPT, "sh", archive, sha256, ...paths,
+  ];
+}
+
+/**
+ * Installs or updates `harness`, fills its archive's CLI volumes and returns the archive's name. The volumes of
+ * archives no longer kept are removed; one a running review still mounts is in use, and goes on a later update.
+ */
 export async function updateHarness(runtime: ContainerRuntime, harness: HarnessId): Promise<string> {
   // The installers' progress goes to stderr, which the error carries when one fails.
-  return (await runtimeCall(runtime, updateArgs(harness), 16 << 20)).trim();
+  const [archive, sha256] = (await runtimeCall(runtime, updateArgs(harness), 16 << 20)).trim().split(" ") as [string, string];
+  const kept = (await runtimeCall(runtime, populateArgs(harness, { archive, sha256 }))).trim().split("\n");
+  const prefix = `leveret-harness-cli-${harness}-`;
+  for (const name of (await runtimeCall(runtime, ["volume", "ls", "-q", "--filter", `name=${prefix}`])).split("\n")) {
+    if (name.startsWith(prefix) && !kept.includes(name.slice(prefix.length, prefix.length + 16))) await runtimeCall(runtime, ["volume", "rm", name]).catch(() => undefined);
+  }
+  return archive;
 }
 
 /** Each harness's latest archive, read once at a review's start; a harness without one is not installed. */
@@ -92,6 +132,11 @@ export async function latestArchives(runtime: ContainerRuntime, harnesses: reado
     if (!sha256 || sha256 === "-") throw new Error(`the ${harness} harness is not installed: run \`leveret-harness install ${harness}\``);
     found[harness] = { archive, sha256 };
   }
+  // A missing volume would be created empty when a container mounts it, and the harness would not start.
+  const volumes = Object.entries(found).flatMap(([harness, { sha256 }]) => HARNESS_CLI_PATHS[harness as HarnessId].map((_, index) => cliVolume(harness, sha256, index)));
+  await runtimeCall(runtime, ["volume", "inspect", ...volumes]).catch(() => {
+    throw new Error(`a harness CLI volume is missing: run \`leveret-harness install ${Object.keys(found).join(" ")}\``);
+  });
   return found;
 }
 

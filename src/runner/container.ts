@@ -1,7 +1,7 @@
 import { execFile, spawn, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { accessSync, constants, existsSync } from "node:fs";
-import { chmod, chown, lchown, lstat, mkdir, readdir, realpath, stat } from "node:fs/promises";
+import { chmod, chown, lchown, mkdir, readdir, realpath, stat } from "node:fs/promises";
 import { networkInterfaces } from "node:os";
 import { delimiter, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -23,7 +23,7 @@ export const LEVERET_IMAGE = "leveret-harness:1";
  * the host, so only the same name lets a review reuse the archived runtime from its read-only mount.
  */
 export const CONTAINER_HOSTNAME = "leveret";
-/** The volume holding the harness archives; never mounted into a harness container (a review's extraction mounts it read-only). */
+/** The volume holding the harness archives; only install, update and review-start containers mount it. */
 export const ARCHIVE_VOLUME = "leveret-harness-archives";
 /** Leveret's package (dist/, node_modules/ and package.json) is mounted here read-only, not baked into the image. */
 export const LEVERET_PACKAGE_MOUNT = "/opt/leveret";
@@ -136,8 +136,8 @@ export interface ContainerSpec {
   nodeModules: string;
   /** Mounts the home read-only, but for these paths under it (`HARNESS_WRITABLE_HOME`). */
   writable?: { files: readonly string[]; dirs: readonly string[] };
-  /** The extracted harness CLI: `paths` under `dir` are mounted read-only at the same paths under the home. */
-  cli?: { dir: string; paths: readonly string[] };
+  /** The harness CLI: each of `volumes` is mounted read-only at the matching path of `paths` under the home. */
+  cli?: { volumes: readonly string[]; paths: readonly string[] };
   limits: ContainerLimits;
 }
 
@@ -198,20 +198,12 @@ function volume(source: string, target: string, readOnly: boolean): string[] {
 export interface HarnessArchive { archive: string; sha256: string }
 
 /**
- * The `run` argv that checks a harness archive against its recorded SHA-256 and extracts it into `dir`, offline,
- * as the harness user. `dir` is the run's own CLI directory, outside the home: the review mounts the CLI paths
- * from it read-only.
+ * The volume holding the `index`th CLI path (`HARNESS_CLI_PATHS`) of the archive with digest `sha256`, filled once
+ * when the archive is made (src/runner/harness-install.ts) and mounted read-only by every review that runs it.
  */
-export function extractArgs({ archive, sha256 }: HarnessArchive, dir: string, user: string, keepId: boolean, image = LEVERET_IMAGE): string[] {
-  if (!/^[a-z]+-[0-9][0-9A-Za-z.+-]*\.tar\.zst$/.test(archive)) throw new Error(`not a harness archive: ${archive}`);
+export function cliVolume(harness: string, sha256: string, index: number): string {
   if (!/^[0-9a-f]{64}$/.test(sha256)) throw new Error(`not a SHA-256: ${sha256}`);
-  return [
-    "run", "--rm", "--pull", "never", "--network", "none", "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--user", user,
-    ...(keepId ? ["--userns", "keep-id"] : []),
-    "-v", `${ARCHIVE_VOLUME}:/archives:ro`, ...volume(dir, CONTAINER_HOME, false),
-    image, "sh", "-c", 'echo "$1  /archives/$2" | sha256sum -c --status - && tar --zstd -xf "/archives/$2" -C "$3" --no-same-owner',
-    "sh", sha256, archive, CONTAINER_HOME,
-  ];
+  return `leveret-harness-cli-${harness}-${sha256.slice(0, 16)}-${index}`;
 }
 
 /** Every proper ancestor of the CLI paths under the home, parents first. */
@@ -241,7 +233,7 @@ export function runArgs(spec: ContainerSpec): string[] {
     // In a writable home, renaming an ancestor of a CLI mount would carry the mount away and free its path for a
     // planted command; each ancestor is mounted onto itself, and rename(2) refuses a mount point (EBUSY).
     ...(cli && !writable ? cliAncestors(cli.paths).flatMap((path) => volume(join(run.home, path), `${CONTAINER_HOME}/${path}`, false)) : []),
-    ...(cli ? cli.paths.flatMap((path) => volume(join(cli.dir, path), `${CONTAINER_HOME}/${path}`, true)) : []),
+    ...(cli ? cli.paths.flatMap((path, index) => volume(cli.volumes[index]!, `${CONTAINER_HOME}/${path}`, true)) : []),
     ...volume(run.work, `${CONTAINER_HOME}/work`, true),
     ...volume(run.checkout, `${CONTAINER_HOME}/work/project`, true),
     ...Object.entries(run.docs).flatMap(([name, path]) => volume(path, `${CONTAINER_HOME}/work/docs/${name}`, true)),
@@ -391,7 +383,7 @@ export interface StartContainerOptions {
   /** Each harness runs in a container of its own. */
   harness: Harness["id"];
   run: RunDir;
-  /** The review's harness archive (`latestArchives`), extracted for this run before the container starts. */
+  /** The review's harness archive (`latestArchives`), whose CLI volumes the container mounts read-only. */
   archive?: HarnessArchive;
   image?: string;
   packageDir?: string;
@@ -445,22 +437,17 @@ export async function startContainer(options: StartContainerOptions): Promise<Co
     }
     for (const dir of [run.home, run.work, run.mcpDir]) await chownTree(dir, identity.owner);
   }
-  // The CLI goes to a directory of the run outside the home, extracted as the harness user; the container mounts
-  // its paths read-only over the home (whose mount points are made here, since a read-only home cannot get them).
+  // The CLI's volumes are mounted read-only over the home, at mount points made here (a read-only home cannot get
+  // them).
   let cli: ContainerSpec["cli"];
   if (options.archive) {
-    const dir = join(run.dir, "cli");
-    await mkdir(dir, { mode: 0o700 });
-    if (identity.owner) await chown(dir, identity.owner.uid, identity.owner.gid);
-    await runtimeCall(runtime, extractArgs(options.archive, dir, identity.user, identity.keepId, image));
-    const paths = HARNESS_CLI_PATHS[options.harness];
+    const { harness, archive } = options;
+    const paths = HARNESS_CLI_PATHS[harness];
     for (const path of paths) {
-      // A real directory, never a link: a mount source link would resolve on the host.
-      if (!(await lstat(join(dir, path)).catch(() => undefined))?.isDirectory()) throw new Error(`${options.archive.archive} has no ${path}: reinstall the harness with \`leveret-harness install ${options.harness}\``);
       const made = await mkdir(join(run.home, path), { recursive: true });
       if (made && identity.owner) await chownTree(made, identity.owner);
     }
-    cli = { dir, paths };
+    cli = { volumes: paths.map((_, index) => cliVolume(harness, archive.sha256, index)), paths };
   }
   const spec: ContainerSpec = {
     runtime, image, run, packageDir,

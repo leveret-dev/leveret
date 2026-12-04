@@ -1,11 +1,11 @@
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { LEVERET_IMAGE, resolveSandbox } from "../src/runner/container.js";
 import { HARNESS_CLI_PATHS } from "../src/runner/harness-env.js";
-import { autoupdateSettings, HARNESS_INSTALL, latestArchives, scheduleUpdates, UPDATE_SCRIPT, updateArgs } from "../src/runner/harness-install.js";
+import { autoupdateSettings, HARNESS_INSTALL, latestArchives, POPULATE_SCRIPT, populateArgs, scheduleUpdates, UPDATE_SCRIPT, updateArgs, updateHarness } from "../src/runner/harness-install.js";
 
 describe("harness install settings", () => {
   it("reads LEVERET_<HARNESS>_AUTOUPDATE as never by default, hourly or daily, and refuses anything else", () => {
@@ -28,24 +28,58 @@ describe("harness install settings", () => {
 
 describe("latestArchives with a fake runtime", () => {
   const fake = mkdtempSync(join(tmpdir(), "leveret-fake-runtime-"));
-  writeFileSync(join(fake, "docker"), '#!/bin/sh\nprintf "%b" "$FAKE_OUT"\n', { mode: 0o755 });
+  const log = join(fake, "calls");
+  // Logs every call; an update prints a new archive, a populate the kept digests, a volume listing FAKE_VOLUMES.
+  writeFileSync(join(fake, "docker"), `#!/bin/sh
+printf "%s\\n" "$*" >> "${log}"
+case "$*" in
+  "volume inspect"*) [ -z "\${FAKE_NO_VOLUME:-}" ] ;;
+  "volume ls"*) printf "%b" "$FAKE_VOLUMES" ;;
+  "volume rm"*) [ "$3" != leveret-harness-cli-claude-cccccccccccccccc-0 ] || { echo "volume is in use" >&2; exit 1; } ;;
+  *LEVERET_INSTALL*) echo "claude-2.1.338.tar.zst \${FAKE_SHA}" ;;
+  *"/cli/"*) printf "aaaaaaaaaaaaaaaa\\n\${FAKE_SHA%\${FAKE_SHA#????????????????}}\\n" ;;
+  *) printf "%b" "$FAKE_OUT" ;;
+esac
+`, { mode: 0o755 });
   const saved = process.env.PATH;
-  beforeEach(() => { process.env.PATH = `${fake}:${saved}`; });
-  afterEach(() => { process.env.PATH = saved; delete process.env.FAKE_OUT; });
+  beforeEach(() => { process.env.PATH = `${fake}:${saved}`; writeFileSync(log, ""); });
+  afterEach(() => { process.env.PATH = saved; for (const name of ["FAKE_OUT", "FAKE_NO_VOLUME", "FAKE_VOLUMES", "FAKE_SHA"]) delete process.env[name]; });
+  const calls = () => readFileSync(log, "utf8").split("\n").filter(Boolean);
 
   it("returns each harness's latest archive and its digest", async () => {
-    process.env.FAKE_OUT = "claude claude-2.1.337.tar.zst abc\\ncodex codex-0.174.0.tar.zst def\\n";
+    process.env.FAKE_OUT = "claude claude-2.1.337.tar.zst aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\\ncodex codex-0.174.0.tar.zst bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\\n";
     expect(await latestArchives("docker", ["claude", "codex"])).toEqual({
-      claude: { archive: "claude-2.1.337.tar.zst", sha256: "abc" },
-      codex: { archive: "codex-0.174.0.tar.zst", sha256: "def" },
+      claude: { archive: "claude-2.1.337.tar.zst", sha256: "a".repeat(64) },
+      codex: { archive: "codex-0.174.0.tar.zst", sha256: "b".repeat(64) },
     });
   });
 
   it("says how to install a harness that has no archive, or whose digest is missing", async () => {
-    process.env.FAKE_OUT = "claude claude-2.1.337.tar.zst abc\\ngrok - -\\n";
+    process.env.FAKE_OUT = "claude claude-2.1.337.tar.zst aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\\ngrok - -\\n";
     await expect(latestArchives("docker", ["claude", "grok"])).rejects.toThrow("the grok harness is not installed: run `leveret-harness install grok`");
     process.env.FAKE_OUT = "codex codex-0.174.0.tar.zst -\\n";
     await expect(latestArchives("docker", ["codex"])).rejects.toThrow(/codex harness is not installed/);
+  });
+
+  it("says to reinstall when a CLI volume of the latest archive is missing, as a container would mount it empty", async () => {
+    process.env.FAKE_OUT = "claude claude-2.1.337.tar.zst aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\\n";
+    process.env.FAKE_NO_VOLUME = "1";
+    await expect(latestArchives("docker", ["claude"])).rejects.toThrow("a harness CLI volume is missing: run `leveret-harness install claude`");
+    expect(calls().at(-1)).toBe("volume inspect leveret-harness-cli-claude-aaaaaaaaaaaaaaaa-0 leveret-harness-cli-claude-aaaaaaaaaaaaaaaa-1");
+  });
+
+  it("fills a new archive's CLI volumes after the update, then removes the volumes of archives no longer kept, but one in use", async () => {
+    process.env.FAKE_SHA = "d".repeat(64);
+    process.env.FAKE_VOLUMES = ["aaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbb", "cccccccccccccccc", "dddddddddddddddd"].flatMap((sha) => [0, 1].map((i) => `leveret-harness-cli-claude-${sha}-${i}`)).join("\\n");
+    expect(await updateHarness("docker", "claude")).toBe("claude-2.1.338.tar.zst");
+    const log = calls().join("\n");
+    const populate = log.indexOf(populateArgs("claude", { archive: "claude-2.1.338.tar.zst", sha256: "d".repeat(64) }).join(" "));
+    expect(populate).toBeGreaterThan(log.indexOf("LEVERET_INSTALL"));
+    expect(log.indexOf("LEVERET_INSTALL")).toBeGreaterThan(-1);
+    expect(calls().filter((line) => line.startsWith("volume rm"))).toEqual([
+      "volume rm leveret-harness-cli-claude-bbbbbbbbbbbbbbbb-0", "volume rm leveret-harness-cli-claude-bbbbbbbbbbbbbbbb-1",
+      "volume rm leveret-harness-cli-claude-cccccccccccccccc-0", "volume rm leveret-harness-cli-claude-cccccccccccccccc-1",
+    ]);
   });
 
   it("needs no container for a review without harnesses", async () => {
@@ -100,7 +134,8 @@ describe.skipIf(!runtime)("the update script", () => {
   const id = `${process.pid}-${Date.now()}`;
   const home = `leveret-test-home-${id}`;
   const archives = `leveret-test-archives-${id}`;
-  afterEach(() => { spawnSync(runtime!, ["volume", "rm", "-f", home, archives], { stdio: "ignore" }); });
+  const cli = `leveret-test-cli-${id}`;
+  afterEach(() => { spawnSync(runtime!, ["volume", "rm", "-f", home, archives, cli], { stdio: "ignore" }); });
 
   /** One update with a fake CLI whose installer writes version `version` (followed by a comma, as a CLI might print it), a cache and a settings file; the CLI's mtime has nanoseconds, as Grok's unpacked runtime does. */
   const update = (version: string) => {
@@ -111,29 +146,65 @@ describe.skipIf(!runtime)("the update script", () => {
       LEVERET_IMAGE, "sh", "-c", UPDATE_SCRIPT, "sh", ".local/bin",
     ], { encoding: "utf8" });
     expect(result.stderr).not.toMatch(/error|cannot/i);
-    return result.stdout.trim();
+    return result.stdout.trim().split(" ")[0];
   };
+  /** Fills the CLI volume from archive `name` and makes it the latest; returns the kept digests' prefixes. */
+  const populate = (name: string) => {
+    const sha = inArchives(`cat /archives/${name}.sha256`).trim();
+    const result = spawnSync(runtime!, [
+      "run", "--rm", "-v", `${archives}:/archives`, "-v", `${cli}:/cli/.local/bin`, "-e", "LEVERET_HARNESS=fake",
+      LEVERET_IMAGE, "sh", "-c", POPULATE_SCRIPT, "sh", name, sha, ".local/bin",
+    ], { encoding: "utf8" });
+    expect(result.status, result.stderr).toBe(0);
+    return result.stdout.trim().split("\n");
+  };
+  const inCli = (script: string) => spawnSync(runtime!, ["run", "--rm", "-v", `${cli}:/cli`, LEVERET_IMAGE, "sh", "-c", script], { encoding: "utf8" }).stdout;
   const inArchives = (script: string) => spawnSync(runtime!, ["run", "--rm", "-v", `${archives}:/archives:ro`, LEVERET_IMAGE, "sh", "-c", script], { encoding: "utf8" }).stdout;
 
-  it("archives only the CLI's paths of a new version, points latest at it, keeps three, and skips an unchanged version", () => {
+  it("archives only the CLI's paths of a new version, keeps three, and skips an unchanged version", () => {
     expect(update("1.0.0")).toBe("fake-1.0.0.tar.zst");
-    expect(inArchives("cat /archives/fake.latest; tar --zstd -tf /archives/fake-1.0.0.tar.zst | sort").split("\n").filter(Boolean)).toEqual([
-      "fake-1.0.0.tar.zst", ".local/bin/", ".local/bin/fake",
-    ]);
+    expect(inArchives("tar --zstd -tf /archives/fake-1.0.0.tar.zst | sort").split("\n").filter(Boolean)).toEqual([".local/bin/", ".local/bin/fake"]);
     // Grok re-unpacks its runtime (and fails on the read-only mount) unless the nanoseconds survive.
     expect(inArchives("cd /tmp && tar --zstd -xf /archives/fake-1.0.0.tar.zst && stat -c %y .local/bin/fake")).toMatch(/\.123456789 /);
     expect(inArchives("sha256sum /archives/fake-1.0.0.tar.zst | cut -d ' ' -f 1")).toBe(inArchives("cat /archives/fake-1.0.0.tar.zst.sha256"));
     const before = inArchives("stat -c %Y /archives/fake-1.0.0.tar.zst");
     expect(update("1.0.0")).toBe("fake-1.0.0.tar.zst");
     expect(inArchives("stat -c %Y /archives/fake-1.0.0.tar.zst")).toBe(before);
+    expect(populate("fake-1.0.0.tar.zst")).toHaveLength(1);
     for (const version of ["1.1.0", "1.2.0", "1.3.0"]) update(version);
-    expect(inArchives("cat /archives/fake.latest; ls /archives | sort")).toBe(
-      "fake-1.3.0.tar.zst\nfake-1.1.0.tar.zst\nfake-1.1.0.tar.zst.sha256\nfake-1.2.0.tar.zst\nfake-1.2.0.tar.zst.sha256\nfake-1.3.0.tar.zst\nfake-1.3.0.tar.zst.sha256\nfake.latest\n",
+    expect(inArchives("ls -A /archives | sort")).toBe(
+      ".fake-1.0.0.tar.zst.populated\n".slice(0, 0) + "fake-1.1.0.tar.zst\nfake-1.1.0.tar.zst.sha256\nfake-1.2.0.tar.zst\nfake-1.2.0.tar.zst.sha256\nfake-1.3.0.tar.zst\nfake-1.3.0.tar.zst.sha256\nfake.latest\n",
     );
     // A vendor rollback to a kept, older version: latest points at it and the prune keeps it.
     expect(update("1.1.0")).toBe("fake-1.1.0.tar.zst");
     update("1.4.0");
     expect(update("1.1.0")).toBe("fake-1.1.0.tar.zst");
     expect(inArchives("ls /archives/*.tar.zst | sort")).toBe("/archives/fake-1.1.0.tar.zst\n/archives/fake-1.3.0.tar.zst\n/archives/fake-1.4.0.tar.zst\n");
+  }, 120_000);
+
+  it("fills the CLI volume once, then points latest at the archive; refills an emptied volume and refuses an archive without the path", () => {
+    update("1.0.0");
+    expect(inArchives("cat /archives/fake.latest 2>&1")).toMatch(/No such file/);
+    expect(populate("fake-1.0.0.tar.zst")).toEqual([inArchives("cut -c 1-16 /archives/fake-1.0.0.tar.zst.sha256").trim()]);
+    expect(inArchives("cat /archives/fake.latest")).toBe("fake-1.0.0.tar.zst\n");
+    expect(inCli("/cli/fake")).toBe("fake 1.0.0, (build)\n");
+    // Filled once: a later update never rewrites what running reviews execute.
+    inCli("printf '#!/bin/sh\\necho changed\\n' > /cli/fake");
+    populate("fake-1.0.0.tar.zst");
+    expect(inCli("/cli/fake")).toBe("changed\n");
+    // A volume removed and recreated empty is filled again.
+    inCli("rm -f /cli/*");
+    populate("fake-1.0.0.tar.zst");
+    expect(inCli("/cli/fake")).toBe("fake 1.0.0, (build)\n");
+    // An archive lacking a CLI path never becomes the latest.
+    update("1.1.0");
+    spawnSync(runtime!, ["volume", "rm", "-f", cli], { stdio: "ignore" });
+    const sha = inArchives("cat /archives/fake-1.1.0.tar.zst.sha256").trim();
+    const result = spawnSync(runtime!, [
+      "run", "--rm", "-v", `${archives}:/archives`, "-v", `${cli}:/cli/.grok/bin`, "-e", "LEVERET_HARNESS=fake",
+      LEVERET_IMAGE, "sh", "-c", POPULATE_SCRIPT, "sh", "fake-1.1.0.tar.zst", sha, ".grok/bin",
+    ], { encoding: "utf8" });
+    expect(result.stderr).toContain("fake-1.1.0.tar.zst has no .grok/bin");
+    expect(inArchives("cat /archives/fake.latest")).toBe("fake-1.0.0.tar.zst\n");
   }, 120_000);
 });
