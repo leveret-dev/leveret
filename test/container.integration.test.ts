@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { CONTAINER_MCP_COMMAND, CONTAINER_UID, containerIdentity, type HarnessArchive, LEVERET_IMAGE, LEVERET_PACKAGE_DIR, resolveSandbox, startContainer, type Container, type ContainerRuntime } from "../src/runner/container.js";
-import type { Harness } from "../src/runner/harness.js";
+import { HARNESS_IDS, type Harness } from "../src/runner/harness.js";
 import { HARNESS_INSTALL, latestArchives } from "../src/runner/harness-install.js";
 import { startLeveretMcp, type LeveretMcp } from "../src/runner/mcp-server.js";
 import { HARNESS_CLI_PATHS, HARNESS_INSTRUCTIONS_FILE, HARNESS_SETTINGS_DIR, HARNESS_WRITABLE_HOME } from "../src/runner/harness-env.js";
@@ -26,13 +26,13 @@ const { runtime, skip } = available();
 const imageBuilt = Boolean(runtime) && spawnSync(runtime!, ["image", "inspect", LEVERET_IMAGE], { stdio: "ignore" }).status === 0;
 const archives: Partial<Record<Harness["id"], HarnessArchive>> = {};
 if (imageBuilt) {
-  for (const harness of Object.keys(HARNESS_INSTALL) as Harness["id"][]) {
+  for (const harness of HARNESS_IDS) {
     const found = await latestArchives(runtime as ContainerRuntime, [harness]).catch(() => undefined);
     if (found) archives[harness] = found[harness];
   }
 }
 const built = Object.keys(archives) as Harness["id"][];
-const unbuilt = (Object.keys(HARNESS_INSTALL) as Harness["id"][]).filter((harness) => !built.includes(harness));
+const unbuilt = HARNESS_IDS.filter((harness) => !built.includes(harness));
 if (skip || unbuilt.length) console.warn(`container integration tests skipped: ${skip ?? (imageBuilt ? `harnesses not installed: ${unbuilt.join(", ")} (leveret-harness install)` : `${LEVERET_IMAGE} not built (npm run container:build)`)}`);
 
 let run: RunDir;

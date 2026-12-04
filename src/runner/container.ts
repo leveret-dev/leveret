@@ -18,12 +18,12 @@ const RUNTIMES: readonly ContainerRuntime[] = ["podman", "docker"];
  * archive, src/runner/harness-install.ts). Bump the tag with any change to it, since it is part of the reviewer identity.
  */
 export const LEVERET_IMAGE = "leveret-harness:1";
-/** The volume holding the harness archives; never mounted into a review container. */
 /**
  * Every harness container, update containers included, gets this hostname: Grok names its unpacked runtime after
  * the host, so only the same name lets a review reuse the archived runtime from its read-only mount.
  */
 export const CONTAINER_HOSTNAME = "leveret";
+/** The volume holding the harness archives; never mounted into a review container. */
 export const ARCHIVE_VOLUME = "leveret-harness-archives";
 /** Leveret's package (dist/, node_modules/ and package.json) is mounted here read-only, not baked into the image. */
 export const LEVERET_PACKAGE_MOUNT = "/opt/leveret";
@@ -216,7 +216,7 @@ export function extractArgs({ archive, sha256 }: HarnessArchive, dir: string, us
 
 /** The `run` argv of the long-lived harness container: no capabilities, read-only root, only the run's mounts. */
 export function runArgs(spec: ContainerSpec): string[] {
-  const { run, writable } = spec;
+  const { run, writable, cli } = spec;
   return [
     "run", "-d", "--rm", "--init", "--pull", "never", "--name", spec.name, "--hostname", CONTAINER_HOSTNAME,
     "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--user", spec.user,
@@ -233,7 +233,7 @@ export function runArgs(spec: ContainerSpec): string[] {
     ...volume(run.home, CONTAINER_HOME, writable !== undefined),
     ...(writable?.files ?? []).flatMap((path) => volume(join(run.home, path), `${CONTAINER_HOME}/${path}`, false)),
     ...(writable?.dirs ?? []).flatMap((path) => ["--tmpfs", `${CONTAINER_HOME}/${path}:mode=1777`]),
-    ...(spec.cli?.paths ?? []).flatMap((path) => volume(join(spec.cli!.dir, path), `${CONTAINER_HOME}/${path}`, true)),
+    ...(cli ? cli.paths.flatMap((path) => volume(join(cli.dir, path), `${CONTAINER_HOME}/${path}`, true)) : []),
     ...volume(run.work, `${CONTAINER_HOME}/work`, true),
     ...volume(run.checkout, `${CONTAINER_HOME}/work/project`, true),
     ...Object.entries(run.docs).flatMap(([name, path]) => volume(path, `${CONTAINER_HOME}/work/docs/${name}`, true)),
