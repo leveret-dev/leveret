@@ -248,8 +248,8 @@ node dist/app/server.js
 | `--max-time` | `LEVERET_RUNNER_MAX_TIME` | `30m` per phase |
 | `--sandbox` | `LEVERET_SANDBOX` | `container` (`none` runs the harness on the host) |
 | `--container-runtime` | `LEVERET_CONTAINER_RUNTIME` | detected: `podman`, then `docker` |
-| none | `LEVERET_CONTAINER_MEMORY` | `4g` per harness container, with no swap beyond it |
-| none | `LEVERET_CONTAINER_CPUS` | `2` per harness container |
+| none | `LEVERET_CONTAINER_MEMORY` | `4g` per harness container (at least `64m`), with no swap beyond it; the phases and concurrent legs that share a container share it |
+| none | `LEVERET_CONTAINER_CPUS` | unbounded; a number such as `2` bounds each harness container |
 | `--discovery-mode` | `LEVERET_DISCOVERY_MODE` | `single` |
 | `--discovery-scheduler` | `LEVERET_DISCOVERY_SCHEDULER` | `serial/v1` |
 | `--discovery-concurrency` | `LEVERET_DISCOVERY_CONCURRENCY` | `3` (1 to 3; `bounded-concurrent/v1` only) |

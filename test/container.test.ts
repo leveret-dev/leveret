@@ -187,11 +187,14 @@ describe("container argv", () => {
     ].join(" "));
   });
 
-  it("bounds memory and CPU at 4g and 2 unless LEVERET_CONTAINER_MEMORY and LEVERET_CONTAINER_CPUS say otherwise", () => {
-    expect(containerLimits({})).toEqual({ memory: "4g", cpus: "2" });
-    expect(containerLimits({ LEVERET_CONTAINER_MEMORY: "8G", LEVERET_CONTAINER_CPUS: "0.5" })).toEqual({ memory: "8G", cpus: "0.5" });
-    for (const memory of ["0", "4 g", "4gb", "-1g", "unlimited", ""]) expect(() => containerLimits({ LEVERET_CONTAINER_MEMORY: memory })).toThrow(/LEVERET_CONTAINER_MEMORY/);
-    for (const cpus of ["0", "0.0", "-1", "2 ", "two", ""]) expect(() => containerLimits({ LEVERET_CONTAINER_CPUS: cpus })).toThrow(/LEVERET_CONTAINER_CPUS/);
+  it("bounds memory at 4g and CPUs not at all unless LEVERET_CONTAINER_MEMORY and LEVERET_CONTAINER_CPUS say otherwise", () => {
+    expect(containerLimits({})).toEqual({ memory: "4g" });
+    expect(containerLimits({ LEVERET_CONTAINER_MEMORY: "512M", LEVERET_CONTAINER_CPUS: "0.5" })).toEqual({ memory: "512M", cpus: "0.5" });
+    expect(containerLimits({ LEVERET_CONTAINER_MEMORY: "64m", LEVERET_CONTAINER_CPUS: "0.01" })).toEqual({ memory: "64m", cpus: "0.01" });
+    // No unit means bytes to the runtime, and below 6 MB it refuses to start.
+    for (const memory of ["0", "4096", "63m", "4 g", "4gb", "1b", "-1g", "unlimited", ""]) expect(() => containerLimits({ LEVERET_CONTAINER_MEMORY: memory })).toThrow(/LEVERET_CONTAINER_MEMORY/);
+    for (const cpus of ["0", "0.0", "0.001", "-1", "2 ", "two", ""]) expect(() => containerLimits({ LEVERET_CONTAINER_CPUS: cpus })).toThrow(/LEVERET_CONTAINER_CPUS/);
+    expect(runArgs({ ...spec, limits: { memory: "4g" } }).join(" ")).toContain("--memory 4g --memory-swap 4g -v");
   });
 
   it("refuses a mount path containing ':'", () => {

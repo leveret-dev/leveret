@@ -74,7 +74,7 @@ import { ClaudeHarness } from "./harness-claude.js";
 import { CodexHarness } from "./harness-codex.js";
 import { GrokHarness } from "./harness-grok.js";
 import { AntigravityHarness, ANTIGRAVITY_APP_DIR } from "./harness-antigravity.js";
-import { CONTAINER_MCP_COMMAND, containerLimits, EGRESS_PROXY_ENV, LEVERET_IMAGES, onPath, onSignal, resolveSandbox, startContainer, type Container, type SandboxChoice } from "./container.js";
+import { CONTAINER_MCP_COMMAND, containerLimits, EGRESS_PROXY_ENV, type ContainerLimits, LEVERET_IMAGES, onPath, onSignal, resolveSandbox, startContainer, type Container, type SandboxChoice } from "./container.js";
 import { prepareRun, type RunDir, type Sandbox } from "./run-dir.js";
 
 export type HarnessId = Harness["id"];
@@ -109,6 +109,8 @@ export interface RuntimeConfig {
   docs: Record<string, string>;
   /** The operator's web policy, before the trusted `.leveret.yml` narrows it. */
   web: WebPolicy;
+  /** Each harness container's, shared by the phases and legs that run in it. */
+  limits: ContainerLimits;
 }
 
 const EFFORTS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
@@ -173,6 +175,7 @@ export function runtimeConfig(params: RunnerParams, env: Record<string, string |
     ...(containerRuntime ? { containerRuntime } : {}),
     docs: parseDocs(params.docs ?? [], cwd),
     web: operatorWeb(params, env),
+    limits: containerLimits(env),
   };
 }
 
@@ -479,6 +482,7 @@ export interface HarnessPoolOptions {
   sandbox: SandboxChoice;
   env?: Record<string, string | undefined>;
   factory?: HarnessFactory;
+  limits?: ContainerLimits;
 }
 
 /**
@@ -522,7 +526,7 @@ export class HarnessPool {
         await chmod(copy, 0o600);
         login = { source: found.source, copy, original };
       }
-      if (options.sandbox.sandbox === "container") container = await startContainer({ runtime: options.sandbox.runtime, harness: id, run, web, limits: containerLimits(env) });
+      if (options.sandbox.sandbox === "container") container = await startContainer({ runtime: options.sandbox.runtime, harness: id, run, web, ...(options.limits ? { limits: options.limits } : {}) });
       return {
         id,
         run,
@@ -1033,7 +1037,7 @@ export async function runReview(options: ReviewOptions): Promise<void> {
     const egressAllowlist = sandbox.sandbox === "container" && webOff
       ? Object.fromEntries([...new Set(active.filter((agent) => web[agent].web === "off").map((agent) => routing.routes[agent].harness))].sort().map((harness) => [harness, HARNESS_PROVIDER_HOSTS[harness]]))
       : undefined;
-    const sandboxIdentity = sandbox.sandbox === "container" ? { level: "container", runtime: sandbox.runtime, images, ...(egressAllowlist ? { egress_allowlist: egressAllowlist } : {}) } : { level: "none" };
+    const sandboxIdentity = sandbox.sandbox === "container" ? { level: "container", runtime: sandbox.runtime, images, limits: runtime.limits, ...(egressAllowlist ? { egress_allowlist: egressAllowlist } : {}) } : { level: "none" };
     const docNames = Object.keys(runtime.docs).sort();
     await audit?.writeCapabilities({
       provider_visibility: Object.fromEntries(harnesses.map((harness) => [harness, {
@@ -1103,6 +1107,7 @@ export async function runReview(options: ReviewOptions): Promise<void> {
         phase_deadline_ms: runtime.deadlineMs,
         sandbox: sandbox.sandbox,
         harness_images: images,
+        container_limits: sandbox.sandbox === "container" ? runtime.limits : null,
         web: Object.fromEntries(WEB_AGENTS.map((agent) => [agent, web[agent].web])),
         egress_allowlist: egressAllowlist ?? null,
         docs: docNames,
@@ -1129,7 +1134,7 @@ export async function runReview(options: ReviewOptions): Promise<void> {
       }, null, 2));
       return;
     }
-    pool = new HarnessPool({ checkout: repo, docs: runtime.docs, sandbox, env, factory: options.factory });
+    pool = new HarnessPool({ checkout: repo, docs: runtime.docs, sandbox, env, factory: options.factory, limits: runtime.limits });
     /** Runs a phase as `agent`: on its route, in the runtime of its route's harness and its web policy. */
     const phaseRun = async (phase: string, agent: RoutedPhase, extra: Omit<RunPhaseOptions, "phase" | "route" | "runtime" | "metrics" | "usage" | "harnessTools" | "deadlineMs" | "audit">) => runPhase({
       phase,
