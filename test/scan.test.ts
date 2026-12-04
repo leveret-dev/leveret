@@ -377,9 +377,10 @@ describe("P4 engines", () => {
       expect(await govuln(r, ["main.go"])).toMatchObject({ status: "error", detail: expect.stringContaining("outside the repository") });
     });
 
-    it("is not applicable to Go files outside any module", async () => {
-      const r = tree({ "loose.go": "package loose\n" });
-      expect(await govuln(r, ["loose.go"])).toMatchObject({ status: "not-applicable" });
+    it("is not applicable to Go files outside any module or outside the repository", async () => {
+      const r = tree({ "loose.go": "package loose\n", "repo/x.txt": "", "go.mod": gomod("parent"), "x.go": "package x\n" });
+      expect(await govuln(join(r, "repo"), ["../x.go", join(r, "x.go")])).toMatchObject({ status: "not-applicable" });
+      expect(await govuln(tree({ "loose.go": "package loose\n" }), ["loose.go"])).toMatchObject({ status: "not-applicable" });
     });
 
     it("ignores a go.work that does not list the module", async () => {

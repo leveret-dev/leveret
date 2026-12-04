@@ -1,6 +1,6 @@
 import { existsSync, lstatSync, realpathSync } from "node:fs";
 import { readdir, realpath } from "node:fs/promises";
-import { dirname, join, relative, resolve } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { defaultChildEnvironment, run, scratchPath, which } from "../exec.js";
 import { pathIsInside } from "../path.js";
 import type { Finding, Severity } from "../findings.js";
@@ -320,6 +320,8 @@ export function goModuleRoot(repo: string, file: string): string | null {
 /** Module root of a changed Go file, or null when there is none to scan: no go.mod above it,
  * or a fixture module under testdata/, which the go command never builds. */
 function goScanRoot(repo: string, file: string): string | null {
+  // A caller-supplied path that leaves the repository has no module here to scan.
+  if (isAbsolute(file) || file.split("/").includes("..")) return null;
   const root = goModuleRoot(repo, file);
   return root === null || root.split("/").includes("testdata") ? null : root;
 }
