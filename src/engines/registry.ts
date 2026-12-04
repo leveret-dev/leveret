@@ -1,5 +1,5 @@
 import { existsSync, lstatSync, realpathSync } from "node:fs";
-import { readdir, realpath, stat } from "node:fs/promises";
+import { readdir, realpath } from "node:fs/promises";
 import { dirname, join, relative, resolve } from "node:path";
 import { defaultChildEnvironment, run, scratchPath, which } from "../exec.js";
 import { pathIsInside } from "../path.js";
@@ -299,10 +299,20 @@ const osvScanner: Engine = {
   },
 };
 
+function hasEntry(path: string): boolean {
+  try {
+    return lstatSync(path, { throwIfNoEntry: false }) !== undefined;
+  } catch (err) {
+    // ENOTDIR: a parent is a file on this side (base or head), so nothing exists below it.
+    if ((err as NodeJS.ErrnoException).code === "ENOTDIR") return false;
+    throw err;
+  }
+}
+
 /** Nearest directory at or above `file` (repo-relative) that holds a go.mod, or null. */
 export function goModuleRoot(repo: string, file: string): string | null {
   for (let dir = dirname(file); ; dir = dirname(dir)) {
-    if (lstatSync(join(repo, dir, "go.mod"), { throwIfNoEntry: false })) return dir;
+    if (hasEntry(join(repo, dir, "go.mod"))) return dir;
     if (dir === "." || dir === "/") return null;
   }
 }
@@ -314,23 +324,23 @@ function goScanRoot(repo: string, file: string): string | null {
   return root === null || root.split("/").includes("testdata") ? null : root;
 }
 
-/** Throws if the checkout could make go read outside it. The checkout is hostile: a .go,
- * go.mod or go.sum that is a symlink (to /dev/zero or a host file) or a FIFO, or a symlinked
- * directory leading outside the repository, is refused. Dot directories are skipped: no Go
- * import path can name them. */
-async function assertGoInputsInside(repoReal: string, dir = repoReal): Promise<void> {
+/** Throws if any path in the checkout resolves outside it. The checkout is hostile, and go
+ * reads more than .go files (go.mod, go.sum, vendor/modules.txt, replace targets, headers), so
+ * the rule covers every path rather than guessing which ones go opens: a symlink whose target
+ * leaves the repository (/dev/zero, a host file or directory) or a FIFO or device is refused. */
+async function assertCheckoutContained(repoReal: string, dir = repoReal): Promise<void> {
   for (const entry of await readdir(dir, { withFileTypes: true })) {
-    if (entry.name.startsWith(".")) continue;
     const path = join(dir, entry.name);
-    const shown = relative(repoReal, path);
-    const goInput = entry.name.endsWith(".go") || entry.name === "go.mod" || entry.name === "go.sum";
-    if (entry.isDirectory()) await assertGoInputsInside(repoReal, path);
-    else if (goInput && !entry.isFile()) throw new Error(`govulncheck: ${shown} is not a regular file`);
-    else if (entry.isSymbolicLink()) {
+    if (entry.isDirectory()) {
+      if (entry.name !== ".git") await assertCheckoutContained(repoReal, path);
+    } else if (entry.isSymbolicLink()) {
+      // A dangling link resolves nowhere, so go cannot read through it either.
       const real = await realpath(path).catch(() => null);
-      if (real && !pathIsInside(repoReal, real) && (await stat(real)).isDirectory()) {
-        throw new Error(`govulncheck: ${shown} links to a directory outside the repository`);
+      if (real && !pathIsInside(repoReal, real)) {
+        throw new Error(`govulncheck: ${relative(repoReal, path)} links outside the repository`);
       }
+    } else if (!entry.isFile()) {
+      throw new Error(`govulncheck: ${relative(repoReal, path)} is not a regular file`);
     }
   }
 }
@@ -365,7 +375,7 @@ const govulncheck: Engine = {
     // compiler. GOWORK=off: a go.work in or above the checkout must not pull in outside modules.
     const env = { ...defaultChildEnvironment(), GOTOOLCHAIN: "local", CGO_ENABLED: "0", GOWORK: "off" };
     const repoReal = realpathSync(ctx.repo);
-    await assertGoInputsInside(repoReal);
+    await assertCheckoutContained(repoReal);
     const findings = [];
     const seen = new Set<string>();
     for (const root of roots) {

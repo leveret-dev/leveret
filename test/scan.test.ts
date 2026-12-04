@@ -334,31 +334,39 @@ describe("P4 engines", () => {
     it("refuses a go.mod that is a symlink", async () => {
       const outside = tree({ "go.mod": gomod("outside") });
       const r = tree({ "x.go": "package x\n" }, { "go.mod": join(outside, "go.mod") });
-      expect(await govuln(r, ["x.go"])).toMatchObject({ status: "error", detail: expect.stringContaining("go.mod is not a regular file") });
+      expect(await govuln(r, ["x.go"])).toMatchObject({ status: "error", detail: expect.stringContaining("go.mod links outside the repository") });
     });
 
     it("refuses a symlinked Go source anywhere in the checkout", async () => {
       const outside = tree({ "x.go": "package lib\n" });
       const r = tree({ "go.mod": gomod("m"), "main.go": MAIN }, { "testdata/p/x.go": join(outside, "x.go") });
-      expect(await govuln(r, ["main.go"])).toMatchObject({ status: "error", detail: expect.stringContaining("testdata/p/x.go is not a regular file") });
+      expect(await govuln(r, ["main.go"])).toMatchObject({ status: "error", detail: expect.stringContaining("testdata/p/x.go links outside the repository") });
     });
 
     it("refuses a symlinked directory leading outside the repository", async () => {
       const outside = tree({ "x.go": "package priv\n" });
       const r = tree({ "go.mod": gomod("m"), "main.go": 'package main\n\nimport _ "example.com/m/_priv"\n\nfunc main() {}\n' }, { _priv: outside });
-      expect(await govuln(r, ["main.go"])).toMatchObject({ status: "error", detail: expect.stringContaining("_priv links to a directory outside the repository") });
+      expect(await govuln(r, ["main.go"])).toMatchObject({ status: "error", detail: expect.stringContaining("_priv links outside the repository") });
     });
 
     it("refuses a symlink behind a fake nested go.mod", async () => {
       const outside = tree({ "x.go": "package p\n" });
       const r = tree({ "go.mod": gomod("m"), "main.go": MAIN, "p/go.mod/keep": "" }, { "p/x.go": join(outside, "x.go") });
-      expect(await govuln(r, ["main.go"])).toMatchObject({ status: "error", detail: expect.stringContaining("p/x.go is not a regular file") });
+      expect(await govuln(r, ["main.go"])).toMatchObject({ status: "error", detail: expect.stringContaining("p/x.go links outside the repository") });
     });
 
-    it("accepts symlinks go never reads", async () => {
+    it("refuses a link outside the repository from a dot directory or a non-Go file", async () => {
+      const outside = tree({ "go.mod": gomod("outside"), "modules.txt": "" });
+      const dotted = tree({ ".ci/m/x.go": "package x\n" }, { ".ci/m/go.mod": join(outside, "go.mod") });
+      expect(await govuln(dotted, [".ci/m/x.go"])).toMatchObject({ status: "error", detail: expect.stringContaining(".ci/m/go.mod links outside") });
+      const vendored = tree({ "go.mod": gomod("m"), "main.go": MAIN }, { "vendor/modules.txt": join(outside, "modules.txt") });
+      expect(await govuln(vendored, ["main.go"])).toMatchObject({ status: "error", detail: expect.stringContaining("vendor/modules.txt links outside") });
+    });
+
+    it("accepts links that stay inside the repository", async () => {
       const r = tree(
         { "go.mod": gomod("m"), "main.go": MAIN, "AGENTS.md": "x\n", "web/pkg/index.js": "" },
-        { "CLAUDE.md": "AGENTS.md", "web/node_modules/.bin/tsc": "/usr/bin/env", "web/node_modules/pkg": "../pkg" },
+        { "CLAUDE.md": "AGENTS.md", "web/node_modules/pkg": "../pkg", "web/node_modules/.bin/tsc": "../pkg/index.js", dangling: "nowhere" },
       );
       expect(await govuln(r, ["main.go"])).toMatchObject({ status: "clean" });
     });
@@ -412,6 +420,15 @@ describe("P4 engines", () => {
         });
         expect(result.findings).toEqual([]);
         expect(result.preExisting).toBeGreaterThan(0);
+      });
+
+      it("survives a path that is a file at base and a directory at head", async () => {
+        const result = await deltaScan({ "go.mod": gomod("m"), "main.go": MAIN, a: "x\n" }, (r) => {
+          rmSync(join(r, "a"));
+          mkdirSync(join(r, "a"));
+          writeFileSync(join(r, "a/x.go"), "package a\n");
+        });
+        expect(result.engines[0]).toMatchObject({ status: "clean" });
       });
 
       it("scans the base module when the change merges a nested module back", async () => {
