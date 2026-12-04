@@ -71,6 +71,11 @@ export function claudeQueryOptions(o: HarnessOpenOptions, abortController: Abort
       CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1",
       ENABLE_CLAUDEAI_MCP_SERVERS: "false",
     },
+    // An SDK callback, not a settings hook: it runs in Leveret's process, and no settings file can add one.
+    ...(o.onStop ? { hooks: { Stop: [{ hooks: [async () => {
+      const reason = o.onStop!();
+      return reason ? { decision: "block" as const, reason } : {};
+    }] }] } } : {}),
     abortController,
     stderr,
     ...(launcher ? launcherSpawn(launcher, stderr) : {}),

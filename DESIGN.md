@@ -319,9 +319,12 @@ before accepting the result; a rejected submission returns the validation error 
 the model, which may correct it. The first accepted submission is the phase result:
 the runner consumes the accepted arguments directly, never parses assistant text as
 JSON, and ends the turn itself (Codex has no end-turn-on-tool option) after a short
-grace period that lets the harness end on its own and report its token usage. A phase
-that ends without a submission is retried once; one that exceeds its deadline or is
-aborted is not. A turn aborted at its deadline gets a bounded grace to report its
+grace period that lets the harness end on its own and report its token usage. When the
+model ends its turn without a submission, the runner reminds it once, in the same
+conversation and turn: a Claude Agent SDK `Stop` hook for Claude, a follow-up
+`session/prompt` for the ACP harnesses. Codex's `exec` cannot continue a turn, so it gets
+no reminder. A phase that still ends without a submission is retried once; one that
+exceeds its deadline or is aborted is not. A turn aborted at its deadline gets a bounded grace to report its
 terminal event, so a timed-out phase keeps its token usage.
 
 **Tools over MCP.** Leveret's tools (scan, diff, context, AST search, memory, Java

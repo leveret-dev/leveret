@@ -76,6 +76,16 @@ describe("ClaudeHarness", () => {
     expect(disallowedTools).toEqual(["Read(//home/leveret/.claude/**)", "Read(//proc/**)", "Read(//dev/fd/**)"]);
   });
 
+  it("blocks Claude's stop with the reminder onStop returns, through an SDK hook, and adds none without onStop", async () => {
+    const reminders = ["submit now", undefined];
+    const options = claudeQueryOptions({ ...open, onStop: () => reminders.shift() }, new AbortController(), () => {});
+    const stop = options.hooks!.Stop![0]!.hooks[0]!;
+    const call = () => stop({ hook_event_name: "Stop", stop_hook_active: false } as never, undefined, { signal: new AbortController().signal });
+    expect(await call()).toEqual({ decision: "block", reason: "submit now" });
+    expect(await call()).toEqual({});
+    expect(claudeQueryOptions(open, new AbortController(), () => {}).hooks).toBeUndefined();
+  });
+
   it("leaves effort unset when none is given", async () => {
     const { query, calls } = fakeQuery([]);
     await collect((await new ClaudeHarness(query).open({ ...open, effort: undefined })).runTurn("x", new AbortController().signal));

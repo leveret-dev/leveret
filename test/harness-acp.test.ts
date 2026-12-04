@@ -261,6 +261,31 @@ handlers["session/set_config_option"] = (m) => reply(m.id, { configOptions: m.pa
   });
 });
 
+describe("AcpHarness stop reminder", () => {
+  it("sends the prompt onStop returns in the same session and turn, summing the usage of both prompts", async () => {
+    const fake = fakeAgent(`handlers["session/prompt"] = (m) => reply(m.id, { stopReason: "end_turn", usage: { inputTokens: 10, cachedReadTokens: 0, outputTokens: 1 } });`);
+    const reminders = ["submit now"];
+    const session = await new AntigravityHarness(fake.command).open({ ...open, onStop: () => reminders.shift() });
+    expect(await collect(session.runTurn("review", never))).toEqual([
+      { type: "terminal", status: "completed", usage: { input: 20, cachedInput: 0, cacheWrite: 0, output: 2, reasoning: 0 } },
+    ]);
+    await session.close();
+    expect(sent(fake.record(), "session/prompt")).toEqual([
+      { sessionId: "s-1", prompt: [{ type: "text", text: "review" }] },
+      { sessionId: "s-1", prompt: [{ type: "text", text: "submit now" }] },
+    ]);
+  });
+
+  it("does not remind a turn that failed", async () => {
+    const fake = fakeAgent(`handlers["session/prompt"] = (m) => reply(m.id, { stopReason: "refusal" });`);
+    let asked = 0;
+    const session = await new AntigravityHarness(fake.command).open({ ...open, onStop: () => { asked++; return "submit now"; } });
+    expect((await collect(session.runTurn("review", never))).at(-1)).toMatchObject({ status: "failed" });
+    await session.close();
+    expect(asked).toBe(0);
+  });
+});
+
 describe("AcpHarness permissions", () => {
   it("allows Leveret's tools and read-only kinds once, and rejects anything that writes or executes", async () => {
     const fake = fakeAgent(`

@@ -563,6 +563,9 @@ export class HarnessPool {
 }
 
 /** How long a harness may keep its turn after an accepted submission before Leveret ends it (it reports usage only when the turn ends). */
+/** What a turn that ends without a submission is told, once, in the same conversation. */
+export const SUBMISSION_NUDGE = `You ended your turn without calling \`leveret_submit_phase\`. Call it now with your result; produce nothing else.`;
+
 export const SUBMIT_GRACE_MS = 30_000;
 /** How long a turn aborted at its phase deadline may take to report its terminal event, and with it its usage. */
 export const TERMINAL_GRACE_MS = 10_000;
@@ -644,8 +647,8 @@ function measuredTool(tool: LeveretTool, options: RunPhaseOptions, attempt: numb
 /**
  * Runs one phase as one harness turn: Leveret's tools and the phase's submission tool are served over MCP on a
  * socket of the phase's own, the first accepted `leveret_submit_phase` is the phase result, and the turn ends
- * after it (spec section 7). A phase without a submission is retried once, unless its deadline or the caller
- * aborted it.
+ * after it (spec section 7). A turn that ends without a submission is reminded once (`onStop`); a phase still
+ * without one is retried once, unless its deadline or the caller aborted it.
  */
 let socketCount = 0;
 
@@ -660,6 +663,7 @@ export async function runPhase(options: RunPhaseOptions): Promise<unknown> {
     if (options.attemptCounter) options.attemptCounter.count = attempt;
     const context = { phase: options.phase, attempt };
     let submitted = false;
+    let nudged = false;
     /** Set once the attempt has failed: a later submission would be accepted and then discarded. */
     let failed = false;
     let phaseResult: unknown;
@@ -718,6 +722,13 @@ export async function runPhase(options: RunPhaseOptions): Promise<unknown> {
         },
         env: runtime.env,
         web: runtime.web,
+        // One reminder in the same conversation: cheaper than rerunning the phase, and it keeps what the model gathered.
+        onStop: () => {
+          if (submitted || nudged || signal.aborted) return undefined;
+          nudged = true;
+          backgroundAudit(options.audit?.record("result", "submission_nudged", {}, context));
+          return SUBMISSION_NUDGE;
+        },
       });
       consumed = (async () => {
         const opened = await opening;
@@ -1100,6 +1111,8 @@ export async function runReview(options: ReviewOptions): Promise<void> {
         system_prompt_version: PHASE_INSTRUCTIONS_VERSION,
         discovery_contract: runtime.discoveryMode === "specialized/v1" ? SPECIALIZED_DISCOVERY : "single",
         verifier_role: "targeted-verifier",
+        // The model sees it when it stops without a result.
+        submission_nudge_sha256: sha256(SUBMISSION_NUDGE),
         phase_deadline_ms: runtime.deadlineMs,
         sandbox: sandbox.sandbox,
         harness_images: images,

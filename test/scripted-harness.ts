@@ -42,8 +42,9 @@ export class ScriptedHarness implements Harness {
         }));
         let error: string | undefined;
         try {
-          await script({
-            prompt,
+          // A prompt `onStop` returns continues the same turn, as the real harnesses do.
+          for (let text: string | undefined = prompt; text !== undefined; text = signal.aborted ? undefined : options.onStop?.()) await script({
+            prompt: text,
             options,
             signal,
             async call(name, args) {

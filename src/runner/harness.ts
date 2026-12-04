@@ -60,6 +60,12 @@ export interface HarnessOpenOptions {
   env: Record<string, string>;
   /** `off` turns the harness's own web tools off (default `on`); the container's egress proxy blocks the rest. */
   web?: "on" | "off";
+  /**
+   * Called when the model ends its turn on its own. A returned prompt continues the same conversation, in the
+   * same turn, instead of ending it; the caller bounds how often it returns one. Codex ignores it: `codex exec`
+   * cannot continue a turn.
+   */
+  onStop?: () => string | undefined;
 }
 
 export interface HarnessSession {
