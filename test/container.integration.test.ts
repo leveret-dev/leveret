@@ -103,8 +103,16 @@ describe.skipIf(built.length === 0).each(built.length ? built : (["claude"] as c
     for (const line of caps) expect(line.split(/\s+/)[1], line).toBe("0000000000000000");
   });
 
-  it("bounds the processes the harness can start and the size of /tmp", async () => {
+  it("bounds the processes the harness can start, its memory with no swap, its CPUs and the size of /tmp", async () => {
     expect((await inContainer("cat", ["/sys/fs/cgroup/pids.max"])).stdout.trim()).toBe("1024");
+    expect((await inContainer("cat", ["/sys/fs/cgroup/memory.max"])).stdout.trim()).toBe(String(4 * 1024 ** 3));
+    // Without swap accounting in the kernel the file is absent, and there is no swap to bound.
+    expect((await inContainer("sh", ["-c", "f=/sys/fs/cgroup/memory.swap.max; if test -e $f; then cat $f; else echo 0; fi"])).stdout.trim()).toBe("0");
+    // A rootful runtime bounds CPUs by default: two, or the daemon's count when lower.
+    const { cpus } = await containerIdentity(runtime as "docker" | "podman");
+    if (cpus) {
+      expect((await inContainer("cat", ["/sys/fs/cgroup/cpu.max"])).stdout.trim()).toBe(`${Math.min(2, cpus) * 100000} 100000`);
+    }
     const tmp = (await inContainer("sh", ["-c", "awk '$2 == \"/tmp\" { print $4 }' /proc/self/mounts"])).stdout;
     expect(tmp).toMatch(/(^|,)size=1048576k(,|$)/m);
   });

@@ -93,6 +93,8 @@ export interface ContainerIdentity {
   user: string;
   /** Rootless Podman maps the host user to the same uid inside (`--userns keep-id`). */
   keepId: boolean;
+  /** The daemon's CPU count (a VM's or a remote daemon's may differ from this host's); absent under a rootless runtime. */
+  cpus?: number;
   /** Set when the run's files must be handed to `CONTAINER_UID` (the runner runs as root). */
   owner?: Owner;
 }
@@ -110,8 +112,9 @@ export async function containerIdentity(runtime: ContainerRuntime): Promise<Cont
   } else if ((await runtimeCall(runtime, ["info", "--format", "{{json .SecurityOptions}}"])).includes("rootless")) {
     return { user: "0:0", keepId: false };
   }
-  if (uid === 0) return { user: `${CONTAINER_UID}:${CONTAINER_UID}`, keepId: false, owner: { uid: CONTAINER_UID, gid: CONTAINER_UID } };
-  return { user: `${uid}:${gid}`, keepId: false };
+  const cpus = Number(await runtimeCall(runtime, ["info", "--format", runtime === "podman" ? "{{.Host.CPUs}}" : "{{.NCPU}}"]));
+  if (uid === 0) return { user: `${CONTAINER_UID}:${CONTAINER_UID}`, keepId: false, cpus, owner: { uid: CONTAINER_UID, gid: CONTAINER_UID } };
+  return { user: `${uid}:${gid}`, keepId: false, cpus };
 }
 
 async function chownTree(root: string, { uid, gid }: Owner): Promise<void> {
@@ -131,6 +134,54 @@ export interface ContainerSpec {
   nodeModules: string;
   /** Mounts the home read-only, but for these paths under it (`HARNESS_WRITABLE_HOME`). */
   writable?: { files: readonly string[]; dirs: readonly string[] };
+  limits: ContainerLimits;
+}
+
+/**
+ * Memory (no swap beyond it) and CPUs of a harness container, in the runtime's notation (`4g`, `2`). Without
+ * `cpus`, a rootful runtime gets two, or the daemon's count when lower (Docker refuses a quota above it); a
+ * rootless one stays unbounded, since its `cpu` cgroup controller is not delegated by default and the runtime
+ * would refuse to start.
+ */
+export interface ContainerLimits {
+  memory: string;
+  cpus?: string;
+}
+
+/** The container's memory limit in bytes: cgroup v2, then v1; unlimited reads as `max` or a near-2^63 number, no controller as `missing`. */
+const MEMORY_MAX = "cat /sys/fs/cgroup/memory.max 2>/dev/null || cat /sys/fs/cgroup/memory/memory.limit_in_bytes 2>/dev/null || echo missing";
+
+export const DEFAULT_CONTAINER_LIMITS: ContainerLimits = { memory: "4g" };
+
+function withDefaultCpus(limits: ContainerLimits, daemonCpus: number | undefined): ContainerLimits {
+  return limits.cpus || !daemonCpus ? limits : { ...limits, cpus: String(Math.min(2, daemonCpus)) };
+}
+
+/** The limits a container of `runtime` gets: `limits` with the default CPUs applied, for the run's record. */
+export async function effectiveLimits(runtime: ContainerRuntime, limits: ContainerLimits): Promise<ContainerLimits> {
+  return withDefaultCpus(limits, (await containerIdentity(runtime)).cpus);
+}
+
+/** A size in the runtime's own notation (go-units RAMInBytes, binary units) in bytes; undefined when the runtime would refuse it. */
+function memoryBytes(size: string): number | undefined {
+  const match = /^(\d+(?:\.\d+)?) ?([kmgtp])?i?b?$/i.exec(size);
+  return match ? Math.floor(Number(match[1]) * 1024 ** "bkmgtp".indexOf(match[2]?.toLowerCase() ?? "b")) : undefined;
+}
+
+/**
+ * The limits `LEVERET_CONTAINER_MEMORY` and `LEVERET_CONTAINER_CPUS` set. The runtime checks their notation, but
+ * reads a zero as no limit at all, and rounds memory to whole bytes and CPUs to a quota, so a value that would
+ * round to zero (`0.5` bytes, `1e-12` CPUs) is refused here: memory below 1 byte, CPUs below 0.01.
+ */
+export function containerLimits(env: Record<string, string | undefined>): ContainerLimits {
+  const memory = env.LEVERET_CONTAINER_MEMORY || DEFAULT_CONTAINER_LIMITS.memory;
+  const cpus = env.LEVERET_CONTAINER_CPUS;
+  const bytes = memoryBytes(memory);
+  if (bytes !== undefined && bytes < 1) {
+    throw new Error(`LEVERET_CONTAINER_MEMORY must be at least 1 byte, not ${JSON.stringify(memory)}`);
+  }
+  if (cpus && !(Number(cpus) >= 0.01 && Number.isFinite(Number(cpus)))) throw new Error(`LEVERET_CONTAINER_CPUS must be at least 0.01, not ${JSON.stringify(cpus)}`);
+  return cpus ? { memory, cpus } : { memory };
 }
 
 function volume(source: string, target: string, readOnly: boolean): string[] {
@@ -146,8 +197,11 @@ export function runArgs(spec: ContainerSpec): string[] {
     "run", "-d", "--rm", "--init", "--pull", "never", "--name", spec.name,
     "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--user", spec.user,
     ...(spec.keepId ? ["--userns", "keep-id"] : []),
-    // A hostile checkout can make the harness fork or fill /tmp (host memory): both are bounded.
+    // A hostile checkout can make the harness fork, fill /tmp or read without end (a file linked to /dev/zero): the
+    // processes, /tmp and memory (with no swap past it) are bounded, so the host's are not exhausted.
     "--read-only", "--tmpfs", "/tmp:size=1g", "--pids-limit", "1024",
+    "--memory", spec.limits.memory, "--memory-swap", spec.limits.memory,
+    ...(spec.limits.cpus ? ["--cpus", spec.limits.cpus] : []),
     // The home is writable, unless only some paths under it are; the working directory beneath it is not, so the
     // harness can neither rewrite Leveret's instructions nor the checkout. The socket's directory is read-only so it
     // cannot be replaced; connecting to a Unix socket needs write permission on the socket, which a read-only
@@ -191,7 +245,7 @@ export function egressProxyArgs(spec: ContainerSpec, allow: readonly string[]): 
   return [
     "run", "-d", "--rm", "--init", "--pull", "never", "--name", `${spec.name}-egress`, "--network", `container:${spec.name}`,
     "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--user", `${PROXY_UID}:${PROXY_UID}`,
-    "--read-only", "--pids-limit", "64",
+    "--read-only", "--pids-limit", "64", "--memory", "256m", "--memory-swap", "256m",
     ...volume(join(spec.packageDir, "dist"), `${LEVERET_PACKAGE_MOUNT}/dist`, true),
     ...volume(join(spec.packageDir, "package.json"), `${LEVERET_PACKAGE_MOUNT}/package.json`, true),
     spec.image, "node", `${LEVERET_PACKAGE_MOUNT}/dist/runner/egress-proxy.js`, String(EGRESS_PROXY_PORT), ...allow,
@@ -310,6 +364,8 @@ export interface StartContainerOptions {
   web?: "on" | "off";
   /** Further allowlist entries (`host` or `host:port`) for the egress proxy, after the harness's provider hosts. */
   allow?: readonly string[];
+  /** Default `DEFAULT_CONTAINER_LIMITS`. */
+  limits?: ContainerLimits;
 }
 
 const run = promisify(execFile);
@@ -361,6 +417,7 @@ export async function startContainer(options: StartContainerOptions): Promise<Co
     user: identity.user,
     nodeModules: await realpath(join(packageDir, "node_modules")),
     writable: HARNESS_WRITABLE_HOME[options.harness],
+    limits: withDefaultCpus(options.limits ?? DEFAULT_CONTAINER_LIMITS, identity.cpus),
   };
   const allow = web === "off" ? [...HARNESS_PROVIDER_HOSTS[options.harness], ...(options.allow ?? [])] : undefined;
   const sidecar = `${spec.name}-egress`;
@@ -375,6 +432,12 @@ export async function startContainer(options: StartContainerOptions): Promise<Co
   };
   try {
     await runtimeCall(runtime, netLockArgs(spec, hostAddresses(), allow ? PROXY_UID : undefined));
+    // A runtime that cannot limit memory (rootless on cgroup v1, or without systemd) drops --memory with a warning.
+    // The kernel rounds the limit down to a page, so an applied one is at most what was asked for.
+    const memoryMax = (await runtimeCall(runtime, ["exec", "--user", spec.user, spec.name, "sh", "-c", MEMORY_MAX])).trim();
+    if (!/^\d+$/.test(memoryMax) || Number(memoryMax) > (memoryBytes(spec.limits.memory) ?? 2 ** 62)) {
+      throw new Error(`${runtime} did not apply the container memory limit of ${spec.limits.memory} (the cgroup reports ${JSON.stringify(memoryMax)}): a rootless runtime needs cgroup v2 with systemd`);
+    }
     if (allow) {
       // Tracked before it starts: a signal or a failure during `run` must not leave it behind.
       live.set(sidecar, runtime);

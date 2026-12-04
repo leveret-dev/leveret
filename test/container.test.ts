@@ -4,7 +4,7 @@ import { lstat, mkdtemp, readdir, readFile, readlink, stat } from "node:fs/promi
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { CONTAINER_UID, containerIdentity, containerLauncher, EGRESS_PROXY_ENV, egressProxyArgs, execArgs, LEVERET_IMAGES, LEVERET_PACKAGE_DIR, netLockArgs, PROXY_UID, resolveSandbox, runArgs, shareWithContainer, startContainer, type ContainerSpec } from "../src/runner/container.js";
+import { CONTAINER_UID, containerIdentity, containerLimits, containerLauncher, effectiveLimits, EGRESS_PROXY_ENV, egressProxyArgs, execArgs, LEVERET_IMAGES, LEVERET_PACKAGE_DIR, netLockArgs, PROXY_UID, resolveSandbox, runArgs, shareWithContainer, startContainer, type ContainerLimits, type ContainerSpec } from "../src/runner/container.js";
 import { HarnessPool } from "../src/runner/runner.js";
 import { ScriptedHarness } from "./scripted-harness.js";
 import { HARNESS_PROVIDER_HOSTS, HARNESS_SETTINGS_DIR, HARNESS_WRITABLE_HOME, harnessEnv } from "../src/runner/harness-env.js";
@@ -153,6 +153,7 @@ describe("container argv", () => {
   };
   const spec: ContainerSpec = {
     runtime: "docker", name: "leveret-abc", image: "leveret-claude:1", user: "1000:1000", run, packageDir: "/opt/pkg", nodeModules: "/store/node_modules",
+    limits: { memory: "3g", cpus: "1.5" },
   };
 
   it("runs the harness container without capabilities, read-only, with only the run's mounts", () => {
@@ -160,6 +161,7 @@ describe("container argv", () => {
       "run", "-d", "--rm", "--init", "--pull", "never", "--name", "leveret-abc",
       "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--user", "1000:1000",
       "--read-only", "--tmpfs", "/tmp:size=1g", "--pids-limit", "1024",
+      "--memory", "3g", "--memory-swap", "3g", "--cpus", "1.5",
       "-v", "/tmp/leveret-run-1/home:/home/leveret",
       "-v", "/tmp/leveret-run-1/work:/home/leveret/work:ro",
       "-v", "/src/repo:/home/leveret/work/project:ro",
@@ -185,6 +187,19 @@ describe("container argv", () => {
     ].join(" "));
   });
 
+  it("bounds memory at 4g, and CPUs only by default, unless LEVERET_CONTAINER_MEMORY and LEVERET_CONTAINER_CPUS say otherwise", () => {
+    expect(containerLimits({})).toEqual({ memory: "4g" });
+    expect(containerLimits({ LEVERET_CONTAINER_MEMORY: "", LEVERET_CONTAINER_CPUS: "" })).toEqual({ memory: "4g" });
+    expect(containerLimits({ LEVERET_CONTAINER_MEMORY: "512m", LEVERET_CONTAINER_CPUS: "0.5" })).toEqual({ memory: "512m", cpus: "0.5" });
+    // The runtime reads a zero, or a value it rounds to zero, as no limit at all.
+    for (const tiny of ["0.5", "0.5b", "0.0000000001g"]) expect(() => containerLimits({ LEVERET_CONTAINER_MEMORY: tiny })).toThrow(/LEVERET_CONTAINER_MEMORY/);
+    expect(containerLimits({ LEVERET_CONTAINER_MEMORY: "0.5g" })).toEqual({ memory: "0.5g" });
+    expect(() => containerLimits({ LEVERET_CONTAINER_CPUS: "0.009" })).toThrow(/LEVERET_CONTAINER_CPUS/);
+    for (const zero of ["0", "0g", "0.0"]) expect(() => containerLimits({ LEVERET_CONTAINER_MEMORY: zero })).toThrow(/LEVERET_CONTAINER_MEMORY/);
+    for (const zero of ["0", "0.0", "-1", "none", "Infinity", "1e-12"]) expect(() => containerLimits({ LEVERET_CONTAINER_CPUS: zero })).toThrow(/LEVERET_CONTAINER_CPUS/);
+    expect(runArgs({ ...spec, limits: { memory: "4g" } }).join(" ")).toContain("--memory 4g --memory-swap 4g -v");
+  });
+
   it("refuses a mount path containing ':'", () => {
     expect(() => runArgs({ ...spec, run: { ...run, checkout: "/src/a:b" } })).toThrow(/':'/);
   });
@@ -206,7 +221,7 @@ describe("container argv", () => {
     expect(egressProxyArgs(spec, ["api.anthropic.com", "platform.claude.com"])).toEqual([
       "run", "-d", "--rm", "--init", "--pull", "never", "--name", "leveret-abc-egress", "--network", "container:leveret-abc",
       "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--user", `${PROXY_UID}:${PROXY_UID}`,
-      "--read-only", "--pids-limit", "64",
+      "--read-only", "--pids-limit", "64", "--memory", "256m", "--memory-swap", "256m",
       "-v", "/opt/pkg/dist:/opt/leveret/dist:ro",
       "-v", "/opt/pkg/package.json:/opt/leveret/package.json:ro",
       "leveret-claude:1", "node", "/opt/leveret/dist/runner/egress-proxy.js", "3128", "api.anthropic.com", "platform.claude.com",
@@ -249,7 +264,7 @@ describe("container argv", () => {
 
 /**
  * A fake `docker` and `podman` on PATH that log their argv to FAKE_RUNTIME_LOG: `image inspect` fails with
- * FAKE_IMAGE_ERROR when set, `info` prints FAKE_INFO, `run -d` prints a container id, the rest succeed.
+ * FAKE_IMAGE_ERROR when set, `info` prints FAKE_CPUS (default 1) for a CPU count and FAKE_INFO otherwise, `run -d` prints a container id, the rest succeed.
  */
 describe("startContainer and the harness pool with a fake runtime", () => {
   const fake = mkdtempSync(join(tmpdir(), "leveret-fake-runtime-"));
@@ -258,9 +273,10 @@ describe("startContainer and the harness pool with a fake runtime", () => {
 echo "$*" >> "$FAKE_RUNTIME_LOG"
 case "$1 $2" in
   "image inspect") if [ -n "\${FAKE_IMAGE_ERROR:-}" ]; then echo "$FAKE_IMAGE_ERROR" >&2; exit 1; fi; echo "[]" ;;
-  "info --format") echo "$FAKE_INFO" ;;
+  "info --format") case "$3" in *CPU*) echo "\${FAKE_CPUS:-1}" ;; *) echo "$FAKE_INFO" ;; esac ;;
   "run -d") echo 0123abcd ;;
-  "exec --user") if [ -n "\${FAKE_EXEC_ERROR:-}" ]; then echo "$FAKE_EXEC_ERROR" >&2; exit 1; fi ;;
+  "exec --user") case "$*" in *memory.max*) echo "\${FAKE_MEMORY_MAX:-1048576}"; exit 0 ;; esac
+    if [ -n "\${FAKE_EXEC_ERROR:-}" ]; then echo "$FAKE_EXEC_ERROR" >&2; exit 1; fi ;;
 esac
 `;
   for (const name of ["docker", "podman"]) writeFileSync(join(fake, name), script, { mode: 0o755 });
@@ -279,7 +295,7 @@ esac
     Object.assign(process.env, { PATH: `${fake}:${saved.PATH}`, FAKE_RUNTIME_LOG: log, FAKE_INFO: '["name=seccomp,profile=builtin"]', FAKE_IMAGE_ERROR: "", FAKE_EXEC_ERROR: "" });
   });
   afterEach(() => {
-    for (const name of ["PATH", "FAKE_RUNTIME_LOG", "FAKE_INFO", "FAKE_IMAGE_ERROR", "FAKE_EXEC_ERROR"]) {
+    for (const name of ["PATH", "FAKE_RUNTIME_LOG", "FAKE_INFO", "FAKE_CPUS", "FAKE_MEMORY_MAX", "FAKE_IMAGE_ERROR", "FAKE_EXEC_ERROR"]) {
       if (saved[name] === undefined) delete process.env[name];
       else process.env[name] = saved[name];
     }
@@ -296,12 +312,43 @@ esac
   it("runs the harness as a fixed non-root user when the runner is root, as 0:0 under rootless Docker, and as the host user otherwise", async () => {
     const own = `${process.getuid!()}:${process.getgid!()}`;
     expect(await containerIdentity("docker")).toEqual(root
-      ? { user: `${CONTAINER_UID}:${CONTAINER_UID}`, keepId: false, owner: { uid: CONTAINER_UID, gid: CONTAINER_UID } }
-      : { user: own, keepId: false });
+      ? { user: `${CONTAINER_UID}:${CONTAINER_UID}`, keepId: false, cpus: 1, owner: { uid: CONTAINER_UID, gid: CONTAINER_UID } }
+      : { user: own, keepId: false, cpus: 1 });
     process.env.FAKE_INFO = '["name=seccomp,profile=builtin","name=rootless"]';
     expect(await containerIdentity("docker")).toEqual({ user: "0:0", keepId: false });
     process.env.FAKE_INFO = "true";
     expect(await containerIdentity("podman")).toEqual({ user: own, keepId: true });
+  });
+
+  it("bounds CPUs by default under a rootful runtime only, and always when LEVERET_CONTAINER_CPUS is set", async () => {
+    const started = async (limits?: ContainerLimits) => {
+      const run = await newRun();
+      await (await startContainer({ runtime: "docker", harness: "claude", run, packageDir: pkg, limits })).stop();
+      return calls().filter((line) => line.startsWith("run -d")).at(-1)!;
+    };
+    expect(await effectiveLimits("docker", { memory: "4g" })).toEqual({ memory: "4g", cpus: "1" });
+    // Two, or the daemon's count when lower: Docker Desktop's VM may have fewer CPUs than this host.
+    expect(await started()).toContain("--memory 4g --memory-swap 4g --cpus 1 ");
+    process.env.FAKE_CPUS = "8";
+    expect(await started()).toContain("--memory 4g --memory-swap 4g --cpus 2 ");
+    process.env.FAKE_INFO = '["name=rootless"]';
+    expect(await started()).not.toContain("--cpus");
+    expect(await effectiveLimits("docker", { memory: "4g" })).toEqual({ memory: "4g" });
+    expect(await started({ memory: "1g", cpus: "0.5" })).toContain("--memory 1g --memory-swap 1g --cpus 0.5 ");
+  });
+
+  it("refuses a container whose runtime dropped the memory limit, and removes it", async () => {
+    const run = await newRun("claude");
+    // cgroup v2 unlimited, cgroup v1 unlimited, no memory controller, and a parent slice's larger limit.
+    for (const reported of ["max", "9223372036854771712", "missing", String(32 * 1024 ** 3)]) {
+      process.env.FAKE_MEMORY_MAX = reported;
+      await expect(startContainer({ runtime: "docker", harness: "claude", run, packageDir: pkg })).rejects.toThrow(/did not apply the container memory limit of 4g/);
+      const name = /--name (\S+)/.exec(calls().filter((line) => line.startsWith("run -d")).at(-1)!)![1];
+      expect(calls()).toContain(`rm -f ${name}`);
+    }
+    // The kernel rounds the limit down to a page.
+    process.env.FAKE_MEMORY_MAX = String(4 * 1024 ** 3 - 4096);
+    await (await startContainer({ runtime: "docker", harness: "claude", run, packageDir: pkg })).stop();
   });
 
   it.skipIf(!root)("hands the run's home, work/ and socket directory to the container user", async () => {
