@@ -74,8 +74,8 @@ import { ClaudeHarness } from "./harness-claude.js";
 import { CodexHarness } from "./harness-codex.js";
 import { GrokHarness } from "./harness-grok.js";
 import { AntigravityHarness, ANTIGRAVITY_APP_DIR } from "./harness-antigravity.js";
-import { CONTAINER_MCP_COMMAND, containerLimits, DEFAULT_CONTAINER_LIMITS, effectiveLimits, EGRESS_PROXY_ENV, type ContainerLimits, LEVERET_IMAGE, onPath, onSignal, resolveSandbox, startContainer, type Container, type SandboxChoice } from "./container.js";
-import { latestArchives, type HarnessArchive } from "./harness-install.js";
+import { CONTAINER_MCP_COMMAND, containerLimits, DEFAULT_CONTAINER_LIMITS, effectiveLimits, EGRESS_PROXY_ENV, type ContainerLimits, type HarnessArchive, LEVERET_IMAGE, onPath, onSignal, resolveSandbox, startContainer, type Container, type SandboxChoice } from "./container.js";
+import { latestArchives } from "./harness-install.js";
 import { prepareRun, type RunDir, type Sandbox } from "./run-dir.js";
 
 export type HarnessId = Harness["id"];
@@ -486,7 +486,7 @@ export interface HarnessPoolOptions {
   factory?: HarnessFactory;
   limits?: ContainerLimits;
   /** Each harness's archive, picked once at the review's start, so every container of the review runs the same version. */
-  archives?: Record<string, HarnessArchive>;
+  archives?: Partial<Record<HarnessId, HarnessArchive>>;
 }
 
 /**
@@ -530,7 +530,7 @@ export class HarnessPool {
         await chmod(copy, 0o600);
         login = { source: found.source, copy, original };
       }
-      if (options.sandbox.sandbox === "container") container = await startContainer({ runtime: options.sandbox.runtime, harness: id, run, web, limits: options.limits, archive: options.archives?.[id]?.archive });
+      if (options.sandbox.sandbox === "container") container = await startContainer({ runtime: options.sandbox.runtime, harness: id, run, web, limits: options.limits, archive: options.archives?.[id] });
       return {
         id,
         run,
@@ -1037,7 +1037,7 @@ export async function runReview(options: ReviewOptions): Promise<void> {
     if (webless) throw new Error(`${webless} runs on Antigravity, whose web tools cannot be turned off: give it web access or route it to another harness`);
     const harnesses = [...new Set(Object.values(routing.routes).map((route) => route.harness))].sort();
     // Picked once: an update during the review publishes a newer archive, which this review never mixes in.
-    const archives = sandbox.sandbox === "container" ? await latestArchives(sandbox.runtime, harnesses) : undefined;
+    const archives = sandbox.sandbox === "container" ? await latestArchives(sandbox.runtime, [...new Set(active.map((agent) => routing.routes[agent].harness))].sort()) : undefined;
     // What a container without web access may reach, per harness that runs one.
     const egressAllowlist = sandbox.sandbox === "container" && webOff
       ? Object.fromEntries([...new Set(active.filter((agent) => web[agent].web === "off").map((agent) => routing.routes[agent].harness))].sort().map((harness) => [harness, HARNESS_PROVIDER_HOSTS[harness]]))

@@ -4,11 +4,11 @@ import { chmod, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { CONTAINER_MCP_COMMAND, CONTAINER_UID, containerIdentity, LEVERET_IMAGE, LEVERET_PACKAGE_DIR, resolveSandbox, startContainer, type Container, type ContainerRuntime } from "../src/runner/container.js";
+import { CONTAINER_MCP_COMMAND, CONTAINER_UID, containerIdentity, type HarnessArchive, LEVERET_IMAGE, LEVERET_PACKAGE_DIR, resolveSandbox, startContainer, type Container, type ContainerRuntime } from "../src/runner/container.js";
 import type { Harness } from "../src/runner/harness.js";
 import { HARNESS_INSTALL, latestArchives } from "../src/runner/harness-install.js";
 import { startLeveretMcp, type LeveretMcp } from "../src/runner/mcp-server.js";
-import { HARNESS_INSTRUCTIONS_FILE, HARNESS_SETTINGS_DIR, HARNESS_WRITABLE_HOME } from "../src/runner/harness-env.js";
+import { HARNESS_CLI_PATHS, HARNESS_INSTRUCTIONS_FILE, HARNESS_SETTINGS_DIR, HARNESS_WRITABLE_HOME } from "../src/runner/harness-env.js";
 import { prepareRun, type RunDir } from "../src/runner/run-dir.js";
 
 // Needs Docker or Podman, the harness image (`npm run container:build`), the harnesses (`leveret-harness install`) and the built package (`npm run build`).
@@ -24,11 +24,11 @@ function available(): { runtime?: string; skip?: string } {
 }
 const { runtime, skip } = available();
 const imageBuilt = Boolean(runtime) && spawnSync(runtime!, ["image", "inspect", LEVERET_IMAGE], { stdio: "ignore" }).status === 0;
-const archives: Partial<Record<Harness["id"], string>> = {};
+const archives: Partial<Record<Harness["id"], HarnessArchive>> = {};
 if (imageBuilt) {
   for (const harness of Object.keys(HARNESS_INSTALL) as Harness["id"][]) {
     const found = await latestArchives(runtime as ContainerRuntime, [harness]).catch(() => undefined);
-    if (found) archives[harness] = found[harness]!.archive;
+    if (found) archives[harness] = found[harness];
   }
 }
 const built = Object.keys(archives) as Harness["id"][];
@@ -177,6 +177,8 @@ describe.skipIf(built.length === 0).each(built.length ? built : (["claude"] as c
     // Only this harness's settings directory and its CLI (from the archive, linked in ~/.local/bin) are in the home.
     expect((await inContainer("ls", ["-A", "/home/leveret"])).stdout.split("\n").filter((name) => name.startsWith(".")).sort()).toEqual([HARNESS_SETTINGS_DIR[harness], ".local"].sort());
     expect((await inContainer(HARNESS_INSTALL[harness].bin, ["--version"])).code).toBe(0);
+    // The CLI is mounted read-only: a checkout script the harness runs can neither replace it nor put a command on PATH.
+    for (const path of HARNESS_CLI_PATHS[harness]) expect((await write(`/home/leveret/${path}/node`)).code, path).not.toBe(0);
   });
 
   it("stops the process inside the container when the launched process is killed", async () => {

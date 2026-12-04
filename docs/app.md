@@ -21,15 +21,18 @@ npx leveret-harness install            # or name some: claude codex grok antigra
 
 The image contains no harness CLI. `leveret-harness install` runs each vendor's
 official installer, at its latest version, in a container whose home is a volume of
-its own (`leveret-harness-home-<harness>`), and archives the installed CLI into the
+its own (`leveret-harness-home-<harness>`), and archives the CLI's own files (its
+binaries and the runtime it unpacks, never its settings, logins or caches) into the
 volume `leveret-harness-archives`. Running it again updates each harness with its own
 update command (`claude update`, `codex update`, `grok update`, `agy update`) and
 archives a new version. A review picks each harness's latest archive once, at its
-start, and extracts it into each fresh per-run home, so reviews never share a home and
-an update never changes a running review. The archive name and its SHA-256 are part
+start, extracts it into each harness container's run directory and mounts those files
+read-only at their places in the fresh per-run home, so reviews never share a home,
+the harness can neither change its CLI nor put a command on `PATH`, and an update
+never changes a running review. The archive name and its SHA-256 are part
 of the reviewer identity. Deleting a `leveret-harness-home-<harness>` volume resets
 that harness: the next install starts from its installer again. The three newest
-archives of each harness are kept. Per-run homes live under `TMPDIR`; with the CLI
+archives of each harness are kept. Run directories live under `TMPDIR`; with the CLI
 extracted there, each takes 300 to 700 MB per harness container.
 
 Log in once with the harness's own command on the host (for example `codex login`),
@@ -276,7 +279,7 @@ node dist/app/server.js
 `--provider` and `LEVERET_RUNNER_PROVIDER` were removed and are refused: the harness
 implies the provider. Each harness runs in the
 `leveret-harness` image (built by `npm run container:build`), from its archive
-extracted into a per-run home (step 1 above), so
+mounted read-only into a per-run home (step 1 above), so
 host settings, skills, hooks, plugins and memory never load. Its working directory
 holds Leveret's standing instructions and the checkout under `project/`, so the
 checkout's own `AGENTS.md`, `CLAUDE.md`, skills, hooks and settings are material to

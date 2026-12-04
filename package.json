@@ -1,7 +1,7 @@
 {
   "name": "leveret",
   "version": "0.1.0",
-  "description": "leveret \u2014 self-hosted, hybrid engine for private code reviews: per-change static-analysis engine selection, normalized findings, graded filtering, over MCP.",
+  "description": "leveret — self-hosted, hybrid engine for private code reviews: per-change static-analysis engine selection, normalized findings, graded filtering, over MCP.",
   "type": "module",
   "bin": {
     "leveret": "dist/server.js",
@@ -25,8 +25,7 @@
     "dev": "tsx src/server.ts",
     "test": "vitest run",
     "test:inspect": "./inspect/gradlew -p inspect test",
-    "test:all": "npm test && npm run test:inspect",
-    "harness:install": "node dist/runner/harness-install.js install"
+    "test:all": "npm test && npm run test:inspect"
   },
   "license": "AGPL-3.0-or-later",
   "dependencies": {

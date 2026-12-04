@@ -68,6 +68,7 @@ describe("ClaudeHarness", () => {
         ANTHROPIC_API_KEY: "k",
         HOME: "/home/leveret",
         CLAUDE_CONFIG_DIR: "/home/leveret/.claude",
+        DISABLE_AUTOUPDATER: "1",
         CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1",
         ENABLE_CLAUDEAI_MCP_SERVERS: "false",
       },

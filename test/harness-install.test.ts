@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { LEVERET_IMAGE, resolveSandbox } from "../src/runner/container.js";
+import { HARNESS_CLI_PATHS } from "../src/runner/harness-env.js";
 import { autoupdateSettings, HARNESS_INSTALL, latestArchives, scheduleUpdates, UPDATE_SCRIPT, updateArgs } from "../src/runner/harness-install.js";
 
 describe("harness install settings", () => {
@@ -16,14 +17,12 @@ describe("harness install settings", () => {
     }
   });
 
-  it("installs or updates in the harness's own home volume, with the archive volume beside it and the excludes as arguments", () => {
+  it("installs or updates in the harness's own home volume, with the archive volume beside it and the CLI's paths as arguments", () => {
     const argv = updateArgs("grok");
-    expect(argv).toEqual(expect.arrayContaining(["-v", "leveret-harness-home-grok:/home/leveret", "-v", "leveret-harness-archives:/archives", "-e", "HOME=/home/leveret"]));
+    expect(argv).toEqual(expect.arrayContaining(["-v", "leveret-harness-home-grok:/home/leveret", "-v", "leveret-harness-archives:/archives", "-e", "HOME=/home/leveret", "--hostname", "leveret"]));
     expect(argv).toContain(`LEVERET_INSTALL=${HARNESS_INSTALL.grok.install}`);
     expect(argv).toContain("LEVERET_UPDATE=grok update");
-    const excludes = argv.slice(argv.indexOf(UPDATE_SCRIPT) + 2);
-    expect(excludes).toEqual(expect.arrayContaining([".cache", ".grok/config.toml", ".leveret-update.lock"]));
-    expect(argv[argv.indexOf(UPDATE_SCRIPT) - 3]).toBe(LEVERET_IMAGE);
+    expect(argv.slice(argv.indexOf(LEVERET_IMAGE))).toEqual([LEVERET_IMAGE, "sh", "-c", UPDATE_SCRIPT, "sh", ...HARNESS_CLI_PATHS.grok]);
   });
 });
 
@@ -73,6 +72,18 @@ describe("scheduleUpdates", () => {
     await vi.advanceTimersByTimeAsync(86_400_000);
     expect(update).toHaveBeenCalledTimes(25);
   });
+
+  it("skips a tick while that harness's previous update still runs", async () => {
+    let finish = () => {};
+    const update = vi.fn(() => new Promise<void>((resolve) => { finish = resolve; }));
+    const stop = scheduleUpdates("docker", { claude: "hourly", codex: "never", grok: "never", antigravity: "never" }, vi.fn(), update);
+    await vi.advanceTimersByTimeAsync(3 * 3_600_000);
+    expect(update).toHaveBeenCalledTimes(1);
+    finish();
+    await vi.advanceTimersByTimeAsync(3_600_000);
+    expect(update).toHaveBeenCalledTimes(2);
+    stop();
+  });
 });
 
 // The update script itself, in the real image, with a fake installer: needs Docker or Podman and the image.
@@ -91,24 +102,26 @@ describe.skipIf(!runtime)("the update script", () => {
   const archives = `leveret-test-archives-${id}`;
   afterEach(() => { spawnSync(runtime!, ["volume", "rm", "-f", home, archives], { stdio: "ignore" }); });
 
-  /** One update with a fake CLI whose installer writes version `version`, a cache and a settings file. */
+  /** One update with a fake CLI whose installer writes version `version` (followed by a comma, as a CLI might print it), a cache and a settings file; the CLI's mtime has nanoseconds, as Grok's unpacked runtime does. */
   const update = (version: string) => {
-    const install = `mkdir -p "$HOME/.local/bin" "$HOME/.cache/x" "$HOME/.fake" && printf '#!/bin/sh\\necho "fake ${version} (build)"\\n' > "$HOME/.local/bin/fake" && chmod +x "$HOME/.local/bin/fake" && echo s > "$HOME/.fake/settings.toml" && echo c > "$HOME/.cache/x/c"`;
+    const install = `mkdir -p "$HOME/.local/bin" "$HOME/.cache/x" "$HOME/.fake" && printf '#!/bin/sh\\necho "fake ${version}, (build)"\\n' > "$HOME/.local/bin/fake" && chmod +x "$HOME/.local/bin/fake" && touch -d "2020-01-01 00:00:00.123456789" "$HOME/.local/bin/fake" && echo s > "$HOME/.fake/settings.toml" && echo c > "$HOME/.cache/x/c"`;
     const result = spawnSync(runtime!, [
       "run", "--rm", "-v", `${home}:/home/leveret`, "-v", `${archives}:/archives`, "-e", "HOME=/home/leveret",
       "-e", "LEVERET_HARNESS=fake", "-e", "LEVERET_BIN=fake", "-e", `LEVERET_INSTALL=${install}`, "-e", `LEVERET_UPDATE=${install}`,
-      LEVERET_IMAGE, "sh", "-c", UPDATE_SCRIPT, "sh", ".cache", ".fake/settings.toml", ".leveret-update.lock",
+      LEVERET_IMAGE, "sh", "-c", UPDATE_SCRIPT, "sh", ".local/bin",
     ], { encoding: "utf8" });
     expect(result.stderr).not.toMatch(/error|cannot/i);
     return result.stdout.trim();
   };
   const inArchives = (script: string) => spawnSync(runtime!, ["run", "--rm", "-v", `${archives}:/archives:ro`, LEVERET_IMAGE, "sh", "-c", script], { encoding: "utf8" }).stdout;
 
-  it("archives a new version without the excluded paths, points latest at it, keeps three, and skips an unchanged version", () => {
+  it("archives only the CLI's paths of a new version, points latest at it, keeps three, and skips an unchanged version", () => {
     expect(update("1.0.0")).toBe("fake-1.0.0.tar.zst");
     expect(inArchives("cat /archives/fake.latest; tar --zstd -tf /archives/fake-1.0.0.tar.zst | sort").split("\n").filter(Boolean)).toEqual([
-      "fake-1.0.0.tar.zst", "./", "./.fake/", "./.local/", "./.local/bin/", "./.local/bin/fake",
+      "fake-1.0.0.tar.zst", ".local/bin/", ".local/bin/fake",
     ]);
+    // Grok re-unpacks its runtime (and fails on the read-only mount) unless the nanoseconds survive.
+    expect(inArchives("cd /tmp && tar --zstd -xf /archives/fake-1.0.0.tar.zst && stat -c %y .local/bin/fake")).toMatch(/\.123456789 /);
     expect(inArchives("sha256sum /archives/fake-1.0.0.tar.zst | cut -d ' ' -f 1")).toBe(inArchives("cat /archives/fake-1.0.0.tar.zst.sha256"));
     const before = inArchives("stat -c %Y /archives/fake-1.0.0.tar.zst");
     expect(update("1.0.0")).toBe("fake-1.0.0.tar.zst");

@@ -1,13 +1,13 @@
 import { execFile, spawn, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { accessSync, constants, existsSync } from "node:fs";
-import { chmod, chown, lchown, readdir, realpath, stat } from "node:fs/promises";
+import { chmod, chown, lchown, mkdir, readdir, realpath, stat } from "node:fs/promises";
 import { networkInterfaces } from "node:os";
 import { delimiter, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import type { Harness, ProcessLauncher } from "./harness.js";
-import { HARNESS_PROVIDER_HOSTS, HARNESS_WRITABLE_HOME } from "./harness-env.js";
+import { HARNESS_CLI_PATHS, HARNESS_PROVIDER_HOSTS, HARNESS_WRITABLE_HOME } from "./harness-env.js";
 import { CONTAINER_HOME, CONTAINER_MCP_DIR, type RunDir, type Sandbox } from "./run-dir.js";
 
 export type ContainerRuntime = "docker" | "podman";
@@ -19,6 +19,11 @@ const RUNTIMES: readonly ContainerRuntime[] = ["podman", "docker"];
  */
 export const LEVERET_IMAGE = "leveret-harness:1";
 /** The volume holding the harness archives; never mounted into a review container. */
+/**
+ * Every harness container, update containers included, gets this hostname: Grok names its unpacked runtime after
+ * the host, so only the same name lets a review reuse the archived runtime from its read-only mount.
+ */
+export const CONTAINER_HOSTNAME = "leveret";
 export const ARCHIVE_VOLUME = "leveret-harness-archives";
 /** Leveret's package (dist/, node_modules/ and package.json) is mounted here read-only, not baked into the image. */
 export const LEVERET_PACKAGE_MOUNT = "/opt/leveret";
@@ -131,6 +136,8 @@ export interface ContainerSpec {
   nodeModules: string;
   /** Mounts the home read-only, but for these paths under it (`HARNESS_WRITABLE_HOME`). */
   writable?: { files: readonly string[]; dirs: readonly string[] };
+  /** The extracted harness CLI: `paths` under `dir` are mounted read-only at the same paths under the home. */
+  cli?: { dir: string; paths: readonly string[] };
   limits: ContainerLimits;
 }
 
@@ -187,14 +194,23 @@ function volume(source: string, target: string, readOnly: boolean): string[] {
   return ["-v", `${source}:${target}${readOnly ? ":ro" : ""}`];
 }
 
-/** The `run` argv that extracts a harness archive into a per-run home, offline, as the harness user, keeping files already there. */
-export function extractArgs(archive: string, home: string, user: string, keepId: boolean, image = LEVERET_IMAGE): string[] {
+/** A review's harness archive (`latestArchives`): its name and the SHA-256 recorded when it was written. */
+export interface HarnessArchive { archive: string; sha256: string }
+
+/**
+ * The `run` argv that checks a harness archive against its recorded SHA-256 and extracts it into `dir`, offline,
+ * as the harness user. `dir` is the run's own CLI directory, outside the home: the review mounts the CLI paths
+ * from it read-only.
+ */
+export function extractArgs({ archive, sha256 }: HarnessArchive, dir: string, user: string, keepId: boolean, image = LEVERET_IMAGE): string[] {
   if (!/^[a-z]+-[0-9][0-9A-Za-z.+-]*\.tar\.zst$/.test(archive)) throw new Error(`not a harness archive: ${archive}`);
+  if (!/^[0-9a-f]{64}$/.test(sha256)) throw new Error(`not a SHA-256: ${sha256}`);
   return [
     "run", "--rm", "--pull", "never", "--network", "none", "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--user", user,
     ...(keepId ? ["--userns", "keep-id"] : []),
-    "-v", `${ARCHIVE_VOLUME}:/archives:ro`, ...volume(home, CONTAINER_HOME, false),
-    image, "tar", "--zstd", "-xf", `/archives/${archive}`, "-C", CONTAINER_HOME, "--no-same-owner", "--skip-old-files",
+    "-v", `${ARCHIVE_VOLUME}:/archives:ro`, ...volume(dir, CONTAINER_HOME, false),
+    image, "sh", "-c", 'echo "$1  /archives/$2" | sha256sum -c --status - && tar --zstd -xf "/archives/$2" -C "$3" --no-same-owner',
+    "sh", sha256, archive, CONTAINER_HOME,
   ];
 }
 
@@ -202,7 +218,7 @@ export function extractArgs(archive: string, home: string, user: string, keepId:
 export function runArgs(spec: ContainerSpec): string[] {
   const { run, writable } = spec;
   return [
-    "run", "-d", "--rm", "--init", "--pull", "never", "--name", spec.name,
+    "run", "-d", "--rm", "--init", "--pull", "never", "--name", spec.name, "--hostname", CONTAINER_HOSTNAME,
     "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--user", spec.user,
     ...(spec.keepId ? ["--userns", "keep-id"] : []),
     // A hostile checkout can make the harness fork, fill /tmp or read without end (a file linked to /dev/zero): the
@@ -217,6 +233,7 @@ export function runArgs(spec: ContainerSpec): string[] {
     ...volume(run.home, CONTAINER_HOME, writable !== undefined),
     ...(writable?.files ?? []).flatMap((path) => volume(join(run.home, path), `${CONTAINER_HOME}/${path}`, false)),
     ...(writable?.dirs ?? []).flatMap((path) => ["--tmpfs", `${CONTAINER_HOME}/${path}:mode=1777`]),
+    ...(spec.cli?.paths ?? []).flatMap((path) => volume(join(spec.cli!.dir, path), `${CONTAINER_HOME}/${path}`, true)),
     ...volume(run.work, `${CONTAINER_HOME}/work`, true),
     ...volume(run.checkout, `${CONTAINER_HOME}/work/project`, true),
     ...Object.entries(run.docs).flatMap(([name, path]) => volume(path, `${CONTAINER_HOME}/work/docs/${name}`, true)),
@@ -366,8 +383,8 @@ export interface StartContainerOptions {
   /** Each harness runs in a container of its own. */
   harness: Harness["id"];
   run: RunDir;
-  /** The harness archive (`latestArchives`) extracted into the run's home before the container starts. */
-  archive?: string;
+  /** The review's harness archive (`latestArchives`), extracted for this run before the container starts. */
+  archive?: HarnessArchive;
   image?: string;
   packageDir?: string;
   /** `off`: only the egress proxy's allowlist is reachable (default `on`). */
@@ -380,9 +397,9 @@ export interface StartContainerOptions {
 
 const run = promisify(execFile);
 
-async function runtimeCall(runtime: ContainerRuntime, args: string[]): Promise<string> {
+export async function runtimeCall(runtime: ContainerRuntime, args: string[], maxBuffer = 1 << 20): Promise<string> {
   try {
-    return (await run(runtime, args, { maxBuffer: 1 << 20 })).stdout;
+    return (await run(runtime, args, { maxBuffer })).stdout;
   } catch (error) {
     const stderr = (error as { stderr?: string }).stderr?.trim();
     throw new Error(`${runtime} ${args[0]} failed: ${stderr || (error as Error).message}`);
@@ -420,8 +437,21 @@ export async function startContainer(options: StartContainerOptions): Promise<Co
     }
     for (const dir of [run.home, run.work, run.mcpDir]) await chownTree(dir, identity.owner);
   }
-  // As the harness user, into the home it now owns; what Leveret already wrote there (settings, logins) is kept.
-  if (options.archive) await runtimeCall(runtime, extractArgs(options.archive, run.home, identity.user, identity.keepId, image));
+  // The CLI goes to a directory of the run outside the home, extracted as the harness user; the container mounts
+  // its paths read-only over the home (whose mount points are made here, since a read-only home cannot get them).
+  let cli: ContainerSpec["cli"];
+  if (options.archive) {
+    const dir = join(run.dir, "cli");
+    await mkdir(dir, { mode: 0o700 });
+    if (identity.owner) await chown(dir, identity.owner.uid, identity.owner.gid);
+    await runtimeCall(runtime, extractArgs(options.archive, dir, identity.user, identity.keepId, image));
+    const paths = HARNESS_CLI_PATHS[options.harness];
+    for (const path of paths) {
+      if (!existsSync(join(dir, path))) throw new Error(`${options.archive.archive} has no ${path}: reinstall the harness with \`leveret-harness install ${options.harness}\``);
+      await mkdir(join(run.home, path), { recursive: true });
+    }
+    cli = { dir, paths };
+  }
   const spec: ContainerSpec = {
     runtime, image, run, packageDir,
     keepId: identity.keepId,
@@ -429,6 +459,7 @@ export async function startContainer(options: StartContainerOptions): Promise<Co
     user: identity.user,
     nodeModules: await realpath(join(packageDir, "node_modules")),
     writable: HARNESS_WRITABLE_HOME[options.harness],
+    ...(cli ? { cli } : {}),
     limits: withDefaultCpus(options.limits ?? DEFAULT_CONTAINER_LIMITS, identity.cpus),
   };
   const allow = web === "off" ? [...HARNESS_PROVIDER_HOSTS[options.harness], ...(options.allow ?? [])] : undefined;

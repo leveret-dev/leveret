@@ -20,7 +20,7 @@ function available(): { runtime?: "docker" | "podman"; skip?: string } {
   } catch (error) { return { skip: String(error) }; }
 }
 const { runtime, skip: unavailable } = available();
-const archive = runtime ? (await latestArchives(runtime, ["claude"]).catch(() => undefined))?.claude?.archive : undefined;
+const archive = runtime ? (await latestArchives(runtime, ["claude"]).catch(() => undefined))?.claude : undefined;
 const skip = unavailable ?? (archive ? undefined : "Claude Code not installed (leveret-harness install claude)");
 if (skip) console.warn(`web-off container integration tests skipped: ${skip}`);
 
