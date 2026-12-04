@@ -4,7 +4,7 @@ import { lstat, mkdtemp, readdir, readFile, readlink, stat } from "node:fs/promi
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { CONTAINER_UID, containerIdentity, containerLauncher, EGRESS_PROXY_ENV, egressProxyArgs, execArgs, LEVERET_IMAGES, LEVERET_PACKAGE_DIR, netLockArgs, PROXY_UID, resolveSandbox, runArgs, shareWithContainer, startContainer, type ContainerSpec } from "../src/runner/container.js";
+import { CONTAINER_UID, containerIdentity, containerLimits, containerLauncher, EGRESS_PROXY_ENV, egressProxyArgs, execArgs, LEVERET_IMAGES, LEVERET_PACKAGE_DIR, netLockArgs, PROXY_UID, resolveSandbox, runArgs, shareWithContainer, startContainer, type ContainerSpec } from "../src/runner/container.js";
 import { HarnessPool } from "../src/runner/runner.js";
 import { ScriptedHarness } from "./scripted-harness.js";
 import { HARNESS_PROVIDER_HOSTS, HARNESS_SETTINGS_DIR, HARNESS_WRITABLE_HOME, harnessEnv } from "../src/runner/harness-env.js";
@@ -153,6 +153,7 @@ describe("container argv", () => {
   };
   const spec: ContainerSpec = {
     runtime: "docker", name: "leveret-abc", image: "leveret-claude:1", user: "1000:1000", run, packageDir: "/opt/pkg", nodeModules: "/store/node_modules",
+    limits: { memory: "3g", cpus: "1.5" },
   };
 
   it("runs the harness container without capabilities, read-only, with only the run's mounts", () => {
@@ -160,6 +161,7 @@ describe("container argv", () => {
       "run", "-d", "--rm", "--init", "--pull", "never", "--name", "leveret-abc",
       "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--user", "1000:1000",
       "--read-only", "--tmpfs", "/tmp:size=1g", "--pids-limit", "1024",
+      "--memory", "3g", "--memory-swap", "3g", "--cpus", "1.5",
       "-v", "/tmp/leveret-run-1/home:/home/leveret",
       "-v", "/tmp/leveret-run-1/work:/home/leveret/work:ro",
       "-v", "/src/repo:/home/leveret/work/project:ro",
@@ -185,6 +187,13 @@ describe("container argv", () => {
     ].join(" "));
   });
 
+  it("bounds memory and CPU at 4g and 2 unless LEVERET_CONTAINER_MEMORY and LEVERET_CONTAINER_CPUS say otherwise", () => {
+    expect(containerLimits({})).toEqual({ memory: "4g", cpus: "2" });
+    expect(containerLimits({ LEVERET_CONTAINER_MEMORY: "8G", LEVERET_CONTAINER_CPUS: "0.5" })).toEqual({ memory: "8G", cpus: "0.5" });
+    for (const memory of ["0", "4 g", "4gb", "-1g", "unlimited", ""]) expect(() => containerLimits({ LEVERET_CONTAINER_MEMORY: memory })).toThrow(/LEVERET_CONTAINER_MEMORY/);
+    for (const cpus of ["0", "0.0", "-1", "2 ", "two", ""]) expect(() => containerLimits({ LEVERET_CONTAINER_CPUS: cpus })).toThrow(/LEVERET_CONTAINER_CPUS/);
+  });
+
   it("refuses a mount path containing ':'", () => {
     expect(() => runArgs({ ...spec, run: { ...run, checkout: "/src/a:b" } })).toThrow(/':'/);
   });
@@ -206,7 +215,7 @@ describe("container argv", () => {
     expect(egressProxyArgs(spec, ["api.anthropic.com", "platform.claude.com"])).toEqual([
       "run", "-d", "--rm", "--init", "--pull", "never", "--name", "leveret-abc-egress", "--network", "container:leveret-abc",
       "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--user", `${PROXY_UID}:${PROXY_UID}`,
-      "--read-only", "--pids-limit", "64",
+      "--read-only", "--pids-limit", "64", "--memory", "256m", "--memory-swap", "256m",
       "-v", "/opt/pkg/dist:/opt/leveret/dist:ro",
       "-v", "/opt/pkg/package.json:/opt/leveret/package.json:ro",
       "leveret-claude:1", "node", "/opt/leveret/dist/runner/egress-proxy.js", "3128", "api.anthropic.com", "platform.claude.com",
