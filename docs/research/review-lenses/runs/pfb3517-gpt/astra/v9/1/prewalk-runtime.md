@@ -1,0 +1,45 @@
+> Pre-walk by a quick scout. Not complete, possibly wrong, and no limit on where the reviewer looks.
+
+- src/usr/local/pkg/pfblockerng/pfb_unbound.py (init_standard, deinit) — Callback registration, configuration load, worker lifetime, and teardown.
+- src/usr/local/pkg/pfblockerng/pfb_unbound.py (operate, inform_super, safesearch_cname_redirect) — Module events and downstream uses of query state and synthesized answers.
+- src/usr/local/pkg/pfblockerng/pfb_unbound.py (get_details_reply, upstream classification, inplace callbacks) — Consumers of RRset data, EDNS options, query address, and event type.
+- src/usr/local/pkg/pfblockerng/pfb_unbound.py (_build_swap_snapshot, pfb_reload_watcher, pfb_control_watcher) — Other threads and persisted generations shared with the hosted module.
+- src/usr/local/pkg/pfblockerng/pfblockerng.inc (pfb_dns_proxy_service, pfb_dns_proxy_listen) — Generated rc arguments, backend address, listen addresses, and user.
+- src/usr/local/pkg/pfblockerng/pfblockerng.inc (pfb_dns_proxy_resolver_locked, pfb_dns_proxy_acl_networks) — Actual Unbound interfaces, ports, ACLs, and PROXY protocol settings.
+- src/usr/local/pkg/pfblockerng/pfblockerng.inc (pfb_unbound_dnsbl, pfb_unbound_python) — Installation and selection of the filtering module or observer.
+- src/usr/local/pkg/pfblockerng/pfblockerng.inc (pfb_dns_proxy_ensure_running, pfb_reload_unbound) — Restart triggers, liveness predicate, and reload reporting.
+- src/usr/local/pkg/pfblockerng/pfblockerng_apply.inc (near line 3480) — Apply-time service start call.
+- src/usr/local/pkg/pfblockerng/pfblockerng_install.inc (near line 781) — Install-time service generation or restart.
+- src/usr/local/pkg/pfblockerng/pfb_python.sh — Interpreter selection and argument forwarding on pfSense.
+- src/usr/local/pkg/pfblockerng.xml — Packaged Python file placement.
+- src/usr/local/www/pfblockerng/pfblockerng_dnsbl.php — Source of saved proxy settings and transition requests.
+- stubs/python/unboundmodule.py — Native module interfaces the shim models.
+- src/usr/local/pkg/pfblockerng/dns_proxy/pfb_dns_proxy.py (Frontend.resolve, _chase_cname, _send) — Query event dispatch, relayed versus synthesized answers, and CNAME follow-up.
+- src/usr/local/pkg/pfblockerng/dns_proxy/pfb_dns_proxy.py (Frontend.serve_observer, Frontend.stop, main) — Socket ownership, cancellation, and startup or shutdown ordering.
+- src/usr/local/pkg/pfblockerng/dns_proxy/pfb_dns_proxy.py (_tcp_client, _UdpServer, _ReplyCatcher, _TcpUpstream) — Transport lifetime, forwarding, and reply selection.
+- src/usr/local/pkg/pfblockerng/dns_proxy/unbound_shim.py (_build_rrsets, DnsMsg, DNSMessage) — Wire-to-module conversions and synthesized response fields.
+- src/usr/local/pkg/pfblockerng/dns_proxy/unbound_shim.py (fire_reply_callback, fire_query_response, install, uninstall) — Callback arguments, registration state, and import restoration.
+- src/usr/local/pkg/pfblockerng/dns_proxy/pfb_upstream_observer.py (init_standard, deinit, relay_upstream_response) — Producer of datagrams parsed by the frontend.
+- src/usr/local/pkg/pfblockerng/dns_proxy/pfsense_dot.py (read_settings, server_context) — XML settings, certificate lookup and chain, temporary files, and TLS loading.
+- src/usr/local/pkg/pfblockerng/dns_proxy/dnswire.py (_read_labels, _expand_rdata, parse, encode, rr_from_text) — DNS representation, record lengths, compression, and synthetic records.
+- src/usr/local/pkg/pfblockerng/dns_proxy/proxyv2.py (header) — Endpoint address family, transport, and binary header shape.
+- tests/smoke/test_smoke_dns_proxy.py — Runtime behavior expected of the installed service.
+- tests/dns_proxy/test_integration_unbound.py — Real Unbound backend and frontend behavior together.
+- tests/dns_proxy/test_unbound_clause_shape.py — Resolver configuration shape shared with production startup.
+- tests/dns_proxy/test_frontend_e2e.py — Query and answer behavior over frontend transports.
+- tests/dns_proxy/test_safesearch.py — CNAME lookup outcomes and synthesized address behavior.
+- tests/dns_proxy/test_upstream_observer.py — Observer serialization and receiver behavior.
+- tests/dns_proxy/test_unbound_shim.py — Unbound callback and data-model parity assertions.
+- tests/dns_proxy/test_connection_limits.py — Admission limits and accounting after connection closure.
+- tests/dns_proxy/test_listen_errors.py — Binding and startup error assertions.
+- tests/dns_proxy/test_privilege_drop.py — Account lookup and startup operation ordering.
+- tests/dns_proxy/test_dot.py — Configuration, TLS handshake, certificate, and listener behavior.
+- tests/dns_proxy/test_no_module.py — Frontend behavior with the filtering module absent.
+- tests/dns_proxy/test_dnswire.py — DNS decode and encode behavior, including label and record boundaries.
+- tests/dns_proxy/test_proxyv2.py — Address families and header bytes expected by Unbound.
+- tests/dns_proxy/test_hostile.py — Existing rejected-input and cleanup assertions.
+- tests/dns_proxy/conftest.py — Module imports and shared test setup.
+- tests/dns_proxy/frontend_helpers.py — Frontend fixture and wire I/O assumptions.
+- tests/dns_proxy/dot_helpers.py — TLS configuration and certificate fixture assumptions.
+- tests/test_upstream_block.py — Existing classification, attribution, and accounting expectations.
+- .agents/context/lang-python.md — Project rules for Python and deployment compatibility.

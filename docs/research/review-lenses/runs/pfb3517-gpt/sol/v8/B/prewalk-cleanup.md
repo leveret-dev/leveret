@@ -1,0 +1,39 @@
+> Pre-walk by a quick scout. Not complete, possibly wrong, and no limit on where the reviewer looks.
+
+- `src/usr/local/pkg/pfblockerng/pfblockerng.inc:4027` (`pfb_dns_proxy_service`) — production Python entry point and actual argument combinations.
+- `src/usr/local/pkg/pfblockerng/dns_proxy/pfb_dns_proxy.py:670` (`parse_args`, `_dot_setup`, `main`) — inventory of CLI options, defaults and startup branches.
+- `src/usr/local/pkg/pfblockerng/pfblockerng.inc:12290` (`pfb_dns_proxy_observer_wanted`, resolver move helpers) — actual observer selection and legacy Resolver configuration paths.
+- `src/usr/local/pkg/pfblockerng/pfb_unbound.py:1526` (`init_standard`, `deinit`, `operate`, imported Unbound symbols) — production consumer of the shim and existing module lifecycle.
+- `src/usr/local/pkg/pfblockerng/dns_proxy/unbound_shim.py:424` (`install`, `uninstall`) — exported compatibility surface and saved interpreter state.
+- `src/usr/local/pkg/pfblockerng/dns_proxy/unbound_shim.py:95` (registration, cache functions, reply and query models) — compatibility units to map against real module consumers.
+- `stubs/python/unboundmodule.py` — existing model of the same API, including RRsets, callbacks and cache operations.
+- `src/usr/local/pkg/pfblockerng/dns_proxy/pfb_dns_proxy.py:297` (`Frontend`) — constructor knobs, state fields, reply dispatch and lifecycle callers.
+- `src/usr/local/pkg/pfblockerng/dns_proxy/pfb_dns_proxy.py:557` (socket protocols and `_TcpUpstream`) — transport boundaries and repeated setup or teardown to compare.
+- `src/usr/local/pkg/pfblockerng/dns_proxy/pfb_dns_proxy.py:142` (privilege drop, endpoint formatting and listener helpers) — helper parameters and production call sites.
+- `src/usr/local/pkg/pfblockerng/dns_proxy/pfb_upstream_observer.py:41` — producer of the observer socket path and report fields, with Unbound lifecycle hooks.
+- `src/usr/local/pkg/pfblockerng/dns_proxy/pfb_dns_proxy.py:263` (`_upstream_report`, `Frontend.relay_upstream_response`) — consumer-side report schema and callback dispatch.
+- `src/usr/local/pkg/pfblockerng/dns_proxy/dnswire.py` — wire types, flag constants, record codecs and text parser to match to callers and shim equivalents.
+- `src/usr/local/pkg/pfblockerng/dns_proxy/pfsense_dot.py` — XML fields, certificate helpers and SSL context consumed by startup.
+- `src/usr/local/pkg/pfblockerng/dns_proxy/proxyv2.py:12` — header options and address branches to map to actual UDP and TCP callers.
+- `src/usr/local/pkg/pfblockerng/pfblockerng.sh:404` — shipped Python file inventory and chroot staging.
+- `src/usr/local/pkg/pfblockerng/pfblockerng_install.inc:777` — install-time proxy start, restart and service creation.
+- `src/usr/local/pkg/pfblockerng/pfblockerng_apply.inc:3258` — DNS redirect selection and service activation during apply.
+- `src/usr/local/pkg/pfblockerng/pfblockerng_extra.inc:1407` — saved-mode registry entries, defaults and persisted Resolver state.
+- `src/usr/local/www/pfblockerng/pfblockerng_dnsbl.php` — user-visible option, validation and save path.
+- `src/usr/local/pkg/pfblockerng.xml:50` — service registration and status predicate.
+- `tests/dns_proxy/frontend_helpers.py` (`_bind_strict`, `running_proxy`, fake resolvers) — test harness that may share or repeat production listeners and wire behavior.
+- `tests/dns_proxy/frontend_constants.py`, `tests/dns_proxy/conftest.py` — shared constants, startup, forwarding, policy and certificate fixtures to trace to tests.
+- `tests/dns_proxy/dot_helpers.py` — port allocation, certificates and XML builders to compare with the integration fixture.
+- `tests/dns_proxy/hang_guard.py` — test timeout helper and its callers.
+- `tests/dns_proxy/test_integration_unbound.py:71` (`_conf`, `_free_port`, `_run_unbound`, `_through_frontend`) — generated Unbound configuration, Docker lifecycle and parallel test helper paths.
+- `tests/dns_proxy/test_unbound_clause_shape.py` — configuration contract shared with the PHP Resolver move.
+- `tests/dns_proxy/test_upstream_observer.py` — producer and consumer fixtures, report fields and alternate observer startup paths.
+- `tests/dns_proxy/test_unbound_shim.py`, `tests/test_pfb_unbound.py` — coverage of the shim surface versus existing tests of the module API.
+- `tests/dns_proxy/test_dnswire.py`, `tests/dns_proxy/test_proxyv2.py` — direct users of serialization helpers, constants and less common options.
+- `tests/dns_proxy/test_dot.py`, `tests/dns_proxy/test_no_module.py`, `tests/dns_proxy/test_listen_errors.py` — DoT, forwarding-only and startup paths to compare with production arguments.
+- `tests/dns_proxy/test_frontend_e2e.py`, `tests/dns_proxy/test_connection_limits.py` — frontend construction and per-transport fixture usage.
+- `tests/dns_proxy/test_safesearch.py`, `tests/dns_proxy/test_privilege_drop.py`, `tests/dns_proxy/test_hostile.py` — scenario-specific test knobs and monkeypatch targets.
+- `tests/php/DnsProxyServiceTest.php`, `tests/php/DnsProxyModuleGatingTest.php` — expected service invocation and module selection.
+- `tests/smoke/test_smoke_dns_proxy.py`, `tests/smoke/conftest.py:1698` — appliance coverage and existing DNS stub machinery.
+- `pyproject.toml:100`, `.github/workflows/test.yml:98`, `tests/skip-allowlist.txt` — test discovery, dependency groups, integration skips and how CI evaluates them.
+- `AGENTS.md`, `CONTRIBUTING.md`, `.agents/context/lang-python.md`, `.agents/policy/testing.md` — repository conventions for Python, test tooling and scope.

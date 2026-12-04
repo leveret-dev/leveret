@@ -1,0 +1,11 @@
+Work only under S=`/tmp/claude-0/-root-git-leveret/4181ce68-c09e-4c36-8160-aa6101022445/scratchpad`. Never work in `/root/git/leveret`. Do not read `/root/git/ai-harness-settings/docs/`, `/root/.cache`, memory files, anything online, nor any directory under `/tmp/claude-0/-root-git-leveret/4181ce68-c09e-4c36-8160-aa6101022445/scratchpad` whose name starts with `out`, `tasks` or `probe`, except the one input directory named below.
+
+Read `/tmp/claude-0/-root-git-leveret/4181ce68-c09e-4c36-8160-aa6101022445/scratchpad/brief8-full.md`. You merge the reports of ONE review run. Fourteen reviewers, each with a different lens, reviewed the same change independently and reported every suspicion without proving any. Turn their reports into one list of distinct findings. You judge nothing and drop nothing.
+
+Input: every file in `/tmp/claude-0/-root-git-leveret/4181ce68-c09e-4c36-8160-aa6101022445/scratchpad/out8-sol/cand-A/`, one per lens (the file name is the lens). Each holds that reviewer's candidate list and its "outside my lens" notes; the inventories were cut off to save space. Read every candidate list in full, closing rows included.
+
+Method: two candidates are the same finding when one fix would resolve both; merge them into one entry that keeps every reporting lens with its candidate id, the clearest scenario and any detail only one had. Candidates that share a location and need different fixes stay separate; when in doubt, do not merge. Test gaps merge per behaviour left unpinned.
+
+Write ONE file `/tmp/claude-0/-root-git-leveret/4181ce68-c09e-4c36-8160-aa6101022445/scratchpad/out8-sol/MERGED-A.md`: entries numbered `A-1`, `A-2`, ... each with: title, `file:line`, what is wrong, scenario, consequence, then a line `Sources:` listing reporting candidates as `<lens>:<candidate id>`, and `Cleanup: yes/no` (yes = unused, duplicated, superseded or over-built code with no wrong behaviour claimed). Where a report gives its candidates as table rows without ids, use `<lens>:row<N>` (N = the row's position in that report's candidate table). End with counts: raw candidates read per lens, distinct entries. Every raw candidate must appear in exactly one entry's Sources; verify that before finishing. Start no subagents.
+
+Final reply: number of raw candidates, number of entries, path. Nothing else.

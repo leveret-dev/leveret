@@ -1,0 +1,42 @@
+> Pre-walk by a quick scout. Not complete, possibly wrong, and no limit on where the reviewer looks.
+
+- `src/usr/local/pkg/pfblockerng/pfb_unbound.py:7387` — Existing event dispatcher and consumers of shim state and return values. Also read initialization at 1526, teardown at 3948 and SafeSearch at 7193.
+- `src/usr/local/pkg/pfblockerng/dns_proxy/pfb_dns_proxy.py:297` — Frontend paths and comments. Trace constructor options, resolver state, transport handlers and the CLI at 670.
+- `src/usr/local/pkg/pfblockerng/dns_proxy/unbound_shim.py` — Compare exported constants, callback registration, state fields, cache hooks and import lifecycle with actual module calls.
+- `src/usr/local/pkg/pfblockerng/pfblockerng.inc:4027` — Generated rc command, supplied CLI values, and service start and restart conditions.
+- `src/usr/local/pkg/pfblockerng/pfblockerng.inc:12290` — Observer eligibility through resolver configuration, PROXYv2 ports and resolver relocation.
+- `AGENTS.md` — Project rules and pointers to governing policies.
+- `CONTRIBUTING.md` — Contributor requirements, Python toolchain and test expectations.
+- `.agents/policy/coding.md` — Implementation rules across languages.
+- `.agents/context/lang-python.md` — Python-specific rules and sanctioned mechanisms.
+- `.agents/policy/testing.md` — Test design and evidence requirements.
+- `docs/misc/architecture-notes.md:365` — Checkable behavior and lifecycle statements against the executable paths.
+- `src/usr/local/pkg/pfblockerng/dns_proxy/pfb_upstream_observer.py:47` — Native module entrypoints and producer side of the observer report.
+- `src/usr/local/pkg/pfblockerng/pfblockerng.sh:414` — Observer installation path and chroot staging.
+- `stubs/python/unboundmodule.py` — Existing model of the Unbound Python interface for comparison with shim types and constants.
+- `src/usr/local/pkg/pfblockerng/pfb_unbound_include.inc` — Existing module configuration producer and path into Unbound configuration.
+- `src/usr/local/pkg/pfblockerng/dns_proxy/dnswire.py` — Wire and text conversion claims, exported constants, and consumers in both the shim and frontend.
+- `src/usr/local/pkg/pfblockerng/dns_proxy/proxyv2.py:12` — Address and transport parameter consumers versus the generated Unbound configuration.
+- `src/usr/local/pkg/pfblockerng/dns_proxy/pfsense_dot.py:62` — Resolver certificate/configuration contract and TLS context construction.
+- `src/usr/local/pkg/pfblockerng/pfblockerng_apply.inc:3258` — Apply-time module-host branching and service reconciliation at 3480.
+- `src/usr/local/pkg/pfblockerng/pfblockerng_install.inc:780` — Installer’s service restart, generation and stop paths.
+- `src/usr/local/pkg/pfblockerng/pfb_python.sh` — Installed interpreter selection and executable invocation convention.
+- `src/usr/local/pkg/pfblockerng.xml:50` — Package service registration and reported status.
+- `src/usr/local/www/pfblockerng/pfblockerng_dnsbl.php:2873` — User-facing option and scope, alongside the config-save path at 851.
+- `docs/misc/config-gateway.md:212` — Registry and sync rules for the enable toggle and saved state.
+- `docs/misc/external-process-waits.md:99` — Documented stop/start/lock timing and process assumptions.
+- `pyproject.toml` — Enforced Python version, dependency groups, test collection and static-analysis scope.
+- `.github/workflows/test.yml:98` — Shipped-version test matrix and actual pytest and skip gates.
+- `tests/skip-allowlist.txt` — Explicit exceptions to collection and execution expectations.
+- `tests/smoke/test_smoke_dns_proxy.py:583` — Appliance-level assertions for the baseline, resolver move, listeners, observer, filtering/reload and restoration.
+- `tests/dns_proxy/test_integration_unbound.py` — Real Unbound integration and assumptions in setup and skips.
+- `tests/dns_proxy/test_frontend_e2e.py` — End-to-end behavior claims and their assertions.
+- `tests/dns_proxy/test_unbound_clause_shape.py` — Configuration format expected by the Python side.
+- `tests/dns_proxy/test_unbound_shim.py` — Shim compatibility claims and coverage versus actual module calls.
+- `tests/dns_proxy/test_upstream_observer.py` — Observer producer and consumer expectations.
+- `tests/dns_proxy/test_safesearch.py` — SafeSearch claims against the existing dispatcher and callback path.
+- `tests/dns_proxy/test_no_module.py` — Startup and forwarding expectations without the filtering module.
+- `tests/dns_proxy/test_dot.py` — TLS setup and behavior expectations, with certificate setup in its helpers.
+- `tests/dns_proxy/frontend_helpers.py` — Shared fixture setup and stubs that determine what the network tests exercise.
+- `tests/dns_proxy/conftest.py` — Import/bootstrap behavior and test-wide fixture reach.
+- `tests/dns_proxy/hang_guard.py` — Timing and termination assumptions in subprocess-driven assertions.

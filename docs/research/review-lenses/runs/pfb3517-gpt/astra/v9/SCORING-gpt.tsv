@@ -1,0 +1,47 @@
+pool_id	pool_severity	pool_status	A	A_entries	B	B_entries	r1	r1_entries	r2	r2_entries	r3	r3_entries
+I1	minor	confirmed	missed		missed		missed		missed		missed	
+I2	minor	valid_declined	found	A-112	mention	B-107	missed		missed		missed	
+I3	nit	valid_declined	missed		found	B-217	missed		missed		missed	
+I4	major	confirmed	found	A-3	found	B-13	found	R1-4	found	R2-1	found	R3-9
+I5	major	confirmed	found	A-4	found	B-17	found	R1-6	found	R2-2	found	R3-7
+I6	minor	confirmed	found	A-69	found	B-38	found	R1-43	found	R2-19	found	R3-21
+I7	minor	confirmed	found	A-159,A-160,A-162,A-200	found	B-120,B-121,B-122,B-123,B-125	found	R1-70,R1-71,R1-72	found	R2-46,R2-66,R2-67	found	R3-42,R3-43,R3-44
+I8	nit	confirmed	found	A-131,A-133,A-134,A-135,A-136	found	B-201,B-202,B-203,B-204,B-205,B-208	partial	R1-94,R1-96	partial	R2-72	mention	R3-33
+I9	nit	confirmed	partial	A-137,A-144	found	B-215	missed		partial	R2-72	partial	R3-51
+I10	nit	confirmed	found	A-150	found	B-195	mention	R1-61	found	R2-73	mention	R3-37
+I11	minor	valid_declined	found	A-1	found	B-28,B-29	found	R1-1	found	R2-4	found	R3-1
+I12	major	confirmed	found	A-99	found	B-104,B-105	found	R1-32	missed		missed	
+I13	minor	confirmed	mention	A-28,A-98	found	B-61	missed		missed		missed	
+I14	major	confirmed	found	A-31	found	B-84	found	R1-24	found	R2-28	found	R3-58
+I15	minor	confirmed	mention	A-152	missed		missed		mention	R2-78	missed	
+I16	minor	confirmed	found	A-225	found	B-175	missed		missed		missed	
+I17	nit	valid_declined	missed		missed		missed		missed		missed	
+I18	minor	confirmed	partial	A-16	partial	B-66	missed		missed		missed	
+I19	nit	valid_declined	found	A-24	found	B-107	found	R1-40	mention	R2-24	missed	
+I20	nit	valid_declined	missed		missed		missed		missed		missed	
+I21	nit	valid_declined	found	A-27	found	B-51	found	R1-30	found	R2-22	found	R3-35
+I23	nit	valid_declined	missed		mention	B-215	missed		missed		missed	
+I24	minor	confirmed	found	A-5	found	B-14	found	R1-5	found	R2-14	found	R3-11
+I25	nit	valid_declined	missed		missed		missed		missed		missed	
+I26	nit	confirmed	partial	A-149	partial	B-190,B-144	missed		missed		missed	
+I27	nit	valid_declined	found	A-157	missed		missed		missed		missed	
+I28	nit	confirmed	found	A-140,A-141	found	B-210,B-211	missed		partial	R2-71	partial	R3-52
+I29	minor	confirmed	missed		missed		missed		missed		missed	
+I30	minor	confirmed	found	A-203	found	B-157	found	R1-80	found	R2-94	found	R3-99
+I31	minor	confirmed	partial	A-212,A-213	partial	B-177,B-178	partial	R1-89	partial	R2-89,R2-90	partial	R3-103
+I32	minor	confirmed	found	A-240	missed		missed		missed		missed	
+I33	minor	confirmed	found	A-108	found	B-158	missed		missed		found	R3-112
+I34	minor	confirmed	found	A-241	mention	B-5	missed		missed		missed	
+I35	nit	confirmed	partial	A-88	found	B-45	found	R1-20	missed		missed	
+I36	nit	confirmed	partial	A-81	found	B-7	found	R1-51	found	R2-65	found	R3-39
+I37	minor	confirmed	found	A-77	found	B-1	found	R1-52	found	R2-58	found	R3-24
+I38	nit	confirmed	partial	A-78	found	B-1,B-2	mention	R1-52	found	R2-64	missed	
+I40	minor	confirmed	found	A-227,A-228	found	B-172,B-173	found	R1-86,R1-87	found	R2-87,R2-88	found	R3-93,R3-94
+I41	minor	confirmed	found	A-224	missed		found	R1-88	missed		found	R3-91
+I42	minor	confirmed	missed		missed		missed		missed		missed	
+I43	nit	confirmed	mention	A-106,A-235	mention	B-91	missed		missed		mention	R3-80
+I44	nit	valid_declined	found	A-30	found	B-24	found	R1-34	found	R2-29	found	R3-38
+I45	nit	valid_declined	found	A-15	found	B-60	found	R1-47	found	R2-31	found	R3-64
+I46	nit	valid_declined	partial	A-122	missed		missed		partial	R2-54	partial	R3-17
+I47	nit	valid_declined	found	A-163	missed		missed		missed		mention	R3-107
+I48	minor	confirmed	found	A-85	found	B-111	found	R1-73	found	R2-37	found	R3-41

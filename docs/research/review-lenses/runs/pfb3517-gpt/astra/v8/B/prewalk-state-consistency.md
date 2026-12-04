@@ -1,0 +1,42 @@
+> Pre-walk by a quick scout. Not complete, possibly wrong, and no limit on where the reviewer looks.
+
+- `src/usr/local/pkg/pfblockerng/pfb_unbound.py:7387` (`operate`) — module event transitions, reply ownership, and cache operations around SafeSearch at lines 7348–7373.
+- `src/usr/local/pkg/pfblockerng/pfb_unbound.py:790` (`_build_swap_snapshot`, `_reload_run_swap`, `pfb_reload_watcher`) — snapshot replacement, generation consumption, and applied-marker updates.
+- `src/usr/local/pkg/pfblockerng/pfb_unbound.py:1526` (`init_standard`, `deinit` at 3948) — startup initialization and teardown of loaded state, watches, and callbacks.
+- `src/usr/local/pkg/pfblockerng/pfb_unbound.py:3835` (reply callbacks, `inplace_cb_query_response` at 3918) — reply and upstream observations that feed logging and counters.
+- `src/usr/local/pkg/pfblockerng/pfb_unbound.py:3007` (`_db_flush_dnsbl`, stats DB helpers) — pending count deltas and their persisted destination.
+- `src/usr/local/pkg/pfblockerng/dns_proxy/pfb_dns_proxy.py:327` (`resolve`, `_chase_cname`, `_send`) — wire bytes, parsed reply, module state, callbacks, and reconstructed answers.
+- `src/usr/local/pkg/pfblockerng/dns_proxy/unbound_shim.py:110` (cache API, `_build_rrsets`, `DnsMsg`, `DNSMessage`) — cache semantics and duplicate views of flags, records, counts, and TTLs.
+- `src/usr/local/pkg/pfblockerng/dns_proxy/unbound_shim.py:346` (dispatch, `install`, `uninstall`) — callback registry, module imports, environment, and restoration.
+- `src/usr/local/pkg/pfblockerng/dns_proxy/pfb_upstream_observer.py:80` (`relay_upstream_response`) — producer for copies of upstream metadata and resource records.
+- `src/usr/local/pkg/pfblockerng/dns_proxy/pfb_dns_proxy.py:267` (`_upstream_report`, observer methods at 420) — report decoding, reconstructed state, and socket ownership.
+- `src/usr/local/pkg/pfblockerng/dns_proxy/dnswire.py:198` (`_read_labels`, `_expand_rdata`, `parse`, `encode`, `rr_from_text`) — name and record representations across packet reconstruction.
+- `src/usr/local/pkg/pfblockerng/dns_proxy/pfb_dns_proxy.py:515` (`_tcp_client`, `_UdpServer`, `_ReplyCatcher`, `_TcpUpstream`) — per-client upstream identity, request/reply association, and concurrent lifecycle.
+- `src/usr/local/pkg/pfblockerng/dns_proxy/proxyv2.py:12` (`header`) — representation of client and destination endpoints sent to Unbound.
+- `src/usr/local/pkg/pfblockerng/dns_proxy/pfsense_dot.py:50` (`_ca_chain`, `read_settings`, `server_context`) — configured certificate and chain, temporary files, and loaded SSL context.
+- `src/usr/local/pkg/pfblockerng/dns_proxy/pfb_dns_proxy.py:696` (`_dot_setup`, `serve`, `main`) — listener, TLS, module, and observer startup and teardown order.
+- `src/usr/local/pkg/pfblockerng/pfblockerng.inc:12194` (`pfb_dns_proxy_saved`, `pfb_dns_proxy_resolver_locked`, caller near 12533) — resolver snapshot, derived ACLs, owner lock, and move/restore transitions.
+- `src/usr/local/pkg/pfblockerng/pfblockerng.inc:3977` (`pfb_dns_proxy_listen`, `pfb_dns_proxy_service`, restart/ensure/deinstall helpers) — generated service arguments, PID markers, and runtime reconciliation.
+- `src/usr/local/pkg/pfblockerng/pfblockerng.inc:9875` — selector for the Unbound Python module versus observer.
+- `src/usr/local/pkg/pfblockerng/pfblockerng.inc:13246` (convergence ledger through `pfb_update_unbound`) — reload publication and retry callers, readiness, and persistent apply state.
+- `src/usr/local/pkg/pfblockerng/pfblockerng_apply.inc:310` (`pfb_dnsbl_publish_result`, `pfb_dnsbl_reload_needed`) — publication outcomes and reload decisions.
+- `src/usr/local/pkg/pfblockerng/pfblockerng.sh:388` (`PFB_PY_SHIPPED` copy and cleanup) — installed observer and filtering module copies in the chroot.
+- `src/usr/local/pkg/pfblockerng/pfb_unbound_include.inc` — module configuration assembly and paths visible inside Unbound.
+- `src/usr/local/www/pfblockerng/pfblockerng_dnsbl.php:851` — settings write under the shared lock and refreshed snapshot marker at 1032.
+- `src/usr/local/pkg/pfblockerng/pfblockerng_extra.inc:1416` — registration and stored default of the resolver snapshot marker.
+- `tests/dns_proxy/test_safesearch.py` — planted CNAME and chased answer continuity.
+- `tests/dns_proxy/test_unbound_shim.py` — flag, RRset, event, registry, and import-state expectations.
+- `tests/dns_proxy/test_upstream_observer.py` — report production, decoding, and callback delivery.
+- `tests/dns_proxy/test_frontend_e2e.py` — end-to-end wire, module, and observer behavior with frontend helpers.
+- `tests/dns_proxy/test_integration_unbound.py` — real resolver as the other end of the proxy and module interactions.
+- `tests/dns_proxy/test_dnswire.py` — round-trip and conversion expectations for structured and opaque records.
+- `tests/dns_proxy/test_dot.py` — configured cert/key/chain through to the TLS listener.
+- `tests/dns_proxy/test_connection_limits.py` — shared admission counts and release after client completion.
+- `tests/dns_proxy/test_listen_errors.py` — partial startup and bound-listener cleanup.
+- `tests/dns_proxy/test_unbound_clause_shape.py` — generated Unbound Python clause layout.
+- `tests/php/DnsProxyResolverMoveTest.php` — persisted snapshot through move, restore, and retry paths.
+- `tests/php/DnsProxyReloadRestartTest.php` — reload/restart decisions across configuration changes.
+- `tests/php/DnsProxyConfigLockTest.php` and `tests/php/DnsProxySettingsSaveTest.php` — interleaved settings save and resolver-marker update contracts.
+- `tests/php/DnsblManifestTickRecoveryTest.php` — publication and retry observations across ticks.
+- `tests/smoke/test_smoke_dns_proxy.py` — deployed resolver, service, and observed data path.
+- `AGENTS.md`, `CONTRIBUTING.md`, `.agents/context/lang-python.md`, `.agents/policy/testing.md` — project runtime and verification rules.

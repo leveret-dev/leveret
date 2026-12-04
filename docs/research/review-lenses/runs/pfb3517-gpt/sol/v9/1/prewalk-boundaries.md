@@ -1,0 +1,42 @@
+> Pre-walk by a quick scout. Not complete, possibly wrong, and no limit on where the reviewer looks.
+
+- `src/usr/local/pkg/pfblockerng/pfb_unbound.py` — init_standard, deinit, operate and inform_super establish lifecycle, event and state contracts.
+- `src/usr/local/pkg/pfblockerng/pfb_unbound.py` — 3835–3947 covers reply callback variants, upstream EDE options and client identity.
+- `src/usr/local/pkg/pfblockerng/pfb_unbound.py` — 7246–7386 covers SafeSearch subquery and synthesized reply consumers.
+- `src/usr/local/pkg/pfblockerng/pfb_unbound.py` — 2662–2863 and get_details_reply cover query names, RRsets, TTL, packed RDATA and reply logging.
+- `src/usr/local/pkg/pfblockerng/pfblockerng.inc` — 3977–4144 generates listen addresses and service argv and checks process status.
+- `src/usr/local/pkg/pfblockerng/pfblockerng.inc` — 12242–12540 generates backend listener and ACL configuration and selects observer mode.
+- `src/usr/local/pkg/pfblockerng/pfblockerng.inc` — 9860–9905 selects and stages the Unbound Python module.
+- `src/usr/local/pkg/pfblockerng/pfblockerng.sh` — Around line 414 stages the observer in Unbound’s chroot.
+- `src/usr/local/pkg/pfblockerng/pfb_python.sh` — Selects the appliance Python interpreter and forwards launch arguments.
+- `src/usr/local/pkg/pfblockerng/pfblockerng_apply.inc` — 3258 and 3480 connect applied redirect rules and process startup.
+- `src/usr/local/pkg/pfblockerng/pfblockerng_install.inc` — 780–785 handles service generation or restart during installation.
+- `src/usr/local/pkg/pfblockerng/pfblockerng_extra.inc` — 1407–1424 registers the feature toggle and resolver snapshot settings.
+- `src/usr/local/pkg/pfblockerng.xml` — 50–52 declares service status and rc filename.
+- `src/usr/local/www/pfblockerng/pfblockerng_dnsbl.php` — 851, 910, 1032 and 2873 cover save behavior, toggle and snapshot fields.
+- `src/usr/local/www/wizards/pfblockerng_wizard.inc` — 181–182 covers resolver restoration in wizard flow.
+- `src/usr/local/pkg/pfblockerng/dns_proxy/unbound_shim.py` — Callback registration, state classes, reply shape, cache functions and module installation.
+- `src/usr/local/pkg/pfblockerng/dns_proxy/pfb_dns_proxy.py` — Frontend, UDP and TCP classes, bind and main define socket and daemon boundaries.
+- `src/usr/local/pkg/pfblockerng/dns_proxy/pfb_upstream_observer.py` — Callback signatures, report JSON and datagram sender are the relay endpoint opposite _upstream_report.
+- `src/usr/local/pkg/pfblockerng/dns_proxy/pfsense_dot.py` — read_settings and server_context consume appliance XML and certificate files through ElementTree and ssl.
+- `src/usr/local/pkg/pfblockerng/dns_proxy/proxyv2.py` — header serializes transport and address families for Unbound’s PROXYv2 listener.
+- `src/usr/local/pkg/pfblockerng/dns_proxy/dnswire.py` — parse, encode, rr_from_text and make_opt cover DNS packets, compression, Unbound textual answers and EDNS.
+- `tests/smoke/test_smoke_dns_proxy.py` — Appliance service, configuration and resolver behavior checks.
+- `tests/dns_proxy/test_integration_unbound.py` — Live daemon interaction and PROXYv2 listener fixture.
+- `tests/dns_proxy/test_unbound_clause_shape.py` — Generated Unbound configuration clauses and daemon-side parsing.
+- `tests/dns_proxy/test_frontend_e2e.py` — Frontend transport and backend fixtures.
+- `tests/dns_proxy/test_no_module.py` — Forwarding without filtering callbacks.
+- `tests/dns_proxy/test_dot.py` — Appliance XML, certificate loading and DoT transport.
+- `tests/dns_proxy/test_proxyv2.py` — Binary header address and transport variants.
+- `tests/dns_proxy/test_safesearch.py` — SafeSearch and subquery behavior through the shim.
+- `tests/dns_proxy/test_unbound_shim.py` — Callback ABI and shim object shapes.
+- `tests/dns_proxy/test_upstream_observer.py` — Observer serialization and relay integration.
+- `tests/dns_proxy/test_listen_errors.py` — Listener startup failures.
+- `tests/dns_proxy/test_privilege_drop.py` — Appliance user and group transition expectations.
+- `tests/dns_proxy/test_connection_limits.py` — Connection handling and listener lifecycle.
+- `tests/dns_proxy/test_dnswire.py` — DNS representation and protocol edge cases.
+- `tests/dns_proxy/frontend_constants.py` — Shared endpoint values used in fixtures.
+- `tests/dns_proxy/conftest.py` — Test Python import and fixture setup.
+- `tests/test_pfb_unbound.py` — Existing native module test fixtures and compatibility expectations.
+- `.github/workflows/test-version-matrix.yml` — Declared cross-version CI coverage.
+- `.agents/context/lang-python.md` — Project Python runtime and coding context.

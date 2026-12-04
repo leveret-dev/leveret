@@ -1,0 +1,2919 @@
+# Cleanup discovery, run B
+
+pfBlockerNG/pfBlockerNG#3517 at `8ce115ea7e36968faba216c9769fa5c4b268c29b`. Static review. The pre-walk succeeded and supplied cross-checks for the launcher, the shim's consumer and the shared test fixtures.
+
+## Candidates
+
+Paths under `tests/dns_proxy/` and `src/usr/local/pkg/pfblockerng/dns_proxy/` are abbreviated below. Cleanup reach is n/a.
+
+| ID | Reach | Confidence | Anchor | Scenario, consequence and reasoning |
+|---|---|---|---|---|
+| C1 | n/a | sure | `test_upstream_observer.py:377` | Tests that run `serve` repeatedly wrap real boot to mute `pfb_log` and register CWD/stderr restoration. Same setup at `test_listen_errors.py:51`, `test_no_module.py:232`, `test_privilege_drop.py:74`, `test_frontend_e2e.py:479`, `test_dot.py:230`. One fixture that captures boot calls and optionally records logs can remove roughly 35–55 lines while preserving the cases' own assertions. |
+| C2 | n/a | likely | `test_upstream_observer.py:391` | Async startup/ready/stop scaffolding is repeated in `test_listen_errors.py:65`, `test_no_module.py:249`, `test_frontend_e2e.py:490` and `test_dot.py:237`. Share a small async context manager for start, readiness/error and shutdown and keep each scenario's assertions and arguments local. Roughly 30–50 lines net. |
+| C3 | n/a | sure | `test_unbound_shim.py:288` | The preceding conversion case already observes that OPT disappears from the RRset counts. Fold the distinct assertion on `msg.additional` into that case to remove a nearly identical construct/convert/assert case, about five lines. |
+| C4 | n/a | sure | `test_unbound_clause_shape.py:81` | Both Docker-backed suites independently probe the daemon and inspect/build the same image (`test_integration_unbound.py:173`). Move the shared image preparation into one helper while retaining the different network/config setups. Approximately seven duplicate lines. |
+| C5 | n/a | likely | `test_unbound_clause_shape.py:51` | The test uses regex and Python string-literal evaluation to derive a PHP test constant. It therefore consumes the PHP test's expectation and couples to the PHP literal formatting. A shared plain-text fixture read by the PHP assertion and Python socket oracle would remove the parser and the separate test for fixture formatting, about 10 lines. |
+| C6 | n/a | sure | `test_safesearch.py:157` | The no-EDNS case is already exercised on the same query and fake upstream by the no-OPT row at :170. Drop the standalone case, about six lines. |
+| C7 | n/a | sure | `test_safesearch.py:100` | Every caller uses the same default client. Fix CLIENT inside this test helper and remove its unused override. |
+| C8 | n/a | sure | `test_safesearch.py:50` | The `nx.example.` AAAA input never occurs here. The missing target AAAA is already exercised with the separate NODATA fixture. Remove the unused zone row. |
+| C9 | n/a | sure | `test_proxyv2.py:17` | The independent full-wire byte vectors already pin the signature. The loop in the length test reads hardcoded test vectors, and its sole production call checks the field already pinned by the IPv4 UDP vector. Keep the four byte-vector checks and invalid-input cases, removing roughly eight lines. |
+| C10 | n/a | sure | `test_privilege_drop.py:213` | Real-process startup, stderr regex, watchdog, SIGTERM and reaping are duplicated by `frontend_helpers.py:321`, already used by the adjacent no-module privilege test. Use `running_proxy` with the selected interpreter and retain the ownership assertions. Roughly 20 lines. |
+| C11 | n/a | sure | `test_no_module.py:58` | TCP length framing and the datagram reply collector at :62 duplicate `test_connection_limits.py:83` and `test_hostile.py:138`. Reuse the collector and frame helper or inline the one-use frame builder. Roughly 5–10 lines. |
+| C12 | n/a | likely | `test_no_module.py:175` | The transport caps run before either resolution path in `_tcp_client` and `_UdpServer.datagram_received`. Dedicated cap tests repeat the common infrastructure. A mode parameter on the existing cap tests can retain proof that both modes get the same cap and remove about 40 lines of setup. |
+| C13 | n/a | sure | `test_integration_unbound.py:149` | Identical loopback port picker already exists at `dot_helpers.py:23`. Reuse it and delete four lines. |
+| C14 | n/a | likely | `test_frontend_e2e.py:274` | An artificial restart on a normal A answer already gets SERVFAIL, and the same scenario in `test_safesearch.py:249` also asserts the absence of a chase. Keep the stricter parameterized test, removing about 11 lines. |
+| C15 | n/a | likely | `test_connection_limits.py:415` | A traceback matcher plus two tests of the matcher and its synthetic tracebacks outweigh the one product call site. Use direct assertions on exception-bearing records and traceback text in the real socket test. Roughly 20–35 lines. |
+| C16 | n/a | sure | `dot_helpers.py:29` | Every certificate uses the default basename. `open_dot` at :115 also always uses its default source IP and duplicates :99–104. Fix the basename and have the exchange reuse the opener while preserving real source/TLS version overrides, roughly five lines. |
+| C17 | n/a | sure | `unbound_shim.py:261` | `DNSMessage.default_ttl` and `question` are never read and the actual module supplies explicit TTLs and uses the constructor owner as the question. `module_qstate.query_flags` is separate from the DNSMessage flags and written only. Drop the two arguments, three fields and the module_qstate positional padding, roughly 8–12 lines across code and tests. |
+| C18 | n/a | sure | `unbound_shim.py:126` | Only tests inspect `rrsig_count`, `authoritative`, `ns_numrrsets`, `ar_numrrsets`, `rrset_count`, `qname` and `qclass_str`. `rr_ttl` has no reader at all. The real consumer uses `flags`, aggregate TTL, answer-set count, type and ordinary RR data. Remove unused fields/properties and associated test-only assertions, keeping meaningful answer grouping and wire flags, roughly 20–30 lines. |
+| C19 | n/a | sure | `unbound_shim.py:292` | The front end always passes client port 0 or the default. The real callbacks extract the IP from repinfo and the mesh; the only nonzero port consumer is the shim unit test. Drop port plumbing and `module_env.cfg`/`worker`, which have no reader. About six production lines plus test adjustments. |
+| C20 | n/a | likely | `unbound_shim.py:103` | Module init requires cache/local registration to succeed, but the proxy never fires those kinds. Keep the registration call shape and success result, drop the two unused stored callables, and make tests pin registration success and the kinds the proxy fires. A few lines and two dead registry entries. |
+| C21 | n/a | likely | `unbound_shim.py:42` | The module creates replacement messages with QR/RA, and RD for SafeSearch. The shim translates more bits and injects symbols the module never requests. Remove unused mappings and exports (including `MODULE_WAIT_SUBQUERY` and `sec_status_indeterminate`, which appear only as type-checking imports in the module) once the test checks runtime requirements instead of all type-checking imports. Preserve the observer's live use of PASS. Roughly 10–20 lines. |
+| C22 | n/a | likely | `unbound_shim.py:308` | Every production caller writes/reads the one module slot, index zero. A one-element list keeps the `qstate.ext_state[id]` contract without the wrapper, reserve count, or test pinning index 1. About 10–12 lines. |
+| C23 | n/a | sure | `pfb_dns_proxy.py:302` | Production instantiates `Frontend` with the default TCP/UDP caps. Only tests specify alternative caps; the default timeout on the constructor is also unused by the service, which passes the CLI value. Use the existing constants and monkeypatch in cap tests or use a required internal timeout argument. Roughly 5–10 lines and less parameter surface. |
+| C24 | n/a | sure | `pfb_dns_proxy.py:707` | `on_ready` and caller-supplied `stop` are test-only, and `main`'s argv override is used by in-process tests. Production logs readiness and waits for signals. Consolidate the test harness around real readiness/shutdown or drive the internal coroutine with test-controlled signals. Remove two public hooks, their conditional branches, and one argument on main, roughly 6–10 lines before test adaptation. |
+| C25 | n/a | sure | `pfb_dns_proxy.py:687` | The appliance script never supplies `--no-module`. The branch, alternate startup path and tests are disconnected from the shipped toggle. Keep and wire the branch if implementing the amended issue's independent mode. If delivering only the PR body's DNSBL-coupled mode, defer the flag and several hundred lines of mode-specific tests alongside that mode. |
+| D1 | supported | sure | `pfb_dns_proxy.py:687` | Outside lens. The amended issue requires pfB-DNS on with DNSBL off. The UI stores a DNSBL checkbox, the resolver move requires `$mode == 'enabled'` at `pfblockerng.inc:12532`, and the only generated Python command at :4061 omits the switch. On disabling DNSBL the independent forwarding mode is unavailable through the appliance UI/service, despite direct CLI tests. |
+| C26 | n/a | sure | `pfb_dns_proxy.py:670` | The parser validates HOST:PORT and discards the parsed value, then startup parses it again at :741. Use argparse's type conversion or retain the parsed endpoint once. Retain the original string only if needed for logs. About 3–4 lines. |
+| C27 | n/a | sure | `pfb_dns_proxy.py:416` | If the message is missing and rcode is zero, :409 sets SERVFAIL. Reaching :416 with a missing message therefore already satisfies the rcode check. Drop the redundant runtime condition, preserving any needed type narrowing. |
+| C28 | n/a | sure | `pfb_dns_proxy.py:659` | Success returns the reply and a failed fresh attempt returns None inside the exception. A failed reused attempt clears the writer before the second iteration, which is necessarily fresh. The terminal return cannot be reached. Use an explicit retry path or remove the dead return after accounting for static typing. |
+| C29 | n/a | sure | `pfb_dns_proxy.py:670` | The rc generator also always supplies listen addresses, port, upstream, module directory, and user, plus the same config path used as the default when DoT is enabled. Most of the CLI flexibility serves tests/manual launches. Remove the duplicate fixed `--pfsense-config` launch argument, and decide which default/override pairs are intended as manual interface before keeping every one as a compatibility commitment. |
+| C30 | n/a | sure | `dnswire.py:118` | `Message.opcode` has one reader, the unit test. The actual ingress extracts the opcode directly from flags before parsing a message. Remove the property (four lines) plus its assertion or centralize the extraction in a shared function if needed elsewhere. |
+| C31 | n/a | sure | `dnswire.py:31` | `TYPE_SRV` is used only by the SRV negative-control unit test. That tested wire path treats RDATA as opaque without a constant. Use the wire value in the test and remove the exported constant, or use the constant as the corresponding key in `_TYPE_NAMES`. |
+| C32 | n/a | sure | `dnswire.py:189` | The length-prefixed label serialization is written again in :253. Share the tiny label sequence serializer, without re-parsing the presentation name. Also consider using one DNS-header struct/unpack implementation for the header check and parser, retaining pre-parse validation. |
+| C33 | n/a | likely | `pfb_upstream_observer.py:83` | The observer extracts client IP and EDNS options separately from the almost identical reads in `pfb_unbound.py:3891–3915`. The two interpreters and byte-identical-module constraint make reuse across them costly. Keep the small adapter unless a shared wire-normalization boundary can preserve those constraints. Settle by checking whether a report can be sent with fewer fields/less duplicated normalization while retaining attribution. |
+| C34 | n/a | likely | `pfb_dns_proxy.py:745` | A DNSBL proxy creates a receiver even when the Resolver is recursive, and PHP only starts the sender while forwarding. That leaves an idle socket and potential warning in recursive mode. Gate only if the proxy can learn forwarding state without duplicating INI/config interpretation or breaking live reconfiguration. |
+| C35 | n/a | likely | `pfsense_dot.py:100` | CPython 3.11 documents TLS 1.2 as the default minimum for PROTOCOL_TLS_SERVER. Verify the pfSense build uses that default before cutting the one explicit assignment. An explicit compatibility contract is a reason to retain it. [CPython SSLContext documentation](https://docs.python.org/3.11/library/ssl.html#ssl.SSLContext) |
+| C36 | n/a | sure | `pfb_dns_proxy.py:346` | Both module and relay-only branches format the same upstream-timeout diagnostic independently. Share the log/error handling at the forwarding boundary, retaining original-query versus SafeSearch behavior. Approximately two lines, with the larger benefit arriving if both modes ship. |
+| D2 | supported | sure | `pfb_dns_proxy.py:446` | Outside lens. Following a successful Unix socket bind, a chmod or endpoint setup failure closes the descriptor and never records the path in `self._observer`. Shutdown then leaves the bound filesystem entry behind. Next start removes it through the stale-socket path. |
+| C37 | n/a | sure | `pfb_dns_proxy.py:18` | The CLI doc says this is pfB-DNS with DNSBL off. The PR body and actual UI still describe the earlier DNSBL toggle. Reconcile the text and behavior with the intended historical scope. The contradictory UI/mode/port wording in the issue's original scope and verification remains below its amendment. |
+| C38 | n/a | sure | `test_integration_unbound.py:288` | `LogTail.wait_for` returns successfully only if a line after `mark` already contains the asserted exact string. Remove the immediate repetition here and at :408. Keep the returned log slices wherever independent assertions inspect them. |
+| C39 | n/a | likely | `test_listen_errors.py:201` | The subprocess test executes the same all-address-bind-failure setup and pins the same exit/diagnostic contract as the preceding mocked case. Keep one scenario if the no-boot assertion can be made from its externally observable evidence. Roughly 10–15 lines. |
+
+## Inventory verdicts
+
+Columns O1–O6 are the six cleanup obligations in the brief, in order. The per-symbol index below records individual declarations and branch sites in reverse file order. A file-family verdict applies only to the named cluster; explicit candidates override it. The snapshot has no parent tree, so O2 and O6 have bounded evidence.
+
+| Reverse path | Evidence and need | O1 used | O2 superseded | O3 once | O4 production seam | O5 need | O6 scope |
+|---|---|---|---|---|---|---|---|
+| test_upstream_observer.py | Fixtures feed real observer hook and relay; assertions inspect UDP report, CSV rows and socket life | pytest + helpers used | observer tests complement original upstream module tests | C1/C2 | test file | report contract and tolerant startup, some repeated harness | proxy-related |
+| test_unbound_shim.py | Stub constant check, injected surface, runtime-shaped data, lifecycle and errors | pytest used; some assertions pin unused API | stub still serves original module tests | C3/C18/C21 | test file | live consumer needs only subset of asserted surface | proxy-related |
+| test_unbound_clause_shape.py | Reads PHP expected clause and tests actual Docker listener addresses with and without clause | pytest uses all helpers | old port test deliberately a control | C4/C5 | test file | socket oracle reaches configuration behavior; fixture parsing avoidable | proxy-related |
+| test_safesearch.py | Module + fake Unbound calls and capture verify planted target, fallback, transport and callback phases | C7/C8 | original Unbound SafeSearch tests serve toggle-off | C6/C14 | test file | call counts, DO bit, address routing and fallback observable | proxy-related |
+| test_proxyv2.py | Four hand-built independent vectors, mixed-family/invalid host behavior | pytest used | no older in-scope writer | C9 | test file | byte vectors carry required proof | proxy-related |
+| test_privilege_drop.py | spies and process IDs/created-file owner witness order/identity | pytest used | no older proxy startup in scope | C10 | test file | real process and ordering are distinct; no-module mode depends on C25 | proxy-related |
+| test_no_module.py | Direct CLI, fake/unbound UDP/TCP/DoT, pass-through and module absence assertions | pytest used; service gap C25 | prior mode remains required under amendment | C1/C2/C11/C12 | test file | amended issue requires direct forwarding | wiring missing in appliance |
+| test_listen_errors.py | bind collisions, bad address, config failure, process exit | pytest used | no older proxy binding path | C1/C2/C39 | test file | per-address and DoT fallback stated; no-boot and real exit distinct | proxy-related |
+| test_integration_unbound.py | Real Docker resolver, log and fake authoritative compare DNSBL, ACL, TLS, policy/observer; default CI collects tests | pytest uses fixtures, test cases and oracle | does not replace legacy module/appliance tests | C4/C13/C38 | test file | proves cross-process semantics fakes cannot | no-module depends on C25 |
+| test_hostile.py | Parser limits, resource failures and reply transport exercise behavior; alarm test invokes plugin | pytest used | no earlier proxy quota code | duplicate fixture primitives C11/C32 | test file | resource bounds and valid reply selection protect DNS service | proxy-related |
+| test_frontend_e2e.py | Real module with fake responses, then live sockets; also CLI and module lifecycle | pytest used | old module stays for ordinary mode | C1/C2/C14 | test file | wire/attribution assertions distinct from most real-Unbound cases | proxy-related |
+| test_dot.py | XML/CA/error variants, SSL contexts and encrypted key lifetime, TLS transport | pytest used | Resolver DoT stays for disabled proxy | C1/C2/C16 | test file | same certificate and available plain DNS are stated needs | proxy-related |
+| test_dnswire.py | Hand-built inputs versus parser/encoder, round trips and malformed bounds | pytest used, C30/C31 | upstream Unbound parses its own traffic | C32 relates | test file | tests distinguish wire order and decoding behavior | proxy-related |
+| test_connection_limits.py | holds/rejects/frees live sockets, verifies TLS admission and deadlines | pytest used | no older proxy admission path | C11/C15 | test file | admission while TLS pending is explicitly required | proxy-related |
+| hang_guard.py | imported autouse fixture, and explicit plugin subprocess check; synchronous hangs need an external timer | all handlers used | smoke-only pytest-timeout has separate dependency group | no other unit autouse timer identified | test file | bounds functions, integration fixture startup uses Docker and log timeouts | proxy-related |
+| frontend_helpers.py | shared fake DNS sources, strict bind, exchanges and real process wrappers feed above tests | pytest indirect users | no identical prior proxy harness found | C2/C10/C11/C13/C16/C32 | test file | fake and real-side oracles have distinct roles | proxy-related |
+| frontend_constants.py | paths, feed/INI settings, log queue and Booted used by conftest and tests | used | legacy unit stub retains own fixtures | maps to tests' distinct cases | test file | actual module boot and log observation | proxy-related |
+| dot_helpers.py | builds temporary cert/config, opens TLS for protocol/privilege tests | unused name/source overrides C16 | no equivalent nearby fixture with encrypted material support located | C13/C16 | test file | credentials and TLS clients required; override surface reducible | proxy-related |
+| conftest.py | loads proxy files, symlinks byte-identical module, builds manifest and per-mode overlays before boot | pytest plus external tests all use fixtures | existing top-level conftest continues original module tests | C1 | test file | log capture and real module plumb tests | proxy-related |
+| unbound_shim.py | launcher boot installs names; real module registers callbacks and manipulates adapted state, sends DNSMessage and reads rep/qstate; teardown reverses install | C17–C22 | legacy Unbound API and test stub keep separate users | runtime shim cannot use no-op test RR classes | C17–C22 | real compatibility surface essential; extra model needs evidence | extra fields and export scope C17–C22 |
+| proxyv2.py | UDP and TCP callers normalize endpoints, encode IP pairs and ports | both transports/families meaningful; mismatch protected by upstream layer | no prior package encoder found | no equivalent production builder found | none identified | PROXYv2 needed for client attribution | resolver wiring scope |
+| pfsense_dot.py | startup consumes settings/context once; config and TLS failure paths keep plain DNS; XML and cert path exercised in test_dot | uses fields and both positive/error paths | Resolver remains mode-off DoT provider | duplicates pfSense extraction by design; no PHP bridge to Python SSL context | explicit config path C29 | required cert chain/private-key behavior; C35 | proxy DoT scope |
+| pfb_upstream_observer.py | PHP selector installs/registers observer; nonblocking AF_UNIX reports raw flags, option data and client; Unbound calls lifecycle | production hook used; callback fallback paths preserve DNS | original module still handles normal mode | C33 | none identified | observer required for forwarding-mode block logging | proxy logging scope |
+| pfb_dns_proxy.py | rc launches main, binds, drops user, boots, resolves on UDP/TCP/DoT, relays observer and handles signals | C23–C29/C34/C36 | ordinary module retained for proxy-off; no legacy prototype dir in tree | C26/C32/C36 | C23/C24/C25/C29 | forwarding, negotiation, policy, shutdown and SafeSearch need; extra knobs/caps reviewed above | C25/C37 |
+| dnswire.py | frontend, shim and test wire clients parse/encode DNS; RR text conversion consumes module’s generated A/AAAA/CNAME/TXT/SOA | C30/C31 | no earlier shipped Python wire codec found | C32; original module decodes Unbound uncompressed rdata for its own path | C30/C31 | round-trip/EDNS/name bounds necessary on ordinary path | proxy wire scope |
+
+### Earlier equivalents and text
+
+- `pfb_unbound.py:1558`, :3835–3945 and :7407–7693 are still the original module callbacks and decisions. PHP mode gates at `pfblockerng.inc:9874` and :12532 keep their Unbound-hosted usage for toggle-off. Retention required. The observer retains classification in that module.
+- `stubs/python/unboundmodule.py:150–449` remains a static/test substitute. It cannot replace the shipped runtime shim because its RR/message behavior is test-oriented and it holds process test state.
+- The previous prototype path and test file named in the issue are absent from this snapshot. No redundant old shipping path established.
+- The PR body's DNSBL-tab mode and the amended issue's independent pfB-DNS mode diverge (C25/C37/D1). Separate port and verification wording still reflects the original issue plan.
+- Unit CI uses normal pytest discovery through `pyproject.toml:100` and `.github/workflows/test.yml:158`. Runtime imports are standard-library or adjacent modules. Test tooling reaches the existing pytest install plus Docker and openssl subprocesses.
+
+## Outside my lens
+
+- D1 captures user-facing mode conformance; D2 captures a startup cleanup failure. No reproduction was attempted.
+
+## Not checked
+
+- No tests, builds, reproduction scripts, Docker, live pfSense or external Unbound runs. No checkout changes.
+- Actual appliance/TLS defaults and platform-specific socket behavior were not run or verified against upstream source.
+- The per-symbol index is a search map. Ambiguous attribute matches, runtime hooks and branch reach without evidence above remain unexamined individually. The single-commit snapshot prevents proving which out-of-scope files were added or which old lines were deleted.
+
+
+## Per-symbol and control-flow index
+
+References are lexical leads, including fixture names, injected globals and overloaded attribute names. File-family verdicts above apply where stated. O2 baseline unavailable throughout. An indexed row with no specific evidence above is individually unexamined for O1 and O3–O6.
+
+### tests/dns_proxy/test_upstream_observer.py
+
+- L10 import `annotations` — searches pyproject.toml:190, pyproject.toml:196, dnswire.py:8, pfb_dns_proxy.py:55, pfsense_dot.py:9 (+22)
+- L12 import `asyncio` — searches pfb_dns_proxy.py:58, pfb_dns_proxy.py:91, pfb_dns_proxy.py:314, pfb_dns_proxy.py:315, pfb_dns_proxy.py:316 (+204)
+- L13 import `csv` — searches pfb_unbound.py:24, pfb_unbound.py:3383, pfb_unbound.py:3390, pfb_unbound.py:4059, pfb_unbound.py:4169 (+34)
+- L14 import `importlib.util` — searches unbound_shim.py:16, unbound_shim.py:451, unbound_shim.py:454, test_unbound_shim.py:7, test_unbound_shim.py:35 (+3)
+- L15 import `json` — searches pfb_dns_proxy.py:62, pfb_dns_proxy.py:271, pfb_upstream_observer.py:24, pfb_upstream_observer.py:92, pfb_unbound.py:29 (+116)
+- L16 import `socket` — searches pfb_dns_proxy.py:14, pfb_dns_proxy.py:26, pfb_dns_proxy.py:32, pfb_dns_proxy.py:35, pfb_dns_proxy.py:68 (+74)
+- L17 import `stat` — searches pfb_dns_proxy.py:70, pfb_dns_proxy.py:442, pfb_unbound.py:35, pfb_unbound.py:366, pfb_unbound.py:367 (+29)
+- L18 import `sys` — searches pfb_dns_proxy.py:72, pfb_dns_proxy.py:105, pfb_dns_proxy.py:106, pfb_dns_proxy.py:108, pfb_dns_proxy.py:118 (+141)
+- L19 import `Awaitable` — searches pfb_dns_proxy.py:74, pfb_dns_proxy.py:98, test_integration_unbound.py:17, test_integration_unbound.py:231, 391
+- L19 import `Callable` — searches pfb_dns_proxy.py:74, pfb_dns_proxy.py:98, pfb_dns_proxy.py:711, unbound_shim.py:20, unbound_shim.py:75 (+25)
+- L19 import `Iterator` — searches pfb_unbound.py:38, pfb_unbound.py:5275, pfb_unbound.py:6286, conftest.py:10, conftest.py:38 (+16)
+- L20 import `dataclass` — searches dnswire.py:13, dnswire.py:89, dnswire.py:96, dnswire.py:105, pfsense_dot.py:17 (+37)
+- L21 import `Path` — searches pfsense_dot.py:18, pfsense_dot.py:105, pfb_unbound.py:1734, pfblockerng.inc:2627, pfblockerng.sh:874 (+94)
+- L22 import `ModuleType` — searches pfb_dns_proxy.py:76, pfb_dns_proxy.py:114, pfb_dns_proxy.py:130, pfb_dns_proxy.py:300, unbound_shim.py:22 (+5)
+- L23 import `Any` — searches pfb_dns_proxy.py:77, pfb_dns_proxy.py:111, pfb_dns_proxy.py:460, pfb_dns_proxy.py:565, pfb_dns_proxy.py:575 (+296)
+- L23 import `TypeVar` — searches test_integration_unbound.py:20, test_integration_unbound.py:54, 33
+- L25 import `dnswire` — searches pfb_dns_proxy.py:79, pfb_dns_proxy.py:245, pfb_dns_proxy.py:246, pfb_dns_proxy.py:247, pfb_dns_proxy.py:250 (+310)
+- L26 import `pfb_dns_proxy` — searches pfb_dns_proxy.py:6, pfb_dns_proxy.py:671, pfb_dns_proxy.py:769, pfb_upstream_observer.py:19, unbound_shim.py:80 (+148)
+- L27 import `pytest` — searches pyproject.toml:43, pyproject.toml:44, pyproject.toml:47, pyproject.toml:78, pyproject.toml:86 (+216)
+- L28 import `unbound_shim` — searches pfb_dns_proxy.py:82, pfb_dns_proxy.py:115, pfb_dns_proxy.py:119, pfb_dns_proxy.py:121, pfb_dns_proxy.py:124 (+150)
+- L29 import `Booted` — searches conftest.py:14, conftest.py:38, conftest.py:48, conftest.py:60, conftest.py:73 (+105)
+- L29 import `PROTO_DIR` — searches conftest.py:14, conftest.py:17, frontend_constants.py:13, frontend_helpers.py:24, frontend_helpers.py:329 (+10)
+- L30 import `WATCHDOG` — searches dot_helpers.py:18, dot_helpers.py:103, dot_helpers.py:108, dot_helpers.py:109, dot_helpers.py:121 (+86)
+- L30 import `build_query` — searches frontend_helpers.py:30, test_connection_limits.py:27, test_connection_limits.py:89, test_connection_limits.py:164, test_connection_limits.py:279 (+104)
+- L30 import `udp_exchange` — searches frontend_helpers.py:244, test_connection_limits.py:27, test_connection_limits.py:279, test_frontend_e2e.py:31, test_frontend_e2e.py:411 (+34)
+- L32 binding `OBSERVER` — searches 54
+- L33 binding `T` — searches pfblockerng.inc:3776, pfblockerng.inc:8308, pfblockerng.inc:8336, pfblockerng.inc:8352, pfblockerng.inc:8383 (+35)
+- L35 binding `NXDOMAIN_RECURSIVE` — searches 76, 117, 177
+- L36 binding `EDE15_BLOCKED` — searches 77, 109, 118, 178, 230 (+2)
+- L37 binding `CLIENT` — searches pfblockerng.inc:6816, test_frontend_e2e.py:34, test_frontend_e2e.py:49, test_frontend_e2e.py:107, test_frontend_e2e.py:124 (+12)
+- L38 binding `MODULE_EVENT_REPLY` — searches 153
+- L42 type `Observer` — searches 48, 66, 96, 103, 124 (+4)
+- L43 field `Observer.module` — searches pyproject.toml:161, pyproject.toml:165, pyproject.toml:166, pyproject.toml:204, pfb_dns_proxy.py:7 (+341)
+- L44 field `Observer.registered` — searches unbound_shim.py:347, unbound_shim.py:359, pfblockerng.inc:130, pfblockerng.inc:279, pfblockerng.inc:3593 (+100)
+- L48 function `observer` — searches pfb_dns_proxy.py:14, pfb_dns_proxy.py:26, pfb_dns_proxy.py:95, pfb_dns_proxy.py:268, pfb_dns_proxy.py:429 (+60)
+- L57 flow `for name in shim.__all__:`
+- L60 function `observer.register` — searches pyproject.toml:126, pfb_upstream_observer.py:56, unbound_shim.py:96, unbound_shim.py:100, pfb_unbound.py:1574 (+12)
+- L60 parameter `observer.register.callback`
+- L60 parameter `observer.register.env`
+- L60 parameter `observer.register.id`
+- L68 flow `if sock is not None:`
+- L72 function `_upstream_response` — searches 108, 131, 140, 158, 317
+- L73 parameter `_upstream_response.name`
+- L74 parameter `_upstream_response.qtype`
+- L75 parameter `_upstream_response.client`
+- L76 parameter `_upstream_response.flags`
+- L77 parameter `_upstream_response.options`
+- L86 function `_listen` — searches 107
+- L86 parameter `_listen.path`
+- L96 function `test_the_observer_registers_the_upstream_response_callback_and_nothing_else` — pytest discovery
+- L96 parameter `test_the_observer_registers_the_upstream_response_callback_and_nothing_else.observer`
+- L102 function `test_the_observer_sends_the_raw_upstream_facts_in_one_datagram` — pytest discovery
+- L103 parameter `test_the_observer_sends_the_raw_upstream_facts_in_one_datagram.monkeypatch`
+- L103 parameter `test_the_observer_sends_the_raw_upstream_facts_in_one_datagram.observer`
+- L103 parameter `test_the_observer_sends_the_raw_upstream_facts_in_one_datagram.tmp_path`
+- L123 function `test_resolution_goes_on_when_the_proxy_is_not_listening` — pytest discovery
+- L124 parameter `test_resolution_goes_on_when_the_proxy_is_not_listening.listener`
+- L124 parameter `test_resolution_goes_on_when_the_proxy_is_not_listening.monkeypatch`
+- L124 parameter `test_resolution_goes_on_when_the_proxy_is_not_listening.observer`
+- L124 parameter `test_resolution_goes_on_when_the_proxy_is_not_listening.tmp_path`
+- L127 flow `if listener != "no socket file":`
+- L134 function `test_a_response_the_observer_cannot_describe_resolves_on_and_says_so` — pytest discovery
+- L135 parameter `test_a_response_the_observer_cannot_describe_resolves_on_and_says_so.monkeypatch`
+- L135 parameter `test_a_response_the_observer_cannot_describe_resolves_on_and_says_so.observer`
+- L157 function `test_the_observer_is_a_pass_through_in_unbounds_module_chain` — pytest discovery
+- L157 parameter `test_the_observer_is_a_pass_through_in_unbounds_module_chain.event`
+- L157 parameter `test_the_observer_is_a_pass_through_in_unbounds_module_chain.observer`
+- L157 parameter `test_the_observer_is_a_pass_through_in_unbounds_module_chain.state`
+- L165 function `test_the_observer_and_the_proxy_agree_on_the_socket_name` — pytest discovery
+- L165 parameter `test_the_observer_and_the_proxy_agree_on_the_socket_name.observer`
+- L172 function `_report` — searches 193, 211, 212, 218, 223 (+22)
+- L172 parameter `_report.overrides`
+- L183 function `_frontend` — searches 193, 210, 218, 223, 272 (+6)
+- L183 parameter `_frontend.booted`
+- L187 function `_upstream_blocks` — searches test_integration_unbound.py:556, test_integration_unbound.py:565, test_integration_unbound.py:584, test_integration_unbound.py:609, test_integration_unbound.py:610 (+10)
+- L187 parameter `_upstream_blocks.booted`
+- L192 function `test_a_reported_upstream_block_is_logged_as_the_module_logs_one` — pytest discovery
+- L192 parameter `test_a_reported_upstream_block_is_logged_as_the_module_logs_one.fwd_booted`
+- L209 function `test_a_report_of_an_ordinary_response_logs_nothing` — pytest discovery
+- L209 parameter `test_a_report_of_an_ordinary_response_logs_nothing.fwd_booted`
+- L216 function `test_a_reported_block_is_not_logged_while_the_resolver_is_not_forwarding` — pytest discovery
+- L216 parameter `test_a_reported_block_is_not_logged_while_the_resolver_is_not_forwarding.booted`
+- L222 function `test_a_report_without_a_client_is_logged_against_the_resolver` — pytest discovery
+- L222 parameter `test_a_report_without_a_client_is_logged_against_the_resolver.fwd_booted`
+- L227 function `_block_option_of_hex_size` — searches 263, 283
+- L227 parameter `_block_option_of_hex_size.digits`
+- L233 function `_block_with_options` — searches 264, 282
+- L233 parameter `_block_with_options.count`
+- L238 binding `MALFORMED` — searches 268
+- L269 function `test_a_malformed_report_is_dropped_and_the_next_good_one_is_still_logged` — pytest discovery
+- L270 parameter `test_a_malformed_report_is_dropped_and_the_next_good_one_is_still_logged.datagram`
+- L270 parameter `test_a_malformed_report_is_dropped_and_the_next_good_one_is_still_logged.fwd_booted`
+- L287 function `test_a_report_exactly_at_a_size_cap_is_still_logged` — pytest discovery
+- L287 parameter `test_a_report_exactly_at_a_size_cap_is_still_logged.datagram`
+- L287 parameter `test_a_report_exactly_at_a_size_cap_is_still_logged.fwd_booted`
+- L293 function `test_malformed_reports_are_warned_about_once_not_once_each` — pytest discovery
+- L294 parameter `test_malformed_reports_are_warned_about_once_not_once_each.capfd`
+- L294 parameter `test_malformed_reports_are_warned_about_once_not_once_each.fwd_booted`
+- L297 flow `for _ in range(5):`
+- L303 function `_row_logged` — searches 319, 354
+- L303 parameter `_row_logged.booted`
+- L303 parameter `_row_logged.name`
+- L309 function `test_what_the_observer_sends_over_the_socket_is_logged_by_the_proxy` — pytest discovery
+- L309 parameter `test_what_the_observer_sends_over_the_socket_is_logged_by_the_proxy.fwd_booted`
+- L309 parameter `test_what_the_observer_sends_over_the_socket_is_logged_by_the_proxy.observer`
+- L312 function `test_what_the_observer_sends_over_the_socket_is_logged_by_the_proxy.scenario` — searches test_connection_limits.py:194, test_connection_limits.py:213, test_connection_limits.py:227, test_connection_limits.py:242, test_connection_limits.py:255 (+86)
+- L315 flow `try:`
+- L327 function `test_the_socket_is_private_to_its_owner_and_gone_when_the_proxy_stops` — pytest discovery
+- L327 parameter `test_the_socket_is_private_to_its_owner_and_gone_when_the_proxy_stops.fwd_booted`
+- L327 parameter `test_the_socket_is_private_to_its_owner_and_gone_when_the_proxy_stops.tmp_path`
+- L330 function `test_the_socket_is_private_to_its_owner_and_gone_when_the_proxy_stops.scenario` — searches test_connection_limits.py:194, test_connection_limits.py:213, test_connection_limits.py:227, test_connection_limits.py:242, test_connection_limits.py:255 (+86)
+- L333 flow `try:`
+- L343 function `test_a_stale_socket_file_from_a_previous_proxy_is_replaced` — pytest discovery
+- L343 parameter `test_a_stale_socket_file_from_a_previous_proxy_is_replaced.fwd_booted`
+- L343 parameter `test_a_stale_socket_file_from_a_previous_proxy_is_replaced.tmp_path`
+- L348 function `test_a_stale_socket_file_from_a_previous_proxy_is_replaced.scenario` — searches test_connection_limits.py:194, test_connection_limits.py:213, test_connection_limits.py:227, test_connection_limits.py:242, test_connection_limits.py:255 (+86)
+- L351 flow `try:`
+- L361 function `test_a_file_that_is_not_a_socket_is_never_removed` — pytest discovery
+- L361 parameter `test_a_file_that_is_not_a_socket_is_never_removed.fwd_booted`
+- L361 parameter `test_a_file_that_is_not_a_socket_is_never_removed.tmp_path`
+- L365 function `test_a_file_that_is_not_a_socket_is_never_removed.scenario` — searches test_connection_limits.py:194, test_connection_limits.py:213, test_connection_limits.py:227, test_connection_limits.py:242, test_connection_limits.py:255 (+86)
+- L377 function `quiet_boot` — searches test_listen_errors.py:51, test_listen_errors.py:112, test_listen_errors.py:127, test_listen_errors.py:141, test_listen_errors.py:160 (+3)
+- L377 parameter `quiet_boot.module_dir`
+- L377 parameter `quiet_boot.monkeypatch`
+- L381 function `quiet_boot.boot_without_log_files` — searches test_dot.py:230, test_dot.py:235, test_frontend_e2e.py:479, test_frontend_e2e.py:485, test_listen_errors.py:55 (+6)
+- L381 parameter `quiet_boot.boot_without_log_files.directory`
+- L391 function `_serving` — searches 421, 434
+- L391 parameter `_serving.during`
+- L391 parameter `_serving.module_dir`
+- L397 function `_serving.scenario` — searches test_connection_limits.py:194, test_connection_limits.py:213, test_connection_limits.py:227, test_connection_limits.py:242, test_connection_limits.py:255 (+86)
+- L401 flow `try:`
+- L403 flow `if task.done():`
+- L405 flow `if not ready.done():`
+- L415 function `test_the_proxy_listens_for_the_observer_in_the_module_dir_while_it_serves` — pytest discovery
+- L416 parameter `test_the_proxy_listens_for_the_observer_in_the_module_dir_while_it_serves.module_dir`
+- L416 parameter `test_the_proxy_listens_for_the_observer_in_the_module_dir_while_it_serves.quiet_boot`
+- L418 function `test_the_proxy_listens_for_the_observer_in_the_module_dir_while_it_serves.during` — searches pyproject.toml:105, pfb_unbound.py:518, pfb_unbound.py:927, pfb_unbound.py:942, pfb_unbound.py:3397 (+39)
+- L418 parameter `test_the_proxy_listens_for_the_observer_in_the_module_dir_while_it_serves.during._server`
+- L425 function `test_dns_is_served_without_upstream_block_logging_when_the_socket_cannot_be_made` — pytest discovery
+- L426 parameter `test_dns_is_served_without_upstream_block_logging_when_the_socket_cannot_be_made.capfd`
+- L426 parameter `test_dns_is_served_without_upstream_block_logging_when_the_socket_cannot_be_made.module_dir`
+- L426 parameter `test_dns_is_served_without_upstream_block_logging_when_the_socket_cannot_be_made.quiet_boot`
+- L430 function `test_dns_is_served_without_upstream_block_logging_when_the_socket_cannot_be_made.during` — searches pyproject.toml:105, pfb_unbound.py:518, pfb_unbound.py:927, pfb_unbound.py:942, pfb_unbound.py:3397 (+39)
+- L430 parameter `test_dns_is_served_without_upstream_block_logging_when_the_socket_cannot_be_made.during.server`
+
+### tests/dns_proxy/test_unbound_shim.py
+
+- L3 import `annotations` — searches pyproject.toml:190, pyproject.toml:196, dnswire.py:8, pfb_dns_proxy.py:55, pfsense_dot.py:9 (+22)
+- L5 import `ast` — searches pyproject.toml:35, test_unbound_clause_shape.py:12, test_unbound_clause_shape.py:58, 26, 27 (+1)
+- L6 import `builtins` — searches unbound_shim.py:3, unbound_shim.py:15, unbound_shim.py:429, unbound_shim.py:444, unbound_shim.py:447 (+19)
+- L7 import `importlib.util` — searches unbound_shim.py:16, unbound_shim.py:451, unbound_shim.py:454, test_upstream_observer.py:14, test_upstream_observer.py:54 (+3)
+- L8 import `io` — searches pfb_unbound.py:27, pfb_unbound.py:3389, pfblockerng.inc:2271, pfblockerng.inc:6219, pfblockerng.inc:6536 (+77)
+- L9 import `struct` — searches dnswire.py:12, dnswire.py:78, dnswire.py:277, dnswire.py:285, dnswire.py:319 (+80)
+- L10 import `sys` — searches pfb_dns_proxy.py:72, pfb_dns_proxy.py:105, pfb_dns_proxy.py:106, pfb_dns_proxy.py:108, pfb_dns_proxy.py:118 (+141)
+- L11 import `Iterator` — searches pfb_unbound.py:38, pfb_unbound.py:5275, pfb_unbound.py:6286, conftest.py:10, conftest.py:38 (+16)
+- L12 import `Path` — searches pfsense_dot.py:18, pfsense_dot.py:105, pfb_unbound.py:1734, pfblockerng.inc:2627, pfblockerng.sh:874 (+94)
+- L13 import `Any` — searches pfb_dns_proxy.py:77, pfb_dns_proxy.py:111, pfb_dns_proxy.py:460, pfb_dns_proxy.py:565, pfb_dns_proxy.py:575 (+296)
+- L15 import `dnswire` — searches pfb_dns_proxy.py:79, pfb_dns_proxy.py:245, pfb_dns_proxy.py:246, pfb_dns_proxy.py:247, pfb_dns_proxy.py:250 (+310)
+- L16 import `pytest` — searches pyproject.toml:43, pyproject.toml:44, pyproject.toml:47, pyproject.toml:78, pyproject.toml:86 (+216)
+- L17 import `unbound_shim` — searches pfb_dns_proxy.py:82, pfb_dns_proxy.py:115, pfb_dns_proxy.py:119, pfb_dns_proxy.py:121, pfb_dns_proxy.py:124 (+150)
+- L18 import `REPO_ROOT` — searches frontend_constants.py:11, frontend_constants.py:12, 21
+- L18 import `SHIPPED_DIR` — searches conftest.py:14, conftest.py:24, frontend_constants.py:12, frontend_constants.py:13, test_privilege_drop.py:30 (+2)
+- L20 binding `PFB_UNBOUND` — searches 26
+- L21 binding `STUB` — searches 35
+- L24 function `_names_pfb_unbound_expects_injected` — searches 57, 66
+- L26 flow `for node in ast.parse(PFB_UNBOUND.read_text(encoding="utf-8")).body:`
+- L27 flow `if isinstance(node, ast.If) and isinstance(node.test, ast.Name) and node.test.id == "TYPE_CHECKING":`
+- L28 flow `for stmt in node.body:`
+- L29 flow `if isinstance(stmt, ast.ImportFrom) and stmt.module == "unboundmodule":`
+- L34 function `_load_stub` — searches 63
+- L43 function `_clean_registry`
+- L49 function `_qstate` — searches unboundmodule.py:443, unboundmodule.py:471, 113, 133, 147 (+12)
+- L49 parameter `_qstate.ip`
+- L49 parameter `_qstate.name`
+- L49 parameter `_qstate.qtype`
+- L56 function `test_every_name_pfb_unbound_expects_is_provided` — pytest discovery
+- L62 function `test_constants_carry_the_values_of_the_repo_stub` — pytest discovery
+- L72 function `test_log_functions_write_to_the_real_stderr` — pytest discovery
+- L72 parameter `test_log_functions_write_to_the_real_stderr.monkeypatch`
+- L84 function `test_register_inplace_callbacks_store_the_callable_per_kind` — pytest discovery
+- L85 function `test_register_inplace_callbacks_store_the_callable_per_kind.callback` — searches pfb_dns_proxy.py:421, pfb_upstream_observer.py:10, pfb_upstream_observer.py:56, pfsense_dot.py:91, unbound_shim.py:8 (+65)
+- L85 parameter `test_register_inplace_callbacks_store_the_callable_per_kind.callback._args`
+- L85 parameter `test_register_inplace_callbacks_store_the_callable_per_kind.callback._kwargs`
+- L106 function `_retained` — searches 114, 120
+- L111 function `test_the_cache_calls_are_no_ops_that_remember_nothing` — pytest discovery
+- L123 function `test_reply_callback_gets_the_client_address_in_repinfo` — pytest discovery
+- L126 function `test_reply_callback_gets_the_client_address_in_repinfo.callback` — searches pfb_dns_proxy.py:421, pfb_upstream_observer.py:10, pfb_upstream_observer.py:56, pfsense_dot.py:91, unbound_shim.py:8 (+65)
+- L127 parameter `test_reply_callback_gets_the_client_address_in_repinfo.callback.edns`
+- L127 parameter `test_reply_callback_gets_the_client_address_in_repinfo.callback.kwargs`
+- L127 parameter `test_reply_callback_gets_the_client_address_in_repinfo.callback.opts`
+- L127 parameter `test_reply_callback_gets_the_client_address_in_repinfo.callback.qinfo`
+- L127 parameter `test_reply_callback_gets_the_client_address_in_repinfo.callback.qstate`
+- L127 parameter `test_reply_callback_gets_the_client_address_in_repinfo.callback.rcode`
+- L127 parameter `test_reply_callback_gets_the_client_address_in_repinfo.callback.region`
+- L127 parameter `test_reply_callback_gets_the_client_address_in_repinfo.callback.rep`
+- L139 function `test_a_raising_reply_callback_is_logged_not_propagated` — pytest discovery
+- L139 parameter `test_a_raising_reply_callback_is_logged_not_propagated.monkeypatch`
+- L143 function `test_a_raising_reply_callback_is_logged_not_propagated.boom` — searches test_connection_limits.py:417, test_connection_limits.py:433, 146, 172, 175 (+2)
+- L143 parameter `test_a_raising_reply_callback_is_logged_not_propagated.boom._args`
+- L143 parameter `test_a_raising_reply_callback_is_logged_not_propagated.boom._kwargs`
+- L151 function `test_firing_a_kind_nobody_registered_is_a_no_op` — pytest discovery
+- L155 function `test_query_response_callback_gets_the_qstate_and_the_response_as_pythonmod_passes_them` — pytest discovery
+- L158 function `test_query_response_callback_gets_the_qstate_and_the_response_as_pythonmod_passes_them.callback` — searches pfb_dns_proxy.py:421, pfb_upstream_observer.py:10, pfb_upstream_observer.py:56, pfsense_dot.py:91, unbound_shim.py:8 (+65)
+- L158 parameter `test_query_response_callback_gets_the_qstate_and_the_response_as_pythonmod_passes_them.callback.kwargs`
+- L158 parameter `test_query_response_callback_gets_the_qstate_and_the_response_as_pythonmod_passes_them.callback.qstate`
+- L158 parameter `test_query_response_callback_gets_the_qstate_and_the_response_as_pythonmod_passes_them.callback.response`
+- L168 function `test_a_raising_query_response_callback_is_logged_not_propagated` — pytest discovery
+- L168 parameter `test_a_raising_query_response_callback_is_logged_not_propagated.monkeypatch`
+- L172 function `test_a_raising_query_response_callback_is_logged_not_propagated.boom` — searches test_connection_limits.py:417, test_connection_limits.py:433, 143, 146, 175 (+2)
+- L172 parameter `test_a_raising_query_response_callback_is_logged_not_propagated.boom._args`
+- L172 parameter `test_a_raising_query_response_callback_is_logged_not_propagated.boom._kwargs`
+- L180 function `test_firing_query_response_with_nobody_registered_is_a_no_op` — pytest discovery
+- L184 function `test_an_edns_option_reads_as_pythonmod_shows_it_to_the_module` — pytest discovery
+- L194 function `test_query_info_exposes_what_the_module_reads` — pytest discovery
+- L203 function `test_qstate_exposes_client_address_through_the_mesh_reply_list` — pytest discovery
+- L210 function `test_qstate_starts_unfinished_and_ext_state_is_indexable_per_module` — pytest discovery
+- L222 function `test_dnsmessage_builds_rrsets_in_unbounds_rr_data_layout` — pytest discovery
+- L238 function `test_rrsets_past_the_end_read_as_none_like_the_swig_wrapper` — pytest discovery
+- L249 function `test_dnsmessage_with_an_unencodable_rr_fails_without_touching_return_msg` — pytest discovery
+- L257 function `test_dnsmessage_aa_flag_marks_the_reply_authoritative` — pytest discovery
+- L265 function `test_upstream_reply_becomes_return_msg_with_uncompressed_cname_rdata` — pytest discovery
+- L288 function `test_upstream_edns_is_removed_from_the_message_like_createresponse_does` — pytest discovery
+- L294 function `test_rrsig_is_attached_to_the_rrset_it_covers` — pytest discovery
+- L306 function `test_replacement_message_keeps_the_sections_the_proxy_will_encode` — pytest discovery
+- L318 function `test_install_injects_names_before_import_and_uninstall_restores` — pytest discovery
+- L319 parameter `test_install_injects_names_before_import_and_uninstall_restores.monkeypatch`
+- L319 parameter `test_install_injects_names_before_import_and_uninstall_restores.tmp_path`
+- L332 flow `try:`
+- L346 function `test_install_failure_leaves_nothing_behind` — pytest discovery
+- L346 parameter `test_install_failure_leaves_nothing_behind.monkeypatch`
+- L346 parameter `test_install_failure_leaves_nothing_behind.tmp_path`
+
+### tests/dns_proxy/test_unbound_clause_shape.py
+
+- L10 import `annotations` — searches pyproject.toml:190, pyproject.toml:196, dnswire.py:8, pfb_dns_proxy.py:55, pfsense_dot.py:9 (+22)
+- L12 import `ast` — searches pyproject.toml:35, test_unbound_shim.py:5, test_unbound_shim.py:26, test_unbound_shim.py:27, test_unbound_shim.py:29 (+1)
+- L13 import `contextlib` — searches pfb_dns_proxy.py:59, pfb_dns_proxy.py:498, pfb_unbound.py:40, frontend_helpers.py:6, frontend_helpers.py:320 (+1)
+- L14 import `re` — searches pyproject.toml:107, pyproject.toml:165, pyproject.toml:168, pfb_unbound.py:33, pfb_unbound.py:51 (+289)
+- L15 import `uuid` — searches test_integration_unbound.py:16, test_integration_unbound.py:188, test_integration_unbound.py:461, test_integration_unbound.py:553, 92
+- L16 import `Iterator` — searches pfb_unbound.py:38, pfb_unbound.py:5275, pfb_unbound.py:6286, conftest.py:10, conftest.py:38 (+16)
+- L17 import `Path` — searches pfsense_dot.py:18, pfsense_dot.py:105, pfb_unbound.py:1734, pfblockerng.inc:2627, pfblockerng.sh:874 (+94)
+- L19 import `pytest` — searches pyproject.toml:43, pyproject.toml:44, pyproject.toml:47, pyproject.toml:78, pyproject.toml:86 (+216)
+- L20 import `BUILD_TIMEOUT` — searches test_integration_unbound.py:49, test_integration_unbound.py:178, 86
+- L20 import `DOCKERFILE` — searches test_integration_unbound.py:44, test_integration_unbound.py:178, 86
+- L20 import `IMAGE` — searches test_integration_unbound.py:43, test_integration_unbound.py:177, test_integration_unbound.py:178, test_integration_unbound.py:191, 85 (+3)
+- L20 import `LogTail` — searches test_integration_unbound.py:101, test_integration_unbound.py:157, test_integration_unbound.py:196, 99
+- L20 import `_docker` — searches test_integration_unbound.py:140, test_integration_unbound.py:174, test_integration_unbound.py:177, test_integration_unbound.py:178, test_integration_unbound.py:189 (+8)
+- L22 binding `REPO` — searches pfblockerng.inc:6025, 23
+- L23 binding `MOVE_TEST` — searches 53
+- L26 binding `PREAMBLE` — searches 121, 130
+- L46 binding `LOOPBACK_V4` — searches 65, 66
+- L47 binding `LOOPBACK_V6` — searches 67, 68
+- L48 binding `LISTEN` — searches 74
+- L51 function `_our_clause` — searches 114, 130
+- L61 function `_sockets` — searches 122, 131
+- L61 parameter `_sockets.container`
+- L64 flow `for table, proto, loopback, shown in (`
+- L71 flow `for line in text.splitlines()[1:]:`
+- L74 flow `if address == loopback and (proto == "udp" or fields[3] == LISTEN):`
+- L80 function `_unbound` — searches 121, 130
+- L80 parameter `_unbound.conf_dir`
+- L83 flow `if probe.returncode != 0:`
+- L85 flow `if _docker("image", "inspect", IMAGE).returncode != 0:`
+- L87 flow `if build.returncode != 0:`
+- L97 flow `if run.returncode != 0:`
+- L100 flow `try:`
+- L108 function `_conf_dir` — searches 121, 130
+- L108 parameter `_conf_dir.text`
+- L108 parameter `_conf_dir.tmp_path`
+- L113 function `test_clause_text_is_the_one_the_php_move_pins` — pytest discovery
+- L119 function `test_without_our_clause_unbound_holds_loopback_53` — pytest discovery
+- L119 parameter `test_without_our_clause_unbound_holds_loopback_53.tmp_path`
+- L128 function `test_with_our_clause_unbound_holds_only_loopback_5353_and_5354` — pytest discovery
+- L128 parameter `test_with_our_clause_unbound_holds_only_loopback_5353_and_5354.tmp_path`
+
+### tests/dns_proxy/test_safesearch.py
+
+- L8 import `annotations` — searches pyproject.toml:190, pyproject.toml:196, dnswire.py:8, pfb_dns_proxy.py:55, pfsense_dot.py:9 (+22)
+- L10 import `asyncio` — searches pfb_dns_proxy.py:58, pfb_dns_proxy.py:91, pfb_dns_proxy.py:314, pfb_dns_proxy.py:315, pfb_dns_proxy.py:316 (+204)
+- L11 import `builtins` — searches unbound_shim.py:3, unbound_shim.py:15, unbound_shim.py:429, unbound_shim.py:444, unbound_shim.py:447 (+19)
+- L12 import `ipaddress` — searches dnswire.py:10, dnswire.py:358, dnswire.py:359, pfb_dns_proxy.py:61, pfb_dns_proxy.py:163 (+24)
+- L13 import `struct` — searches dnswire.py:12, dnswire.py:78, dnswire.py:277, dnswire.py:285, dnswire.py:319 (+80)
+- L14 import `Any` — searches pfb_dns_proxy.py:77, pfb_dns_proxy.py:111, pfb_dns_proxy.py:460, pfb_dns_proxy.py:565, pfb_dns_proxy.py:575 (+296)
+- L16 import `dnswire` — searches pfb_dns_proxy.py:79, pfb_dns_proxy.py:245, pfb_dns_proxy.py:246, pfb_dns_proxy.py:247, pfb_dns_proxy.py:250 (+310)
+- L17 import `pfb_dns_proxy` — searches pfb_dns_proxy.py:6, pfb_dns_proxy.py:671, pfb_dns_proxy.py:769, pfb_upstream_observer.py:19, unbound_shim.py:80 (+148)
+- L18 import `proxyv2` — searches pfb_dns_proxy.py:81, pfb_dns_proxy.py:531, pfb_dns_proxy.py:580, test_dot.py:23, test_dot.py:262 (+19)
+- L19 import `pytest` — searches pyproject.toml:43, pyproject.toml:44, pyproject.toml:47, pyproject.toml:78, pyproject.toml:86 (+216)
+- L20 import `unbound_shim` — searches pfb_dns_proxy.py:82, pfb_dns_proxy.py:115, pfb_dns_proxy.py:119, pfb_dns_proxy.py:121, pfb_dns_proxy.py:124 (+150)
+- L21 import `Booted` — searches conftest.py:14, conftest.py:38, conftest.py:48, conftest.py:60, conftest.py:73 (+105)
+- L21 import `DNSBL_IPV4` — searches frontend_constants.py:15, frontend_constants.py:28, test_dot.py:35, test_dot.py:42, test_frontend_e2e.py:23 (+8)
+- L22 import `FakeProxyUpstream` — searches frontend_helpers.py:179, frontend_helpers.py:221, test_connection_limits.py:27, test_connection_limits.py:195, test_connection_limits.py:228 (+20)
+- L22 import `FakeUnbound` — searches frontend_helpers.py:100, frontend_helpers.py:135, frontend_helpers.py:180, frontend_helpers.py:182, test_connection_limits.py:27 (+70)
+- L22 import `WATCHDOG` — searches dot_helpers.py:18, dot_helpers.py:103, dot_helpers.py:108, dot_helpers.py:109, dot_helpers.py:121 (+87)
+- L22 import `build_query` — searches frontend_helpers.py:30, test_connection_limits.py:27, test_connection_limits.py:89, test_connection_limits.py:164, test_connection_limits.py:279 (+105)
+- L22 import `serve_plain` — searches frontend_helpers.py:58, test_connection_limits.py:27, test_connection_limits.py:57, test_connection_limits.py:277, test_frontend_e2e.py:29 (+18)
+- L22 import `tcp_exchange` — searches frontend_helpers.py:260, test_frontend_e2e.py:30, test_frontend_e2e.py:412, test_frontend_e2e.py:415, test_integration_unbound.py:38 (+9)
+- L22 import `udp_exchange` — searches frontend_helpers.py:244, test_connection_limits.py:27, test_connection_limits.py:279, test_frontend_e2e.py:31, test_frontend_e2e.py:411 (+35)
+- L32 binding `CLIENT` — searches pfblockerng.inc:6816, test_frontend_e2e.py:34, test_frontend_e2e.py:49, test_frontend_e2e.py:107, test_frontend_e2e.py:124 (+12)
+- L33 binding `DUCK` — searches 36, 40, 41, 56, 123 (+14)
+- L34 binding `TARGET` — searches 36, 43, 44, 130, 131 (+7)
+- L35 binding `VIP4` — searches test_dot.py:42, test_dot.py:258, test_frontend_e2e.py:35, test_frontend_e2e.py:75, test_frontend_e2e.py:182 (+10)
+- L36 binding `CNAME_TO_TARGET` — searches 130, 283
+- L37 binding `TARGET_A` — searches 117, 140, 283
+- L38 binding `TARGET_AAAA` — searches 117
+- L39 binding `ZONE` — searches pfb_unbound.py:4048, pfb_unbound.py:4050, pfb_unbound.py:4930, pfb_unbound.py:5021, pfb_unbound.py:5113 (+67)
+- L64 type `TargetTroubles` — searches 201
+- L67 function `TargetTroubles.answer` — searches dnswire.py:337, pfb_dns_proxy.py:88, pfb_dns_proxy.py:260, pfb_dns_proxy.py:374, pfb_dns_proxy.py:388 (+110)
+- L67 parameter `TargetTroubles.answer.wire`
+- L70 flow `if query.questions[0].name == "servfail-target.example.":`
+- L74 function `TargetTroubles.__call__` — searches pfb_dns_proxy.py:642, frontend_helpers.py:124
+- L74 parameter `TargetTroubles.__call__.wire`
+- L75 flow `if dnswire.parse(wire).questions[0].name == "silent-target.example.":`
+- L82 function `cache_calls` — searches 120, 133
+- L82 parameter `cache_calls.ss_booted`
+- L88 function `cache_calls.store` — searches pfb_unbound.py:2186, pfb_unbound.py:5533, pfb_unbound.py:6245, pfb_unbound.py:6482, pfb_unbound.py:7321 (+43)
+- L88 parameter `cache_calls.store.is_referral`
+- L88 parameter `cache_calls.store.msgrep`
+- L88 parameter `cache_calls.store.qinfo`
+- L88 parameter `cache_calls.store.qstate`
+- L92 function `cache_calls.invalidate` — searches unboundmodule.py:325, 93, 96, 133
+- L92 parameter `cache_calls.invalidate.qinfo`
+- L92 parameter `cache_calls.invalidate.qstate`
+- L100 function `_resolve` — searches test_frontend_e2e.py:49, test_frontend_e2e.py:68, test_frontend_e2e.py:80, test_frontend_e2e.py:88, test_frontend_e2e.py:97 (+40)
+- L100 parameter `_resolve.booted`
+- L100 parameter `_resolve.client`
+- L100 parameter `_resolve.forward`
+- L100 parameter `_resolve.wire`
+- L105 function `_answers` — searches test_frontend_e2e.py:54, test_frontend_e2e.py:75, test_frontend_e2e.py:131, test_frontend_e2e.py:145, test_frontend_e2e.py:182 (+23)
+- L105 parameter `_answers.reply`
+- L109 function `_asked` — searches 131, 187, 210, 246, 260 (+1)
+- L109 parameter `_asked.unbound`
+- L119 function `test_cname_is_chased_and_the_client_gets_the_cname_plus_the_targets_address` — pytest discovery
+- L120 parameter `test_cname_is_chased_and_the_client_gets_the_cname_plus_the_targets_address.address`
+- L120 parameter `test_cname_is_chased_and_the_client_gets_the_cname_plus_the_targets_address.cache_calls`
+- L120 parameter `test_cname_is_chased_and_the_client_gets_the_cname_plus_the_targets_address.qtype`
+- L120 parameter `test_cname_is_chased_and_the_client_gets_the_cname_plus_the_targets_address.ss_booted`
+- L136 function `test_the_www_variant_of_a_safesearch_name_is_redirected_too` — pytest discovery
+- L136 parameter `test_the_www_variant_of_a_safesearch_name_is_redirected_too.ss_booted`
+- L144 function `test_the_first_upstream_query_is_the_clients_own_bytes_and_the_chase_is_a_fresh_recursive_one` — pytest discovery
+- L145 parameter `test_the_first_upstream_query_is_the_clients_own_bytes_and_the_chase_is_a_fresh_recursive_one.ss_booted`
+- L157 function `test_the_chase_has_no_edns_when_the_client_has_none` — pytest discovery
+- L157 parameter `test_the_chase_has_no_edns_when_the_client_has_none.ss_booted`
+- L163 function `_dnssec_ok_bits` — searches 178, 179
+- L163 parameter `_dnssec_ok_bits.wire`
+- L173 function `test_the_chase_carries_the_clients_dnssec_ok_bit_or_no_opt_at_all` — pytest discovery
+- L174 parameter `test_the_chase_carries_the_clients_dnssec_ok_bit_or_no_opt_at_all.chase`
+- L174 parameter `test_the_chase_carries_the_clients_dnssec_ok_bit_or_no_opt_at_all.client_do`
+- L174 parameter `test_the_chase_carries_the_clients_dnssec_ok_bit_or_no_opt_at_all.client_edns`
+- L174 parameter `test_the_chase_carries_the_clients_dnssec_ok_bit_or_no_opt_at_all.ss_booted`
+- L178 flow `assert _dnssec_ok_bits(unbound.queries[0]) == ([client_do] if client_edns else [])  # what the client sent`
+- L182 function `test_other_query_types_for_a_safesearch_name_are_relayed_untouched` — pytest discovery
+- L182 parameter `test_other_query_types_for_a_safesearch_name_are_relayed_untouched.ss_booted`
+- L190 function `test_a_target_the_dnsbl_blocks_gets_the_block_answer_for_the_safesearch_name` — pytest discovery
+- L190 parameter `test_a_target_the_dnsbl_blocks_gets_the_block_answer_for_the_safesearch_name.ss_booted`
+- L200 function `test_a_chase_without_an_address_gets_the_baked_address` — pytest discovery
+- L200 parameter `test_a_chase_without_an_address_gets_the_baked_address.name`
+- L200 parameter `test_a_chase_without_an_address_gets_the_baked_address.ss_booted`
+- L213 function `test_aaaa_without_an_address_gets_the_baked_v6` — pytest discovery
+- L213 parameter `test_aaaa_without_an_address_gets_the_baked_v6.ss_booted`
+- L218 function `test_no_chased_address_and_no_baked_address_leaves_the_client_the_lone_cname` — pytest discovery
+- L218 parameter `test_no_chased_address_and_no_baked_address_leaves_the_client_the_lone_cname.ss_booted`
+- L230 function `test_a_module_that_keeps_asking_for_restarts_gets_one_chase_then_servfail` — pytest discovery
+- L231 parameter `test_a_module_that_keeps_asking_for_restarts_gets_one_chase_then_servfail.monkeypatch`
+- L231 parameter `test_a_module_that_keeps_asking_for_restarts_gets_one_chase_then_servfail.ss_booted`
+- L233 function `test_a_module_that_keeps_asking_for_restarts_gets_one_chase_then_servfail.restart_forever` — searches 243
+- L233 parameter `test_a_module_that_keeps_asking_for_restarts_gets_one_chase_then_servfail.restart_forever.event`
+- L233 parameter `test_a_module_that_keeps_asking_for_restarts_gets_one_chase_then_servfail.restart_forever.id`
+- L233 parameter `test_a_module_that_keeps_asking_for_restarts_gets_one_chase_then_servfail.restart_forever.qdata`
+- L233 parameter `test_a_module_that_keeps_asking_for_restarts_gets_one_chase_then_servfail.restart_forever.qstate`
+- L234 flow `if event == shim.MODULE_EVENT_NEW:`
+- L250 function `test_a_restart_with_nothing_planted_is_servfail_without_a_chase` — pytest discovery
+- L251 parameter `test_a_restart_with_nothing_planted_is_servfail_without_a_chase.monkeypatch`
+- L251 parameter `test_a_restart_with_nothing_planted_is_servfail_without_a_chase.name`
+- L251 parameter `test_a_restart_with_nothing_planted_is_servfail_without_a_chase.ss_booted`
+- L253 function `test_a_restart_with_nothing_planted_is_servfail_without_a_chase.restart` — searches pfb_dns_proxy.py:403, pfb_dns_proxy.py:698, pfb_unbound.py:569, pfb_unbound.py:595, pfb_unbound.py:630 (+86)
+- L253 parameter `test_a_restart_with_nothing_planted_is_servfail_without_a_chase.restart.event`
+- L253 parameter `test_a_restart_with_nothing_planted_is_servfail_without_a_chase.restart.id`
+- L253 parameter `test_a_restart_with_nothing_planted_is_servfail_without_a_chase.restart.qdata`
+- L253 parameter `test_a_restart_with_nothing_planted_is_servfail_without_a_chase.restart.qstate`
+- L254 flow `qstate.ext_state[id] = shim.MODULE_WAIT_MODULE if event == shim.MODULE_EVENT_NEW else shim.MODULE_RESTART_NEXT`
+- L266 function `test_the_chase_reaches_unbound_behind_the_same_proxyv2_header_as_the_clients_query` — pytest discovery
+- L266 parameter `test_the_chase_reaches_unbound_behind_the_same_proxyv2_header_as_the_clients_query.ss_booted`
+- L267 function `test_the_chase_reaches_unbound_behind_the_same_proxyv2_header_as_the_clients_query.scenario` — searches test_connection_limits.py:194, test_connection_limits.py:213, test_connection_limits.py:227, test_connection_limits.py:242, test_connection_limits.py:255 (+86)
+- L272 flow `try:`
+- L282 flow `for reply in (udp, tcp):`
+
+### tests/dns_proxy/test_proxyv2.py
+
+- L3 import `annotations` — searches pyproject.toml:190, pyproject.toml:196, dnswire.py:8, pfb_dns_proxy.py:55, pfsense_dot.py:9 (+22)
+- L5 import `proxyv2` — searches pfb_dns_proxy.py:81, pfb_dns_proxy.py:531, pfb_dns_proxy.py:580, test_dot.py:23, test_dot.py:262 (+19)
+- L6 import `pytest` — searches pyproject.toml:43, pyproject.toml:44, pyproject.toml:47, pyproject.toml:78, pyproject.toml:86 (+216)
+- L8 binding `SIGNATURE` — searches proxyv2.py:8, proxyv2.py:19, 11, 12, 13 (+2)
+- L11 binding `IPV4_UDP` — searches 22, 38
+- L12 binding `IPV4_TCP` — searches 26
+- L13 binding `IPV6_UDP` — searches 30
+- L14 binding `IPV6_TCP` — searches 34, 38
+- L17 function `test_signature_constant` — pytest discovery
+- L21 function `test_ipv4_udp` — pytest discovery
+- L25 function `test_ipv4_tcp` — pytest discovery
+- L29 function `test_ipv6_udp` — pytest discovery
+- L33 function `test_ipv6_tcp` — pytest discovery
+- L37 function `test_length_field_counts_everything_after_the_fixed_16_bytes` — pytest discovery
+- L38 flow `for header in (IPV4_UDP, IPV6_TCP):`
+- L43 function `test_mixed_address_families_are_rejected` — pytest discovery
+- L48 function `test_non_address_host_is_rejected` — pytest discovery
+
+### tests/dns_proxy/test_privilege_drop.py
+
+- L6 import `annotations` — searches pyproject.toml:190, pyproject.toml:196, dnswire.py:8, pfb_dns_proxy.py:55, pfsense_dot.py:9 (+22)
+- L8 import `asyncio` — searches pfb_dns_proxy.py:58, pfb_dns_proxy.py:91, pfb_dns_proxy.py:314, pfb_dns_proxy.py:315, pfb_dns_proxy.py:316 (+204)
+- L9 import `errno` — searches pfb_dns_proxy.py:60, pfb_dns_proxy.py:224, pfb_dns_proxy.py:443, pfb_unbound.py:25, pfb_unbound.py:1028 (+6)
+- L10 import `json` — searches pfb_dns_proxy.py:62, pfb_dns_proxy.py:271, pfb_upstream_observer.py:24, pfb_upstream_observer.py:92, pfb_unbound.py:29 (+116)
+- L11 import `os` — searches pfb_dns_proxy.py:64, pfb_dns_proxy.py:107, pfb_dns_proxy.py:153, pfb_dns_proxy.py:154, pfb_dns_proxy.py:155 (+106)
+- L12 import `pwd` — searches pfb_dns_proxy.py:65, pfb_dns_proxy.py:142, pfb_dns_proxy.py:144, pfb_dns_proxy.py:149, 55 (+2)
+- L13 import `re` — searches pyproject.toml:107, pyproject.toml:165, pyproject.toml:168, pfb_unbound.py:33, pfb_unbound.py:51 (+289)
+- L14 import `shutil` — searches dot_helpers.py:10, dot_helpers.py:34, test_integration_unbound.py:11, test_integration_unbound.py:187, 163 (+2)
+- L15 import `signal` — searches pyproject.toml:111, pfb_dns_proxy.py:67, pfb_dns_proxy.py:756, pfb_unbound.py:696, pfb_unbound.py:719 (+42)
+- L16 import `socket` — searches pfb_dns_proxy.py:14, pfb_dns_proxy.py:26, pfb_dns_proxy.py:32, pfb_dns_proxy.py:35, pfb_dns_proxy.py:68 (+74)
+- L17 import `subprocess` — searches pfblockerng.inc:3475, dot_helpers.py:14, dot_helpers.py:38, frontend_helpers.py:13, frontend_helpers.py:323 (+19)
+- L18 import `sys` — searches pfb_dns_proxy.py:72, pfb_dns_proxy.py:105, pfb_dns_proxy.py:106, pfb_dns_proxy.py:108, pfb_dns_proxy.py:118 (+141)
+- L19 import `tempfile` — searches pfsense_dot.py:15, pfsense_dot.py:102, pfblockerng.sh:23, pfblockerng.sh:39, pfblockerng.sh:519 (+44)
+- L20 import `threading` — searches pfb_unbound.py:420, pfb_unbound.py:449, pfb_unbound.py:456, pfb_unbound.py:519, pfb_unbound.py:742 (+28)
+- L21 import `Callable` — searches pfb_dns_proxy.py:74, pfb_dns_proxy.py:98, pfb_dns_proxy.py:711, unbound_shim.py:20, unbound_shim.py:75 (+25)
+- L22 import `Path` — searches pfsense_dot.py:18, pfsense_dot.py:105, pfb_unbound.py:1734, pfblockerng.inc:2627, pfblockerng.sh:874 (+94)
+- L23 import `Any` — searches pfb_dns_proxy.py:77, pfb_dns_proxy.py:111, pfb_dns_proxy.py:460, pfb_dns_proxy.py:565, pfb_dns_proxy.py:575 (+296)
+- L25 import `dnswire` — searches pfb_dns_proxy.py:79, pfb_dns_proxy.py:245, pfb_dns_proxy.py:246, pfb_dns_proxy.py:247, pfb_dns_proxy.py:250 (+310)
+- L26 import `pfb_dns_proxy` — searches pfb_dns_proxy.py:6, pfb_dns_proxy.py:671, pfb_dns_proxy.py:769, pfb_upstream_observer.py:19, unbound_shim.py:80 (+148)
+- L27 import `pfsense_dot` — searches pfb_dns_proxy.py:80, pfb_dns_proxy.py:696, pfb_dns_proxy.py:700, pfb_dns_proxy.py:701, pfb_dns_proxy.py:702 (+37)
+- L28 import `pytest` — searches pyproject.toml:43, pyproject.toml:44, pyproject.toml:47, pyproject.toml:78, pyproject.toml:86 (+216)
+- L29 import `REFID` — searches dot_helpers.py:20, dot_helpers.py:73, test_dot.py:26, test_dot.py:50, test_dot.py:76 (+15)
+- L29 import `b64` — searches dot_helpers.py:49, test_dot.py:27, test_dot.py:44, test_dot.py:50, test_dot.py:76 (+19)
+- L29 import `cert_element` — searches dot_helpers.py:53, test_dot.py:29, test_dot.py:44, test_dot.py:50, test_dot.py:76 (+17)
+- L29 import `config_xml` — searches dot_helpers.py:70, test_dot.py:30, test_dot.py:52, test_integration_unbound.py:26, test_integration_unbound.py:360 (+5)
+- L29 import `free_port` — searches dot_helpers.py:23, test_dot.py:32, test_dot.py:222, test_no_module.py:23, test_no_module.py:311 (+3)
+- L30 import `BLOCKED` — searches frontend_constants.py:17, test_connection_limits.py:26, test_connection_limits.py:263, test_connection_limits.py:279, test_connection_limits.py:372 (+56)
+- L30 import `INI` — searches pfblockerng.inc:4902, pfblockerng.inc:12024, conftest.py:14, conftest.py:33, frontend_constants.py:21 (+2)
+- L30 import `PROTO_DIR` — searches conftest.py:14, conftest.py:17, frontend_constants.py:13, frontend_helpers.py:24, frontend_helpers.py:329 (+10)
+- L30 import `SHIPPED_DIR` — searches conftest.py:14, conftest.py:24, frontend_constants.py:12, frontend_constants.py:13, test_unbound_shim.py:18 (+2)
+- L31 import `FakeProxyUpstream` — searches frontend_helpers.py:179, frontend_helpers.py:221, test_connection_limits.py:27, test_connection_limits.py:195, test_connection_limits.py:228 (+19)
+- L31 import `FakeUnbound` — searches frontend_helpers.py:100, frontend_helpers.py:135, frontend_helpers.py:180, frontend_helpers.py:182, test_connection_limits.py:27 (+69)
+- L31 import `WATCHDOG` — searches dot_helpers.py:18, dot_helpers.py:103, dot_helpers.py:108, dot_helpers.py:109, dot_helpers.py:121 (+86)
+- L31 import `build_query` — searches frontend_helpers.py:30, test_connection_limits.py:27, test_connection_limits.py:89, test_connection_limits.py:164, test_connection_limits.py:279 (+104)
+- L31 import `running_proxy` — searches frontend_helpers.py:321, test_integration_unbound.py:34, test_integration_unbound.py:442, test_no_module.py:30, test_no_module.py:314 (+1)
+- L31 import `udp_exchange` — searches frontend_helpers.py:244, test_connection_limits.py:27, test_connection_limits.py:279, test_frontend_e2e.py:31, test_frontend_e2e.py:411 (+34)
+- L33 binding `NO_SUCH_USER` — searches 120, 130
+- L34 binding `NEEDS_ROOT` — searches 206, 254
+- L39 function `test_user_defaults_to_no_drop` — pytest discovery
+- L48 function `test_sockets_and_tls_are_made_as_the_starting_user_then_root_is_dropped_then_the_module_boots_if_there_is_one` — pytest discovery
+- L49 parameter `test_sockets_and_tls_are_made_as_the_starting_user_then_root_is_dropped_then_the_module_boots_if_there_is_one.no_module`
+- L50 parameter `test_sockets_and_tls_are_made_as_the_starting_user_then_root_is_dropped_then_the_module_boots_if_there_is_one.module_dir`
+- L51 parameter `test_sockets_and_tls_are_made_as_the_starting_user_then_root_is_dropped_then_the_module_boots_if_there_is_one.tmp_path`
+- L52 parameter `test_sockets_and_tls_are_made_as_the_starting_user_then_root_is_dropped_then_the_module_boots_if_there_is_one.certificate`
+- L53 parameter `test_sockets_and_tls_are_made_as_the_starting_user_then_root_is_dropped_then_the_module_boots_if_there_is_one.monkeypatch`
+- L62 function `test_sockets_and_tls_are_made_as_the_starting_user_then_root_is_dropped_then_the_module_boots_if_there_is_one.spy` — searches pfblockerng_extra.inc:4647, test_dot.py:159, test_dot.py:165, test_dot.py:202, test_dot.py:206 (+6)
+- L62 parameter `test_sockets_and_tls_are_made_as_the_starting_user_then_root_is_dropped_then_the_module_boots_if_there_is_one.spy.name`
+- L62 parameter `test_sockets_and_tls_are_made_as_the_starting_user_then_root_is_dropped_then_the_module_boots_if_there_is_one.spy.real`
+- L63 function `test_sockets_and_tls_are_made_as_the_starting_user_then_root_is_dropped_then_the_module_boots_if_there_is_one.spy.wrapper` — searches unbound_shim.py:146, pfb_unbound.py:4757, pfb_unbound.py:4794, pfblockerng.inc:1263, pfblockerng.inc:1632 (+30)
+- L63 parameter `test_sockets_and_tls_are_made_as_the_starting_user_then_root_is_dropped_then_the_module_boots_if_there_is_one.spy.wrapper.args`
+- L63 parameter `test_sockets_and_tls_are_made_as_the_starting_user_then_root_is_dropped_then_the_module_boots_if_there_is_one.spy.wrapper.kwargs`
+- L64 flow `events.append((name, *args[:1]) if name == "bind" else (name,))`
+- L69 function `test_sockets_and_tls_are_made_as_the_starting_user_then_root_is_dropped_then_the_module_boots_if_there_is_one.record` — searches dnswire.py:1, dnswire.py:265, dnswire.py:270, dnswire.py:284, pfb_unbound.py:1049 (+118)
+- L69 parameter `test_sockets_and_tls_are_made_as_the_starting_user_then_root_is_dropped_then_the_module_boots_if_there_is_one.record.name`
+- L74 function `test_sockets_and_tls_are_made_as_the_starting_user_then_root_is_dropped_then_the_module_boots_if_there_is_one.boot_without_log_files` — searches test_dot.py:230, test_dot.py:235, test_frontend_e2e.py:479, test_frontend_e2e.py:485, test_listen_errors.py:55 (+6)
+- L74 parameter `test_sockets_and_tls_are_made_as_the_starting_user_then_root_is_dropped_then_the_module_boots_if_there_is_one.boot_without_log_files.directory`
+- L89 function `test_sockets_and_tls_are_made_as_the_starting_user_then_root_is_dropped_then_the_module_boots_if_there_is_one.scenario` — searches test_connection_limits.py:194, test_connection_limits.py:213, test_connection_limits.py:227, test_connection_limits.py:242, test_connection_limits.py:255 (+86)
+- L94 flow `+ (["--no-module"] if no_module else [])`
+- L99 flow `try:`
+- L113 flow `*([] if no_module else [("boot",)]),`
+- L121 function `test_an_unknown_or_empty_user_exits_1_before_anything_is_bound` — pytest discovery
+- L122 parameter `test_an_unknown_or_empty_user_exits_1_before_anything_is_bound.capsys`
+- L122 parameter `test_an_unknown_or_empty_user_exits_1_before_anything_is_bound.monkeypatch`
+- L122 parameter `test_an_unknown_or_empty_user_exits_1_before_anything_is_bound.name`
+- L131 function `test_an_unknown_or_empty_user_makes_the_real_process_exit_1` — pytest discovery
+- L131 parameter `test_an_unknown_or_empty_user_makes_the_real_process_exit_1.name`
+- L131 parameter `test_an_unknown_or_empty_user_makes_the_real_process_exit_1.tmp_path`
+- L144 function `test_a_drop_the_os_refuses_exits_1_with_a_message_before_the_module_boots` — pytest discovery
+- L145 parameter `test_a_drop_the_os_refuses_exits_1_with_a_message_before_the_module_boots.capsys`
+- L145 parameter `test_a_drop_the_os_refuses_exits_1_with_a_message_before_the_module_boots.failing`
+- L145 parameter `test_a_drop_the_os_refuses_exits_1_with_a_message_before_the_module_boots.monkeypatch`
+- L147 function `test_a_drop_the_os_refuses_exits_1_with_a_message_before_the_module_boots.refuse` — searches pfblockerng.inc:446, pfblockerng.inc:4880, pfblockerng.inc:5022, pfblockerng.inc:5024, pfblockerng.inc:16710 (+11)
+- L147 parameter `test_a_drop_the_os_refuses_exits_1_with_a_message_before_the_module_boots.refuse._args`
+- L150 flow `for name in ("setgroups", "setgid", "setuid"):`
+- L151 flow `monkeypatch.setattr(os, name, refuse if name == failing else lambda *_a: None)`
+- L161 function `_interpreter_for` — searches 210, 262
+- L161 parameter `_interpreter_for.user`
+- L164 flow `for candidate in filter(None, candidates):`
+- L165 flow `try:`
+- L173 flow `except OSError:  # PermissionError: the interpreter sits somewhere 'user' cannot reach, such as /root`
+- L175 flow `if probe.returncode == 0:`
+- L180 function `_module_dir_for_any_user` — searches 211
+- L184 flow `for name in ("pfb_unbound.py", "pfb_dnsbl_regex_rules.py"):`
+- L196 function `_status_ids` — searches 232, 264
+- L196 parameter `_status_ids.pid`
+- L199 flow `for line in Path(f"/proc/{pid}/status").read_text(encoding="utf-8").splitlines():`
+- L201 flow `if key in ("Uid", "Gid", "Groups"):`
+- L208 function `test_the_real_process_serves_as_the_named_user_and_its_files_belong_to_that_user` — pytest discovery
+- L208 parameter `test_the_real_process_serves_as_the_named_user_and_its_files_belong_to_that_user.user`
+- L217 flow `try:`
+- L221 flow `for line in child.stderr:`
+- L223 flow `if match := re.search(r"listening on 127\.0\.0\.1:(\d+)", line):`
+- L239 flow `if child.poll() is None:`
+- L242 flow `if child.stderr is not None:`
+- L256 function `test_the_real_process_without_a_module_serves_as_the_named_user_and_needs_no_module_dir` — pytest discovery
+- L257 parameter `test_the_real_process_without_a_module_serves_as_the_named_user_and_needs_no_module_dir.tmp_path`
+- L257 parameter `test_the_real_process_without_a_module_serves_as_the_named_user_and_needs_no_module_dir.user`
+
+### tests/dns_proxy/test_no_module.py
+
+- L7 import `annotations` — searches pyproject.toml:190, pyproject.toml:196, dnswire.py:8, pfb_dns_proxy.py:55, pfsense_dot.py:9 (+22)
+- L9 import `asyncio` — searches pfb_dns_proxy.py:58, pfb_dns_proxy.py:91, pfb_dns_proxy.py:314, pfb_dns_proxy.py:315, pfb_dns_proxy.py:316 (+204)
+- L10 import `os` — searches pfb_dns_proxy.py:64, pfb_dns_proxy.py:107, pfb_dns_proxy.py:153, pfb_dns_proxy.py:154, pfb_dns_proxy.py:155 (+106)
+- L11 import `struct` — searches dnswire.py:12, dnswire.py:78, dnswire.py:277, dnswire.py:285, dnswire.py:319 (+80)
+- L12 import `sys` — searches pfb_dns_proxy.py:72, pfb_dns_proxy.py:105, pfb_dns_proxy.py:106, pfb_dns_proxy.py:108, pfb_dns_proxy.py:118 (+141)
+- L13 import `Path` — searches pfsense_dot.py:18, pfsense_dot.py:105, pfb_unbound.py:1734, pfblockerng.inc:2627, pfblockerng.sh:874 (+94)
+- L14 import `SimpleNamespace` — searches unboundmodule.py:484, unboundmodule.py:485, unboundmodule.py:486, test_frontend_e2e.py:15, test_frontend_e2e.py:405 (+3)
+- L15 import `Any` — searches pfb_dns_proxy.py:77, pfb_dns_proxy.py:111, pfb_dns_proxy.py:460, pfb_dns_proxy.py:565, pfb_dns_proxy.py:575 (+296)
+- L17 import `dnswire` — searches pfb_dns_proxy.py:79, pfb_dns_proxy.py:245, pfb_dns_proxy.py:246, pfb_dns_proxy.py:247, pfb_dns_proxy.py:250 (+310)
+- L18 import `pfb_dns_proxy` — searches pfb_dns_proxy.py:6, pfb_dns_proxy.py:671, pfb_dns_proxy.py:769, pfb_upstream_observer.py:19, unbound_shim.py:80 (+148)
+- L19 import `pfsense_dot` — searches pfb_dns_proxy.py:80, pfb_dns_proxy.py:696, pfb_dns_proxy.py:700, pfb_dns_proxy.py:701, pfb_dns_proxy.py:702 (+37)
+- L20 import `proxyv2` — searches pfb_dns_proxy.py:81, pfb_dns_proxy.py:531, pfb_dns_proxy.py:580, test_dot.py:23, test_dot.py:262 (+19)
+- L21 import `pytest` — searches pyproject.toml:43, pyproject.toml:44, pyproject.toml:47, pyproject.toml:78, pyproject.toml:86 (+216)
+- L22 import `unbound_shim` — searches pfb_dns_proxy.py:82, pfb_dns_proxy.py:115, pfb_dns_proxy.py:119, pfb_dns_proxy.py:121, pfb_dns_proxy.py:124 (+150)
+- L23 import `dot_exchange` — searches dot_helpers.py:87, test_connection_limits.py:25, test_connection_limits.py:400, test_dot.py:31, test_dot.py:248 (+7)
+- L23 import `free_port` — searches dot_helpers.py:23, test_dot.py:32, test_dot.py:222, test_privilege_drop.py:29, test_privilege_drop.py:59 (+3)
+- L24 import `ALLOWED` — searches frontend_constants.py:18, test_connection_limits.py:26, test_connection_limits.py:29, test_connection_limits.py:87, test_connection_limits.py:164 (+55)
+- L24 import `BLOCKED` — searches frontend_constants.py:17, test_connection_limits.py:26, test_connection_limits.py:263, test_connection_limits.py:279, test_connection_limits.py:372 (+56)
+- L24 import `Booted` — searches conftest.py:14, conftest.py:38, conftest.py:48, conftest.py:60, conftest.py:73 (+105)
+- L24 import `DNSBL_IPV4` — searches frontend_constants.py:15, frontend_constants.py:28, test_dot.py:35, test_dot.py:42, test_frontend_e2e.py:23 (+8)
+- L25 import `FakeProxyUpstream` — searches frontend_helpers.py:179, frontend_helpers.py:221, test_connection_limits.py:27, test_connection_limits.py:195, test_connection_limits.py:228 (+20)
+- L25 import `FakeUnbound` — searches frontend_helpers.py:100, frontend_helpers.py:135, frontend_helpers.py:180, frontend_helpers.py:182, test_connection_limits.py:27 (+70)
+- L25 import `WATCHDOG` — searches dot_helpers.py:18, dot_helpers.py:103, dot_helpers.py:108, dot_helpers.py:109, dot_helpers.py:121 (+87)
+- L25 import `build_query` — searches frontend_helpers.py:30, test_connection_limits.py:27, test_connection_limits.py:89, test_connection_limits.py:164, test_connection_limits.py:279 (+105)
+- L25 import `running_proxy` — searches frontend_helpers.py:321, test_integration_unbound.py:34, test_integration_unbound.py:442, test_privilege_drop.py:31, test_privilege_drop.py:262 (+2)
+- L25 import `serve_dot` — searches frontend_helpers.py:63, test_connection_limits.py:27, test_connection_limits.py:55, test_connection_limits.py:395, test_dot.py:36 (+6)
+- L25 import `serve_plain` — searches frontend_helpers.py:58, test_connection_limits.py:27, test_connection_limits.py:57, test_connection_limits.py:277, test_frontend_e2e.py:29 (+18)
+- L25 import `tcp_exchange` — searches frontend_helpers.py:260, test_frontend_e2e.py:30, test_frontend_e2e.py:412, test_frontend_e2e.py:415, test_integration_unbound.py:38 (+9)
+- L25 import `udp_exchange` — searches frontend_helpers.py:244, test_connection_limits.py:27, test_connection_limits.py:279, test_frontend_e2e.py:31, test_frontend_e2e.py:411 (+35)
+- L37 binding `CLIENT` — searches pfblockerng.inc:6816, test_frontend_e2e.py:34, test_frontend_e2e.py:49, test_frontend_e2e.py:107, test_frontend_e2e.py:124 (+12)
+- L38 binding `VIP4` — searches test_dot.py:42, test_dot.py:258, test_frontend_e2e.py:35, test_frontend_e2e.py:75, test_frontend_e2e.py:182 (+10)
+- L39 binding `BLOCKED_ADDRESS` — searches 142, 280, 306
+- L40 binding `ZONE` — searches pfb_unbound.py:4048, pfb_unbound.py:4050, pfb_unbound.py:4930, pfb_unbound.py:5021, pfb_unbound.py:5113 (+67)
+- L46 binding `MODULE_ANSWERED` — searches 73
+- L53 function `_resolve` — searches test_frontend_e2e.py:49, test_frontend_e2e.py:68, test_frontend_e2e.py:80, test_frontend_e2e.py:88, test_frontend_e2e.py:97 (+40)
+- L53 parameter `_resolve.forward`
+- L53 parameter `_resolve.module`
+- L53 parameter `_resolve.wire`
+- L58 function `_framed` — searches test_connection_limits.py:83, test_connection_limits.py:89, test_connection_limits.py:164, 183
+- L58 parameter `_framed.wire`
+- L62 type `_Collector` — searches test_hostile.py:138, test_hostile.py:158, 207
+- L63 function `_Collector.__init__` — searches pfb_dns_proxy.py:298, pfb_dns_proxy.py:558, pfb_dns_proxy.py:592, pfb_dns_proxy.py:600, pfb_dns_proxy.py:635 (+26)
+- L64 field write `_Collector.__init__.replies` — searches pfb_dns_proxy.py:242, pfb_unbound.py:7077, frontend_helpers.py:276, test_frontend_e2e.py:440, test_frontend_e2e.py:445 (+19)
+- L66 function `_Collector.datagram_received` — searches pfb_dns_proxy.py:565, pfb_dns_proxy.py:595, pfb_dns_proxy.py:604, frontend_helpers.py:228, frontend_helpers.py:239 (+2)
+- L66 parameter `_Collector.datagram_received.addr`
+- L66 parameter `_Collector.datagram_received.data`
+- L74 function `test_a_query_the_module_would_answer_itself_goes_to_unbound_untouched_without_a_module` — pytest discovery
+- L75 parameter `test_a_query_the_module_would_answer_itself_goes_to_unbound_untouched_without_a_module.booted`
+- L75 parameter `test_a_query_the_module_would_answer_itself_goes_to_unbound_untouched_without_a_module.wire`
+- L84 function `test_a_query_the_module_would_answer_itself_goes_to_unbound_untouched_without_a_module.forward` — searches pfb_dns_proxy.py:18, pfb_dns_proxy.py:327, pfb_dns_proxy.py:328, pfb_dns_proxy.py:330, pfb_dns_proxy.py:338 (+48)
+- L84 parameter `test_a_query_the_module_would_answer_itself_goes_to_unbound_untouched_without_a_module.forward.sent`
+- L93 function `test_unbound_not_answering_is_a_servfail_for_the_query_with_one_warning_naming_it` — pytest discovery
+- L94 parameter `test_unbound_not_answering_is_a_servfail_for_the_query_with_one_warning_naming_it.capfd`
+- L96 function `test_unbound_not_answering_is_a_servfail_for_the_query_with_one_warning_naming_it.silent` — searches pyproject.toml:191, pyproject.toml:195, pfb_unbound.py:718, pfb_unbound.py:2949, pfb_unbound.py:6013 (+39)
+- L96 parameter `test_unbound_not_answering_is_a_servfail_for_the_query_with_one_warning_naming_it.silent._wire`
+- L105 function `test_a_query_without_a_question_gets_formerr_and_never_reaches_unbound` — pytest discovery
+- L113 function `test_a_response_packet_is_dropped_and_never_reaches_unbound` — pytest discovery
+- L123 function `test_udp_and_tcp_forward_a_listed_name_with_the_real_client_in_the_proxyv2_header` — pytest discovery
+- L126 function `test_udp_and_tcp_forward_a_listed_name_with_the_real_client_in_the_proxyv2_header.scenario` — searches test_connection_limits.py:194, test_connection_limits.py:213, test_connection_limits.py:227, test_connection_limits.py:242, test_connection_limits.py:255 (+86)
+- L130 flow `try:`
+- L150 function `test_dot_forwards_a_listed_name_with_the_tls_client_in_the_proxyv2_header` — pytest discovery
+- L151 parameter `test_dot_forwards_a_listed_name_with_the_tls_client_in_the_proxyv2_header.certificate`
+- L151 parameter `test_dot_forwards_a_listed_name_with_the_tls_client_in_the_proxyv2_header.tmp_path`
+- L159 function `test_dot_forwards_a_listed_name_with_the_tls_client_in_the_proxyv2_header.scenario` — searches test_connection_limits.py:194, test_connection_limits.py:213, test_connection_limits.py:227, test_connection_limits.py:242, test_connection_limits.py:255 (+86)
+- L163 flow `try:`
+- L175 function `test_tcp_clients_over_the_cap_are_closed_unread_without_a_module` — pytest discovery
+- L176 function `test_tcp_clients_over_the_cap_are_closed_unread_without_a_module.scenario` — searches test_connection_limits.py:194, test_connection_limits.py:213, test_connection_limits.py:227, test_connection_limits.py:242, test_connection_limits.py:255 (+86)
+- L182 flow `try:`
+- L186 flow `try:`
+- L188 flow `except ConnectionError:`
+- L193 flow `if extra is not None:`
+- L200 function `test_udp_queries_over_the_in_flight_cap_are_dropped_without_a_module` — pytest discovery
+- L200 parameter `test_udp_queries_over_the_in_flight_cap_are_dropped_without_a_module.monkeypatch`
+- L201 function `test_udp_queries_over_the_in_flight_cap_are_dropped_without_a_module.scenario` — searches test_connection_limits.py:194, test_connection_limits.py:213, test_connection_limits.py:227, test_connection_limits.py:242, test_connection_limits.py:255 (+86)
+- L211 flow `try:`
+- L226 function `test_no_module_is_off_unless_asked_for` — pytest discovery
+- L232 function `boots` — searches pyproject.toml:125, pfb_dns_proxy.py:19, pfb_dns_proxy.py:22, pfb_dns_proxy.py:208, pfb_dns_proxy.py:719 (+8)
+- L232 parameter `boots.module_dir`
+- L232 parameter `boots.monkeypatch`
+- L237 function `boots.boot_without_log_files` — searches test_dot.py:230, test_dot.py:235, test_frontend_e2e.py:479, test_frontend_e2e.py:485, test_listen_errors.py:55 (+6)
+- L237 parameter `boots.boot_without_log_files.directory`
+- L249 function `_serve_and_ask` — searches 292, 305
+- L249 parameter `_serve_and_ask.argv`
+- L249 parameter `_serve_and_ask.wire`
+- L253 function `_serve_and_ask.scenario` — searches test_connection_limits.py:194, test_connection_limits.py:213, test_connection_limits.py:227, test_connection_limits.py:242, test_connection_limits.py:255 (+86)
+- L260 flow `try:`
+- L262 flow `if task.done():`
+- L264 flow `if not ready.done():`
+- L283 function `test_the_module_boots_and_the_observer_socket_exists_only_with_a_module` — pytest discovery
+- L284 parameter `test_the_module_boots_and_the_observer_socket_exists_only_with_a_module.extra`
+- L285 parameter `test_the_module_boots_and_the_observer_socket_exists_only_with_a_module.booted_from_module_dir`
+- L286 parameter `test_the_module_boots_and_the_observer_socket_exists_only_with_a_module.observer`
+- L287 parameter `test_the_module_boots_and_the_observer_socket_exists_only_with_a_module.forwarded`
+- L288 parameter `test_the_module_boots_and_the_observer_socket_exists_only_with_a_module.answer`
+- L289 parameter `test_the_module_boots_and_the_observer_socket_exists_only_with_a_module.module_dir`
+- L290 parameter `test_the_module_boots_and_the_observer_socket_exists_only_with_a_module.boots`
+- L293 flow `assert boots == ([str(module_dir)] if booted_from_module_dir else [])`
+- L298 function `test_serve_starts_and_forwards_with_no_pfb_unbound_py_in_the_module_dir` — pytest discovery
+- L299 parameter `test_serve_starts_and_forwards_with_no_pfb_unbound_py_in_the_module_dir.monkeypatch`
+- L299 parameter `test_serve_starts_and_forwards_with_no_pfb_unbound_py_in_the_module_dir.tmp_path`
+- L299 parameter `test_serve_starts_and_forwards_with_no_pfb_unbound_py_in_the_module_dir.where`
+- L303 flow `if where == "empty":`
+- L310 function `test_the_real_process_starts_with_no_module_dir_forwards_and_stops_cleanly_on_sigterm` — pytest discovery
+- L310 parameter `test_the_real_process_starts_with_no_module_dir_forwards_and_stops_cleanly_on_sigterm.tmp_path`
+
+### tests/dns_proxy/test_listen_errors.py
+
+- L9 import `annotations` — searches pyproject.toml:190, pyproject.toml:196, dnswire.py:8, pfb_dns_proxy.py:55, pfsense_dot.py:9 (+22)
+- L11 import `argparse` — searches pfb_dns_proxy.py:57, pfb_dns_proxy.py:670, pfb_dns_proxy.py:671, pfb_dns_proxy.py:708, 67
+- L12 import `asyncio` — searches pfb_dns_proxy.py:58, pfb_dns_proxy.py:91, pfb_dns_proxy.py:314, pfb_dns_proxy.py:315, pfb_dns_proxy.py:316 (+204)
+- L13 import `errno` — searches pfb_dns_proxy.py:60, pfb_dns_proxy.py:224, pfb_dns_proxy.py:443, pfb_unbound.py:25, pfb_unbound.py:1028 (+6)
+- L14 import `os` — searches pfb_dns_proxy.py:64, pfb_dns_proxy.py:107, pfb_dns_proxy.py:153, pfb_dns_proxy.py:154, pfb_dns_proxy.py:155 (+106)
+- L15 import `socket` — searches pfb_dns_proxy.py:14, pfb_dns_proxy.py:26, pfb_dns_proxy.py:32, pfb_dns_proxy.py:35, pfb_dns_proxy.py:68 (+74)
+- L16 import `subprocess` — searches pfblockerng.inc:3475, dot_helpers.py:14, dot_helpers.py:38, frontend_helpers.py:13, frontend_helpers.py:323 (+19)
+- L17 import `sys` — searches pfb_dns_proxy.py:72, pfb_dns_proxy.py:105, pfb_dns_proxy.py:106, pfb_dns_proxy.py:108, pfb_dns_proxy.py:118 (+141)
+- L18 import `Iterator` — searches pfb_unbound.py:38, pfb_unbound.py:5275, pfb_unbound.py:6286, conftest.py:10, conftest.py:38 (+16)
+- L19 import `Path` — searches pfsense_dot.py:18, pfsense_dot.py:105, pfb_unbound.py:1734, pfblockerng.inc:2627, pfblockerng.sh:874 (+94)
+- L20 import `Any` — searches pfb_dns_proxy.py:77, pfb_dns_proxy.py:111, pfb_dns_proxy.py:460, pfb_dns_proxy.py:565, pfb_dns_proxy.py:575 (+296)
+- L22 import `dnswire` — searches pfb_dns_proxy.py:79, pfb_dns_proxy.py:245, pfb_dns_proxy.py:246, pfb_dns_proxy.py:247, pfb_dns_proxy.py:250 (+310)
+- L23 import `pfb_dns_proxy` — searches pfb_dns_proxy.py:6, pfb_dns_proxy.py:671, pfb_dns_proxy.py:769, pfb_upstream_observer.py:19, unbound_shim.py:80 (+148)
+- L24 import `pytest` — searches pyproject.toml:43, pyproject.toml:44, pyproject.toml:47, pyproject.toml:78, pyproject.toml:86 (+216)
+- L25 import `REFID` — searches dot_helpers.py:20, dot_helpers.py:73, test_dot.py:26, test_dot.py:50, test_dot.py:76 (+15)
+- L25 import `b64` — searches dot_helpers.py:49, test_dot.py:27, test_dot.py:44, test_dot.py:50, test_dot.py:76 (+19)
+- L25 import `cert_element` — searches dot_helpers.py:53, test_dot.py:29, test_dot.py:44, test_dot.py:50, test_dot.py:76 (+17)
+- L25 import `config_xml` — searches dot_helpers.py:70, test_dot.py:30, test_dot.py:52, test_integration_unbound.py:26, test_integration_unbound.py:360 (+5)
+- L26 import `BLOCKED` — searches frontend_constants.py:17, test_connection_limits.py:26, test_connection_limits.py:263, test_connection_limits.py:279, test_connection_limits.py:372 (+56)
+- L26 import `DNSBL_IPV4` — searches frontend_constants.py:15, frontend_constants.py:28, test_dot.py:35, test_dot.py:42, test_frontend_e2e.py:23 (+8)
+- L26 import `PROTO_DIR` — searches conftest.py:14, conftest.py:17, frontend_constants.py:13, frontend_helpers.py:24, frontend_helpers.py:329 (+10)
+- L27 import `WATCHDOG` — searches dot_helpers.py:18, dot_helpers.py:103, dot_helpers.py:108, dot_helpers.py:109, dot_helpers.py:121 (+86)
+- L27 import `build_query` — searches frontend_helpers.py:30, test_connection_limits.py:27, test_connection_limits.py:89, test_connection_limits.py:164, test_connection_limits.py:279 (+104)
+- L27 import `udp_exchange` — searches frontend_helpers.py:244, test_connection_limits.py:27, test_connection_limits.py:279, test_frontend_e2e.py:31, test_frontend_e2e.py:411 (+34)
+- L29 binding `IN_USE` — searches 101, 134, 153, 172, 209 (+1)
+- L30 binding `NOT_ON_THIS_BOX` — searches 102, 210, 228
+- L31 binding `SKIPPED` — searches pfblockerng.inc:10065, pfblockerng.inc:10095, pfblockerng.inc:11624, pfblockerng.inc:15527, 122 (+7)
+- L32 binding `NONE_BOUND` — searches 211, 229
+- L33 binding `DOT_OFF` — searches 197
+- L34 binding `DNSBL_VIP4` — searches 120, 171, 194
+- L38 function `busy_port` — searches 110, 115, 119, 122, 127 (+11)
+- L45 function `no_boot` — searches 202
+- L45 parameter `no_boot.monkeypatch`
+- L51 function `quiet_boot` — searches test_upstream_observer.py:377, test_upstream_observer.py:416, test_upstream_observer.py:426, 112, 127 (+3)
+- L51 parameter `quiet_boot.module_dir`
+- L51 parameter `quiet_boot.monkeypatch`
+- L55 function `quiet_boot.boot_without_log_files` — searches test_dot.py:230, test_dot.py:235, test_frontend_e2e.py:479, test_frontend_e2e.py:485, test_no_module.py:237 (+6)
+- L55 parameter `quiet_boot.boot_without_log_files.directory`
+- L65 function `_serve` — searches frontend_helpers.py:143, frontend_helpers.py:146, 117, 131, 149 (+2)
+- L65 parameter `_serve.argv`
+- L69 function `_serve.scenario` — searches test_connection_limits.py:194, test_connection_limits.py:213, test_connection_limits.py:227, test_connection_limits.py:242, test_connection_limits.py:255 (+86)
+- L73 flow `try:`
+- L75 flow `if task.done():`
+- L77 flow `if not ready.done():`
+- L89 function `_skip_lines` — searches 122, 134, 153, 172
+- L89 parameter `_skip_lines.stderr`
+- L93 function `_dot_config` — searches 146, 165
+- L93 parameter `_dot_config.certificate`
+- L93 parameter `_dot_config.directory`
+- L93 parameter `_dot_config.tls_port`
+- L100 binding `UNBINDABLE` — searches 106
+- L107 function `test_an_address_that_cannot_bind_is_skipped_with_one_line_and_the_others_are_served` — pytest discovery
+- L108 parameter `test_an_address_that_cannot_bind_is_skipped_with_one_line_and_the_others_are_served.host`
+- L109 parameter `test_an_address_that_cannot_bind_is_skipped_with_one_line_and_the_others_are_served.reason`
+- L110 parameter `test_an_address_that_cannot_bind_is_skipped_with_one_line_and_the_others_are_served.busy_port`
+- L111 parameter `test_an_address_that_cannot_bind_is_skipped_with_one_line_and_the_others_are_served.module_dir`
+- L112 parameter `test_an_address_that_cannot_bind_is_skipped_with_one_line_and_the_others_are_served.quiet_boot`
+- L113 parameter `test_an_address_that_cannot_bind_is_skipped_with_one_line_and_the_others_are_served.capfd`
+- L126 function `test_an_address_that_cannot_bind_is_skipped_wherever_it_is_in_the_list` — pytest discovery
+- L127 parameter `test_an_address_that_cannot_bind_is_skipped_wherever_it_is_in_the_list.busy_port`
+- L127 parameter `test_an_address_that_cannot_bind_is_skipped_wherever_it_is_in_the_list.capfd`
+- L127 parameter `test_an_address_that_cannot_bind_is_skipped_wherever_it_is_in_the_list.module_dir`
+- L127 parameter `test_an_address_that_cannot_bind_is_skipped_wherever_it_is_in_the_list.quiet_boot`
+- L137 function `test_a_dot_address_that_cannot_bind_is_skipped_and_the_other_dot_addresses_are_served` — pytest discovery
+- L138 parameter `test_a_dot_address_that_cannot_bind_is_skipped_and_the_other_dot_addresses_are_served.tmp_path`
+- L139 parameter `test_a_dot_address_that_cannot_bind_is_skipped_and_the_other_dot_addresses_are_served.module_dir`
+- L140 parameter `test_a_dot_address_that_cannot_bind_is_skipped_and_the_other_dot_addresses_are_served.certificate`
+- L141 parameter `test_a_dot_address_that_cannot_bind_is_skipped_and_the_other_dot_addresses_are_served.quiet_boot`
+- L142 parameter `test_a_dot_address_that_cannot_bind_is_skipped_and_the_other_dot_addresses_are_served.capfd`
+- L156 function `test_dot_that_binds_nowhere_does_not_stop_the_plain_listeners` — pytest discovery
+- L157 parameter `test_dot_that_binds_nowhere_does_not_stop_the_plain_listeners.tmp_path`
+- L158 parameter `test_dot_that_binds_nowhere_does_not_stop_the_plain_listeners.module_dir`
+- L159 parameter `test_dot_that_binds_nowhere_does_not_stop_the_plain_listeners.certificate`
+- L160 parameter `test_dot_that_binds_nowhere_does_not_stop_the_plain_listeners.quiet_boot`
+- L161 parameter `test_dot_that_binds_nowhere_does_not_stop_the_plain_listeners.capfd`
+- L180 function `test_a_dot_setup_that_cannot_be_served_is_one_error_line_and_plain_dns_keeps_serving` — pytest discovery
+- L181 parameter `test_a_dot_setup_that_cannot_be_served_is_one_error_line_and_plain_dns_keeps_serving.tmp_path`
+- L182 parameter `test_a_dot_setup_that_cannot_be_served_is_one_error_line_and_plain_dns_keeps_serving.module_dir`
+- L183 parameter `test_a_dot_setup_that_cannot_be_served_is_one_error_line_and_plain_dns_keeps_serving.quiet_boot`
+- L184 parameter `test_a_dot_setup_that_cannot_be_served_is_one_error_line_and_plain_dns_keeps_serving.capfd`
+- L185 parameter `test_a_dot_setup_that_cannot_be_served_is_one_error_line_and_plain_dns_keeps_serving.config_kwargs`
+- L186 parameter `test_a_dot_setup_that_cannot_be_served_is_one_error_line_and_plain_dns_keeps_serving.reason`
+- L201 function `test_when_no_address_binds_each_is_logged_once_and_it_exits_1_without_booting` — pytest discovery
+- L202 parameter `test_when_no_address_binds_each_is_logged_once_and_it_exits_1_without_booting.busy_port`
+- L202 parameter `test_when_no_address_binds_each_is_logged_once_and_it_exits_1_without_booting.capfd`
+- L202 parameter `test_when_no_address_binds_each_is_logged_once_and_it_exits_1_without_booting.no_boot`
+- L215 function `test_the_real_process_exits_1_with_one_line_per_address_when_none_can_be_bound` — pytest discovery
+- L216 parameter `test_the_real_process_exits_1_with_one_line_per_address_when_none_can_be_bound.busy_port`
+- L216 parameter `test_the_real_process_exits_1_with_one_line_per_address_when_none_can_be_bound.tmp_path`
+
+### tests/dns_proxy/test_integration_unbound.py
+
+- L7 import `annotations` — searches pyproject.toml:190, pyproject.toml:196, dnswire.py:8, pfb_dns_proxy.py:55, pfsense_dot.py:9 (+22)
+- L9 import `asyncio` — searches pfb_dns_proxy.py:58, pfb_dns_proxy.py:91, pfb_dns_proxy.py:314, pfb_dns_proxy.py:315, pfb_dns_proxy.py:316 (+204)
+- L10 import `csv` — searches pfb_unbound.py:24, pfb_unbound.py:3383, pfb_unbound.py:3390, pfb_unbound.py:4059, pfb_unbound.py:4169 (+34)
+- L11 import `shutil` — searches dot_helpers.py:10, dot_helpers.py:34, test_privilege_drop.py:14, test_privilege_drop.py:163, test_privilege_drop.py:185 (+2)
+- L12 import `socket` — searches pfb_dns_proxy.py:14, pfb_dns_proxy.py:26, pfb_dns_proxy.py:32, pfb_dns_proxy.py:35, pfb_dns_proxy.py:68 (+74)
+- L13 import `struct` — searches dnswire.py:12, dnswire.py:78, dnswire.py:277, dnswire.py:285, dnswire.py:319 (+80)
+- L14 import `subprocess` — searches pfblockerng.inc:3475, dot_helpers.py:14, dot_helpers.py:38, frontend_helpers.py:13, frontend_helpers.py:323 (+19)
+- L15 import `threading` — searches pfb_unbound.py:420, pfb_unbound.py:449, pfb_unbound.py:456, pfb_unbound.py:519, pfb_unbound.py:742 (+28)
+- L16 import `uuid` — searches test_unbound_clause_shape.py:15, test_unbound_clause_shape.py:92, 188, 461, 553
+- L17 import `Awaitable` — searches pfb_dns_proxy.py:74, pfb_dns_proxy.py:98, test_upstream_observer.py:19, test_upstream_observer.py:391, 231
+- L17 import `Callable` — searches pfb_dns_proxy.py:74, pfb_dns_proxy.py:98, pfb_dns_proxy.py:711, unbound_shim.py:20, unbound_shim.py:75 (+25)
+- L17 import `Iterator` — searches pfb_unbound.py:38, pfb_unbound.py:5275, pfb_unbound.py:6286, conftest.py:10, conftest.py:38 (+16)
+- L18 import `dataclass` — searches dnswire.py:13, dnswire.py:89, dnswire.py:96, dnswire.py:105, pfsense_dot.py:17 (+37)
+- L19 import `Path` — searches pfsense_dot.py:18, pfsense_dot.py:105, pfb_unbound.py:1734, pfblockerng.inc:2627, pfblockerng.sh:874 (+94)
+- L20 import `TypeVar` — searches test_upstream_observer.py:23, test_upstream_observer.py:33, 54
+- L22 import `dnswire` — searches pfb_dns_proxy.py:79, pfb_dns_proxy.py:245, pfb_dns_proxy.py:246, pfb_dns_proxy.py:247, pfb_dns_proxy.py:250 (+310)
+- L23 import `pfb_dns_proxy` — searches pfb_dns_proxy.py:6, pfb_dns_proxy.py:671, pfb_dns_proxy.py:769, pfb_upstream_observer.py:19, unbound_shim.py:80 (+148)
+- L24 import `pfsense_dot` — searches pfb_dns_proxy.py:80, pfb_dns_proxy.py:696, pfb_dns_proxy.py:700, pfb_dns_proxy.py:701, pfb_dns_proxy.py:702 (+37)
+- L25 import `pytest` — searches pyproject.toml:43, pyproject.toml:44, pyproject.toml:47, pyproject.toml:78, pyproject.toml:86 (+216)
+- L26 import `b64` — searches dot_helpers.py:49, test_dot.py:27, test_dot.py:44, test_dot.py:50, test_dot.py:76 (+19)
+- L26 import `cert_element` — searches dot_helpers.py:53, test_dot.py:29, test_dot.py:44, test_dot.py:50, test_dot.py:76 (+17)
+- L26 import `config_xml` — searches dot_helpers.py:70, test_dot.py:30, test_dot.py:52, test_listen_errors.py:25, test_listen_errors.py:96 (+5)
+- L26 import `dot_exchange` — searches dot_helpers.py:87, test_connection_limits.py:25, test_connection_limits.py:400, test_dot.py:31, test_dot.py:248 (+7)
+- L26 import `make_certificate` — searches conftest.py:94, conftest.py:96, dot_helpers.py:29, test_dot.py:33, test_dot.py:192 (+3)
+- L27 import `ALLOWED` — searches frontend_constants.py:18, test_connection_limits.py:26, test_connection_limits.py:29, test_connection_limits.py:87, test_connection_limits.py:164 (+55)
+- L27 import `BLOCKED` — searches frontend_constants.py:17, test_connection_limits.py:26, test_connection_limits.py:263, test_connection_limits.py:279, test_connection_limits.py:372 (+56)
+- L27 import `BYPASSED_CLIENT` — searches conftest.py:67, conftest.py:74, frontend_constants.py:49, frontend_constants.py:53, 460 (+1)
+- L27 import `Booted` — searches conftest.py:14, conftest.py:38, conftest.py:48, conftest.py:60, conftest.py:73 (+105)
+- L27 import `DNSBL_IPV4` — searches frontend_constants.py:15, frontend_constants.py:28, test_dot.py:35, test_dot.py:42, test_frontend_e2e.py:23 (+8)
+- L27 import `FILTERED_CLIENT` — searches frontend_constants.py:50, 460, 473, 481
+- L27 import `PROTO_DIR` — searches conftest.py:14, conftest.py:17, frontend_constants.py:13, frontend_helpers.py:24, frontend_helpers.py:329 (+10)
+- L28 import `FakeAuthoritative` — searches frontend_helpers.py:128, 30, 157, 182
+- L28 import `FakeUnbound` — searches frontend_helpers.py:100, frontend_helpers.py:135, frontend_helpers.py:180, frontend_helpers.py:182, test_connection_limits.py:27 (+70)
+- L28 import `UpstreamVerdict` — searches frontend_helpers.py:75, frontend_helpers.py:87, frontend_helpers.py:109, 32, 494 (+23)
+- L28 import `WATCHDOG` — searches dot_helpers.py:18, dot_helpers.py:103, dot_helpers.py:108, dot_helpers.py:109, dot_helpers.py:121 (+87)
+- L28 import `build_query` — searches frontend_helpers.py:30, test_connection_limits.py:27, test_connection_limits.py:89, test_connection_limits.py:164, test_connection_limits.py:279 (+105)
+- L28 import `running_proxy` — searches frontend_helpers.py:321, test_no_module.py:30, test_no_module.py:314, test_privilege_drop.py:31, test_privilege_drop.py:262 (+2)
+- L28 import `serve_dot` — searches frontend_helpers.py:63, test_connection_limits.py:27, test_connection_limits.py:55, test_connection_limits.py:395, test_dot.py:36 (+6)
+- L28 import `serve_plain` — searches frontend_helpers.py:58, test_connection_limits.py:27, test_connection_limits.py:57, test_connection_limits.py:277, test_frontend_e2e.py:29 (+18)
+- L28 import `tcp_concurrent` — searches frontend_helpers.py:295, 37, 459
+- L28 import `tcp_exchange` — searches frontend_helpers.py:260, test_frontend_e2e.py:30, test_frontend_e2e.py:412, test_frontend_e2e.py:415, test_no_module.py:33 (+9)
+- L28 import `udp_concurrent` — searches frontend_helpers.py:275, 39, 459
+- L28 import `udp_exchange` — searches frontend_helpers.py:244, test_connection_limits.py:27, test_connection_limits.py:279, test_frontend_e2e.py:31, test_frontend_e2e.py:411 (+35)
+- L43 binding `IMAGE` — searches test_unbound_clause_shape.py:20, test_unbound_clause_shape.py:85, test_unbound_clause_shape.py:86, test_unbound_clause_shape.py:89, test_unbound_clause_shape.py:95 (+3)
+- L44 binding `DOCKERFILE` — searches test_unbound_clause_shape.py:20, test_unbound_clause_shape.py:86, 178
+- L49 binding `BUILD_TIMEOUT` — searches test_unbound_clause_shape.py:20, test_unbound_clause_shape.py:86, 178
+- L50 binding `ALLOWED_CLIENT` — searches 260, 261, 267, 278, 288 (+21)
+- L51 binding `ALLOWED_CLIENT_TCP` — searches 279, 287, 346, 350, 369 (+8)
+- L52 binding `REFUSED_CLIENT` — searches 94, 293, 294
+- L53 binding `VIP4` — searches test_dot.py:42, test_dot.py:258, test_frontend_e2e.py:35, test_frontend_e2e.py:75, test_frontend_e2e.py:182 (+10)
+- L54 binding `T` — searches pfblockerng.inc:3776, pfblockerng.inc:8308, pfblockerng.inc:8336, pfblockerng.inc:8352, pfblockerng.inc:8383 (+35)
+- L58 binding `AUTHORITATIVE` — searches pfblockerng.inc:11565, 182
+- L71 function `_conf` — searches 185
+- L71 parameter `_conf.authoritative_port`
+- L71 parameter `_conf.observer`
+- L71 parameter `_conf.port`
+- L77 flow `server_extra = '    directory: "/conf"\n    module-config: "python iterator"\n' if observer else ""`
+- L78 flow `python_clause = 'python:\n    python-script: "pfb_upstream_observer.py"\n' if observer else ""`
+- L101 type `LogTail` — searches test_unbound_clause_shape.py:20, test_unbound_clause_shape.py:99, 157, 196
+- L104 function `LogTail.__init__` — searches pfb_dns_proxy.py:298, pfb_dns_proxy.py:558, pfb_dns_proxy.py:592, pfb_dns_proxy.py:600, pfb_dns_proxy.py:635 (+26)
+- L104 parameter `LogTail.__init__.container`
+- L105 field write `LogTail.__init__.lines` — searches pfb_unbound.py:225, pfb_unbound.py:229, pfb_unbound.py:248, pfb_unbound.py:252, pfb_unbound.py:259 (+176)
+- L106 field write `LogTail.__init__._cond` — searches frontend_constants.py:62, frontend_constants.py:65, frontend_constants.py:67, frontend_constants.py:71, frontend_constants.py:72 (+5)
+- L107 field write `LogTail.__init__._proc` — searches 117, 118, 135, 136
+- L113 field write `LogTail.__init__._thread` — searches frontend_helpers.py:143, frontend_helpers.py:144, frontend_helpers.py:165, 114, 137
+- L116 function `LogTail._pump` — searches 113
+- L118 flow `for line in self._proc.stdout:`
+- L123 function `LogTail.mark` — searches pyproject.toml:126, pfb_unbound.py:2413, pfblockerng.inc:5257, pfblockerng.inc:5314, pfblockerng.inc:6769 (+70)
+- L127 function `LogTail.wait_for` — searches pfb_dns_proxy.py:539, pfb_dns_proxy.py:540, pfb_dns_proxy.py:546, pfb_dns_proxy.py:625, pfb_dns_proxy.py:647 (+57)
+- L127 parameter `LogTail.wait_for.needle`
+- L127 parameter `LogTail.wait_for.since`
+- L130 flow `if not self._cond.wait_for(lambda: any(needle in line for line in self.lines[since:]), WATCHDOG):`
+- L134 function `LogTail.close` — searches pfb_dns_proxy.py:194, pfb_dns_proxy.py:197, pfb_dns_proxy.py:222, pfb_dns_proxy.py:454, pfb_dns_proxy.py:489 (+111)
+- L140 function `_docker` — searches test_unbound_clause_shape.py:20, test_unbound_clause_shape.py:70, test_unbound_clause_shape.py:82, test_unbound_clause_shape.py:85, test_unbound_clause_shape.py:86 (+8)
+- L140 parameter `_docker.args`
+- L140 parameter `_docker.stdin`
+- L140 parameter `_docker.timeout`
+- L141 flow `try:`
+- L145 flow `except FileNotFoundError:`
+- L149 function `_free_port` — searches 183, 360, 419
+- L155 type `RunningUnbound` — searches 173, 199, 207, 213, 222 (+16)
+- L156 function `RunningUnbound.__init__` — searches pfb_dns_proxy.py:298, pfb_dns_proxy.py:558, pfb_dns_proxy.py:592, pfb_dns_proxy.py:600, pfb_dns_proxy.py:635 (+26)
+- L157 parameter `RunningUnbound.__init__.authoritative`
+- L157 parameter `RunningUnbound.__init__.conf_dir`
+- L157 parameter `RunningUnbound.__init__.observed`
+- L157 parameter `RunningUnbound.__init__.port`
+- L157 parameter `RunningUnbound.__init__.tail`
+- L159 field write `RunningUnbound.__init__.port` — searches pfb_dns_proxy.py:3, pfb_dns_proxy.py:7, pfb_dns_proxy.py:10, pfb_dns_proxy.py:11, pfb_dns_proxy.py:21 (+352)
+- L160 field write `RunningUnbound.__init__.tail` — searches pfb_unbound.py:302, pfb_unbound.py:316, pfb_unbound.py:317, pfb_unbound.py:323, pfb_unbound.py:330 (+96)
+- L161 field write `RunningUnbound.__init__.authoritative` — searches unbound_shim.py:161, unbound_shim.py:245, pfb_unbound.py:555, pfb_unbound.py:565, pfb_unbound.py:590 (+35)
+- L162 field write `RunningUnbound.__init__.zone` — searches pfb_unbound.py:554, pfb_unbound.py:797, pfb_unbound.py:1395, pfb_unbound.py:1453, pfb_unbound.py:2558 (+51)
+- L163 field write `RunningUnbound.__init__.verdicts` — searches pfb_unbound.py:2504, pfb_unbound.py:2505, pfb_unbound.py:2506, pfb_unbound.py:2509, pfblockerng.inc:1904 (+11)
+- L164 field write `RunningUnbound.__init__.observed` — searches pfb_unbound.py:549, pfblockerng.inc:13505, pfblockerng.inc:15401, test_no_module.py:292, test_no_module.py:294 (+3)
+- L165 field write `RunningUnbound.__init__.conf_dir` — searches test_unbound_clause_shape.py:80, test_unbound_clause_shape.py:81, test_unbound_clause_shape.py:89, test_unbound_clause_shape.py:95, 157 (+6)
+- L168 function `RunningUnbound.socket_path` — searches 237
+- L173 function `_run_unbound` — searches 209, 215
+- L173 parameter `_run_unbound.observer`
+- L173 parameter `_run_unbound.tmp_path_factory`
+- L175 flow `if probe.returncode != 0:`
+- L177 flow `if _docker("image", "inspect", IMAGE).returncode != 0:`
+- L179 flow `if build.returncode != 0:`
+- L186 flow `if observer:`
+- L193 flow `if run.returncode != 0:`
+- L197 flow `try:`
+- L207 function `unbound` — searches pfb_dns_proxy.py:7, pfb_dns_proxy.py:13, pfb_dns_proxy.py:41, pfb_dns_proxy.py:43, pfb_dns_proxy.py:676 (+382)
+- L207 parameter `unbound.tmp_path_factory`
+- L213 function `observed_unbound` — searches 571, 574, 575, 582, 594 (+8)
+- L213 parameter `observed_unbound.tmp_path_factory`
+- L218 binding `AUTHORITATIVE_DELAY` — searches 223
+- L222 function `slow_authoritative` — searches 454
+- L222 parameter `slow_authoritative.unbound`
+- L224 flow `try:`
+- L230 function `_through_frontend` — searches 264, 282, 297, 308, 323 (+6)
+- L231 parameter `_through_frontend.booted`
+- L231 parameter `_through_frontend.scenario`
+- L231 parameter `_through_frontend.unbound`
+- L233 function `_through_frontend.main` — searches pfb_dns_proxy.py:765, pfb_dns_proxy.py:775, pfb_unbound.py:3035, pfblockerng.inc:278, pfblockerng.inc:5521 (+18)
+- L236 flow `if unbound.observed:`
+- L238 flow `try:`
+- L246 function `_answers` — searches test_frontend_e2e.py:54, test_frontend_e2e.py:75, test_frontend_e2e.py:131, test_frontend_e2e.py:145, test_frontend_e2e.py:182 (+23)
+- L246 parameter `_answers.wire`
+- L250 function `_dnsbl_rows` — searches 269, 311, 380, 481, 558
+- L250 parameter `_dnsbl_rows.booted`
+- L254 function `test_blocked_name_is_answered_by_the_proxy_and_unbound_never_logs_it` — pytest discovery
+- L255 parameter `test_blocked_name_is_answered_by_the_proxy_and_unbound_never_logs_it.booted`
+- L255 parameter `test_blocked_name_is_answered_by_the_proxy_and_unbound_never_logs_it.unbound`
+- L259 function `test_blocked_name_is_answered_by_the_proxy_and_unbound_never_logs_it.scenario` — searches test_connection_limits.py:194, test_connection_limits.py:213, test_connection_limits.py:227, test_connection_limits.py:242, test_connection_limits.py:255 (+86)
+- L259 parameter `test_blocked_name_is_answered_by_the_proxy_and_unbound_never_logs_it.scenario.server`
+- L272 function `test_allowed_name_carries_unbounds_answer_and_unbounds_log_shows_the_real_client` — pytest discovery
+- L273 parameter `test_allowed_name_carries_unbounds_answer_and_unbounds_log_shows_the_real_client.booted`
+- L273 parameter `test_allowed_name_carries_unbounds_answer_and_unbounds_log_shows_the_real_client.unbound`
+- L277 function `test_allowed_name_carries_unbounds_answer_and_unbounds_log_shows_the_real_client.scenario` — searches test_connection_limits.py:194, test_connection_limits.py:213, test_connection_limits.py:227, test_connection_limits.py:242, test_connection_limits.py:255 (+86)
+- L277 parameter `test_allowed_name_carries_unbounds_answer_and_unbounds_log_shows_the_real_client.scenario.server`
+- L283 flow `for reply in (udp, tcp):`
+- L291 function `test_client_in_a_refused_subnet_gets_refused_through_the_proxy` — pytest discovery
+- L291 parameter `test_client_in_a_refused_subnet_gets_refused_through_the_proxy.booted`
+- L291 parameter `test_client_in_a_refused_subnet_gets_refused_through_the_proxy.unbound`
+- L292 function `test_client_in_a_refused_subnet_gets_refused_through_the_proxy.scenario` — searches test_connection_limits.py:194, test_connection_limits.py:213, test_connection_limits.py:227, test_connection_limits.py:242, test_connection_limits.py:255 (+86)
+- L292 parameter `test_client_in_a_refused_subnet_gets_refused_through_the_proxy.scenario.server`
+- L302 function `test_cname_chain_reaching_a_blocked_name_gets_the_block_answer` — searches test_frontend_e2e.py:176
+- L302 parameter `test_cname_chain_reaching_a_blocked_name_gets_the_block_answer.booted`
+- L302 parameter `test_cname_chain_reaching_a_blocked_name_gets_the_block_answer.unbound`
+- L305 function `test_cname_chain_reaching_a_blocked_name_gets_the_block_answer.scenario` — searches test_connection_limits.py:194, test_connection_limits.py:213, test_connection_limits.py:227, test_connection_limits.py:242, test_connection_limits.py:255 (+86)
+- L305 parameter `test_cname_chain_reaching_a_blocked_name_gets_the_block_answer.scenario.server`
+- L315 function `test_safesearch_cname_redirect_gives_the_client_the_cname_and_the_chased_address` — pytest discovery
+- L316 parameter `test_safesearch_cname_redirect_gives_the_client_the_cname_and_the_chased_address.ss_booted`
+- L316 parameter `test_safesearch_cname_redirect_gives_the_client_the_cname_and_the_chased_address.unbound`
+- L320 function `test_safesearch_cname_redirect_gives_the_client_the_cname_and_the_chased_address.scenario` — searches test_connection_limits.py:194, test_connection_limits.py:213, test_connection_limits.py:227, test_connection_limits.py:242, test_connection_limits.py:255 (+86)
+- L320 parameter `test_safesearch_cname_redirect_gives_the_client_the_cname_and_the_chased_address.scenario.server`
+- L340 function `test_safesearch_target_without_an_address_gets_the_modules_baked_address` — pytest discovery
+- L341 parameter `test_safesearch_target_without_an_address_gets_the_modules_baked_address.baked`
+- L341 parameter `test_safesearch_target_without_an_address_gets_the_modules_baked_address.name`
+- L341 parameter `test_safesearch_target_without_an_address_gets_the_modules_baked_address.ss_booted`
+- L341 parameter `test_safesearch_target_without_an_address_gets_the_modules_baked_address.target`
+- L341 parameter `test_safesearch_target_without_an_address_gets_the_modules_baked_address.unbound`
+- L345 function `test_safesearch_target_without_an_address_gets_the_modules_baked_address.scenario` — searches test_connection_limits.py:194, test_connection_limits.py:213, test_connection_limits.py:227, test_connection_limits.py:242, test_connection_limits.py:255 (+86)
+- L345 parameter `test_safesearch_target_without_an_address_gets_the_modules_baked_address.scenario.server`
+- L353 function `test_dot_client_gets_dnsbl_and_unbound_answers_and_unbounds_log_shows_the_tls_client` — pytest discovery
+- L354 parameter `test_dot_client_gets_dnsbl_and_unbound_answers_and_unbounds_log_shows_the_tls_client.booted`
+- L354 parameter `test_dot_client_gets_dnsbl_and_unbound_answers_and_unbounds_log_shows_the_tls_client.tmp_path`
+- L354 parameter `test_dot_client_gets_dnsbl_and_unbound_answers_and_unbounds_log_shows_the_tls_client.unbound`
+- L364 function `test_dot_client_gets_dnsbl_and_unbound_answers_and_unbounds_log_shows_the_tls_client.main` — searches pfb_dns_proxy.py:765, pfb_dns_proxy.py:775, pfb_unbound.py:3035, pfblockerng.inc:278, pfblockerng.inc:5521 (+18)
+- L367 flow `try:`
+- L389 function `test_without_a_module_a_listed_name_is_answered_by_unbound_and_its_log_shows_the_real_client` — pytest discovery
+- L390 parameter `test_without_a_module_a_listed_name_is_answered_by_unbound_and_its_log_shows_the_real_client.unbound`
+- L394 function `test_without_a_module_a_listed_name_is_answered_by_unbound_and_its_log_shows_the_real_client.main` — searches pfb_dns_proxy.py:765, pfb_dns_proxy.py:775, pfb_unbound.py:3035, pfblockerng.inc:278, pfblockerng.inc:5521 (+18)
+- L397 flow `try:`
+- L405 flow `for reply in (udp, tcp):`
+- L412 function `test_without_a_module_dot_forwards_a_listed_name_and_unbounds_log_shows_the_tls_client` — pytest discovery
+- L413 parameter `test_without_a_module_dot_forwards_a_listed_name_and_unbounds_log_shows_the_tls_client.tmp_path`
+- L413 parameter `test_without_a_module_dot_forwards_a_listed_name_and_unbounds_log_shows_the_tls_client.unbound`
+- L423 function `test_without_a_module_dot_forwards_a_listed_name_and_unbounds_log_shows_the_tls_client.main` — searches pfb_dns_proxy.py:765, pfb_dns_proxy.py:775, pfb_unbound.py:3035, pfblockerng.inc:278, pfblockerng.inc:5521 (+18)
+- L426 flow `try:`
+- L436 function `test_the_real_process_starts_with_no_pfb_unbound_py_and_forwards_to_a_real_unbound` — pytest discovery
+- L437 parameter `test_the_real_process_starts_with_no_pfb_unbound_py_and_forwards_to_a_real_unbound.tmp_path`
+- L437 parameter `test_the_real_process_starts_with_no_pfb_unbound_py_and_forwards_to_a_real_unbound.unbound`
+- L448 binding `ROUNDS` — searches 461
+- L453 function `test_two_clients_asking_for_one_name_at_once_each_get_their_own_answer` — pytest discovery
+- L454 parameter `test_two_clients_asking_for_one_name_at_once_each_get_their_own_answer.filtered_first`
+- L454 parameter `test_two_clients_asking_for_one_name_at_once_each_get_their_own_answer.gp_booted`
+- L454 parameter `test_two_clients_asking_for_one_name_at_once_each_get_their_own_answer.slow_authoritative`
+- L454 parameter `test_two_clients_asking_for_one_name_at_once_each_get_their_own_answer.transport`
+- L454 parameter `test_two_clients_asking_for_one_name_at_once_each_get_their_own_answer.unbound`
+- L459 flow `exchange = udp_concurrent if transport == "udp" else tcp_concurrent`
+- L460 flow `clients = [FILTERED_CLIENT, BYPASSED_CLIENT] if filtered_first else [BYPASSED_CLIENT, FILTERED_CLIENT]`
+- L462 flow `for name in names:`
+- L466 function `test_two_clients_asking_for_one_name_at_once_each_get_their_own_answer.scenario` — searches test_connection_limits.py:194, test_connection_limits.py:213, test_connection_limits.py:227, test_connection_limits.py:242, test_connection_limits.py:255 (+86)
+- L466 parameter `test_two_clients_asking_for_one_name_at_once_each_get_their_own_answer.scenario.server`
+- L471 flow `for name, replies in zip(names, rounds, strict=True):`
+- L478 flow `for client in clients:  # Unbound logs each client query on receipt, merged into one resolution or not`
+- L490 binding `NXDOMAIN` — searches pfb_dns_proxy.py:366, pfb_unbound.py:1984, pfb_unbound.py:2558, pfb_unbound.py:2566, pfb_unbound.py:2567 (+32)
+- L490 binding `REFUSED` — searches pfb_dns_proxy.py:366, unbound_shim.py:250, pfblockerng.inc:12236, test_frontend_e2e.py:237, 501 (+1)
+- L490 binding `SERVFAIL` — searches pfb_dns_proxy.py:15, pfb_dns_proxy.py:27, pfb_dns_proxy.py:366, pfb_dns_proxy.py:401, pfb_dns_proxy.py:403 (+11)
+- L491 binding `EDE_BLOCKED` — searches pfb_unbound.py:2528, pfb_unbound.py:2574, 494, 511, 514 (+9)
+- L491 binding `EDE_CENSORED` — searches 533, 536
+- L491 binding `EDE_FILTERED` — searches pfb_unbound.py:2529, pfb_unbound.py:2576, 521, 524, 527
+- L492 binding `NULL_ADDRESS` — searches 517, 524, 538
+- L493 binding `REAL_ADDRESS` — searches 536, 539
+- L494 binding `SENTINEL` — searches pfb_unbound.py:1734, pfblockerng.inc:11253, 575, 599, 619
+- L498 type `Signature` — searches 506, 507, 508, 509, 510 (+14)
+- L499 field `Signature.verdict` — searches pyproject.toml:57, pfb_unbound.py:2276, pfb_unbound.py:2483, pfb_unbound.py:2608, pfb_unbound.py:2614 (+77)
+- L500 field `Signature.block` — searches pyproject.toml:120, pyproject.toml:134, pfb_dns_proxy.py:35, pfb_dns_proxy.py:422, pfb_dns_proxy.py:749 (+348)
+- L501 field `Signature.retried` — searches 590
+- L505 binding `SIGNATURES` — searches 569
+- L551 function `_fresh` — searches 573, 596, 617, 661
+- L551 parameter `_fresh.prefix`
+- L556 function `_upstream_blocks` — searches test_upstream_observer.py:187, test_upstream_observer.py:194, test_upstream_observer.py:213, test_upstream_observer.py:219, test_upstream_observer.py:224 (+10)
+- L556 parameter `_upstream_blocks.booted`
+- L556 parameter `_upstream_blocks.name`
+- L562 function `_logged_through` — searches 580, 605, 630
+- L562 parameter `_logged_through.booted`
+- L562 parameter `_logged_through.name`
+- L570 function `test_each_upstream_signature_is_logged_as_the_module_logs_it_inside_unbound` — pytest discovery
+- L571 parameter `test_each_upstream_signature_is_logged_as_the_module_logs_it_inside_unbound.edns`
+- L571 parameter `test_each_upstream_signature_is_logged_as_the_module_logs_it_inside_unbound.fwd_booted`
+- L571 parameter `test_each_upstream_signature_is_logged_as_the_module_logs_it_inside_unbound.observed_unbound`
+- L571 parameter `test_each_upstream_signature_is_logged_as_the_module_logs_it_inside_unbound.signature`
+- L577 function `test_each_upstream_signature_is_logged_as_the_module_logs_it_inside_unbound.scenario` — searches test_connection_limits.py:194, test_connection_limits.py:213, test_connection_limits.py:227, test_connection_limits.py:242, test_connection_limits.py:255 (+86)
+- L577 parameter `test_each_upstream_signature_is_logged_as_the_module_logs_it_inside_unbound.scenario.server`
+- L585 flow `if signature.block is None:`
+- L593 function `test_an_upstream_block_is_logged_for_the_client_that_asked_over_udp_and_over_tcp` — pytest discovery
+- L594 parameter `test_an_upstream_block_is_logged_for_the_client_that_asked_over_udp_and_over_tcp.fwd_booted`
+- L594 parameter `test_an_upstream_block_is_logged_for_the_client_that_asked_over_udp_and_over_tcp.observed_unbound`
+- L597 flow `for name in (udp_name, tcp_name):`
+- L601 function `test_an_upstream_block_is_logged_for_the_client_that_asked_over_udp_and_over_tcp.scenario` — searches test_connection_limits.py:194, test_connection_limits.py:213, test_connection_limits.py:227, test_connection_limits.py:242, test_connection_limits.py:255 (+86)
+- L601 parameter `test_an_upstream_block_is_logged_for_the_client_that_asked_over_udp_and_over_tcp.scenario.server`
+- L613 function `test_an_upstream_block_is_logged_once_when_unbound_fetched_it_not_for_each_client_it_answers` — pytest discovery
+- L614 parameter `test_an_upstream_block_is_logged_once_when_unbound_fetched_it_not_for_each_client_it_answers.fwd_booted`
+- L614 parameter `test_an_upstream_block_is_logged_once_when_unbound_fetched_it_not_for_each_client_it_answers.observed_unbound`
+- L622 function `test_an_upstream_block_is_logged_once_when_unbound_fetched_it_not_for_each_client_it_answers.asked_upstream` — searches 627, 634
+- L625 function `test_an_upstream_block_is_logged_once_when_unbound_fetched_it_not_for_each_client_it_answers.scenario` — searches test_connection_limits.py:194, test_connection_limits.py:213, test_connection_limits.py:227, test_connection_limits.py:242, test_connection_limits.py:255 (+86)
+- L625 parameter `test_an_upstream_block_is_logged_once_when_unbound_fetched_it_not_for_each_client_it_answers.scenario.server`
+- L638 function `_ede_codes` — searches 668
+- L638 parameter `_ede_codes.message`
+- L640 flow `for rr in message.additional:`
+- L641 flow `data = rr.rdata if rr.rtype == dnswire.TYPE_OPT else b""`
+- L642 flow `while len(data) >= 4:`
+- L644 flow `if code == 15:`
+- L655 function `test_unbound_hides_the_upstream_signals_from_the_proxy_which_is_why_the_observer_exists` — pytest discovery
+- L656 parameter `test_unbound_hides_the_upstream_signals_from_the_proxy_which_is_why_the_observer_exists.fwd_booted`
+- L656 parameter `test_unbound_hides_the_upstream_signals_from_the_proxy_which_is_why_the_observer_exists.unbound`
+- L656 parameter `test_unbound_hides_the_upstream_signals_from_the_proxy_which_is_why_the_observer_exists.verdict`
+- L664 function `test_unbound_hides_the_upstream_signals_from_the_proxy_which_is_why_the_observer_exists.scenario` — searches test_connection_limits.py:194, test_connection_limits.py:213, test_connection_limits.py:227, test_connection_limits.py:242, test_connection_limits.py:255 (+86)
+- L664 parameter `test_unbound_hides_the_upstream_signals_from_the_proxy_which_is_why_the_observer_exists.scenario.server`
+
+### tests/dns_proxy/test_hostile.py
+
+- L7 import `annotations` — searches pyproject.toml:190, pyproject.toml:196, dnswire.py:8, pfb_dns_proxy.py:55, pfsense_dot.py:9 (+22)
+- L9 import `asyncio` — searches pfb_dns_proxy.py:58, pfb_dns_proxy.py:91, pfb_dns_proxy.py:314, pfb_dns_proxy.py:315, pfb_dns_proxy.py:316 (+204)
+- L10 import `errno` — searches pfb_dns_proxy.py:60, pfb_dns_proxy.py:224, pfb_dns_proxy.py:443, pfb_unbound.py:25, pfb_unbound.py:1028 (+6)
+- L11 import `os` — searches pfb_dns_proxy.py:64, pfb_dns_proxy.py:107, pfb_dns_proxy.py:153, pfb_dns_proxy.py:154, pfb_dns_proxy.py:155 (+106)
+- L12 import `struct` — searches dnswire.py:12, dnswire.py:78, dnswire.py:277, dnswire.py:285, dnswire.py:319 (+80)
+- L13 import `subprocess` — searches pfblockerng.inc:3475, dot_helpers.py:14, dot_helpers.py:38, frontend_helpers.py:13, frontend_helpers.py:323 (+19)
+- L14 import `sys` — searches pfb_dns_proxy.py:72, pfb_dns_proxy.py:105, pfb_dns_proxy.py:106, pfb_dns_proxy.py:108, pfb_dns_proxy.py:118 (+141)
+- L15 import `time` — searches pyproject.toml:48, pfb_dns_proxy.py:518, pfb_unbound.py:37, pfb_unbound.py:56, pfb_unbound.py:272 (+188)
+- L16 import `Callable` — searches pfb_dns_proxy.py:74, pfb_dns_proxy.py:98, pfb_dns_proxy.py:711, unbound_shim.py:20, unbound_shim.py:75 (+25)
+- L17 import `Path` — searches pfsense_dot.py:18, pfsense_dot.py:105, pfb_unbound.py:1734, pfblockerng.inc:2627, pfblockerng.sh:874 (+94)
+- L18 import `Any` — searches pfb_dns_proxy.py:77, pfb_dns_proxy.py:111, pfb_dns_proxy.py:460, pfb_dns_proxy.py:565, pfb_dns_proxy.py:575 (+296)
+- L20 import `dnswire` — searches pfb_dns_proxy.py:79, pfb_dns_proxy.py:245, pfb_dns_proxy.py:246, pfb_dns_proxy.py:247, pfb_dns_proxy.py:250 (+310)
+- L21 import `pfb_dns_proxy` — searches pfb_dns_proxy.py:6, pfb_dns_proxy.py:671, pfb_dns_proxy.py:769, pfb_upstream_observer.py:19, unbound_shim.py:80 (+148)
+- L22 import `pytest` — searches pyproject.toml:43, pyproject.toml:44, pyproject.toml:47, pyproject.toml:78, pyproject.toml:86 (+216)
+- L23 import `unbound_shim` — searches pfb_dns_proxy.py:82, pfb_dns_proxy.py:115, pfb_dns_proxy.py:119, pfb_dns_proxy.py:121, pfb_dns_proxy.py:124 (+150)
+- L24 import `ALLOWED` — searches frontend_constants.py:18, test_connection_limits.py:26, test_connection_limits.py:29, test_connection_limits.py:87, test_connection_limits.py:164 (+55)
+- L24 import `BLOCKED` — searches frontend_constants.py:17, test_connection_limits.py:26, test_connection_limits.py:263, test_connection_limits.py:279, test_connection_limits.py:372 (+56)
+- L24 import `Booted` — searches conftest.py:14, conftest.py:38, conftest.py:48, conftest.py:60, conftest.py:73 (+105)
+- L25 import `FakeProxyUpstream` — searches frontend_helpers.py:179, frontend_helpers.py:221, test_connection_limits.py:27, test_connection_limits.py:195, test_connection_limits.py:228 (+20)
+- L25 import `FakeUnbound` — searches frontend_helpers.py:100, frontend_helpers.py:135, frontend_helpers.py:180, frontend_helpers.py:182, test_connection_limits.py:27 (+70)
+- L25 import `PROXY_FIXED` — searches frontend_helpers.py:27, frontend_helpers.py:176, frontend_helpers.py:206, 26, 267
+- L25 import `WATCHDOG` — searches dot_helpers.py:18, dot_helpers.py:103, dot_helpers.py:108, dot_helpers.py:109, dot_helpers.py:121 (+87)
+- L25 import `build_query` — searches frontend_helpers.py:30, test_connection_limits.py:27, test_connection_limits.py:89, test_connection_limits.py:164, test_connection_limits.py:279 (+105)
+- L25 import `serve_plain` — searches frontend_helpers.py:58, test_connection_limits.py:27, test_connection_limits.py:57, test_connection_limits.py:277, test_frontend_e2e.py:29 (+18)
+- L25 import `split_proxy_header` — searches frontend_helpers.py:173, frontend_helpers.py:229, 32, 345
+- L25 import `udp_exchange` — searches frontend_helpers.py:244, test_connection_limits.py:27, test_connection_limits.py:279, test_frontend_e2e.py:31, test_frontend_e2e.py:411 (+35)
+- L36 binding `QTC` — searches 51, 55, 62, 67, 103 (+1)
+- L37 binding `ZONE` — searches pfb_unbound.py:4048, pfb_unbound.py:4050, pfb_unbound.py:4930, pfb_unbound.py:5021, pfb_unbound.py:5113 (+67)
+- L38 binding `SLOW` — searches 93, 113
+- L41 function `_hdr` — searches test_dnswire.py:15, test_dnswire.py:46, test_dnswire.py:50, test_dnswire.py:81, test_dnswire.py:91 (+19)
+- L41 parameter `_hdr.an`
+- L41 parameter `_hdr.ar`
+- L41 parameter `_hdr.flags`
+- L41 parameter `_hdr.ns`
+- L41 parameter `_hdr.qd`
+- L41 parameter `_hdr.qid`
+- L45 function `_null_rr` — searches 71, 120
+- L45 parameter `_null_rr.owner`
+- L49 function `_chain_of_questions` — searches 103
+- L49 parameter `_chain_of_questions.count`
+- L53 flow `for _ in range(count - 1):`
+- L60 function `_wide_name_questions` — searches 103
+- L60 parameter `_wide_name_questions.count`
+- L65 function `_pointer_chain_rrs` — searches 92, 97
+- L65 parameter `_pointer_chain_rrs.count`
+- L69 flow `for _ in range(count):`
+- L76 function `_resolve_timed` — searches 109, 121, 132, 316
+- L76 parameter `_resolve_timed.booted`
+- L76 parameter `_resolve_timed.forward`
+- L76 parameter `_resolve_timed.wire`
+- L77 function `_resolve_timed.scenario` — searches test_connection_limits.py:194, test_connection_limits.py:213, test_connection_limits.py:227, test_connection_limits.py:242, test_connection_limits.py:255 (+86)
+- L89 function `test_a_chain_of_200_compression_pointers_is_rejected_in_milliseconds` — pytest discovery
+- L96 function `test_a_chain_of_100_compression_pointers_is_still_a_name` — pytest discovery
+- L106 function `test_a_query_without_exactly_one_question_gets_a_header_only_formerr_without_being_parsed` — pytest discovery
+- L107 parameter `test_a_query_without_exactly_one_question_gets_a_header_only_formerr_without_being_parsed.bomb`
+- L107 parameter `test_a_query_without_exactly_one_question_gets_a_header_only_formerr_without_being_parsed.booted`
+- L117 function `test_a_query_carrying_more_than_8_other_records_gets_a_header_only_formerr` — pytest discovery
+- L118 parameter `test_a_query_carrying_more_than_8_other_records_gets_a_header_only_formerr.booted`
+- L118 parameter `test_a_query_carrying_more_than_8_other_records_gets_a_header_only_formerr.extra`
+- L118 parameter `test_a_query_carrying_more_than_8_other_records_gets_a_header_only_formerr.formerr`
+- L130 function `test_a_truncated_packet_with_qr_set_is_dropped_not_answered_with_formerr` — pytest discovery
+- L130 parameter `test_a_truncated_packet_with_qr_set_is_dropped_not_answered_with_formerr.booted`
+- L138 type `_Collector` — searches test_no_module.py:62, test_no_module.py:207, 158
+- L139 function `_Collector.__init__` — searches pfb_dns_proxy.py:298, pfb_dns_proxy.py:558, pfb_dns_proxy.py:592, pfb_dns_proxy.py:600, pfb_dns_proxy.py:635 (+26)
+- L140 field write `_Collector.__init__.replies` — searches pfb_dns_proxy.py:242, pfb_unbound.py:7077, frontend_helpers.py:276, test_frontend_e2e.py:440, test_frontend_e2e.py:445 (+19)
+- L142 function `_Collector.datagram_received` — searches pfb_dns_proxy.py:565, pfb_dns_proxy.py:595, pfb_dns_proxy.py:604, frontend_helpers.py:228, frontend_helpers.py:239 (+2)
+- L142 parameter `_Collector.datagram_received.addr`
+- L142 parameter `_Collector.datagram_received.data`
+- L146 function `test_udp_queries_beyond_the_in_flight_limit_are_dropped_with_one_log_line` — pytest discovery
+- L147 parameter `test_udp_queries_beyond_the_in_flight_limit_are_dropped_with_one_log_line.booted`
+- L147 parameter `test_udp_queries_beyond_the_in_flight_limit_are_dropped_with_one_log_line.monkeypatch`
+- L152 function `test_udp_queries_beyond_the_in_flight_limit_are_dropped_with_one_log_line.scenario` — searches test_connection_limits.py:194, test_connection_limits.py:213, test_connection_limits.py:227, test_connection_limits.py:242, test_connection_limits.py:255 (+86)
+- L162 flow `try:`
+- L163 flow `for qid in range(10):`
+- L165 flow `while len(collector.replies) < 4:`
+- L179 function `test_no_descriptor_for_an_upstream_socket_is_one_log_line_and_a_servfail` — pytest discovery
+- L180 parameter `test_no_descriptor_for_an_upstream_socket_is_one_log_line_and_a_servfail.booted`
+- L180 parameter `test_no_descriptor_for_an_upstream_socket_is_one_log_line_and_a_servfail.monkeypatch`
+- L188 function `test_no_descriptor_for_an_upstream_socket_is_one_log_line_and_a_servfail.out_of_descriptors` — searches 196
+- L188 parameter `test_no_descriptor_for_an_upstream_socket_is_one_log_line_and_a_servfail.out_of_descriptors.args`
+- L188 parameter `test_no_descriptor_for_an_upstream_socket_is_one_log_line_and_a_servfail.out_of_descriptors.factory`
+- L188 parameter `test_no_descriptor_for_an_upstream_socket_is_one_log_line_and_a_servfail.out_of_descriptors.kwargs`
+- L189 flow `if kwargs.get("remote_addr") == ("127.0.0.1", 9):  # the upstream socket; clients and listeners work`
+- L193 function `test_no_descriptor_for_an_upstream_socket_is_one_log_line_and_a_servfail.scenario` — searches test_connection_limits.py:194, test_connection_limits.py:213, test_connection_limits.py:227, test_connection_limits.py:242, test_connection_limits.py:255 (+86)
+- L197 flow `try:`
+- L209 function `test_a_tcp_client_that_stops_reading_loses_its_connection` — pytest discovery
+- L209 parameter `test_a_tcp_client_that_stops_reading_loses_its_connection.booted`
+- L209 parameter `test_a_tcp_client_that_stops_reading_loses_its_connection.monkeypatch`
+- L213 function `test_a_tcp_client_that_stops_reading_loses_its_connection.drain_that_never_finishes_on_the_server_side` — searches 225
+- L214 flow `if self.get_extra_info("sockname")[1] == server_port:  # a peer whose receive window is full`
+- L220 function `test_a_tcp_client_that_stops_reading_loses_its_connection.scenario` — searches test_connection_limits.py:194, test_connection_limits.py:213, test_connection_limits.py:227, test_connection_limits.py:242, test_connection_limits.py:255 (+86)
+- L226 flow `try:`
+- L243 function `test_a_hung_test_is_failed_by_the_alarm_instead_of_stalling_the_run` — pytest discovery
+- L243 parameter `test_a_hung_test_is_failed_by_the_alarm_instead_of_stalling_the_run.tmp_path`
+- L262 type `_AnswersOnceThenCloses` — searches 281
+- L265 function `_AnswersOnceThenCloses._tcp_client` — searches pfb_dns_proxy.py:477, pfb_dns_proxy.py:515, frontend_helpers.py:192, frontend_helpers.py:204, test_connection_limits.py:40 (+2)
+- L265 parameter `_AnswersOnceThenCloses._tcp_client.reader`
+- L265 parameter `_AnswersOnceThenCloses._tcp_client.writer`
+- L266 flow `try:`
+- L273 flow `except asyncio.IncompleteReadError:`
+- L279 function `test_an_upstream_tcp_connection_unbound_closed_while_idle_is_reopened_once` — pytest discovery
+- L279 parameter `test_an_upstream_tcp_connection_unbound_closed_while_idle_is_reopened_once.booted`
+- L280 function `test_an_upstream_tcp_connection_unbound_closed_while_idle_is_reopened_once.scenario` — searches test_connection_limits.py:194, test_connection_limits.py:213, test_connection_limits.py:227, test_connection_limits.py:242, test_connection_limits.py:255 (+86)
+- L284 flow `try:`
+- L287 flow `for qid in (1, 2):`
+- L306 function `test_the_question_class_reaches_the_module` — pytest discovery
+- L306 parameter `test_the_question_class_reaches_the_module.booted`
+- L306 parameter `test_the_question_class_reaches_the_module.monkeypatch`
+- L310 function `test_the_question_class_reaches_the_module.spy` — searches pfblockerng_extra.inc:4647, test_dot.py:159, test_dot.py:165, test_dot.py:202, test_dot.py:206 (+6)
+- L310 parameter `test_the_question_class_reaches_the_module.spy.event`
+- L310 parameter `test_the_question_class_reaches_the_module.spy.id`
+- L310 parameter `test_the_question_class_reaches_the_module.spy.qdata`
+- L310 parameter `test_the_question_class_reaches_the_module.spy.qstate`
+- L320 function `test_a_name_first_written_beyond_the_14_bit_pointer_range_is_never_a_pointer_target` — pytest discovery
+- L330 binding `FORGED` — searches 378, 391
+- L330 binding `GENUINE` — searches 379
+- L333 type `_ScriptedUnbound` — searches 361
+- L336 function `_ScriptedUnbound.__init__` — searches pfb_dns_proxy.py:298, pfb_dns_proxy.py:558, pfb_dns_proxy.py:592, pfb_dns_proxy.py:600, pfb_dns_proxy.py:635 (+26)
+- L336 parameter `_ScriptedUnbound.__init__.script`
+- L337 field write `_ScriptedUnbound.__init__.script` — searches pfb_upstream_observer.py:2, pfb_upstream_observer.py:11, pfb_upstream_observer.py:18, pfb_upstream_observer.py:29, pfb_unbound.py:65 (+262)
+- L338 field write `_ScriptedUnbound.__init__.transport` — searches pfb_dns_proxy.py:450, pfb_dns_proxy.py:456, pfb_dns_proxy.py:482, pfb_dns_proxy.py:483, pfb_dns_proxy.py:492 (+55)
+- L340 function `_ScriptedUnbound.connection_made` — searches pfb_dns_proxy.py:562, frontend_helpers.py:225
+- L340 parameter `_ScriptedUnbound.connection_made.transport`
+- L341 field write `_ScriptedUnbound.connection_made.transport` — searches pfb_dns_proxy.py:450, pfb_dns_proxy.py:456, pfb_dns_proxy.py:482, pfb_dns_proxy.py:483, pfb_dns_proxy.py:492 (+55)
+- L343 function `_ScriptedUnbound.datagram_received` — searches pfb_dns_proxy.py:565, pfb_dns_proxy.py:595, pfb_dns_proxy.py:604, frontend_helpers.py:228, frontend_helpers.py:239 (+2)
+- L343 parameter `_ScriptedUnbound.datagram_received.addr`
+- L343 parameter `_ScriptedUnbound.datagram_received.data`
+- L345 flow `for reply in self.script(dnswire.parse(split_proxy_header(data)[1])):`
+- L349 function `_reply_for` — searches 378, 379, 391
+- L349 parameter `_reply_for.address`
+- L349 parameter `_reply_for.qid`
+- L349 parameter `_reply_for.query`
+- L356 function `_asked_over_udp` — searches 381, 394
+- L356 parameter `_asked_over_udp.booted`
+- L356 parameter `_asked_over_udp.script`
+- L359 function `_asked_over_udp.scenario` — searches test_connection_limits.py:194, test_connection_limits.py:213, test_connection_limits.py:227, test_connection_limits.py:242, test_connection_limits.py:255 (+86)
+- L365 flow `try:`
+- L374 function `test_upstream_replies_with_another_id_or_under_2_bytes_are_ignored_until_the_right_one_arrives` — pytest discovery
+- L375 parameter `test_upstream_replies_with_another_id_or_under_2_bytes_are_ignored_until_the_right_one_arrives.booted`
+- L377 function `test_upstream_replies_with_another_id_or_under_2_bytes_are_ignored_until_the_right_one_arrives.script` — searches pfb_upstream_observer.py:2, pfb_upstream_observer.py:11, pfb_upstream_observer.py:18, pfb_upstream_observer.py:29, pfb_unbound.py:65 (+262)
+- L377 parameter `test_upstream_replies_with_another_id_or_under_2_bytes_are_ignored_until_the_right_one_arrives.script.query`
+- L387 function `test_only_upstream_replies_that_are_not_for_this_query_give_servfail_after_the_timeout` — pytest discovery
+- L388 parameter `test_only_upstream_replies_that_are_not_for_this_query_give_servfail_after_the_timeout.booted`
+- L388 parameter `test_only_upstream_replies_that_are_not_for_this_query_give_servfail_after_the_timeout.kind`
+- L390 function `test_only_upstream_replies_that_are_not_for_this_query_give_servfail_after_the_timeout.script` — searches pfb_upstream_observer.py:2, pfb_upstream_observer.py:11, pfb_upstream_observer.py:18, pfb_upstream_observer.py:29, pfb_unbound.py:65 (+262)
+- L390 parameter `test_only_upstream_replies_that_are_not_for_this_query_give_servfail_after_the_timeout.script.query`
+
+### tests/dns_proxy/test_frontend_e2e.py
+
+- L6 import `annotations` — searches pyproject.toml:190, pyproject.toml:196, dnswire.py:8, pfb_dns_proxy.py:55, pfsense_dot.py:9 (+22)
+- L8 import `asyncio` — searches pfb_dns_proxy.py:58, pfb_dns_proxy.py:91, pfb_dns_proxy.py:314, pfb_dns_proxy.py:315, pfb_dns_proxy.py:316 (+204)
+- L9 import `csv` — searches pfb_unbound.py:24, pfb_unbound.py:3383, pfb_unbound.py:3390, pfb_unbound.py:4059, pfb_unbound.py:4169 (+34)
+- L10 import `ipaddress` — searches dnswire.py:10, dnswire.py:358, dnswire.py:359, pfb_dns_proxy.py:61, pfb_dns_proxy.py:163 (+24)
+- L11 import `logging` — searches pfb_dns_proxy.py:63, pfb_dns_proxy.py:108, pfb_unbound.py:30, pfb_unbound.py:31, pfb_unbound.py:1589 (+61)
+- L12 import `struct` — searches dnswire.py:12, dnswire.py:78, dnswire.py:277, dnswire.py:285, dnswire.py:319 (+80)
+- L13 import `sys` — searches pfb_dns_proxy.py:72, pfb_dns_proxy.py:105, pfb_dns_proxy.py:106, pfb_dns_proxy.py:108, pfb_dns_proxy.py:118 (+141)
+- L14 import `Path` — searches pfsense_dot.py:18, pfsense_dot.py:105, pfb_unbound.py:1734, pfblockerng.inc:2627, pfblockerng.sh:874 (+94)
+- L15 import `SimpleNamespace` — searches unboundmodule.py:484, unboundmodule.py:485, unboundmodule.py:486, test_no_module.py:14, test_no_module.py:126 (+3)
+- L16 import `Any` — searches pfb_dns_proxy.py:77, pfb_dns_proxy.py:111, pfb_dns_proxy.py:460, pfb_dns_proxy.py:565, pfb_dns_proxy.py:575 (+296)
+- L18 import `dnswire` — searches pfb_dns_proxy.py:79, pfb_dns_proxy.py:245, pfb_dns_proxy.py:246, pfb_dns_proxy.py:247, pfb_dns_proxy.py:250 (+310)
+- L19 import `pfb_dns_proxy` — searches pfb_dns_proxy.py:6, pfb_dns_proxy.py:671, pfb_dns_proxy.py:769, pfb_upstream_observer.py:19, unbound_shim.py:80 (+148)
+- L20 import `proxyv2` — searches pfb_dns_proxy.py:81, pfb_dns_proxy.py:531, pfb_dns_proxy.py:580, test_dot.py:23, test_dot.py:262 (+19)
+- L21 import `pytest` — searches pyproject.toml:43, pyproject.toml:44, pyproject.toml:47, pyproject.toml:78, pyproject.toml:86 (+216)
+- L22 import `unbound_shim` — searches pfb_dns_proxy.py:82, pfb_dns_proxy.py:115, pfb_dns_proxy.py:119, pfb_dns_proxy.py:121, pfb_dns_proxy.py:124 (+150)
+- L23 import `ALLOWED` — searches frontend_constants.py:18, test_connection_limits.py:26, test_connection_limits.py:29, test_connection_limits.py:87, test_connection_limits.py:164 (+55)
+- L23 import `BLOCKED` — searches frontend_constants.py:17, test_connection_limits.py:26, test_connection_limits.py:263, test_connection_limits.py:279, test_connection_limits.py:372 (+56)
+- L23 import `Booted` — searches conftest.py:14, conftest.py:38, conftest.py:48, conftest.py:60, conftest.py:73 (+105)
+- L23 import `DNSBL_IPV4` — searches frontend_constants.py:15, frontend_constants.py:28, test_dot.py:35, test_dot.py:42, test_integration_unbound.py:27 (+8)
+- L23 import `DNSBL_IPV6` — searches frontend_constants.py:16, frontend_constants.py:29, 82
+- L24 import `FakeProxyUpstream` — searches frontend_helpers.py:179, frontend_helpers.py:221, test_connection_limits.py:27, test_connection_limits.py:195, test_connection_limits.py:228 (+20)
+- L24 import `FakeUnbound` — searches frontend_helpers.py:100, frontend_helpers.py:135, frontend_helpers.py:180, frontend_helpers.py:182, test_connection_limits.py:27 (+70)
+- L24 import `WATCHDOG` — searches dot_helpers.py:18, dot_helpers.py:103, dot_helpers.py:108, dot_helpers.py:109, dot_helpers.py:121 (+87)
+- L24 import `build_query` — searches frontend_helpers.py:30, test_connection_limits.py:27, test_connection_limits.py:89, test_connection_limits.py:164, test_connection_limits.py:279 (+105)
+- L24 import `serve_plain` — searches frontend_helpers.py:58, test_connection_limits.py:27, test_connection_limits.py:57, test_connection_limits.py:277, test_hostile.py:31 (+18)
+- L24 import `tcp_exchange` — searches frontend_helpers.py:260, test_integration_unbound.py:38, test_integration_unbound.py:279, test_integration_unbound.py:294, test_integration_unbound.py:346 (+9)
+- L24 import `udp_exchange` — searches frontend_helpers.py:244, test_connection_limits.py:27, test_connection_limits.py:279, test_hostile.py:33, test_hostile.py:198 (+35)
+- L34 binding `CLIENT` — searches pfblockerng.inc:6816, test_no_module.py:37, test_no_module.py:55, test_safesearch.py:32, test_safesearch.py:100 (+12)
+- L35 binding `VIP4` — searches test_dot.py:42, test_dot.py:258, test_integration_unbound.py:53, test_integration_unbound.py:265, test_integration_unbound.py:309 (+10)
+- L36 binding `ZONE` — searches pfb_unbound.py:4048, pfb_unbound.py:4050, pfb_unbound.py:4930, pfb_unbound.py:5021, pfb_unbound.py:5113 (+67)
+- L49 function `_resolve` — searches test_no_module.py:53, test_no_module.py:78, test_no_module.py:88, test_no_module.py:100, test_no_module.py:108 (+40)
+- L49 parameter `_resolve.booted`
+- L49 parameter `_resolve.client`
+- L49 parameter `_resolve.forward`
+- L49 parameter `_resolve.wire`
+- L54 function `_answers` — searches test_integration_unbound.py:246, test_integration_unbound.py:265, test_integration_unbound.py:266, test_integration_unbound.py:286, test_integration_unbound.py:309 (+23)
+- L54 parameter `_answers.reply`
+- L58 function `_log_rows` — searches 106, 146, 171, 183, 244
+- L58 parameter `_log_rows.booted`
+- L58 parameter `_log_rows.name`
+- L65 function `test_blocked_name_gets_the_block_answer_and_never_reaches_unbound` — pytest discovery
+- L65 parameter `test_blocked_name_gets_the_block_answer_and_never_reaches_unbound.booted`
+- L79 function `test_blocked_aaaa_gets_the_ipv6_block_address` — pytest discovery
+- L79 parameter `test_blocked_aaaa_gets_the_ipv6_block_address.booted`
+- L86 function `test_blocked_type_without_an_address_gets_nodata_with_soa` — pytest discovery
+- L86 parameter `test_blocked_type_without_an_address_gets_nodata_with_soa.booted`
+- L95 function `test_block_answer_keeps_the_client_case_clears_rd_and_echoes_edns` — pytest discovery
+- L95 parameter `test_block_answer_keeps_the_client_case_clears_rd_and_echoes_edns.booted`
+- L104 function `test_block_is_logged_with_the_feed_and_the_client_address` — pytest discovery
+- L104 parameter `test_block_is_logged_with_the_feed_and_the_client_address.booted`
+- L111 function `test_noaaaa_answer_is_nodata_and_fires_the_reply_callback` — pytest discovery
+- L111 parameter `test_noaaaa_answer_is_nodata_and_fires_the_reply_callback.booted`
+- L111 parameter `test_noaaaa_answer_is_nodata_and_fires_the_reply_callback.monkeypatch`
+- L115 function `test_noaaaa_answer_is_nodata_and_fires_the_reply_callback.spy` — searches pfblockerng_extra.inc:4647, test_dot.py:159, test_dot.py:165, test_dot.py:202, test_dot.py:206 (+6)
+- L115 parameter `test_noaaaa_answer_is_nodata_and_fires_the_reply_callback.spy.edns`
+- L115 parameter `test_noaaaa_answer_is_nodata_and_fires_the_reply_callback.spy.kwargs`
+- L115 parameter `test_noaaaa_answer_is_nodata_and_fires_the_reply_callback.spy.opts`
+- L115 parameter `test_noaaaa_answer_is_nodata_and_fires_the_reply_callback.spy.qinfo`
+- L115 parameter `test_noaaaa_answer_is_nodata_and_fires_the_reply_callback.spy.qstate`
+- L115 parameter `test_noaaaa_answer_is_nodata_and_fires_the_reply_callback.spy.rcode`
+- L115 parameter `test_noaaaa_answer_is_nodata_and_fires_the_reply_callback.spy.region`
+- L115 parameter `test_noaaaa_answer_is_nodata_and_fires_the_reply_callback.spy.rep`
+- L127 function `test_python_control_txt_answer_round_trips_through_the_codec` — pytest discovery
+- L127 parameter `test_python_control_txt_answer_round_trips_through_the_codec.booted`
+- L139 function `test_allowed_name_is_forwarded_and_the_reply_relayed_byte_for_byte` — pytest discovery
+- L139 parameter `test_allowed_name_is_forwarded_and_the_reply_relayed_byte_for_byte.booted`
+- L149 function `test_unbound_reply_is_relayed_byte_for_byte_even_where_our_encoder_would_differ` — pytest discovery
+- L149 parameter `test_unbound_reply_is_relayed_byte_for_byte_even_where_our_encoder_would_differ.booted`
+- L163 function `test_unbound_reply_is_relayed_byte_for_byte_even_where_our_encoder_would_differ.forward` — searches pfb_dns_proxy.py:18, pfb_dns_proxy.py:327, pfb_dns_proxy.py:328, pfb_dns_proxy.py:330, pfb_dns_proxy.py:338 (+48)
+- L163 parameter `test_unbound_reply_is_relayed_byte_for_byte_even_where_our_encoder_would_differ.forward._wire`
+- L169 function `test_forwarded_reply_is_logged_against_the_client_not_the_proxy` — pytest discovery
+- L169 parameter `test_forwarded_reply_is_logged_against_the_client_not_the_proxy.booted`
+- L176 function `test_cname_chain_reaching_a_blocked_name_gets_the_block_answer` — searches test_integration_unbound.py:302
+- L176 parameter `test_cname_chain_reaching_a_blocked_name_gets_the_block_answer.booted`
+- L187 function `test_cname_chain_to_an_allowed_name_is_relayed_unchanged` — pytest discovery
+- L187 parameter `test_cname_chain_to_an_allowed_name_is_relayed_unchanged.booted`
+- L192 function `test_non_query_opcode_bypasses_the_module_and_goes_to_unbound` — pytest discovery
+- L192 parameter `test_non_query_opcode_bypasses_the_module_and_goes_to_unbound.booted`
+- L195 function `test_non_query_opcode_bypasses_the_module_and_goes_to_unbound.forward` — searches pfb_dns_proxy.py:18, pfb_dns_proxy.py:327, pfb_dns_proxy.py:328, pfb_dns_proxy.py:330, pfb_dns_proxy.py:338 (+48)
+- L195 parameter `test_non_query_opcode_bypasses_the_module_and_goes_to_unbound.forward.wire`
+- L208 function `test_header_only_query_without_a_question_gets_formerr` — pytest discovery
+- L208 parameter `test_header_only_query_without_a_question_gets_formerr.booted`
+- L214 function `test_query_with_a_broken_question_gets_formerr` — pytest discovery
+- L214 parameter `test_query_with_a_broken_question_gets_formerr.booted`
+- L219 function `test_packets_that_are_not_queries_are_dropped` — pytest discovery
+- L219 parameter `test_packets_that_are_not_queries_are_dropped.booted`
+- L227 function `test_unbound_not_answering_gives_servfail` — pytest discovery
+- L227 parameter `test_unbound_not_answering_gives_servfail.booted`
+- L228 function `test_unbound_not_answering_gives_servfail.silent` — searches pyproject.toml:191, pyproject.toml:195, pfb_unbound.py:718, pfb_unbound.py:2949, pfb_unbound.py:6013 (+39)
+- L228 parameter `test_unbound_not_answering_gives_servfail.silent._wire`
+- L236 function `test_refused_reply_without_a_question_section_is_relayed_and_logged_as_refused` — pytest discovery
+- L236 parameter `test_refused_reply_without_a_question_section_is_relayed_and_logged_as_refused.booted`
+- L240 function `test_refused_reply_without_a_question_section_is_relayed_and_logged_as_refused.forward` — searches pfb_dns_proxy.py:18, pfb_dns_proxy.py:327, pfb_dns_proxy.py:328, pfb_dns_proxy.py:330, pfb_dns_proxy.py:338 (+48)
+- L240 parameter `test_refused_reply_without_a_question_section_is_relayed_and_logged_as_refused.forward._wire`
+- L248 function `test_unparseable_unbound_reply_gives_servfail` — pytest discovery
+- L248 parameter `test_unparseable_unbound_reply_gives_servfail.booted`
+- L249 function `test_unparseable_unbound_reply_gives_servfail.garbage` — searches pfb_unbound.py:2825, pfblockerng.inc:4500, pfblockerng.inc:4512, pfblockerng.inc:4652, pfblockerng.inc:13884 (+6)
+- L249 parameter `test_unparseable_unbound_reply_gives_servfail.garbage._wire`
+- L255 function `test_module_exception_gives_servfail` — pytest discovery
+- L255 parameter `test_module_exception_gives_servfail.booted`
+- L255 parameter `test_module_exception_gives_servfail.monkeypatch`
+- L256 function `test_module_exception_gives_servfail.explode` — searches pfblockerng.inc:1124, pfblockerng.inc:1334, pfblockerng.inc:1651, pfblockerng.inc:1908, pfblockerng.inc:2509 (+88)
+- L256 parameter `test_module_exception_gives_servfail.explode._args`
+- L265 function `test_module_error_state_gives_servfail` — pytest discovery
+- L265 parameter `test_module_error_state_gives_servfail.booted`
+- L265 parameter `test_module_error_state_gives_servfail.monkeypatch`
+- L266 function `test_module_error_state_gives_servfail.fail` — searches pyproject.toml:193, pfb_unbound.py:538, pfb_unbound.py:570, pfb_unbound.py:632, pfb_unbound.py:702 (+163)
+- L266 parameter `test_module_error_state_gives_servfail.fail.event`
+- L266 parameter `test_module_error_state_gives_servfail.fail.id`
+- L266 parameter `test_module_error_state_gives_servfail.fail.qdata`
+- L266 parameter `test_module_error_state_gives_servfail.fail.qstate`
+- L274 function `test_restart_next_without_a_planted_cname_referral_gives_servfail` — pytest discovery
+- L275 parameter `test_restart_next_without_a_planted_cname_referral_gives_servfail.booted`
+- L275 parameter `test_restart_next_without_a_planted_cname_referral_gives_servfail.monkeypatch`
+- L277 function `test_restart_next_without_a_planted_cname_referral_gives_servfail.restart` — searches pfb_dns_proxy.py:403, pfb_dns_proxy.py:698, pfb_unbound.py:569, pfb_unbound.py:595, pfb_unbound.py:630 (+86)
+- L277 parameter `test_restart_next_without_a_planted_cname_referral_gives_servfail.restart.event`
+- L277 parameter `test_restart_next_without_a_planted_cname_referral_gives_servfail.restart.id`
+- L277 parameter `test_restart_next_without_a_planted_cname_referral_gives_servfail.restart.qdata`
+- L277 parameter `test_restart_next_without_a_planted_cname_referral_gives_servfail.restart.qstate`
+- L285 function `test_nxdomain_return_rcode_is_a_bare_nxdomain_even_when_unbound_found_records` — pytest discovery
+- L286 parameter `test_nxdomain_return_rcode_is_a_bare_nxdomain_even_when_unbound_found_records.booted`
+- L286 parameter `test_nxdomain_return_rcode_is_a_bare_nxdomain_even_when_unbound_found_records.monkeypatch`
+- L290 function `test_nxdomain_return_rcode_is_a_bare_nxdomain_even_when_unbound_found_records.nxdomain_block` — searches 297
+- L290 parameter `test_nxdomain_return_rcode_is_a_bare_nxdomain_even_when_unbound_found_records.nxdomain_block.event`
+- L290 parameter `test_nxdomain_return_rcode_is_a_bare_nxdomain_even_when_unbound_found_records.nxdomain_block.id`
+- L290 parameter `test_nxdomain_return_rcode_is_a_bare_nxdomain_even_when_unbound_found_records.nxdomain_block.qdata`
+- L290 parameter `test_nxdomain_return_rcode_is_a_bare_nxdomain_even_when_unbound_found_records.nxdomain_block.qstate`
+- L291 flow `if event != shim.MODULE_EVENT_MODDONE:`
+- L302 function `test_finished_without_any_message_is_servfail` — pytest discovery
+- L302 parameter `test_finished_without_any_message_is_servfail.booted`
+- L302 parameter `test_finished_without_any_message_is_servfail.monkeypatch`
+- L303 function `test_finished_without_any_message_is_servfail.finish_empty` — searches 307
+- L303 parameter `test_finished_without_any_message_is_servfail.finish_empty.event`
+- L303 parameter `test_finished_without_any_message_is_servfail.finish_empty.id`
+- L303 parameter `test_finished_without_any_message_is_servfail.finish_empty.qdata`
+- L303 parameter `test_finished_without_any_message_is_servfail.finish_empty.qstate`
+- L311 function `test_servfail_goes_to_the_servfail_callback_not_the_reply_callback` — pytest discovery
+- L312 parameter `test_servfail_goes_to_the_servfail_callback_not_the_reply_callback.booted`
+- L312 parameter `test_servfail_goes_to_the_servfail_callback_not_the_reply_callback.monkeypatch`
+- L316 function `test_servfail_goes_to_the_servfail_callback_not_the_reply_callback.recorder` — searches 324
+- L316 parameter `test_servfail_goes_to_the_servfail_callback_not_the_reply_callback.recorder.kind`
+- L317 function `test_servfail_goes_to_the_servfail_callback_not_the_reply_callback.recorder.record` — searches dnswire.py:1, dnswire.py:265, dnswire.py:270, dnswire.py:284, pfb_unbound.py:1049 (+118)
+- L317 parameter `test_servfail_goes_to_the_servfail_callback_not_the_reply_callback.recorder.record._args`
+- L317 parameter `test_servfail_goes_to_the_servfail_callback_not_the_reply_callback.recorder.record._kwargs`
+- L323 flow `for kind in ("reply", "reply_servfail"):`
+- L326 function `test_servfail_goes_to_the_servfail_callback_not_the_reply_callback.silent` — searches pyproject.toml:191, pyproject.toml:195, pfb_unbound.py:718, pfb_unbound.py:2949, pfb_unbound.py:6013 (+39)
+- L326 parameter `test_servfail_goes_to_the_servfail_callback_not_the_reply_callback.silent._wire`
+- L346 function `test_proxy_endpoints_share_one_family_and_drop_scope_ids` — pytest discovery
+- L347 parameter `test_proxy_endpoints_share_one_family_and_drop_scope_ids.client`
+- L347 parameter `test_proxy_endpoints_share_one_family_and_drop_scope_ids.expected`
+- L347 parameter `test_proxy_endpoints_share_one_family_and_drop_scope_ids.local`
+- L352 function `test_shutdown_gives_back_the_stderr_init_standard_replaced` — pytest discovery
+- L353 parameter `test_shutdown_gives_back_the_stderr_init_standard_replaced.module_dir`
+- L353 parameter `test_shutdown_gives_back_the_stderr_init_standard_replaced.monkeypatch`
+- L360 flow `try:`
+- L367 function `test_module_without_a_log_dir_gets_a_stderr_sink_instead_of_recursing` — pytest discovery
+- L368 parameter `test_module_without_a_log_dir_gets_a_stderr_sink_instead_of_recursing.monkeypatch`
+- L368 parameter `test_module_without_a_log_dir_gets_a_stderr_sink_instead_of_recursing.tmp_path`
+- L384 function `test_parse_hostport_handles_ipv4_ipv6_and_rejects_garbage` — pytest discovery
+- L387 flow `for bad in ("5353", "host:port", "127.0.0.1:99999"):`
+- L392 function `test_cli_defaults_match_the_documented_contract` — pytest discovery
+- L402 function `test_udp_and_tcp_listeners_block_locally_and_forward_with_a_proxyv2_header` — pytest discovery
+- L402 parameter `test_udp_and_tcp_listeners_block_locally_and_forward_with_a_proxyv2_header.booted`
+- L405 function `test_udp_and_tcp_listeners_block_locally_and_forward_with_a_proxyv2_header.scenario` — searches test_connection_limits.py:194, test_connection_limits.py:213, test_connection_limits.py:227, test_connection_limits.py:242, test_connection_limits.py:255 (+86)
+- L409 flow `try:`
+- L422 flow `for blocked in (out.udp_blocked, out.tcp_blocked):`
+- L433 function `test_tcp_client_connection_reuses_one_upstream_connection_and_header` — pytest discovery
+- L433 parameter `test_tcp_client_connection_reuses_one_upstream_connection_and_header.booted`
+- L434 function `test_tcp_client_connection_reuses_one_upstream_connection_and_header.scenario` — searches test_connection_limits.py:194, test_connection_limits.py:213, test_connection_limits.py:227, test_connection_limits.py:242, test_connection_limits.py:255 (+86)
+- L438 flow `try:`
+- L441 flow `for qid in (1, 2):`
+- L456 function `test_udp_query_unanswered_by_unbound_gets_servfail` — pytest discovery
+- L456 parameter `test_udp_query_unanswered_by_unbound_gets_servfail.booted`
+- L457 function `test_udp_query_unanswered_by_unbound_gets_servfail.scenario` — searches test_connection_limits.py:194, test_connection_limits.py:213, test_connection_limits.py:227, test_connection_limits.py:242, test_connection_limits.py:255 (+86)
+- L461 flow `try:`
+- L470 function `test_serve_boots_the_module_from_the_module_dir_and_shuts_it_down` — pytest discovery
+- L471 parameter `test_serve_boots_the_module_from_the_module_dir_and_shuts_it_down.module_dir`
+- L471 parameter `test_serve_boots_the_module_from_the_module_dir_and_shuts_it_down.monkeypatch`
+- L479 function `test_serve_boots_the_module_from_the_module_dir_and_shuts_it_down.boot_without_log_files` — searches test_dot.py:230, test_dot.py:235, test_listen_errors.py:55, test_listen_errors.py:62, test_no_module.py:237 (+6)
+- L479 parameter `test_serve_boots_the_module_from_the_module_dir_and_shuts_it_down.boot_without_log_files.directory`
+- L490 function `test_serve_boots_the_module_from_the_module_dir_and_shuts_it_down.scenario` — searches test_connection_limits.py:194, test_connection_limits.py:213, test_connection_limits.py:227, test_connection_limits.py:242, test_connection_limits.py:255 (+86)
+- L494 flow `try:`
+
+### tests/dns_proxy/test_dot.py
+
+- L4 import `annotations` — searches pyproject.toml:190, pyproject.toml:196, dnswire.py:8, pfb_dns_proxy.py:55, pfsense_dot.py:9 (+22)
+- L6 import `asyncio` — searches pfb_dns_proxy.py:58, pfb_dns_proxy.py:91, pfb_dns_proxy.py:314, pfb_dns_proxy.py:315, pfb_dns_proxy.py:316 (+204)
+- L7 import `os` — searches pfb_dns_proxy.py:64, pfb_dns_proxy.py:107, pfb_dns_proxy.py:153, pfb_dns_proxy.py:154, pfb_dns_proxy.py:155 (+106)
+- L8 import `re` — searches pyproject.toml:107, pyproject.toml:165, pyproject.toml:168, pfb_unbound.py:33, pfb_unbound.py:51 (+289)
+- L9 import `signal` — searches pyproject.toml:111, pfb_dns_proxy.py:67, pfb_dns_proxy.py:756, pfb_unbound.py:696, pfb_unbound.py:719 (+42)
+- L10 import `socket` — searches pfb_dns_proxy.py:14, pfb_dns_proxy.py:26, pfb_dns_proxy.py:32, pfb_dns_proxy.py:35, pfb_dns_proxy.py:68 (+74)
+- L11 import `ssl` — searches pfb_dns_proxy.py:69, pfb_dns_proxy.py:471, pfb_dns_proxy.py:516, pfb_dns_proxy.py:696, pfsense_dot.py:14 (+60)
+- L12 import `stat` — searches pfb_dns_proxy.py:70, pfb_dns_proxy.py:442, pfb_unbound.py:35, pfb_unbound.py:366, pfb_unbound.py:367 (+29)
+- L13 import `subprocess` — searches pfblockerng.inc:3475, dot_helpers.py:14, dot_helpers.py:38, frontend_helpers.py:13, frontend_helpers.py:323 (+19)
+- L14 import `sys` — searches pfb_dns_proxy.py:72, pfb_dns_proxy.py:105, pfb_dns_proxy.py:106, pfb_dns_proxy.py:108, pfb_dns_proxy.py:118 (+141)
+- L15 import `tempfile` — searches pfsense_dot.py:15, pfsense_dot.py:102, pfblockerng.sh:23, pfblockerng.sh:39, pfblockerng.sh:519 (+44)
+- L16 import `threading` — searches pfb_unbound.py:420, pfb_unbound.py:449, pfb_unbound.py:456, pfb_unbound.py:519, pfb_unbound.py:742 (+28)
+- L17 import `Path` — searches pfsense_dot.py:18, pfsense_dot.py:105, pfb_unbound.py:1734, pfblockerng.inc:2627, pfblockerng.sh:874 (+94)
+- L18 import `Any` — searches pfb_dns_proxy.py:77, pfb_dns_proxy.py:111, pfb_dns_proxy.py:460, pfb_dns_proxy.py:565, pfb_dns_proxy.py:575 (+296)
+- L20 import `dnswire` — searches pfb_dns_proxy.py:79, pfb_dns_proxy.py:245, pfb_dns_proxy.py:246, pfb_dns_proxy.py:247, pfb_dns_proxy.py:250 (+310)
+- L21 import `pfb_dns_proxy` — searches pfb_dns_proxy.py:6, pfb_dns_proxy.py:671, pfb_dns_proxy.py:769, pfb_upstream_observer.py:19, unbound_shim.py:80 (+148)
+- L22 import `pfsense_dot` — searches pfb_dns_proxy.py:80, pfb_dns_proxy.py:696, pfb_dns_proxy.py:700, pfb_dns_proxy.py:701, pfb_dns_proxy.py:702 (+37)
+- L23 import `proxyv2` — searches pfb_dns_proxy.py:81, pfb_dns_proxy.py:531, pfb_dns_proxy.py:580, test_frontend_e2e.py:20, test_frontend_e2e.py:427 (+19)
+- L24 import `pytest` — searches pyproject.toml:43, pyproject.toml:44, pyproject.toml:47, pyproject.toml:78, pyproject.toml:86 (+216)
+- L25 import `REFID` — searches dot_helpers.py:20, dot_helpers.py:73, test_listen_errors.py:25, test_listen_errors.py:96, test_privilege_drop.py:29 (+16)
+- L25 import `b64` — searches dot_helpers.py:49, test_integration_unbound.py:26, test_integration_unbound.py:360, test_integration_unbound.py:419, test_listen_errors.py:25 (+20)
+- L25 import `ca_element` — searches dot_helpers.py:62, 28, 77, 78, 85 (+1)
+- L25 import `cert_element` — searches dot_helpers.py:53, test_integration_unbound.py:26, test_integration_unbound.py:360, test_integration_unbound.py:419, test_listen_errors.py:25 (+18)
+- L25 import `config_xml` — searches dot_helpers.py:70, test_integration_unbound.py:26, test_integration_unbound.py:360, test_integration_unbound.py:419, test_listen_errors.py:25 (+6)
+- L25 import `dot_exchange` — searches dot_helpers.py:87, test_connection_limits.py:25, test_connection_limits.py:400, test_integration_unbound.py:26, test_integration_unbound.py:368 (+8)
+- L25 import `free_port` — searches dot_helpers.py:23, test_no_module.py:23, test_no_module.py:311, test_privilege_drop.py:29, test_privilege_drop.py:59 (+4)
+- L25 import `make_certificate` — searches conftest.py:94, conftest.py:96, dot_helpers.py:29, test_integration_unbound.py:26, test_integration_unbound.py:356 (+4)
+- L35 import `ALLOWED` — searches frontend_constants.py:18, test_connection_limits.py:26, test_connection_limits.py:29, test_connection_limits.py:87, test_connection_limits.py:164 (+55)
+- L35 import `BLOCKED` — searches frontend_constants.py:17, test_connection_limits.py:26, test_connection_limits.py:263, test_connection_limits.py:279, test_connection_limits.py:372 (+56)
+- L35 import `DNSBL_IPV4` — searches frontend_constants.py:15, frontend_constants.py:28, test_frontend_e2e.py:23, test_frontend_e2e.py:35, test_integration_unbound.py:27 (+8)
+- L35 import `PROTO_DIR` — searches conftest.py:14, conftest.py:17, frontend_constants.py:13, frontend_helpers.py:24, frontend_helpers.py:329 (+10)
+- L36 import `FakeProxyUpstream` — searches frontend_helpers.py:179, frontend_helpers.py:221, test_connection_limits.py:27, test_connection_limits.py:195, test_connection_limits.py:228 (+19)
+- L36 import `FakeUnbound` — searches frontend_helpers.py:100, frontend_helpers.py:135, frontend_helpers.py:180, frontend_helpers.py:182, test_connection_limits.py:27 (+69)
+- L36 import `WATCHDOG` — searches dot_helpers.py:18, dot_helpers.py:103, dot_helpers.py:108, dot_helpers.py:109, dot_helpers.py:121 (+86)
+- L36 import `build_query` — searches frontend_helpers.py:30, test_connection_limits.py:27, test_connection_limits.py:89, test_connection_limits.py:164, test_connection_limits.py:279 (+104)
+- L36 import `serve_dot` — searches frontend_helpers.py:63, test_connection_limits.py:27, test_connection_limits.py:55, test_connection_limits.py:395, test_integration_unbound.py:35 (+5)
+- L38 binding `CRT` — searches 50, 61, 76, 81, 85 (+10)
+- L39 binding `KEY` — searches pfb_unbound.py:5084, pfblockerng.inc:7118, pfblockerng.inc:15456, pfblockerng.inc:15546, 50 (+13)
+- L40 binding `CA1` — searches 77, 81, 85, 86
+- L41 binding `CA2` — searches 78, 81
+- L42 binding `VIP4` — searches test_frontend_e2e.py:35, test_frontend_e2e.py:75, test_frontend_e2e.py:182, test_frontend_e2e.py:423, test_frontend_e2e.py:502 (+10)
+- L43 binding `ZONE` — searches pfb_unbound.py:4048, pfb_unbound.py:4050, pfb_unbound.py:4930, pfb_unbound.py:5021, pfb_unbound.py:5113 (+67)
+- L44 binding `OTHER` — searches pfb_unbound.py:2451, pfblockerng.inc:130, pfblockerng.inc:7623, pfblockerng.inc:8325, pfblockerng.inc:14776 (+5)
+- L47 function `_write_config` — searches 60, 71, 80, 86, 88 (+5)
+- L47 parameter `_write_config.entries`
+- L47 parameter `_write_config.kwargs`
+- L47 parameter `_write_config.tmp_path`
+- L49 flow `if entries is None:`
+- L59 function `test_enabled_resolver_gives_its_port_certificate_and_key` — pytest discovery
+- L59 parameter `test_enabled_resolver_gives_its_port_certificate_and_key.tmp_path`
+- L68 function `test_tls_port_is_pfsenses_tlsport_and_falls_back_to_853_when_it_is_not_a_port` — pytest discovery
+- L69 parameter `test_tls_port_is_pfsenses_tlsport_and_falls_back_to_853_when_it_is_not_a_port.expected`
+- L69 parameter `test_tls_port_is_pfsenses_tlsport_and_falls_back_to_853_when_it_is_not_a_port.tlsport`
+- L69 parameter `test_tls_port_is_pfsenses_tlsport_and_falls_back_to_853_when_it_is_not_a_port.tmp_path`
+- L74 function `test_the_ca_chain_follows_the_certificate_as_unbound_is_given_it` — pytest discovery
+- L74 parameter `test_the_ca_chain_follows_the_certificate_as_unbound_is_given_it.tmp_path`
+- L84 function `test_a_ca_chain_that_loops_or_breaks_ends_instead_of_hanging` — pytest discovery
+- L84 parameter `test_a_ca_chain_that_loops_or_breaks_ends_instead_of_hanging.tmp_path`
+- L91 binding `GOOD` — searches 119
+- L116 function `test_a_resolver_that_cannot_serve_dot_is_a_clear_error` — pytest discovery
+- L117 parameter `test_a_resolver_that_cannot_serve_dot_is_a_clear_error.kwargs`
+- L117 parameter `test_a_resolver_that_cannot_serve_dot_is_a_clear_error.message`
+- L117 parameter `test_a_resolver_that_cannot_serve_dot_is_a_clear_error.tmp_path`
+- L126 function `test_the_resolvers_own_dot_switch_does_not_decide_whether_dot_is_served` — pytest discovery
+- L126 parameter `test_the_resolvers_own_dot_switch_does_not_decide_whether_dot_is_served.tmp_path`
+- L140 function `test_a_missing_or_malformed_config_is_a_clear_error` — pytest discovery
+- L140 parameter `test_a_missing_or_malformed_config_is_a_clear_error.tmp_path`
+- L152 function `test_the_context_is_loaded_from_private_files_that_do_not_outlive_it` — pytest discovery
+- L153 parameter `test_the_context_is_loaded_from_private_files_that_do_not_outlive_it.certificate`
+- L153 parameter `test_the_context_is_loaded_from_private_files_that_do_not_outlive_it.monkeypatch`
+- L159 function `test_the_context_is_loaded_from_private_files_that_do_not_outlive_it.spy` — searches pfblockerng_extra.inc:4647, test_frontend_e2e.py:115, test_frontend_e2e.py:119, test_hostile.py:310, test_hostile.py:314 (+6)
+- L159 parameter `test_the_context_is_loaded_from_private_files_that_do_not_outlive_it.spy.certfile`
+- L159 parameter `test_the_context_is_loaded_from_private_files_that_do_not_outlive_it.spy.keyfile`
+- L159 parameter `test_the_context_is_loaded_from_private_files_that_do_not_outlive_it.spy.password`
+- L173 function `test_a_certificate_that_does_not_load_is_a_clear_error` — pytest discovery
+- L173 parameter `test_a_certificate_that_does_not_load_is_a_clear_error.certificate`
+- L183 function `test_the_temporary_key_files_are_gone_after_a_failed_load` — pytest discovery
+- L184 parameter `test_the_temporary_key_files_are_gone_after_a_failed_load.key_kind`
+- L184 parameter `test_the_temporary_key_files_are_gone_after_a_failed_load.monkeypatch`
+- L184 parameter `test_the_temporary_key_files_are_gone_after_a_failed_load.tmp_path`
+- L189 flow `if key_kind == "encrypted":`
+- L199 function `test_the_temporary_key_files_are_gone_after_a_failed_load.refuse` — searches pfblockerng.inc:446, pfblockerng.inc:4880, pfblockerng.inc:5022, pfblockerng.inc:5024, pfblockerng.inc:16710 (+11)
+- L202 function `test_the_temporary_key_files_are_gone_after_a_failed_load.spy` — searches pfblockerng_extra.inc:4647, test_frontend_e2e.py:115, test_frontend_e2e.py:119, test_hostile.py:310, test_hostile.py:314 (+6)
+- L202 parameter `test_the_temporary_key_files_are_gone_after_a_failed_load.spy.certfile`
+- L202 parameter `test_the_temporary_key_files_are_gone_after_a_failed_load.spy.keyfile`
+- L202 parameter `test_the_temporary_key_files_are_gone_after_a_failed_load.spy.password`
+- L204 flow `real(self, certfile, keyfile, password if password is not None else refuse)`
+- L216 function `test_serve_with_dot_answers_a_tls_client_and_forwards_with_the_tls_peers_address` — pytest discovery
+- L217 parameter `test_serve_with_dot_answers_a_tls_client_and_forwards_with_the_tls_peers_address.certificate`
+- L217 parameter `test_serve_with_dot_answers_a_tls_client_and_forwards_with_the_tls_peers_address.module_dir`
+- L217 parameter `test_serve_with_dot_answers_a_tls_client_and_forwards_with_the_tls_peers_address.monkeypatch`
+- L217 parameter `test_serve_with_dot_answers_a_tls_client_and_forwards_with_the_tls_peers_address.tmp_path`
+- L230 function `test_serve_with_dot_answers_a_tls_client_and_forwards_with_the_tls_peers_address.boot_without_log_files` — searches test_frontend_e2e.py:479, test_frontend_e2e.py:485, test_listen_errors.py:55, test_listen_errors.py:62, test_no_module.py:237 (+6)
+- L230 parameter `test_serve_with_dot_answers_a_tls_client_and_forwards_with_the_tls_peers_address.boot_without_log_files.directory`
+- L237 function `test_serve_with_dot_answers_a_tls_client_and_forwards_with_the_tls_peers_address.scenario` — searches test_connection_limits.py:194, test_connection_limits.py:213, test_connection_limits.py:227, test_connection_limits.py:242, test_connection_limits.py:255 (+86)
+- L246 flow `try:`
+- L268 function `test_tls_1_2_and_1_3_clients_are_both_served` — pytest discovery
+- L269 parameter `test_tls_1_2_and_1_3_clients_are_both_served.booted`
+- L269 parameter `test_tls_1_2_and_1_3_clients_are_both_served.certificate`
+- L269 parameter `test_tls_1_2_and_1_3_clients_are_both_served.max_version`
+- L269 parameter `test_tls_1_2_and_1_3_clients_are_both_served.negotiated`
+- L269 parameter `test_tls_1_2_and_1_3_clients_are_both_served.tmp_path`
+- L275 function `test_tls_1_2_and_1_3_clients_are_both_served.scenario` — searches test_connection_limits.py:194, test_connection_limits.py:213, test_connection_limits.py:227, test_connection_limits.py:242, test_connection_limits.py:255 (+86)
+- L280 flow `try:`
+- L293 function `test_cli_dot_options_default_to_off_and_pfsenses_config_path` — pytest discovery
+- L300 function `test_an_encrypted_private_key_is_refused_without_prompting_and_plain_dns_keeps_serving` — pytest discovery
+- L301 parameter `test_an_encrypted_private_key_is_refused_without_prompting_and_plain_dns_keeps_serving.module_dir`
+- L301 parameter `test_an_encrypted_private_key_is_refused_without_prompting_and_plain_dns_keeps_serving.tmp_path`
+- L320 flow `try:`
+- L324 flow `for line in child.stderr:`
+- L326 flow `if match := re.search(r"listening on 127\.0\.0\.1:(\d+)", line):`
+- L329 flow `if port is not None:  # an answer proves the event loop runs, so its SIGTERM handler is installed`
+- L339 flow `if child.poll() is None:`
+
+### tests/dns_proxy/test_dnswire.py
+
+- L3 import `annotations` — searches pyproject.toml:190, pyproject.toml:196, dnswire.py:8, pfb_dns_proxy.py:55, pfsense_dot.py:9 (+22)
+- L5 import `struct` — searches dnswire.py:12, dnswire.py:78, dnswire.py:277, dnswire.py:285, dnswire.py:319 (+80)
+- L7 import `dnswire` — searches pfb_dns_proxy.py:79, pfb_dns_proxy.py:245, pfb_dns_proxy.py:246, pfb_dns_proxy.py:247, pfb_dns_proxy.py:250 (+310)
+- L8 import `pytest` — searches pyproject.toml:43, pyproject.toml:44, pyproject.toml:47, pyproject.toml:78, pyproject.toml:86 (+216)
+- L9 import `Message` — searches dnswire.py:106, dnswire.py:264, dnswire.py:272, dnswire.py:299, pfb_dns_proxy.py:245 (+41)
+- L9 import `Question` — searches dnswire.py:90, dnswire.py:109, dnswire.py:279, pfb_dns_proxy.py:398, unbound_shim.py:248 (+10)
+- L9 import `RR` — searches dnswire.py:4, dnswire.py:97, dnswire.py:110, dnswire.py:111, dnswire.py:112 (+30)
+- L9 import `WireError` — searches dnswire.py:81, dnswire.py:211, dnswire.py:217, dnswire.py:222, dnswire.py:225 (+24)
+- L11 binding `WWW` — searches 46, 50, 91, 96, 174 (+2)
+- L12 binding `IN` — searches dnswire.py:367, dnswire.py:370, dnswire.py:374, unbound_shim.py:189, pfb_unbound.py:1665 (+104)
+- L15 function `_hdr` — searches test_hostile.py:41, test_hostile.py:51, test_hostile.py:62, test_hostile.py:67, test_hostile.py:103 (+19)
+- L15 parameter `_hdr.an`
+- L15 parameter `_hdr.ar`
+- L15 parameter `_hdr.flags`
+- L15 parameter `_hdr.ns`
+- L15 parameter `_hdr.qd`
+- L15 parameter `_hdr.qid`
+- L19 function `_rr` — searches 78, 79, 80, 91
+- L19 parameter `_rr.owner`
+- L19 parameter `_rr.rdata`
+- L19 parameter `_rr.rtype`
+- L19 parameter `_rr.ttl`
+- L23 function `_response` — searches 57, 161, 164
+- L44 function `test_encode_query_matches_hand_built_bytes` — pytest discovery
+- L49 function `test_parse_hand_built_query` — pytest discovery
+- L56 function `test_response_round_trips_and_compresses_owner_names` — pytest discovery
+- L75 function `test_parse_expands_compression_pointers_inside_rdata` — pytest discovery
+- L89 function `test_parse_keeps_rdata_of_types_that_may_not_be_compressed` — pytest discovery
+- L95 function `test_parse_ignores_bytes_after_the_last_record` — pytest discovery
+- L100 function `test_names_round_trip_escaped_labels` — pytest discovery
+- L109 function `test_opt_record_marks_edns_and_carries_the_do_bit` — pytest discovery
+- L133 function `test_rr_from_text_builds_the_wire_rdata` — pytest discovery
+- L133 parameter `test_rr_from_text_builds_the_wire_rdata.rdata`
+- L133 parameter `test_rr_from_text_builds_the_wire_rdata.rtype`
+- L133 parameter `test_rr_from_text_builds_the_wire_rdata.text`
+- L153 function `test_rr_from_text_rejects_what_it_cannot_encode` — pytest discovery
+- L153 parameter `test_rr_from_text_rejects_what_it_cannot_encode.text`
+- L162 function `test_every_truncation_of_a_valid_response_is_rejected` — pytest discovery
+- L162 parameter `test_every_truncation_of_a_valid_response_is_rejected.cut`
+- L167 function `test_pointer_to_itself_is_rejected` — pytest discovery
+- L172 function `test_forward_pointer_is_rejected` — pytest discovery
+- L177 function `test_two_pointers_aimed_at_each_other_are_rejected` — pytest discovery
+- L184 function `test_truncated_pointer_is_rejected` — pytest discovery
+- L190 function `test_label_longer_than_63_or_reserved_type_is_rejected` — pytest discovery
+- L190 parameter `test_label_longer_than_63_or_reserved_type_is_rejected.length_octet`
+- L197 function `test_encoding_a_label_longer_than_63_is_rejected` — pytest discovery
+- L202 function `test_name_of_255_octets_is_accepted_and_256_is_not` — pytest discovery
+- L211 function `test_empty_label_in_the_middle_of_a_name_is_rejected` — pytest discovery
+- L216 function `test_question_count_zero_parses_to_no_questions` — pytest discovery
+- L221 function `test_header_counts_larger_than_the_packet_are_rejected_before_parsing` — pytest discovery
+- L226 function `test_header_shorter_than_twelve_bytes_is_rejected` — pytest discovery
+- L231 function `test_rdlength_beyond_the_packet_is_rejected` — pytest discovery
+- L237 function `test_name_inside_rdata_that_runs_past_rdlength_is_rejected` — pytest discovery
+
+### tests/dns_proxy/test_connection_limits.py
+
+- L9 import `annotations` — searches pyproject.toml:190, pyproject.toml:196, dnswire.py:8, pfb_dns_proxy.py:55, pfsense_dot.py:9 (+22)
+- L11 import `asyncio` — searches pfb_dns_proxy.py:58, pfb_dns_proxy.py:91, pfb_dns_proxy.py:314, pfb_dns_proxy.py:315, pfb_dns_proxy.py:316 (+204)
+- L12 import `logging` — searches pfb_dns_proxy.py:63, pfb_dns_proxy.py:108, pfb_unbound.py:30, pfb_unbound.py:31, pfb_unbound.py:1589 (+61)
+- L13 import `ssl` — searches pfb_dns_proxy.py:69, pfb_dns_proxy.py:471, pfb_dns_proxy.py:516, pfb_dns_proxy.py:696, pfsense_dot.py:14 (+60)
+- L14 import `struct` — searches dnswire.py:12, dnswire.py:78, dnswire.py:277, dnswire.py:285, dnswire.py:319 (+80)
+- L15 import `traceback` — searches pfb_dns_proxy.py:73, pfb_dns_proxy.py:378, test_hostile.py:203, 176, 412 (+2)
+- L16 import `dataclass` — searches dnswire.py:13, dnswire.py:89, dnswire.py:96, dnswire.py:105, pfsense_dot.py:17 (+37)
+- L17 import `Path` — searches pfsense_dot.py:18, pfsense_dot.py:105, pfb_unbound.py:1734, pfblockerng.inc:2627, pfblockerng.sh:874 (+94)
+- L18 import `Any` — searches pfb_dns_proxy.py:77, pfb_dns_proxy.py:111, pfb_dns_proxy.py:460, pfb_dns_proxy.py:565, pfb_dns_proxy.py:575 (+296)
+- L20 import `dnswire` — searches pfb_dns_proxy.py:79, pfb_dns_proxy.py:245, pfb_dns_proxy.py:246, pfb_dns_proxy.py:247, pfb_dns_proxy.py:250 (+310)
+- L21 import `pfb_dns_proxy` — searches pfb_dns_proxy.py:6, pfb_dns_proxy.py:671, pfb_dns_proxy.py:769, pfb_upstream_observer.py:19, unbound_shim.py:80 (+148)
+- L22 import `pfsense_dot` — searches pfb_dns_proxy.py:80, pfb_dns_proxy.py:696, pfb_dns_proxy.py:700, pfb_dns_proxy.py:701, pfb_dns_proxy.py:702 (+37)
+- L23 import `pytest` — searches pyproject.toml:43, pyproject.toml:44, pyproject.toml:47, pyproject.toml:78, pyproject.toml:86 (+216)
+- L24 import `unbound_shim` — searches pfb_dns_proxy.py:82, pfb_dns_proxy.py:115, pfb_dns_proxy.py:119, pfb_dns_proxy.py:121, pfb_dns_proxy.py:124 (+150)
+- L25 import `dot_exchange` — searches dot_helpers.py:87, test_dot.py:31, test_dot.py:248, test_dot.py:250, test_dot.py:281 (+7)
+- L25 import `open_dot` — searches dot_helpers.py:115, 62
+- L26 import `ALLOWED` — searches frontend_constants.py:18, test_dot.py:35, test_dot.py:43, test_dot.py:250, test_dot.py:260 (+55)
+- L26 import `BLOCKED` — searches frontend_constants.py:17, test_dot.py:35, test_dot.py:248, test_dot.py:258, test_dot.py:281 (+56)
+- L26 import `Booted` — searches conftest.py:14, conftest.py:38, conftest.py:48, conftest.py:60, conftest.py:73 (+105)
+- L27 import `FakeProxyUpstream` — searches frontend_helpers.py:179, frontend_helpers.py:221, test_dot.py:36, test_dot.py:238, test_frontend_e2e.py:26 (+19)
+- L27 import `FakeUnbound` — searches frontend_helpers.py:100, frontend_helpers.py:135, frontend_helpers.py:180, frontend_helpers.py:182, test_dot.py:36 (+69)
+- L27 import `WATCHDOG` — searches dot_helpers.py:18, dot_helpers.py:103, dot_helpers.py:108, dot_helpers.py:109, dot_helpers.py:121 (+86)
+- L27 import `build_query` — searches frontend_helpers.py:30, test_dot.py:36, test_dot.py:248, test_dot.py:250, test_dot.py:260 (+104)
+- L27 import `serve_dot` — searches frontend_helpers.py:63, test_dot.py:36, test_dot.py:277, test_integration_unbound.py:35, test_integration_unbound.py:366 (+5)
+- L27 import `serve_plain` — searches frontend_helpers.py:58, test_frontend_e2e.py:29, test_frontend_e2e.py:408, test_frontend_e2e.py:437, test_frontend_e2e.py:460 (+17)
+- L27 import `udp_exchange` — searches frontend_helpers.py:244, test_frontend_e2e.py:31, test_frontend_e2e.py:411, test_frontend_e2e.py:414, test_frontend_e2e.py:462 (+34)
+- L29 binding `ZONE` — searches pfb_unbound.py:4048, pfb_unbound.py:4050, pfb_unbound.py:4930, pfb_unbound.py:5021, pfb_unbound.py:5113 (+67)
+- L30 binding `Connection` — searches pfblockerng.inc:524, 60, 87, 108
+- L33 type `WatchedFrontend` — searches 116, 150, 196, 229, 256 (+4)
+- L36 function `WatchedFrontend.__init__` — searches pfb_dns_proxy.py:298, pfb_dns_proxy.py:558, pfb_dns_proxy.py:592, pfb_dns_proxy.py:600, pfb_dns_proxy.py:635 (+26)
+- L36 parameter `WatchedFrontend.__init__.args`
+- L36 parameter `WatchedFrontend.__init__.kwargs`
+- L38 field write `WatchedFrontend.__init__.finished` — searches pfb_dns_proxy.py:91, unbound_shim.py:5, pfb_unbound.py:5961, pfb_unbound.py:5969, pfb_unbound.py:5970 (+17)
+- L40 function `WatchedFrontend._tcp_client` — searches pfb_dns_proxy.py:477, pfb_dns_proxy.py:515, frontend_helpers.py:192, frontend_helpers.py:204, test_hostile.py:265 (+2)
+- L40 parameter `WatchedFrontend._tcp_client.args`
+- L40 parameter `WatchedFrontend._tcp_client.kwargs`
+- L41 flow `try:`
+- L48 type `Listener` — searches pfb_dns_proxy.py:189, pfb_dns_proxy.py:204, pfb_dns_proxy.py:227, pfb_dns_proxy.py:230, pfb_dns_proxy.py:233 (+18)
+- L49 field `Listener.tls` — searches pfblockerng.inc:22748, pfblockerng.inc:22758, test_privilege_drop.py:82, test_privilege_drop.py:107, DnsProxyResolverMoveTest.php:605 (+6)
+- L50 field `Listener.trust` — searches pfblockerng.inc:10094, pfblockerng.inc:16765, pfblockerng_extra.inc:9139, dot_helpers.py:90, dot_helpers.py:95 (+28)
+- L51 field `Listener.context` — searches pfb_dns_proxy.py:21, pfb_dns_proxy.py:471, pfb_dns_proxy.py:473, pfb_dns_proxy.py:477, pfb_dns_proxy.py:516 (+78)
+- L53 function `Listener.start` — searches dnswire.py:242, dnswire.py:245, dnswire.py:247, pfb_upstream_observer.py:54, pfb_unbound.py:316 (+129)
+- L53 parameter `Listener.start.frontend`
+- L54 flow `if self.tls:`
+- L60 function `Listener.connect` — searches pfb_unbound.py:2910, pfb_unbound.py:2942, pfb_unbound.py:2946, pfb_unbound.py:3029, pfblockerng.inc:459 (+13)
+- L60 parameter `Listener.connect.server`
+- L61 flow `if self.tls:`
+- L66 function `_listener` — searches 75, 80
+- L66 parameter `_listener.certificate`
+- L66 parameter `_listener.directory`
+- L66 parameter `_listener.tls`
+- L74 function `listener` — searches pfb_dns_proxy.py:473, pfb_dns_proxy.py:479, pfb_dns_proxy.py:480, pfb_dns_proxy.py:481, pfb_dns_proxy.py:482 (+45)
+- L74 parameter `listener.certificate`
+- L74 parameter `listener.request`
+- L74 parameter `listener.tmp_path`
+- L79 function `dot_listener` — searches 317, 324, 325, 327, 338 (+5)
+- L79 parameter `dot_listener.certificate`
+- L79 parameter `dot_listener.tmp_path`
+- L83 function `_framed` — searches test_no_module.py:58, test_no_module.py:183, 89, 164
+- L83 parameter `_framed.wire`
+- L87 function `_ask` — searches 111, 202, 263, 372
+- L87 parameter `_ask.connection`
+- L87 parameter `_ask.name`
+- L87 parameter `_ask.qid`
+- L95 function `_until_closed` — searches 145, 165, 261, 370, 399
+- L95 parameter `_until_closed.reader`
+- L98 flow `try:`
+- L99 flow `while chunk := await asyncio.wait_for(reader.read(65536), WATCHDOG):`
+- L101 flow `except TimeoutError:`
+- L103 flow `except (ConnectionError, ssl.SSLError):`
+- L108 function `_served` — searches 198, 205, 233, 325
+- L108 parameter `_served.listener`
+- L108 parameter `_served.qid`
+- L108 parameter `_served.server`
+- L116 function `_slot_freed` — searches 168, 371
+- L116 parameter `_slot_freed.frontend`
+- L118 flow `try:`
+- L120 flow `except TimeoutError:`
+- L124 function `_handshake_outcome` — searches 327, 345
+- L124 parameter `_handshake_outcome.listener`
+- L124 parameter `_handshake_outcome.server`
+- L126 flow `try:`
+- L128 flow `except (ConnectionError, ssl.SSLError):`
+- L134 function `_hello_answer` — searches 328
+- L134 parameter `_hello_answer.server`
+- L138 flow `try:`
+- L140 flow `except ssl.SSLWantReadError:`
+- L143 flow `try:`
+- L150 function `_turned_away` — searches 200, 234, 235, 260
+- L150 parameter `_turned_away.frontend`
+- L150 parameter `_turned_away.listener`
+- L150 parameter `_turned_away.server`
+- L156 flow `try:`
+- L158 flow `except (ConnectionError, ssl.SSLError) as refused:`
+- L162 flow `try:`
+- L172 binding `TRACEBACK_HEADER` — searches 177, 178, 428
+- L175 function `_tracebacks_logged` — searches 409, 438, 447
+- L175 parameter `_tracebacks_logged.caplog`
+- L175 parameter `_tracebacks_logged.stderr`
+- L181 function `_overload_lines` — searches 217, 218, 236
+- L181 parameter `_overload_lines.warnings`
+- L188 function `test_connections_beyond_the_cap_are_closed_unread_and_the_others_keep_working` — pytest discovery
+- L189 parameter `test_connections_beyond_the_cap_are_closed_unread_and_the_others_keep_working.booted`
+- L189 parameter `test_connections_beyond_the_cap_are_closed_unread_and_the_others_keep_working.listener`
+- L189 parameter `test_connections_beyond_the_cap_are_closed_unread_and_the_others_keep_working.monkeypatch`
+- L194 function `test_connections_beyond_the_cap_are_closed_unread_and_the_others_keep_working.scenario` — searches test_dot.py:237, test_dot.py:256, test_dot.py:275, test_dot.py:286, test_frontend_e2e.py:405 (+86)
+- L199 flow `try:`
+- L209 flow `for _, writer in held:`
+- L221 function `test_a_new_overload_after_the_clients_drained_is_logged_again` — pytest discovery
+- L222 parameter `test_a_new_overload_after_the_clients_drained_is_logged_again.booted`
+- L222 parameter `test_a_new_overload_after_the_clients_drained_is_logged_again.listener`
+- L222 parameter `test_a_new_overload_after_the_clients_drained_is_logged_again.monkeypatch`
+- L227 function `test_a_new_overload_after_the_clients_drained_is_logged_again.scenario` — searches test_dot.py:237, test_dot.py:256, test_dot.py:275, test_dot.py:286, test_frontend_e2e.py:405 (+86)
+- L232 flow `for burst in (1, 2):`
+- L245 function `test_the_default_idle_timeout_is_30_seconds` — pytest discovery
+- L250 function `test_a_client_that_sends_nothing_holds_its_slot_only_until_the_idle_timeout` — pytest discovery
+- L251 parameter `test_a_client_that_sends_nothing_holds_its_slot_only_until_the_idle_timeout.booted`
+- L251 parameter `test_a_client_that_sends_nothing_holds_its_slot_only_until_the_idle_timeout.listener`
+- L251 parameter `test_a_client_that_sends_nothing_holds_its_slot_only_until_the_idle_timeout.monkeypatch`
+- L255 function `test_a_client_that_sends_nothing_holds_its_slot_only_until_the_idle_timeout.scenario` — searches test_dot.py:237, test_dot.py:256, test_dot.py:275, test_dot.py:286, test_frontend_e2e.py:405 (+86)
+- L259 flow `try:`
+- L274 function `test_the_tcp_cap_does_not_limit_udp` — pytest discovery
+- L274 parameter `test_the_tcp_cap_does_not_limit_udp.booted`
+- L275 function `test_the_tcp_cap_does_not_limit_udp.scenario` — searches test_dot.py:237, test_dot.py:256, test_dot.py:275, test_dot.py:286, test_frontend_e2e.py:405 (+86)
+- L278 flow `try:`
+- L287 type `_ResetBeforeTheHandlerRan` — searches 302
+- L290 function `_ResetBeforeTheHandlerRan.__init__` — searches pfb_dns_proxy.py:298, pfb_dns_proxy.py:558, pfb_dns_proxy.py:592, pfb_dns_proxy.py:600, pfb_dns_proxy.py:635 (+26)
+- L291 field write `_ResetBeforeTheHandlerRan.__init__.closed` — searches pfb_dns_proxy.py:48, pfb_dns_proxy.py:90, pfb_dns_proxy.py:657, pfb_unbound.py:538, pfb_unbound.py:570 (+52)
+- L293 function `_ResetBeforeTheHandlerRan.get_extra_info` — searches pfb_dns_proxy.py:526, pfb_dns_proxy.py:578, dot_helpers.py:110, frontend_helpers.py:255, frontend_helpers.py:270 (+2)
+- L293 parameter `_ResetBeforeTheHandlerRan.get_extra_info.default`
+- L293 parameter `_ResetBeforeTheHandlerRan.get_extra_info.name`
+- L296 function `_ResetBeforeTheHandlerRan.close` — searches pfb_dns_proxy.py:194, pfb_dns_proxy.py:197, pfb_dns_proxy.py:222, pfb_dns_proxy.py:454, pfb_dns_proxy.py:489 (+111)
+- L297 field write `_ResetBeforeTheHandlerRan.close.closed` — searches pfb_dns_proxy.py:48, pfb_dns_proxy.py:90, pfb_dns_proxy.py:657, pfb_unbound.py:538, pfb_unbound.py:570 (+52)
+- L300 function `test_a_connection_that_is_gone_before_its_handler_runs_does_not_keep_a_slot` — pytest discovery
+- L300 parameter `test_a_connection_that_is_gone_before_its_handler_runs_does_not_keep_a_slot.booted`
+- L304 function `test_a_connection_that_is_gone_before_its_handler_runs_does_not_keep_a_slot.scenario` — searches test_dot.py:237, test_dot.py:256, test_dot.py:275, test_dot.py:286, test_frontend_e2e.py:405 (+86)
+- L305 flow `for writer in writers:`
+- L316 function `test_a_dot_client_over_the_cap_is_refused_during_its_handshake_and_sent_no_handshake_bytes` — pytest discovery
+- L317 parameter `test_a_dot_client_over_the_cap_is_refused_during_its_handshake_and_sent_no_handshake_bytes.booted`
+- L317 parameter `test_a_dot_client_over_the_cap_is_refused_during_its_handshake_and_sent_no_handshake_bytes.dot_listener`
+- L317 parameter `test_a_dot_client_over_the_cap_is_refused_during_its_handshake_and_sent_no_handshake_bytes.monkeypatch`
+- L321 function `test_a_dot_client_over_the_cap_is_refused_during_its_handshake_and_sent_no_handshake_bytes.scenario` — searches test_dot.py:237, test_dot.py:256, test_dot.py:275, test_dot.py:286, test_frontend_e2e.py:405 (+86)
+- L326 flow `try:`
+- L331 flow `for _, writer in held:`
+- L338 function `test_a_dot_client_still_in_its_handshake_holds_a_slot` — pytest discovery
+- L338 parameter `test_a_dot_client_still_in_its_handshake_holds_a_slot.booted`
+- L338 parameter `test_a_dot_client_still_in_its_handshake_holds_a_slot.dot_listener`
+- L339 function `test_a_dot_client_still_in_its_handshake_holds_a_slot.scenario` — searches test_dot.py:237, test_dot.py:256, test_dot.py:275, test_dot.py:286, test_frontend_e2e.py:405 (+86)
+- L344 flow `try:`
+- L356 function `test_the_default_handshake_deadline_is_10_seconds` — pytest discovery
+- L360 function `test_a_dot_client_that_never_sends_a_hello_is_disconnected_at_the_handshake_timeout_and_its_slot_is_freed` — pytest discovery
+- L361 parameter `test_a_dot_client_that_never_sends_a_hello_is_disconnected_at_the_handshake_timeout_and_its_slot_is_freed.booted`
+- L361 parameter `test_a_dot_client_that_never_sends_a_hello_is_disconnected_at_the_handshake_timeout_and_its_slot_is_freed.dot_listener`
+- L361 parameter `test_a_dot_client_that_never_sends_a_hello_is_disconnected_at_the_handshake_timeout_and_its_slot_is_freed.monkeypatch`
+- L365 function `test_a_dot_client_that_never_sends_a_hello_is_disconnected_at_the_handshake_timeout_and_its_slot_is_freed.scenario` — searches test_dot.py:237, test_dot.py:256, test_dot.py:275, test_dot.py:286, test_frontend_e2e.py:405 (+86)
+- L369 flow `try:`
+- L381 function `test_a_non_tls_client_is_dropped_without_a_traceback_and_the_next_client_is_served` — pytest discovery
+- L382 parameter `test_a_non_tls_client_is_dropped_without_a_traceback_and_the_next_client_is_served.booted`
+- L383 parameter `test_a_non_tls_client_is_dropped_without_a_traceback_and_the_next_client_is_served.certificate`
+- L384 parameter `test_a_non_tls_client_is_dropped_without_a_traceback_and_the_next_client_is_served.tmp_path`
+- L385 parameter `test_a_non_tls_client_is_dropped_without_a_traceback_and_the_next_client_is_served.caplog`
+- L386 parameter `test_a_non_tls_client_is_dropped_without_a_traceback_and_the_next_client_is_served.capfd`
+- L392 function `test_a_non_tls_client_is_dropped_without_a_traceback_and_the_next_client_is_served.scenario` — searches test_dot.py:237, test_dot.py:256, test_dot.py:275, test_dot.py:286, test_frontend_e2e.py:405 (+86)
+- L397 flow `try:`
+- L415 function `_a_real_traceback` — searches 427
+- L416 flow `try:`
+- L418 flow `except RuntimeError:`
+- L423 function `test_the_traceback_predicate_flags_a_log_that_has_one` — pytest discovery
+- L424 parameter `test_the_traceback_predicate_flags_a_log_that_has_one.capfd`
+- L424 parameter `test_the_traceback_predicate_flags_a_log_that_has_one.caplog`
+- L424 parameter `test_the_traceback_predicate_flags_a_log_that_has_one.channel`
+- L429 flow `if channel == "log-text":`
+- L431 flow `elif channel == "log-exc-info":`
+- L432 flow `try:`
+- L434 flow `except RuntimeError:`
+- L441 function `test_the_traceback_predicate_passes_a_log_without_one` — pytest discovery
+- L442 parameter `test_the_traceback_predicate_passes_a_log_without_one.capfd`
+- L442 parameter `test_the_traceback_predicate_passes_a_log_without_one.caplog`
+
+### tests/dns_proxy/hang_guard.py
+
+- L8 import `annotations` — searches pyproject.toml:190, pyproject.toml:196, dnswire.py:8, pfb_dns_proxy.py:55, pfsense_dot.py:9 (+22)
+- L10 import `os` — searches pfb_dns_proxy.py:64, pfb_dns_proxy.py:107, pfb_dns_proxy.py:153, pfb_dns_proxy.py:154, pfb_dns_proxy.py:155 (+106)
+- L11 import `signal` — searches pyproject.toml:111, pfb_dns_proxy.py:67, pfb_dns_proxy.py:756, pfb_unbound.py:696, pfb_unbound.py:719 (+42)
+- L12 import `Iterator` — searches pfb_unbound.py:38, pfb_unbound.py:5275, pfb_unbound.py:6286, conftest.py:10, conftest.py:38 (+16)
+- L13 import `FrameType` — searches 22
+- L15 import `pytest` — searches pyproject.toml:43, pyproject.toml:44, pyproject.toml:47, pyproject.toml:78, pyproject.toml:86 (+216)
+- L19 function `hang_guard` — searches conftest.py:15, test_hostile.py:247, 3
+- L22 function `hang_guard.on_alarm` — searches 25
+- L22 parameter `hang_guard.on_alarm._frame`
+- L22 parameter `hang_guard.on_alarm._signum`
+- L27 flow `try:`
+
+### tests/dns_proxy/frontend_helpers.py
+
+- L3 import `annotations` — searches pyproject.toml:190, pyproject.toml:196, dnswire.py:8, pfb_dns_proxy.py:55, pfsense_dot.py:9 (+22)
+- L5 import `asyncio` — searches pfb_dns_proxy.py:58, pfb_dns_proxy.py:91, pfb_dns_proxy.py:314, pfb_dns_proxy.py:315, pfb_dns_proxy.py:316 (+204)
+- L6 import `contextlib` — searches pfb_dns_proxy.py:59, pfb_dns_proxy.py:498, pfb_unbound.py:40, test_unbound_clause_shape.py:13, test_unbound_clause_shape.py:79 (+1)
+- L7 import `re` — searches pyproject.toml:107, pyproject.toml:165, pyproject.toml:168, pfb_unbound.py:33, pfb_unbound.py:51 (+289)
+- L8 import `selectors` — searches 147, 148, 149
+- L9 import `signal` — searches pyproject.toml:111, pfb_dns_proxy.py:67, pfb_dns_proxy.py:756, pfb_unbound.py:696, pfb_unbound.py:719 (+42)
+- L10 import `socket` — searches pfb_dns_proxy.py:14, pfb_dns_proxy.py:26, pfb_dns_proxy.py:32, pfb_dns_proxy.py:35, pfb_dns_proxy.py:68 (+74)
+- L11 import `ssl` — searches pfb_dns_proxy.py:69, pfb_dns_proxy.py:471, pfb_dns_proxy.py:516, pfb_dns_proxy.py:696, pfsense_dot.py:14 (+60)
+- L12 import `struct` — searches dnswire.py:12, dnswire.py:78, dnswire.py:277, dnswire.py:285, dnswire.py:319 (+80)
+- L13 import `subprocess` — searches pfblockerng.inc:3475, dot_helpers.py:14, dot_helpers.py:38, test_dot.py:13, test_dot.py:310 (+19)
+- L14 import `sys` — searches pfb_dns_proxy.py:72, pfb_dns_proxy.py:105, pfb_dns_proxy.py:106, pfb_dns_proxy.py:108, pfb_dns_proxy.py:118 (+141)
+- L15 import `threading` — searches pfb_unbound.py:420, pfb_unbound.py:449, pfb_unbound.py:456, pfb_unbound.py:519, pfb_unbound.py:742 (+28)
+- L16 import `Iterator` — searches pfb_unbound.py:38, pfb_unbound.py:5275, pfb_unbound.py:6286, conftest.py:10, conftest.py:38 (+16)
+- L16 import `Sequence` — searches pfb_dns_proxy.py:74, pfb_dns_proxy.py:230, pfb_dns_proxy.py:471, pfb_dns_proxy.py:670, pfb_dns_proxy.py:765 (+8)
+- L17 import `dataclass` — searches dnswire.py:13, dnswire.py:89, dnswire.py:96, dnswire.py:105, pfsense_dot.py:17 (+37)
+- L18 import `partial` — searches pfb_dns_proxy.py:75, pfb_dns_proxy.py:477, pfb_dns_proxy.py:579, pfb_unbound.py:6158, pfb_unbound.py:6216 (+29)
+- L19 import `Path` — searches pfsense_dot.py:18, pfsense_dot.py:105, pfb_unbound.py:1734, pfblockerng.inc:2627, pfblockerng.sh:874 (+94)
+- L20 import `Self` — searches pfblockerng.inc:1992, pfblockerng.inc:2012, pfblockerng.inc:2030, pfblockerng.inc:9537, pfblockerng.sh:488 (+1)
+- L22 import `dnswire` — searches pfb_dns_proxy.py:79, pfb_dns_proxy.py:245, pfb_dns_proxy.py:246, pfb_dns_proxy.py:247, pfb_dns_proxy.py:250 (+310)
+- L23 import `pfb_dns_proxy` — searches pfb_dns_proxy.py:6, pfb_dns_proxy.py:671, pfb_dns_proxy.py:769, pfb_upstream_observer.py:19, unbound_shim.py:80 (+148)
+- L24 import `PROTO_DIR` — searches conftest.py:14, conftest.py:17, frontend_constants.py:13, test_dot.py:35, test_dot.py:308 (+10)
+- L26 binding `WATCHDOG` — searches dot_helpers.py:18, dot_helpers.py:103, dot_helpers.py:108, dot_helpers.py:109, dot_helpers.py:121 (+86)
+- L27 binding `PROXY_FIXED` — searches test_hostile.py:26, test_hostile.py:267, 176, 206
+- L30 function `build_query` — searches test_connection_limits.py:27, test_connection_limits.py:89, test_connection_limits.py:164, test_connection_limits.py:279, test_connection_limits.py:400 (+104)
+- L31 parameter `build_query.name`
+- L32 parameter `build_query.qtype`
+- L34 parameter `build_query.qid`
+- L35 parameter `build_query.rd`
+- L36 parameter `build_query.edns`
+- L37 parameter `build_query.do`
+- L40 flow `additional = [dnswire.make_opt(do=do)] if edns or do else []`
+- L41 flow `message = dnswire.Message(qid, dnswire.RD if rd else 0, [dnswire.Question(name, qtype)], additional=additional)`
+- L45 function `_bind_strict` — searches 60, 67
+- L45 parameter `_bind_strict.listen`
+- L45 parameter `_bind_strict.port`
+- L45 parameter `_bind_strict.udp`
+- L48 flow `try:`
+- L49 flow `for host in listen:`
+- L51 flow `except BaseException:`
+- L52 flow `for listener in bound:`
+- L58 function `serve_plain` — searches test_connection_limits.py:27, test_connection_limits.py:57, test_connection_limits.py:277, test_frontend_e2e.py:29, test_frontend_e2e.py:408 (+17)
+- L58 parameter `serve_plain.frontend`
+- L58 parameter `serve_plain.listen`
+- L58 parameter `serve_plain.port`
+- L63 function `serve_dot` — searches test_connection_limits.py:27, test_connection_limits.py:55, test_connection_limits.py:395, test_dot.py:36, test_dot.py:277 (+5)
+- L64 parameter `serve_dot.context`
+- L64 parameter `serve_dot.frontend`
+- L64 parameter `serve_dot.listen`
+- L64 parameter `serve_dot.port`
+- L70 binding `EDNS_OPTION_EDE` — searches 91
+- L71 binding `UPSTREAM_SOA` — searches 95
+- L75 type `UpstreamVerdict` — searches test_integration_unbound.py:32, test_integration_unbound.py:494, test_integration_unbound.py:499, test_integration_unbound.py:506, test_integration_unbound.py:507 (+22)
+- L80 field `UpstreamVerdict.rcode` — searches dnswire.py:115, pfb_dns_proxy.py:250, pfb_dns_proxy.py:252, pfb_dns_proxy.py:366, pfb_dns_proxy.py:368 (+71)
+- L81 field `UpstreamVerdict.ra` — searches pfb_unbound.py:3933, pfb_unbound.py:3936, test_integration_unbound.py:506, test_integration_unbound.py:508, test_integration_unbound.py:530 (+4)
+- L82 field `UpstreamVerdict.aa` — searches pfb_unbound.py:3934, pfb_unbound.py:3936, test_integration_unbound.py:508, test_integration_unbound.py:509, 89
+- L83 field `UpstreamVerdict.ede` — searches pfb_unbound.py:2550, pfb_unbound.py:2560, pfb_unbound.py:2570, pfb_unbound.py:2573, pfb_unbound.py:3935 (+22)
+- L84 field `UpstreamVerdict.answers` — searches dnswire.py:110, dnswire.py:280, dnswire.py:306, dnswire.py:330, pfb_dns_proxy.py:401 (+72)
+- L87 function `_upstream_reply` — searches 118
+- L87 parameter `_upstream_reply.query`
+- L87 parameter `_upstream_reply.verdict`
+- L89 flow `flags |= (dnswire.RA if verdict.ra else 0) | (dnswire.AA if verdict.aa else 0)`
+- L94 flow `additional = [dnswire.RR(".", dnswire.TYPE_OPT, 1232, 0, options)] if options or has_opt else []`
+- L95 flow `authority = [] if verdict.answers else [dnswire.rr_from_text(UPSTREAM_SOA)]`
+- L100 type `FakeUnbound` — searches test_connection_limits.py:27, test_connection_limits.py:195, test_connection_limits.py:228, test_connection_limits.py:322, test_dot.py:36 (+69)
+- L107 function `FakeUnbound.__init__` — searches pfb_dns_proxy.py:298, pfb_dns_proxy.py:558, pfb_dns_proxy.py:592, pfb_dns_proxy.py:600, pfb_dns_proxy.py:635 (+26)
+- L107 parameter `FakeUnbound.__init__.zone`
+- L108 field write `FakeUnbound.__init__.zone` — searches pfb_unbound.py:554, pfb_unbound.py:797, pfb_unbound.py:1395, pfb_unbound.py:1453, pfb_unbound.py:2558 (+51)
+- L109 field write `FakeUnbound.__init__.verdicts` — searches pfb_unbound.py:2504, pfb_unbound.py:2505, pfb_unbound.py:2506, pfb_unbound.py:2509, pfblockerng.inc:1904 (+11)
+- L110 field write `FakeUnbound.__init__.queries` — searches pfb_dns_proxy.py:49, pfb_dns_proxy.py:89, pfb_dns_proxy.py:518, pfb_dns_proxy.py:570, pfb_unbound.py:2926 (+46)
+- L112 function `FakeUnbound.answer` — searches dnswire.py:337, pfb_dns_proxy.py:88, pfb_dns_proxy.py:260, pfb_dns_proxy.py:374, pfb_dns_proxy.py:388 (+110)
+- L112 parameter `FakeUnbound.answer.wire`
+- L117 flow `if verdict is not None:`
+- L120 flow `flags = dnswire.QR | dnswire.RA | (query.flags & dnswire.RD) | (0 if rrs is not None else 3)`
+- L124 function `FakeUnbound.__call__` — searches pfb_dns_proxy.py:642, test_safesearch.py:74
+- L124 parameter `FakeUnbound.__call__.wire`
+- L128 type `FakeAuthoritative` — searches test_integration_unbound.py:30, test_integration_unbound.py:157, test_integration_unbound.py:182
+- L135 function `FakeAuthoritative.__init__` — searches pfb_dns_proxy.py:298, pfb_dns_proxy.py:558, pfb_dns_proxy.py:592, pfb_dns_proxy.py:600, pfb_dns_proxy.py:635 (+26)
+- L135 parameter `FakeAuthoritative.__init__.delay`
+- L135 parameter `FakeAuthoritative.__init__.unbound`
+- L136 field write `FakeAuthoritative.__init__.unbound` — searches pfb_dns_proxy.py:7, pfb_dns_proxy.py:13, pfb_dns_proxy.py:41, pfb_dns_proxy.py:43, pfb_dns_proxy.py:676 (+382)
+- L137 field write `FakeAuthoritative.__init__.delay` — searches pfb_unbound.py:549, pfb_unbound.py:3456, test_integration_unbound.py:223, test_integration_unbound.py:227, 131 (+3)
+- L138 field write `FakeAuthoritative.__init__.sock` — searches pfb_dns_proxy.py:14, pfb_dns_proxy.py:32, pfb_dns_proxy.py:93, pfb_dns_proxy.py:195, pfb_dns_proxy.py:196 (+24)
+- L140 field write `FakeAuthoritative.__init__.port` — searches pfb_dns_proxy.py:3, pfb_dns_proxy.py:7, pfb_dns_proxy.py:10, pfb_dns_proxy.py:11, pfb_dns_proxy.py:21 (+352)
+- L141 field write `FakeAuthoritative.__init__._timers` — searches 158, 166
+- L142 field write `FakeAuthoritative.__init__._wake_read` — searches 149, 152, 169
+- L142 field write `FakeAuthoritative.__init__._wake_write` — searches 164, 169
+- L143 field write `FakeAuthoritative.__init__._thread` — searches test_integration_unbound.py:113, test_integration_unbound.py:114, test_integration_unbound.py:137, 144, 165
+- L146 function `FakeAuthoritative._serve` — searches test_listen_errors.py:65, test_listen_errors.py:117, test_listen_errors.py:131, test_listen_errors.py:149, test_listen_errors.py:168 (+2)
+- L150 flow `while True:`
+- L151 flow `for key, _ in selector.select():`
+- L152 flow `if key.fileobj is self._wake_read:`
+- L156 flow `if self.delay:`
+- L163 function `FakeAuthoritative.close` — searches pfb_dns_proxy.py:194, pfb_dns_proxy.py:197, pfb_dns_proxy.py:222, pfb_dns_proxy.py:454, pfb_dns_proxy.py:489 (+111)
+- L166 flow `for timer in self._timers:`
+- L169 flow `for resource in (self.sock, self._wake_read, self._wake_write):`
+- L173 function `split_proxy_header` — searches test_hostile.py:32, test_hostile.py:345, 229
+- L173 parameter `split_proxy_header.data`
+- L179 type `FakeProxyUpstream` — searches test_connection_limits.py:27, test_connection_limits.py:195, test_connection_limits.py:228, test_connection_limits.py:322, test_dot.py:36 (+19)
+- L182 function `FakeProxyUpstream.__init__` — searches pfb_dns_proxy.py:298, pfb_dns_proxy.py:558, pfb_dns_proxy.py:592, pfb_dns_proxy.py:600, pfb_dns_proxy.py:635 (+26)
+- L182 parameter `FakeProxyUpstream.__init__.silent`
+- L182 parameter `FakeProxyUpstream.__init__.unbound`
+- L183 field write `FakeProxyUpstream.__init__.unbound` — searches pfb_dns_proxy.py:7, pfb_dns_proxy.py:13, pfb_dns_proxy.py:41, pfb_dns_proxy.py:43, pfb_dns_proxy.py:676 (+382)
+- L184 field write `FakeProxyUpstream.__init__.silent` — searches pyproject.toml:191, pyproject.toml:195, pfb_unbound.py:718, pfb_unbound.py:2949, pfb_unbound.py:6013 (+39)
+- L185 field write `FakeProxyUpstream.__init__.headers` — searches pfb_unbound.py:4549, pfblockerng.inc:186, pfblockerng.inc:216, pfblockerng.inc:3879, pfblockerng.inc:7873 (+48)
+- L186 field write `FakeProxyUpstream.__init__.port` — searches pfb_dns_proxy.py:3, pfb_dns_proxy.py:7, pfb_dns_proxy.py:10, pfb_dns_proxy.py:11, pfb_dns_proxy.py:21 (+352)
+- L187 field write `FakeProxyUpstream.__init__._tcp` — searches pfb_unbound.py:6790, 192, 193, 199, 201 (+1)
+- L188 field write `FakeProxyUpstream.__init__._udp` — searches pfb_dns_proxy.py:315, pfb_dns_proxy.py:483, pfb_dns_proxy.py:492, 195, 199 (+1)
+- L190 function `FakeProxyUpstream.__aenter__`
+- L192 field write `FakeProxyUpstream.__aenter__._tcp` — searches pfb_unbound.py:6790, 187, 193, 199, 201 (+1)
+- L193 field write `FakeProxyUpstream.__aenter__.port` — searches pfb_dns_proxy.py:3, pfb_dns_proxy.py:7, pfb_dns_proxy.py:10, pfb_dns_proxy.py:11, pfb_dns_proxy.py:21 (+352)
+- L195 field write `FakeProxyUpstream.__aenter__._udp` — searches pfb_dns_proxy.py:315, pfb_dns_proxy.py:483, pfb_dns_proxy.py:492, 188, 199 (+1)
+- L198 function `FakeProxyUpstream.__aexit__`
+- L198 parameter `FakeProxyUpstream.__aexit__._exc`
+- L204 function `FakeProxyUpstream._tcp_client` — searches pfb_dns_proxy.py:477, pfb_dns_proxy.py:515, test_connection_limits.py:40, test_connection_limits.py:42, test_connection_limits.py:306 (+2)
+- L204 parameter `FakeProxyUpstream._tcp_client.reader`
+- L204 parameter `FakeProxyUpstream._tcp_client.writer`
+- L205 flow `try:`
+- L209 flow `while True:`
+- L214 flow `except asyncio.IncompleteReadError:`
+- L220 type `_UdpUpstream` — searches 194
+- L221 function `_UdpUpstream.__init__` — searches pfb_dns_proxy.py:298, pfb_dns_proxy.py:558, pfb_dns_proxy.py:592, pfb_dns_proxy.py:600, pfb_dns_proxy.py:635 (+26)
+- L221 parameter `_UdpUpstream.__init__.owner`
+- L222 field write `_UdpUpstream.__init__.owner` — searches dnswire.py:5, dnswire.py:300, pfb_dns_proxy.py:434, unbound_shim.py:197, unbound_shim.py:209 (+55)
+- L223 field write `_UdpUpstream.__init__.transport` — searches pfb_dns_proxy.py:450, pfb_dns_proxy.py:456, pfb_dns_proxy.py:482, pfb_dns_proxy.py:483, pfb_dns_proxy.py:492 (+55)
+- L225 function `_UdpUpstream.connection_made` — searches pfb_dns_proxy.py:562, test_hostile.py:340
+- L225 parameter `_UdpUpstream.connection_made.transport`
+- L226 field write `_UdpUpstream.connection_made.transport` — searches pfb_dns_proxy.py:450, pfb_dns_proxy.py:456, pfb_dns_proxy.py:482, pfb_dns_proxy.py:483, pfb_dns_proxy.py:492 (+55)
+- L228 function `_UdpUpstream.datagram_received` — searches pfb_dns_proxy.py:565, pfb_dns_proxy.py:595, pfb_dns_proxy.py:604, test_hostile.py:142, test_hostile.py:343 (+2)
+- L228 parameter `_UdpUpstream.datagram_received.addr`
+- L228 parameter `_UdpUpstream.datagram_received.data`
+- L231 flow `if not self.owner.silent and self.transport is not None:`
+- L235 type `_OneReply` — searches 251, 283
+- L236 function `_OneReply.__init__` — searches pfb_dns_proxy.py:298, pfb_dns_proxy.py:558, pfb_dns_proxy.py:592, pfb_dns_proxy.py:600, pfb_dns_proxy.py:635 (+26)
+- L236 parameter `_OneReply.__init__.result`
+- L237 field write `_OneReply.__init__.result` — searches pfb_dns_proxy.py:231, pfb_dns_proxy.py:600, pfb_dns_proxy.py:602, pfb_dns_proxy.py:605, pfb_dns_proxy.py:606 (+336)
+- L239 function `_OneReply.datagram_received` — searches pfb_dns_proxy.py:565, pfb_dns_proxy.py:595, pfb_dns_proxy.py:604, test_hostile.py:142, test_hostile.py:343 (+2)
+- L239 parameter `_OneReply.datagram_received.addr`
+- L239 parameter `_OneReply.datagram_received.data`
+- L240 flow `if not self.result.done():`
+- L244 function `udp_exchange` — searches test_connection_limits.py:27, test_connection_limits.py:279, test_frontend_e2e.py:31, test_frontend_e2e.py:411, test_frontend_e2e.py:414 (+34)
+- L245 parameter `udp_exchange.server`
+- L245 parameter `udp_exchange.source`
+- L245 parameter `udp_exchange.wire`
+- L253 flow `try:`
+- L260 function `tcp_exchange` — searches test_frontend_e2e.py:30, test_frontend_e2e.py:412, test_frontend_e2e.py:415, test_integration_unbound.py:38, test_integration_unbound.py:279 (+8)
+- L261 parameter `tcp_exchange.server`
+- L261 parameter `tcp_exchange.source`
+- L261 parameter `tcp_exchange.wire`
+- L265 flow `try:`
+- L275 function `udp_concurrent` — searches test_integration_unbound.py:39, test_integration_unbound.py:459
+- L275 parameter `udp_concurrent.queries`
+- L275 parameter `udp_concurrent.server`
+- L286 flow `try:`
+- L287 flow `for transport, (_, wire) in zip(transports, queries, strict=True):`
+- L291 flow `for transport in transports:`
+- L295 function `tcp_concurrent` — searches test_integration_unbound.py:37, test_integration_unbound.py:459
+- L295 parameter `tcp_concurrent.queries`
+- L295 parameter `tcp_concurrent.server`
+- L305 function `tcp_concurrent.read_reply` — searches 313
+- L305 parameter `tcp_concurrent.read_reply.reader`
+- L309 flow `try:`
+- L310 flow `for (_, writer), (_, wire) in zip(connections, queries, strict=True):`
+- L316 flow `for _, writer in connections:`
+- L321 function `running_proxy` — searches test_integration_unbound.py:34, test_integration_unbound.py:442, test_no_module.py:30, test_no_module.py:314, test_privilege_drop.py:31 (+1)
+- L322 parameter `running_proxy.argv`
+- L322 parameter `running_proxy.cwd`
+- L322 parameter `running_proxy.interpreter`
+- L333 flow `try:`
+- L337 flow `for line in child.stderr:`
+- L339 flow `if match := re.search(r"listening on 127\.0\.0\.1:(\d+)", line):`
+- L348 flow `if child.poll() is None:`
+- L351 flow `if child.stderr is not None:`
+
+### tests/dns_proxy/frontend_constants.py
+
+- L3 import `annotations` — searches pyproject.toml:190, pyproject.toml:196, dnswire.py:8, pfb_dns_proxy.py:55, pfsense_dot.py:9 (+22)
+- L5 import `threading` — searches pfb_unbound.py:420, pfb_unbound.py:449, pfb_unbound.py:456, pfb_unbound.py:519, pfb_unbound.py:742 (+28)
+- L6 import `Callable` — searches pfb_dns_proxy.py:74, pfb_dns_proxy.py:98, pfb_dns_proxy.py:711, unbound_shim.py:20, unbound_shim.py:75 (+25)
+- L7 import `dataclass` — searches dnswire.py:13, dnswire.py:89, dnswire.py:96, dnswire.py:105, pfsense_dot.py:17 (+37)
+- L8 import `Path` — searches pfsense_dot.py:18, pfsense_dot.py:105, pfb_unbound.py:1734, pfblockerng.inc:2627, pfblockerng.sh:874 (+94)
+- L9 import `ModuleType` — searches pfb_dns_proxy.py:76, pfb_dns_proxy.py:114, pfb_dns_proxy.py:130, pfb_dns_proxy.py:300, unbound_shim.py:22 (+5)
+- L11 binding `REPO_ROOT` — searches test_unbound_shim.py:18, test_unbound_shim.py:21, 12
+- L12 binding `SHIPPED_DIR` — searches conftest.py:14, conftest.py:24, test_privilege_drop.py:30, test_privilege_drop.py:185, test_unbound_shim.py:18 (+2)
+- L13 binding `PROTO_DIR` — searches conftest.py:14, conftest.py:17, frontend_helpers.py:24, frontend_helpers.py:329, test_dot.py:35 (+10)
+- L15 binding `DNSBL_IPV4` — searches test_dot.py:35, test_dot.py:42, test_frontend_e2e.py:23, test_frontend_e2e.py:35, test_integration_unbound.py:27 (+8)
+- L16 binding `DNSBL_IPV6` — searches test_frontend_e2e.py:23, test_frontend_e2e.py:82, 29
+- L17 binding `BLOCKED` — searches test_connection_limits.py:26, test_connection_limits.py:263, test_connection_limits.py:279, test_connection_limits.py:372, test_connection_limits.py:400 (+56)
+- L18 binding `ALLOWED` — searches test_connection_limits.py:26, test_connection_limits.py:29, test_connection_limits.py:87, test_connection_limits.py:164, test_dot.py:35 (+55)
+- L21 binding `INI` — searches pfblockerng.inc:4902, pfblockerng.inc:12024, conftest.py:14, conftest.py:33, test_no_module.py:45 (+2)
+- L38 binding `SAFESEARCH_CSV` — searches conftest.py:14, conftest.py:56, conftest.py:61, test_integration_unbound.py:62
+- L49 binding `BYPASSED_CLIENT` — searches conftest.py:67, conftest.py:74, test_integration_unbound.py:27, test_integration_unbound.py:460, test_integration_unbound.py:474 (+1)
+- L50 binding `FILTERED_CLIENT` — searches test_integration_unbound.py:27, test_integration_unbound.py:460, test_integration_unbound.py:473, test_integration_unbound.py:481
+- L51 binding `GP_BYPASS_INI` — searches conftest.py:14, conftest.py:69
+- L57 type `LogFeed` — searches conftest.py:14, conftest.py:45, 80
+- L60 function `LogFeed.__init__` — searches pfb_dns_proxy.py:298, pfb_dns_proxy.py:558, pfb_dns_proxy.py:592, pfb_dns_proxy.py:600, pfb_dns_proxy.py:635 (+26)
+- L62 field write `LogFeed.__init__._cond` — searches test_integration_unbound.py:106, test_integration_unbound.py:119, test_integration_unbound.py:121, test_integration_unbound.py:124, test_integration_unbound.py:129 (+5)
+- L64 function `LogFeed.append` — searches dnswire.py:135, dnswire.py:137, dnswire.py:139, dnswire.py:166, dnswire.py:175 (+138)
+- L64 parameter `LogFeed.append.item`
+- L69 function `LogFeed.wait_for` — searches pfb_dns_proxy.py:539, pfb_dns_proxy.py:540, pfb_dns_proxy.py:546, pfb_dns_proxy.py:625, pfb_dns_proxy.py:647 (+57)
+- L69 parameter `LogFeed.wait_for.done`
+- L69 parameter `LogFeed.wait_for.timeout`
+- L72 flow `if not self._cond.wait_for(lambda: done(self), timeout):`
+- L78 type `Booted` — searches conftest.py:14, conftest.py:38, conftest.py:48, conftest.py:60, conftest.py:73 (+105)
+- L79 field `Booted.module` — searches pyproject.toml:161, pyproject.toml:165, pyproject.toml:166, pyproject.toml:204, pfb_dns_proxy.py:7 (+341)
+- L80 field `Booted.log` — searches pfb_dns_proxy.py:4, pfb_dns_proxy.py:34, pfb_dns_proxy.py:49, pfb_dns_proxy.py:52, pfb_dns_proxy.py:84 (+756)
+
+### tests/dns_proxy/dot_helpers.py
+
+- L6 import `annotations` — searches pyproject.toml:190, pyproject.toml:196, dnswire.py:8, pfb_dns_proxy.py:55, pfsense_dot.py:9 (+22)
+- L8 import `asyncio` — searches pfb_dns_proxy.py:58, pfb_dns_proxy.py:91, pfb_dns_proxy.py:314, pfb_dns_proxy.py:315, pfb_dns_proxy.py:316 (+204)
+- L9 import `base64` — searches pfsense_dot.py:11, pfsense_dot.py:45, pfsense_dot.py:47, pfb_unbound.py:23, pfb_unbound.py:1494 (+26)
+- L10 import `shutil` — searches test_integration_unbound.py:11, test_integration_unbound.py:187, test_privilege_drop.py:14, test_privilege_drop.py:163, test_privilege_drop.py:185 (+2)
+- L11 import `socket` — searches pfb_dns_proxy.py:14, pfb_dns_proxy.py:26, pfb_dns_proxy.py:32, pfb_dns_proxy.py:35, pfb_dns_proxy.py:68 (+74)
+- L12 import `ssl` — searches pfb_dns_proxy.py:69, pfb_dns_proxy.py:471, pfb_dns_proxy.py:516, pfb_dns_proxy.py:696, pfsense_dot.py:14 (+60)
+- L13 import `struct` — searches dnswire.py:12, dnswire.py:78, dnswire.py:277, dnswire.py:285, dnswire.py:319 (+80)
+- L14 import `subprocess` — searches pfblockerng.inc:3475, frontend_helpers.py:13, frontend_helpers.py:323, frontend_helpers.py:330, test_dot.py:13 (+19)
+- L15 import `Path` — searches pfsense_dot.py:18, pfsense_dot.py:105, pfb_unbound.py:1734, pfblockerng.inc:2627, pfblockerng.sh:874 (+94)
+- L17 import `pytest` — searches pyproject.toml:43, pyproject.toml:44, pyproject.toml:47, pyproject.toml:78, pyproject.toml:86 (+216)
+- L18 import `WATCHDOG` — searches frontend_helpers.py:26, frontend_helpers.py:255, frontend_helpers.py:264, frontend_helpers.py:268, frontend_helpers.py:269 (+86)
+- L20 binding `REFID` — searches test_dot.py:26, test_dot.py:50, test_dot.py:76, test_dot.py:85, test_dot.py:87 (+15)
+- L23 function `free_port` — searches test_dot.py:32, test_dot.py:222, test_no_module.py:23, test_no_module.py:311, test_privilege_drop.py:29 (+3)
+- L29 function `make_certificate` — searches conftest.py:94, conftest.py:96, test_dot.py:33, test_dot.py:192, test_dot.py:305 (+3)
+- L29 parameter `make_certificate.directory`
+- L29 parameter `make_certificate.name`
+- L29 parameter `make_certificate.passphrase`
+- L34 flow `if shutil.which("openssl") is None:`
+- L37 flow `protection = ["-passout", f"pass:{passphrase}"] if passphrase else ["-nodes"]`
+- L49 function `b64` — searches test_dot.py:27, test_dot.py:44, test_dot.py:50, test_dot.py:76, test_dot.py:77 (+19)
+- L49 parameter `b64.data`
+- L53 function `cert_element` — searches test_dot.py:29, test_dot.py:44, test_dot.py:50, test_dot.py:76, test_dot.py:85 (+17)
+- L53 parameter `cert_element.caref`
+- L53 parameter `cert_element.crt`
+- L53 parameter `cert_element.prv`
+- L53 parameter `cert_element.refid`
+- L56 flow `parts += [f"<caref>{caref}</caref>"] if caref else []`
+- L57 flow `parts += [f"<crt>{crt}</crt>"] if crt is not None else []`
+- L58 flow `parts += [f"<prv>{prv}</prv>"] if prv is not None else []`
+- L62 function `ca_element` — searches test_dot.py:28, test_dot.py:77, test_dot.py:78, test_dot.py:85, test_dot.py:110
+- L62 parameter `ca_element.caref`
+- L62 parameter `ca_element.crt`
+- L62 parameter `ca_element.refid`
+- L65 flow `+ (f"<caref>{caref}</caref>" if caref else "")`
+- L70 function `config_xml` — searches test_dot.py:30, test_dot.py:52, test_integration_unbound.py:26, test_integration_unbound.py:360, test_integration_unbound.py:419 (+5)
+- L72 parameter `config_xml.enablessl`
+- L73 parameter `config_xml.certref`
+- L74 parameter `config_xml.tlsport`
+- L75 parameter `config_xml.entries`
+- L76 parameter `config_xml.unbound`
+- L80 flow `settings += ["<enablessl></enablessl>"] if enablessl else []`
+- L81 flow `settings += [f"<sslcertref>{certref}</sslcertref>"] if certref is not None else []`
+- L82 flow `settings += [f"<tlsport>{tlsport}</tlsport>"] if tlsport is not None else []`
+- L83 flow `section = f"<unbound>{''.join(settings)}</unbound>" if unbound else ""`
+- L87 function `dot_exchange` — searches test_connection_limits.py:25, test_connection_limits.py:400, test_dot.py:31, test_dot.py:248, test_dot.py:250 (+7)
+- L88 parameter `dot_exchange.server`
+- L89 parameter `dot_exchange.wire`
+- L90 parameter `dot_exchange.trust`
+- L92 parameter `dot_exchange.source`
+- L93 parameter `dot_exchange.max_version`
+- L100 flow `if max_version is not None:`
+- L105 flow `try:`
+- L115 function `open_dot` — searches test_connection_limits.py:25, test_connection_limits.py:62
+- L116 parameter `open_dot.server`
+- L116 parameter `open_dot.source`
+- L116 parameter `open_dot.trust`
+
+### tests/dns_proxy/conftest.py
+
+- L6 import `annotations` — searches pyproject.toml:190, pyproject.toml:196, dnswire.py:8, pfb_dns_proxy.py:55, pfsense_dot.py:9 (+22)
+- L8 import `json` — searches pfb_dns_proxy.py:62, pfb_dns_proxy.py:271, pfb_upstream_observer.py:24, pfb_upstream_observer.py:92, pfb_unbound.py:29 (+116)
+- L9 import `sys` — searches pfb_dns_proxy.py:72, pfb_dns_proxy.py:105, pfb_dns_proxy.py:106, pfb_dns_proxy.py:108, pfb_dns_proxy.py:118 (+141)
+- L10 import `Iterator` — searches pfb_unbound.py:38, pfb_unbound.py:5275, pfb_unbound.py:6286, frontend_helpers.py:16, frontend_helpers.py:323 (+16)
+- L11 import `Path` — searches pfsense_dot.py:18, pfsense_dot.py:105, pfb_unbound.py:1734, pfblockerng.inc:2627, pfblockerng.sh:874 (+94)
+- L13 import `pytest` — searches pyproject.toml:43, pyproject.toml:44, pyproject.toml:47, pyproject.toml:78, pyproject.toml:86 (+216)
+- L14 import `Booted` — searches frontend_constants.py:78, test_connection_limits.py:26, test_connection_limits.py:189, test_connection_limits.py:222, test_connection_limits.py:251 (+105)
+- L14 import `GP_BYPASS_INI` — searches frontend_constants.py:51, 69
+- L14 import `INI` — searches pfblockerng.inc:4902, pfblockerng.inc:12024, frontend_constants.py:21, test_no_module.py:45, test_privilege_drop.py:30 (+2)
+- L14 import `LogFeed` — searches frontend_constants.py:57, frontend_constants.py:80, 45
+- L14 import `PROTO_DIR` — searches frontend_constants.py:13, frontend_helpers.py:24, frontend_helpers.py:329, test_dot.py:35, test_dot.py:308 (+10)
+- L14 import `SAFESEARCH_CSV` — searches frontend_constants.py:38, test_integration_unbound.py:62, 56, 61
+- L14 import `SHIPPED_DIR` — searches frontend_constants.py:12, frontend_constants.py:13, test_privilege_drop.py:30, test_privilege_drop.py:185, test_unbound_shim.py:18 (+2)
+- L15 import `hang_guard` — searches hang_guard.py:3, hang_guard.py:19, test_hostile.py:247
+- L21 function `module_dir` — searches pfb_dns_proxy.py:114, pfb_dns_proxy.py:115, pfb_dns_proxy.py:119, pfb_dns_proxy.py:736, unbound_shim.py:431 (+75)
+- L21 parameter `module_dir.tmp_path`
+- L23 flow `for name in ("pfb_unbound.py", "pfb_dnsbl_regex_rules.py"):`
+- L38 function `booted` — searches pfb_dns_proxy.py:25, test_connection_limits.py:189, test_connection_limits.py:196, test_connection_limits.py:222, test_connection_limits.py:229 (+170)
+- L38 parameter `booted.module_dir`
+- L38 parameter `booted.monkeypatch`
+- L39 import `pfb_dns_proxy` — searches pfb_dns_proxy.py:6, pfb_dns_proxy.py:671, pfb_dns_proxy.py:769, pfb_upstream_observer.py:19, unbound_shim.py:80 (+148)
+- L47 flow `try:`
+- L54 function `safesearch_csv` — searches 60
+- L54 parameter `safesearch_csv.module_dir`
+- L60 function `ss_booted` — searches test_integration_unbound.py:316, test_integration_unbound.py:323, test_integration_unbound.py:341, test_integration_unbound.py:348, test_safesearch.py:82 (+29)
+- L60 parameter `ss_booted.booted`
+- L60 parameter `ss_booted.safesearch_csv`
+- L66 function `bypass_list` — searches 73
+- L66 parameter `bypass_list.module_dir`
+- L73 function `gp_booted` — searches test_integration_unbound.py:454, test_integration_unbound.py:469, test_integration_unbound.py:481
+- L73 parameter `gp_booted.booted`
+- L73 parameter `gp_booted.bypass_list`
+- L79 function `forwarding_ini` — searches 86
+- L79 parameter `forwarding_ini.module_dir`
+- L86 function `fwd_booted` — searches test_integration_unbound.py:571, test_integration_unbound.py:580, test_integration_unbound.py:582, test_integration_unbound.py:584, test_integration_unbound.py:594 (+38)
+- L86 parameter `fwd_booted.booted`
+- L86 parameter `fwd_booted.forwarding_ini`
+- L92 function `certificate` — searches pfb_dns_proxy.py:41, pfb_dns_proxy.py:44, pfsense_dot.py:5, pfsense_dot.py:31, pfsense_dot.py:51 (+46)
+- L92 parameter `certificate.tmp_path_factory`
+- L94 import `make_certificate` — searches dot_helpers.py:29, test_dot.py:33, test_dot.py:192, test_dot.py:305, test_integration_unbound.py:26 (+3)
+
+### src/usr/local/pkg/pfblockerng/dns_proxy/unbound_shim.py
+
+- L13 import `annotations` — searches pyproject.toml:190, pyproject.toml:196, dnswire.py:8, pfb_dns_proxy.py:55, pfsense_dot.py:9 (+22)
+- L15 import `builtins` — searches unboundmodule.py:10, test_safesearch.py:11, test_safesearch.py:84, test_safesearch.py:95, test_safesearch.py:96 (+19)
+- L16 import `importlib.util` — searches test_unbound_shim.py:7, test_unbound_shim.py:35, test_unbound_shim.py:37, test_upstream_observer.py:14, test_upstream_observer.py:54 (+3)
+- L17 import `os` — searches pfb_dns_proxy.py:64, pfb_dns_proxy.py:107, pfb_dns_proxy.py:153, pfb_dns_proxy.py:154, pfb_dns_proxy.py:155 (+106)
+- L18 import `struct` — searches dnswire.py:12, dnswire.py:78, dnswire.py:277, dnswire.py:285, dnswire.py:319 (+80)
+- L19 import `sys` — searches pfb_dns_proxy.py:72, pfb_dns_proxy.py:105, pfb_dns_proxy.py:106, pfb_dns_proxy.py:108, pfb_dns_proxy.py:118 (+141)
+- L20 import `Callable` — searches pfb_dns_proxy.py:74, pfb_dns_proxy.py:98, pfb_dns_proxy.py:711, pfb_unbound.py:38, pfb_unbound.py:516 (+25)
+- L20 import `Sequence` — searches pfb_dns_proxy.py:74, pfb_dns_proxy.py:230, pfb_dns_proxy.py:471, pfb_dns_proxy.py:670, pfb_dns_proxy.py:765 (+8)
+- L21 import `dataclass` — searches dnswire.py:13, dnswire.py:89, dnswire.py:96, dnswire.py:105, pfsense_dot.py:17 (+37)
+- L22 import `ModuleType` — searches pfb_dns_proxy.py:76, pfb_dns_proxy.py:114, pfb_dns_proxy.py:130, pfb_dns_proxy.py:300, frontend_constants.py:9 (+5)
+- L23 import `Any` — searches pfb_dns_proxy.py:77, pfb_dns_proxy.py:111, pfb_dns_proxy.py:460, pfb_dns_proxy.py:565, pfb_dns_proxy.py:575 (+296)
+- L25 import `dnswire` — searches pfb_dns_proxy.py:79, pfb_dns_proxy.py:245, pfb_dns_proxy.py:246, pfb_dns_proxy.py:247, pfb_dns_proxy.py:250 (+310)
+- L27 binding `MODULE_ID` — searches pfb_dns_proxy.py:121, pfb_dns_proxy.py:132, pfb_dns_proxy.py:324, pfb_dns_proxy.py:325, test_upstream_observer.py:97 (+6)
+- L29 binding `RR_TYPE_A` — searches pfb_unbound.py:82, pfb_unbound.py:1801, pfb_unbound.py:7295, pfb_unbound.py:7298, pfb_unbound.py:7338 (+18)
+- L30 binding `RR_TYPE_NS` — searches pfb_unbound.py:88, pfb_unbound.py:1808, unboundmodule.py:43, unboundmodule.py:80, 398
+- L31 binding `RR_TYPE_CNAME` — searches pfb_unbound.py:85, pfb_unbound.py:1804, unboundmodule.py:39, unboundmodule.py:81, 395
+- L32 binding `RR_TYPE_PTR` — searches pfb_unbound.py:89, pfb_unbound.py:1809, unboundmodule.py:44, unboundmodule.py:84, 399
+- L33 binding `RR_TYPE_MX` — searches pfb_unbound.py:87, pfb_unbound.py:1807, unboundmodule.py:42, unboundmodule.py:83, 397
+- L34 binding `RR_TYPE_TXT` — searches pfb_unbound.py:92, pfb_unbound.py:1811, pfb_unbound.py:7481, pfb_unbound.py:7500, unboundmodule.py:46 (+2)
+- L35 binding `RR_TYPE_SIG` — searches pfb_unbound.py:90, pfb_unbound.py:1806, unboundmodule.py:41, unboundmodule.py:82, 400
+- L36 binding `RR_TYPE_AAAA` — searches pfb_unbound.py:83, pfb_unbound.py:1802, pfb_unbound.py:7338, pfb_unbound.py:7411, pfb_unbound.py:7450 (+9)
+- L37 binding `RR_TYPE_SRV` — searches pfb_unbound.py:91, pfb_unbound.py:1810, unboundmodule.py:45, unboundmodule.py:87, 401
+- L38 binding `RR_TYPE_DNAME` — searches pfb_unbound.py:86, pfb_unbound.py:1805, unboundmodule.py:40, unboundmodule.py:88, 396
+- L39 binding `RR_TYPE_ANY` — searches pfb_unbound.py:84, pfb_unbound.py:1803, pfb_unbound.py:7635, pfb_unbound.py:7639, unboundmodule.py:38 (+2)
+- L40 binding `RR_CLASS_IN` — searches pfb_unbound.py:81, pfb_unbound.py:7300, pfb_unbound.py:7367, pfb_unbound.py:7418, pfb_unbound.py:7452 (+18)
+- L43 binding `PKT_QR` — searches pfb_unbound.py:76, pfb_unbound.py:7300, pfb_unbound.py:7367, pfb_unbound.py:7418, pfb_unbound.py:7452 (+18)
+- L44 binding `PKT_AA` — searches unboundmodule.py:52, unboundmodule.py:103, unboundmodule.py:462, unboundmodule.py:478, unboundmodule.py:488 (+3)
+- L45 binding `PKT_TC` — searches 50, 388
+- L46 binding `PKT_RD` — searches pfb_unbound.py:78, pfb_unbound.py:7367, unboundmodule.py:51, unboundmodule.py:104, unboundmodule.py:366 (+5)
+- L47 binding `PKT_CD` — searches 51, 384
+- L48 binding `PKT_RA` — searches pfb_unbound.py:77, pfb_unbound.py:3933, pfb_unbound.py:7300, pfb_unbound.py:7367, pfb_unbound.py:7418 (+13)
+- L49 binding `PKT_AD` — searches test_unbound_shim.py:328, test_unbound_shim.py:337, test_unbound_shim.py:342, 51, 383
+- L50 binding `_PKT_WIRE` — searches 283
+- L53 binding `RCODE_NOERROR` — searches pfb_dns_proxy.py:368, pfb_dns_proxy.py:409, pfb_dns_proxy.py:416, pfb_unbound.py:79, pfb_unbound.py:7305 (+12)
+- L54 binding `RCODE_NXDOMAIN` — searches pfb_dns_proxy.py:368, pfb_unbound.py:80, pfb_unbound.py:2555, pfb_unbound.py:2582, pfb_unbound.py:7438 (+6)
+- L57 binding `MODULE_EVENT_NEW` — searches pfb_dns_proxy.py:358, pfb_upstream_observer.py:33, pfb_upstream_observer.py:71, pfb_unbound.py:70, pfb_unbound.py:7407 (+7)
+- L58 binding `MODULE_EVENT_PASS` — searches pfb_upstream_observer.py:34, pfb_upstream_observer.py:71, pfb_unbound.py:71, pfb_unbound.py:7407, pfb_unbound.py:7672 (+4)
+- L59 binding `MODULE_EVENT_MODDONE` — searches pfb_dns_proxy.py:372, pfb_dns_proxy.py:404, pfb_upstream_observer.py:32, pfb_upstream_observer.py:73, pfb_unbound.py:69 (+6)
+- L60 binding `MODULE_WAIT_MODULE` — searches pfb_dns_proxy.py:359, pfb_upstream_observer.py:36, pfb_upstream_observer.py:72, pfb_unbound.py:74, pfb_unbound.py:7673 (+9)
+- L61 binding `MODULE_RESTART_NEXT` — searches pfb_dns_proxy.py:375, pfb_dns_proxy.py:385, pfb_dns_proxy.py:395, pfb_unbound.py:73, pfb_unbound.py:7320 (+10)
+- L62 binding `MODULE_WAIT_SUBQUERY` — searches pfb_unbound.py:75, unboundmodule.py:62, unboundmodule.py:131, 381
+- L63 binding `MODULE_ERROR` — searches pfb_dns_proxy.py:363, pfb_dns_proxy.py:379, pfb_dns_proxy.py:396, pfb_upstream_observer.py:31, pfb_upstream_observer.py:76 (+14)
+- L64 binding `MODULE_FINISHED` — searches pfb_dns_proxy.py:380, pfb_upstream_observer.py:35, pfb_upstream_observer.py:74, pfb_unbound.py:72, pfb_unbound.py:7308 (+18)
+- L66 binding `sec_status_unchecked` — searches unboundmodule.py:66, unboundmodule.py:143, unboundmodule.py:456, test_unbound_shim.py:230, 158 (+1)
+- L67 binding `sec_status_bogus` — searches unboundmodule.py:67, unboundmodule.py:144, 416
+- L68 binding `sec_status_indeterminate` — searches pfb_unbound.py:107, unboundmodule.py:68, unboundmodule.py:145, 417
+- L69 binding `sec_status_insecure` — searches pfb_unbound.py:108, pfb_unbound.py:7307, pfb_unbound.py:7347, unboundmodule.py:69, unboundmodule.py:146 (+1)
+- L70 binding `sec_status_secure` — searches unboundmodule.py:70, unboundmodule.py:147, 419
+- L72 binding `_MODULE_COUNT` — searches 310
+- L75 binding `callbacks` — searches pfblockerng.inc:5581, test_frontend_e2e.py:113, test_frontend_e2e.py:119, test_frontend_e2e.py:324, test_unbound_shim.py:44 (+10)
+- L78 function `_log` — searches test_integration_unbound.py:565, test_upstream_observer.py:305, 84, 88, 92
+- L78 parameter `_log.level`
+- L78 parameter `_log.msg`
+- L83 function `log_info` — searches pfb_dns_proxy.py:751, pfb_unbound.py:96, pfb_unbound.py:905, pfb_unbound.py:914, pfb_unbound.py:1169 (+19)
+- L83 parameter `log_info.msg`
+- L87 function `log_warn` — searches pfb_dns_proxy.py:238, pfb_dns_proxy.py:350, pfb_dns_proxy.py:362, pfb_dns_proxy.py:429, pfb_dns_proxy.py:510 (+18)
+- L87 parameter `log_warn.msg`
+- L91 function `log_err` — searches pfb_dns_proxy.py:378, pfb_dns_proxy.py:395, pfb_dns_proxy.py:468, pfb_dns_proxy.py:703, pfb_dns_proxy.py:749 (+10)
+- L91 parameter `log_err.msg`
+- L95 function `_registrar` — searches 103, 104, 105, 106, 107
+- L95 parameter `_registrar.kind`
+- L96 function `_registrar.register` — searches pyproject.toml:126, pfb_upstream_observer.py:56, pfb_unbound.py:1574, pfblockerng.inc:8561, pfblockerng.inc:18407 (+12)
+- L96 parameter `_registrar.register.callback`
+- L96 parameter `_registrar.register.env`
+- L96 parameter `_registrar.register.id`
+- L103 binding `register_inplace_cb_reply` — searches pfb_unbound.py:102, pfb_unbound.py:1558, pfb_unbound.py:1559, unboundmodule.py:27, unboundmodule.py:177 (+7)
+- L104 binding `register_inplace_cb_reply_cache` — searches pfb_unbound.py:103, pfb_unbound.py:1562, pfb_unbound.py:1563, unboundmodule.py:28, unboundmodule.py:199 (+2)
+- L105 binding `register_inplace_cb_reply_local` — searches pfb_unbound.py:104, pfb_unbound.py:1566, pfb_unbound.py:1567, unboundmodule.py:29, unboundmodule.py:212 (+2)
+- L106 binding `register_inplace_cb_reply_servfail` — searches pfb_unbound.py:105, pfb_unbound.py:1570, pfb_unbound.py:1571, unboundmodule.py:30, unboundmodule.py:223 (+2)
+- L107 binding `register_inplace_cb_query_response` — searches pfb_upstream_observer.py:38, pfb_upstream_observer.py:55, pfb_unbound.py:101, pfb_unbound.py:1579, pfb_unbound.py:1580 (+8)
+- L110 function `storeQueryInCache` — searches pfb_unbound.py:109, pfb_unbound.py:7354, pfb_unbound.py:7373, unboundmodule.py:72, unboundmodule.py:271 (+6)
+- L110 parameter `storeQueryInCache.is_referral`
+- L110 parameter `storeQueryInCache.msgrep`
+- L110 parameter `storeQueryInCache.qinfo`
+- L110 parameter `storeQueryInCache.qstate`
+- L114 function `invalidateQueryInCache` — searches pfb_unbound.py:94, pfb_unbound.py:7348, pfb_unbound.py:7372, unboundmodule.py:73, unboundmodule.py:317 (+4)
+- L114 parameter `invalidateQueryInCache.qinfo`
+- L114 parameter `invalidateQueryInCache.qstate`
+- L122 type `RRSetKey` — searches 141, 219
+- L123 field `RRSetKey.type_str` — searches dnswire.py:85, pfb_dns_proxy.py:350, pfb_dns_proxy.py:362, pfb_unbound.py:2738, pfb_unbound.py:2742 (+13)
+- L127 type `RRSetData` — searches 136, 219
+- L128 field `RRSetData.count` — searches dnswire.py:280, dnswire.py:281, pfb_unbound.py:310, pfb_unbound.py:320, pfb_unbound.py:798 (+246)
+- L129 field `RRSetData.rrsig_count` — searches test_unbound_shim.py:233, test_unbound_shim.py:302, test_unbound_shim.py:303, 215
+- L130 field `RRSetData.rr_data` — searches pfb_unbound.py:2813, pfb_unbound.py:3539, pfb_unbound.py:7264, pfb_unbound.py:7551, test_unbound_shim.py:234 (+5)
+- L131 field `RRSetData.rr_ttl` — searches 214, 224
+- L135 type `RRSetEntry` — searches 142, 219
+- L136 field `RRSetEntry.data` — searches dnswire.py:198, dnswire.py:210, dnswire.py:212, dnswire.py:216, dnswire.py:218 (+408)
+- L140 type `RRSet` — searches 145, 204, 219
+- L141 field `RRSet.rk` — searches pfb_unbound.py:2736, pfb_unbound.py:2738, pfb_unbound.py:2741, pfb_unbound.py:2742, pfb_unbound.py:3531 (+7)
+- L142 field `RRSet.entry` — searches pfsense_dot.py:39, pfsense_dot.py:40, pfsense_dot.py:41, pfsense_dot.py:78, pfb_unbound.py:272 (+626)
+- L145 type `RRSets` — searches 155, 196, 199
+- L148 function `RRSets.__getitem__` — searches pfb_unbound.py:6502, unboundmodule.py:337, 150, 151, 312
+- L148 parameter `RRSets.__getitem__.index`
+- L149 flow `if isinstance(index, int):`
+- L150 flow `return super().__getitem__(index) if 0 <= index < len(self) else None`
+- L154 type `reply_info` — searches pfb_unbound.py:106, pfb_unbound.py:2729, pfb_unbound.py:2746, pfb_unbound.py:3484, pfb_unbound.py:3838 (+13)
+- L155 function `reply_info.__init__` — searches pfb_dns_proxy.py:298, pfb_dns_proxy.py:558, pfb_dns_proxy.py:592, pfb_dns_proxy.py:600, pfb_dns_proxy.py:635 (+26)
+- L155 parameter `reply_info.__init__.counts`
+- L155 parameter `reply_info.__init__.flags`
+- L155 parameter `reply_info.__init__.rrsets`
+- L155 parameter `reply_info.__init__.ttl`
+- L156 field write `reply_info.__init__.flags` — searches dnswire.py:108, dnswire.py:116, dnswire.py:120, dnswire.py:268, dnswire.py:272 (+109)
+- L157 field write `reply_info.__init__.ttl` — searches dnswire.py:101, dnswire.py:285, dnswire.py:290, dnswire.py:332, dnswire.py:367 (+28)
+- L158 field write `reply_info.__init__.security` — searches pyproject.toml:30, pfb_unbound.py:5572, pfb_unbound.py:7307, pfb_unbound.py:7326, pfb_unbound.py:7347 (+20)
+- L159 field write `reply_info.__init__.an_numrrsets` — searches pfb_unbound.py:3529, pfb_unbound.py:3530, pfb_unbound.py:7259, pfb_unbound.py:7280, pfb_unbound.py:7538 (+7)
+- L159 field write `reply_info.__init__.ar_numrrsets` — searches test_unbound_shim.py:278, test_unbound_shim.py:291
+- L159 field write `reply_info.__init__.ns_numrrsets` — searches test_unbound_shim.py:244, test_unbound_shim.py:278
+- L160 field write `reply_info.__init__.rrsets` — searches pfb_unbound.py:2735, pfb_unbound.py:2736, pfb_unbound.py:2738, pfb_unbound.py:2741, pfb_unbound.py:2742 (+29)
+- L161 field write `reply_info.__init__.authoritative` — searches pfb_unbound.py:555, pfb_unbound.py:565, pfb_unbound.py:590, pfb_unbound.py:2558, pfb_unbound.py:2567 (+35)
+- L164 function `reply_info.rrset_count` — searches test_unbound_shim.py:244
+- L168 type `query_info` — searches pfb_dns_proxy.py:288, pfb_dns_proxy.py:354, pfb_unbound.py:100, pfb_unbound.py:2676, pfb_unbound.py:2720 (+21)
+- L169 function `query_info.__init__` — searches pfb_dns_proxy.py:298, pfb_dns_proxy.py:558, pfb_dns_proxy.py:592, pfb_dns_proxy.py:600, pfb_dns_proxy.py:635 (+26)
+- L169 parameter `query_info.__init__.qclass`
+- L169 parameter `query_info.__init__.qname_str`
+- L169 parameter `query_info.__init__.qtype`
+- L170 field write `query_info.__init__.qname_str` — searches pfb_upstream_observer.py:86, pfb_unbound.py:2665, pfb_unbound.py:2667, pfb_unbound.py:2679, pfb_unbound.py:7299 (+22)
+- L171 field write `query_info.__init__.qtype` — searches dnswire.py:92, dnswire.py:277, dnswire.py:279, dnswire.py:329, pfb_dns_proxy.py:272 (+55)
+- L172 field write `query_info.__init__.qclass` — searches dnswire.py:93, dnswire.py:277, dnswire.py:279, dnswire.py:329, pfb_dns_proxy.py:354 (+14)
+- L175 function `query_info.qname` — searches pfb_dns_proxy.py:272, pfb_dns_proxy.py:275, pfb_dns_proxy.py:276, pfb_dns_proxy.py:288, pfb_upstream_observer.py:15 (+30)
+- L179 function `query_info.qname_list` — searches pfb_unbound.py:2758, pfb_unbound.py:2760, pfb_unbound.py:2763, pfb_unbound.py:2765, pfb_unbound.py:2773 (+6)
+- L184 function `query_info.qtype_str` — searches pfb_unbound.py:2722, pfb_unbound.py:2723, pfb_unbound.py:2724, pfb_unbound.py:2725, pfb_unbound.py:2739 (+3)
+- L188 function `query_info.qclass_str` — searches test_unbound_shim.py:199
+- L189 flow `return "IN" if self.qclass == RR_CLASS_IN else f"CLASS{self.qclass}"`
+- L192 function `_rr_data` — searches 213, 223
+- L192 parameter `_rr_data.rdata`
+- L196 function `_build_rrsets` — searches 243
+- L196 parameter `_build_rrsets.sections`
+- L202 flow `for section in sections:`
+- L205 flow `for rr in section:`
+- L206 flow `if rr.rtype == dnswire.TYPE_OPT:`
+- L210 flow `if rr.rtype == dnswire.TYPE_RRSIG and len(rr.rdata) >= 2:`
+- L212 flow `if covered is not None:`
+- L218 flow `if rrset is None:`
+- L230 type `DnsMsg` — searches pfb_dns_proxy.py:256, pfb_dns_proxy.py:267, pfb_dns_proxy.py:291, pfb_dns_proxy.py:369, pfb_dns_proxy.py:402 (+8)
+- L233 function `DnsMsg.__init__` — searches pfb_dns_proxy.py:298, pfb_dns_proxy.py:558, pfb_dns_proxy.py:592, pfb_dns_proxy.py:600, pfb_dns_proxy.py:635 (+26)
+- L235 parameter `DnsMsg.__init__.qinfo`
+- L236 parameter `DnsMsg.__init__.flags`
+- L237 parameter `DnsMsg.__init__.answer`
+- L238 parameter `DnsMsg.__init__.authority`
+- L239 parameter `DnsMsg.__init__.additional`
+- L241 field write `DnsMsg.__init__.qinfo` — searches pfb_dns_proxy.py:288, pfb_dns_proxy.py:289, pfb_dns_proxy.py:291, pfb_dns_proxy.py:398, pfb_dns_proxy.py:402 (+89)
+- L242 field write `DnsMsg.__init__.additional` — searches dnswire.py:112, dnswire.py:280, dnswire.py:308, dnswire.py:330, pfb_dns_proxy.py:88 (+34)
+- L242 field write `DnsMsg.__init__.answer` — searches dnswire.py:337, pfb_dns_proxy.py:88, pfb_dns_proxy.py:260, pfb_dns_proxy.py:374, pfb_dns_proxy.py:388 (+110)
+- L242 field write `DnsMsg.__init__.authority` — searches dnswire.py:111, dnswire.py:280, dnswire.py:307, dnswire.py:330, dnswire.py:337 (+52)
+- L244 field write `DnsMsg.__init__.rep` — searches pfb_dns_proxy.py:258, pfb_dns_proxy.py:402, pfb_dns_proxy.py:412, pfb_upstream_observer.py:88, pfb_unbound.py:2729 (+103)
+- L245 flow `self.rep.authoritative = 1 if flags & dnswire.AA else 0`
+- L248 function `DnsMsg.from_message` — searches pfb_dns_proxy.py:369, test_unbound_shim.py:276, test_unbound_shim.py:290, test_unbound_shim.py:299
+- L248 parameter `DnsMsg.from_message.fallback`
+- L248 parameter `DnsMsg.from_message.message`
+- L251 flow `question = message.questions[0] if message.questions else fallback`
+- L252 flow `if question is None:`
+- L259 type `DNSMessage` — searches dnswire.py:337, pfb_unbound.py:93, pfb_unbound.py:7300, pfb_unbound.py:7367, pfb_unbound.py:7418 (+23)
+- L260 function `DNSMessage.__init__` — searches pfb_dns_proxy.py:298, pfb_dns_proxy.py:558, pfb_dns_proxy.py:592, pfb_dns_proxy.py:600, pfb_dns_proxy.py:635 (+26)
+- L261 parameter `DNSMessage.__init__.default_ttl`
+- L261 parameter `DNSMessage.__init__.query_flags`
+- L261 parameter `DNSMessage.__init__.rr_class`
+- L261 parameter `DNSMessage.__init__.rr_name`
+- L261 parameter `DNSMessage.__init__.rr_type`
+- L263 field write `DNSMessage.__init__.rr_name` — searches 261, 276, 284
+- L264 field write `DNSMessage.__init__.rr_type` — searches 261, 284
+- L265 field write `DNSMessage.__init__.rr_class` — searches 261, 284
+- L266 field write `DNSMessage.__init__.query_flags` — searches unboundmodule.py:366, 261, 283, 327, 329
+- L267 field write `DNSMessage.__init__.default_ttl` — searches 261
+- L268 field write `DNSMessage.__init__.question` — searches dnswire.py:276, dnswire.py:327, dnswire.py:328, dnswire.py:329, pfb_dns_proxy.py:251 (+37)
+- L269 field write `DNSMessage.__init__.answer` — searches dnswire.py:337, pfb_dns_proxy.py:88, pfb_dns_proxy.py:260, pfb_dns_proxy.py:374, pfb_dns_proxy.py:388 (+110)
+- L270 field write `DNSMessage.__init__.authority` — searches dnswire.py:111, dnswire.py:280, dnswire.py:307, dnswire.py:330, dnswire.py:337 (+52)
+- L271 field write `DNSMessage.__init__.additional` — searches dnswire.py:112, dnswire.py:280, dnswire.py:308, dnswire.py:330, pfb_dns_proxy.py:88 (+34)
+- L273 function `DNSMessage.set_return_msg` — searches pfb_unbound.py:7302, pfb_unbound.py:7369, pfb_unbound.py:7421, pfb_unbound.py:7463, pfb_unbound.py:7503 (+11)
+- L273 parameter `DNSMessage.set_return_msg.qstate`
+- L275 flow `try:`
+- L281 flow `except ValueError:`
+- L292 type `ReplyAddr` — searches 299, 335
+- L293 field `ReplyAddr.addr` — searches pfb_dns_proxy.py:565, pfb_dns_proxy.py:573, pfb_dns_proxy.py:575, pfb_dns_proxy.py:578, pfb_dns_proxy.py:584 (+42)
+- L294 field `ReplyAddr.port` — searches pfb_dns_proxy.py:3, pfb_dns_proxy.py:7, pfb_dns_proxy.py:10, pfb_dns_proxy.py:11, pfb_dns_proxy.py:21 (+352)
+- L298 type `MeshReply` — searches 300, 305, 335
+- L299 field `MeshReply.query_reply` — searches pfb_upstream_observer.py:85, pfb_unbound.py:2695, pfb_unbound.py:2696, pfb_unbound.py:3908, test_unbound_shim.py:206 (+1)
+- L300 field `MeshReply.next` — searches pfb_dns_proxy.py:246, pfsense_dot.py:78, pfb_unbound.py:925, pfb_unbound.py:973, pfb_unbound.py:1854 (+132)
+- L304 type `MeshInfo` — searches 335
+- L305 field `MeshInfo.reply_list` — searches pfb_upstream_observer.py:83, pfb_upstream_observer.py:85, pfb_unbound.py:2692, pfb_unbound.py:2693, pfb_unbound.py:2694 (+10)
+- L308 type `ExtState` — searches 332
+- L309 function `ExtState.__init__` — searches pfb_dns_proxy.py:298, pfb_dns_proxy.py:558, pfb_dns_proxy.py:592, pfb_dns_proxy.py:600, pfb_dns_proxy.py:635 (+26)
+- L310 field write `ExtState.__init__._states` — searches 313, 316
+- L312 function `ExtState.__getitem__` — searches pfb_unbound.py:6502, unboundmodule.py:337, 148, 150, 151
+- L312 parameter `ExtState.__getitem__.module_id`
+- L315 function `ExtState.__setitem__` — searches pfb_unbound.py:6507, unboundmodule.py:339
+- L315 parameter `ExtState.__setitem__.module_id`
+- L315 parameter `ExtState.__setitem__.state`
+- L319 type `module_env` — searches pfb_dns_proxy.py:121, pfb_unbound.py:98, pfb_unbound.py:1526, unboundmodule.py:342, unboundmodule.py:368 (+11)
+- L322 field `module_env.cfg` — searches pfb_unbound.py:1672, pfb_unbound.py:1674, pfb_unbound.py:1675, pfb_unbound.py:4243, pfb_unbound.py:5223 (+62)
+- L323 field `module_env.worker` — searches pfb_unbound.py:142, pfb_unbound.py:411, pfb_unbound.py:509, pfb_unbound.py:517, pfb_unbound.py:518 (+17)
+- L326 type `module_qstate` — searches pfb_dns_proxy.py:267, pfb_dns_proxy.py:289, pfb_dns_proxy.py:321, pfb_dns_proxy.py:353, pfb_dns_proxy.py:384 (+30)
+- L327 function `module_qstate.__init__` — searches pfb_dns_proxy.py:298, pfb_dns_proxy.py:558, pfb_dns_proxy.py:592, pfb_dns_proxy.py:600, pfb_dns_proxy.py:635 (+26)
+- L327 parameter `module_qstate.__init__.client_ip`
+- L327 parameter `module_qstate.__init__.client_port`
+- L327 parameter `module_qstate.__init__.qinfo`
+- L327 parameter `module_qstate.__init__.query_flags`
+- L328 field write `module_qstate.__init__.qinfo` — searches pfb_dns_proxy.py:288, pfb_dns_proxy.py:289, pfb_dns_proxy.py:291, pfb_dns_proxy.py:398, pfb_dns_proxy.py:402 (+89)
+- L329 field write `module_qstate.__init__.query_flags` — searches unboundmodule.py:366, 261, 266, 283, 327
+- L330 field write `module_qstate.__init__.return_msg` — searches pfb_dns_proxy.py:369, pfb_dns_proxy.py:371, pfb_dns_proxy.py:373, pfb_dns_proxy.py:381, pfb_dns_proxy.py:393 (+46)
+- L331 field write `module_qstate.__init__.return_rcode` — searches pfb_dns_proxy.py:366, pfb_dns_proxy.py:370, pfb_dns_proxy.py:373, pfb_dns_proxy.py:381, pfb_dns_proxy.py:408 (+16)
+- L332 field write `module_qstate.__init__.ext_state` — searches pfb_dns_proxy.py:325, pfb_upstream_observer.py:72, pfb_upstream_observer.py:74, pfb_upstream_observer.py:76, pfb_unbound.py:7303 (+32)
+- L333 field write `module_qstate.__init__.no_cache_store` — searches pfb_unbound.py:7353, pfb_unbound.py:7382, pfb_unbound.py:7520, pfb_unbound.py:7627, pfb_unbound.py:7667 (+4)
+- L334 field write `module_qstate.__init__.edns_opts_back_in_iter` — searches pfb_dns_proxy.py:290, pfb_upstream_observer.py:89, pfb_unbound.py:3892, pfb_unbound.py:3898, test_unbound_shim.py:185 (+6)
+- L335 field write `module_qstate.__init__.mesh_info` — searches pfb_upstream_observer.py:83, pfb_unbound.py:2692, pfb_unbound.py:2693, pfb_unbound.py:3904, pfb_unbound.py:3906 (+3)
+- L339 type `EdnsOpt` — searches pfb_dns_proxy.py:287, test_unbound_shim.py:187, test_upstream_observer.py:82
+- L342 field `EdnsOpt.code` — searches pyproject.toml:54, dnswire.py:378, dnswire.py:380, pfb_dns_proxy.py:284, pfb_upstream_observer.py:12 (+71)
+- L343 field `EdnsOpt.data` — searches dnswire.py:198, dnswire.py:210, dnswire.py:212, dnswire.py:216, dnswire.py:218 (+408)
+- L346 function `fire_reply_callback` — searches pfb_dns_proxy.py:411, test_unbound_shim.py:134, test_unbound_shim.py:147, test_unbound_shim.py:152
+- L346 parameter `fire_reply_callback.kind`
+- L346 parameter `fire_reply_callback.qstate`
+- L346 parameter `fire_reply_callback.rcode`
+- L346 parameter `fire_reply_callback.rep`
+- L349 flow `if callback is None:`
+- L352 flow `try:`
+- L354 flow `except Exception as exc:  # pythonmod logs a failing callback and still sends the reply`
+- L358 function `fire_query_response` — searches pfb_dns_proxy.py:431, test_unbound_shim.py:164, test_unbound_shim.py:176, test_unbound_shim.py:181, 9
+- L358 parameter `fire_query_response.qstate`
+- L358 parameter `fire_query_response.response`
+- L362 flow `if callback is None:`
+- L364 flow `try:`
+- L366 flow `except Exception as exc:  # pythonmod logs a failing callback and carries on`
+- L372 binding `__all__` — searches unboundmodule.py:21, test_unbound_shim.py:59, test_upstream_observer.py:57, 444, 446
+- L424 binding `_MISSING` — searches 444, 470
+- L428 type `_Saved` — searches 434, 443
+- L429 field `_Saved.builtins` — searches unboundmodule.py:10, test_safesearch.py:11, test_safesearch.py:84, test_safesearch.py:95, test_safesearch.py:96 (+19)
+- L430 field `_Saved.module` — searches pyproject.toml:161, pyproject.toml:165, pyproject.toml:166, pyproject.toml:204, pfb_dns_proxy.py:7 (+341)
+- L431 field `_Saved.module_dir` — searches pfb_dns_proxy.py:114, pfb_dns_proxy.py:115, pfb_dns_proxy.py:119, pfb_dns_proxy.py:736, conftest.py:21 (+75)
+- L434 binding `_saved` — searches 439, 440, 443, 465, 466
+- L437 function `install` — searches pyproject.toml:30, pyproject.toml:31, pyproject.toml:89, pyproject.toml:118, pfb_dns_proxy.py:119 (+165)
+- L437 parameter `install.module_dir`
+- L440 flow `if _saved is not None:`
+- L446 flow `for name in __all__:`
+- L450 flow `try:`
+- L452 flow `if spec is None or spec.loader is None:`
+- L457 flow `except BaseException:`
+- L463 function `uninstall` — searches pfb_dns_proxy.py:124, pfb_dns_proxy.py:134, pfblockerng.inc:598, pfblockerng.inc:3800, pfblockerng.inc:5580 (+32)
+- L467 flow `if saved is None:`
+- L469 flow `for name, value in saved.builtins.items():`
+- L470 flow `if value is _MISSING:`
+- L471 flow `if hasattr(builtins, name):`
+- L475 flow `if saved.module is None:`
+- L479 flow `if saved.module_dir in sys.path:`
+
+### src/usr/local/pkg/pfblockerng/dns_proxy/proxyv2.py
+
+- L3 import `annotations` — searches pyproject.toml:190, pyproject.toml:196, dnswire.py:8, pfb_dns_proxy.py:55, pfsense_dot.py:9 (+22)
+- L5 import `ipaddress` — searches dnswire.py:10, dnswire.py:358, dnswire.py:359, pfb_dns_proxy.py:61, pfb_dns_proxy.py:163 (+24)
+- L6 import `struct` — searches dnswire.py:12, dnswire.py:78, dnswire.py:277, dnswire.py:285, dnswire.py:319 (+80)
+- L8 binding `SIGNATURE` — searches test_proxyv2.py:8, test_proxyv2.py:11, test_proxyv2.py:12, test_proxyv2.py:13, test_proxyv2.py:14 (+2)
+- L9 binding `_VERSION_PROXY` — searches 19
+- L12 function `header` — searches dnswire.py:267, pfb_dns_proxy.py:4, pfb_dns_proxy.py:26, pfb_dns_proxy.py:43, pfb_dns_proxy.py:171 (+567)
+- L12 parameter `header.dst`
+- L12 parameter `header.src`
+- L12 parameter `header.tcp`
+- L15 flow `if src_ip.version != dst_ip.version:`
+- L17 flow `family = 0x10 if src_ip.version == 4 else 0x20`
+- L19 flow `return SIGNATURE + struct.pack("!BBH", _VERSION_PROXY, family | (0x1 if tcp else 0x2), len(addresses)) + address`
+
+### src/usr/local/pkg/pfblockerng/dns_proxy/pfsense_dot.py
+
+- L9 import `annotations` — searches pyproject.toml:190, pyproject.toml:196, dnswire.py:8, pfb_dns_proxy.py:55, proxyv2.py:3 (+22)
+- L11 import `base64` — searches pfb_unbound.py:23, pfb_unbound.py:1494, pfblockerng.inc:1120, pfblockerng.inc:4319, pfblockerng.inc:4473 (+26)
+- L12 import `binascii` — searches 46
+- L13 import `os` — searches pfb_dns_proxy.py:64, pfb_dns_proxy.py:107, pfb_dns_proxy.py:153, pfb_dns_proxy.py:154, pfb_dns_proxy.py:155 (+106)
+- L14 import `ssl` — searches pfb_dns_proxy.py:69, pfb_dns_proxy.py:471, pfb_dns_proxy.py:516, pfb_dns_proxy.py:696, pfblockerng.inc:9415 (+60)
+- L15 import `tempfile` — searches pfblockerng.sh:23, pfblockerng.sh:39, pfblockerng.sh:519, pfblockerng.sh:523, pfblockerng.sh:552 (+44)
+- L16 import `xml.etree.ElementTree` — searches pfblockerng.inc:240, pfblockerng.inc:2053, pfblockerng.inc:7871, pfblockerng.inc:7883, pfblockerng.inc:7884 (+34)
+- L17 import `dataclass` — searches dnswire.py:13, dnswire.py:89, dnswire.py:96, dnswire.py:105, unbound_shim.py:21 (+37)
+- L18 import `Path` — searches pfb_unbound.py:1734, pfblockerng.inc:2627, pfblockerng.sh:874, conftest.py:11, conftest.py:21 (+94)
+- L19 import `NoReturn` — searches 90
+- L21 binding `DEFAULT_PORT` — searches 86
+- L24 type `DotConfigError` — searches pfb_dns_proxy.py:702, pfb_dns_proxy.py:720, test_dot.py:121, test_dot.py:141, test_dot.py:145 (+12)
+- L29 type `DotSettings` — searches pfb_dns_proxy.py:696, test_connection_limits.py:70, test_connection_limits.py:394, test_dot.py:166, test_dot.py:174 (+8)
+- L30 field `DotSettings.port` — searches pfb_dns_proxy.py:3, pfb_dns_proxy.py:7, pfb_dns_proxy.py:10, pfb_dns_proxy.py:11, pfb_dns_proxy.py:21 (+352)
+- L31 field `DotSettings.chain_pem` — searches test_dot.py:61, test_dot.py:81, test_dot.py:86, test_dot.py:88, test_dot.py:137 (+1)
+- L32 field `DotSettings.key_pem` — searches test_dot.py:61, test_dot.py:137, test_dot.py:193, 104
+- L35 function `_text` — searches 40, 41, 52, 54, 58 (+3)
+- L35 parameter `_text.child`
+- L35 parameter `_text.element`
+- L39 function `_decode` — searches 57, 82, 83
+- L39 parameter `_decode.entry`
+- L39 parameter `_decode.field`
+- L39 parameter `_decode.kind`
+- L39 parameter `_decode.where`
+- L42 flow `if not text:`
+- L44 flow `try:`
+- L46 flow `except binascii.Error:`
+- L50 function `_ca_chain` — searches 82
+- L50 parameter `_ca_chain.cert`
+- L50 parameter `_ca_chain.root`
+- L50 parameter `_ca_chain.where`
+- L55 flow `while caref and caref not in seen and caref in authorities:`
+- L62 function `read_settings` — searches pfb_dns_proxy.py:700, test_dot.py:60, test_dot.py:71, test_dot.py:80, test_dot.py:86 (+8)
+- L62 parameter `read_settings.path`
+- L65 flow `try:`
+- L67 flow `except OSError as exc:`
+- L69 flow `except ET.ParseError as exc:`
+- L73 flow `if unbound is None:`
+- L76 flow `if not refid:`
+- L79 flow `if cert is None:`
+- L86 flow `int(port) if port.isdecimal() and 0 < int(port) < 65536 else DEFAULT_PORT, b"\n".join(chain), key`
+- L90 function `_refuse_passphrase` — searches 111
+- L97 function `server_context` — searches pfb_dns_proxy.py:701, test_connection_limits.py:70, test_connection_limits.py:394, test_dot.py:166, test_dot.py:176 (+7)
+- L97 parameter `server_context.settings`
+- L104 flow `for name, pem in (("chain.pem", settings.chain_pem), ("key.pem", settings.key_pem)):`
+- L110 flow `try:`
+- L112 flow `except OSError as exc:  # ssl.SSLError is an OSError`
+
+### src/usr/local/pkg/pfblockerng/dns_proxy/pfb_upstream_observer.py
+
+- L24 import `json` — searches pfb_dns_proxy.py:62, pfb_dns_proxy.py:271, pfb_unbound.py:29, pfb_unbound.py:690, pfb_unbound.py:693 (+116)
+- L25 import `socket` — searches pfb_dns_proxy.py:14, pfb_dns_proxy.py:26, pfb_dns_proxy.py:32, pfb_dns_proxy.py:35, pfb_dns_proxy.py:68 (+74)
+- L26 import `TYPE_CHECKING` — searches pyproject.toml:134, pyproject.toml:143, pyproject.toml:158, pyproject.toml:188, unbound_shim.py:1 (+8)
+- L28 flow `if TYPE_CHECKING:`
+- L30 import `MODULE_ERROR` — searches pfb_dns_proxy.py:363, pfb_dns_proxy.py:379, pfb_dns_proxy.py:396, unbound_shim.py:63, unbound_shim.py:374 (+15)
+- L30 import `MODULE_EVENT_MODDONE` — searches pfb_dns_proxy.py:372, pfb_dns_proxy.py:404, unbound_shim.py:59, unbound_shim.py:375, pfb_unbound.py:69 (+7)
+- L30 import `MODULE_EVENT_NEW` — searches pfb_dns_proxy.py:358, unbound_shim.py:57, unbound_shim.py:376, pfb_unbound.py:70, pfb_unbound.py:7407 (+8)
+- L30 import `MODULE_EVENT_PASS` — searches unbound_shim.py:58, unbound_shim.py:377, pfb_unbound.py:71, pfb_unbound.py:7407, pfb_unbound.py:7672 (+5)
+- L30 import `MODULE_FINISHED` — searches pfb_dns_proxy.py:380, unbound_shim.py:64, unbound_shim.py:378, pfb_unbound.py:72, pfb_unbound.py:7308 (+19)
+- L30 import `MODULE_WAIT_MODULE` — searches pfb_dns_proxy.py:359, unbound_shim.py:60, unbound_shim.py:380, pfb_unbound.py:74, pfb_unbound.py:7673 (+10)
+- L30 import `log_warn` — searches pfb_dns_proxy.py:238, pfb_dns_proxy.py:350, pfb_dns_proxy.py:362, pfb_dns_proxy.py:429, pfb_dns_proxy.py:510 (+19)
+- L30 import `register_inplace_cb_query_response` — searches unbound_shim.py:107, unbound_shim.py:410, pfb_unbound.py:101, pfb_unbound.py:1579, pfb_unbound.py:1580 (+9)
+- L41 binding `SOCKET` — searches pfb_dns_proxy.py:93, test_upstream_observer.py:166, 14, 18, 92
+- L43 binding `_sock` — searches test_upstream_observer.py:67, 48, 50, 51, 61 (+3)
+- L44 binding `_warned` — searches 81, 96, 97
+- L47 function `init_standard` — searches pfb_dns_proxy.py:105, pfb_dns_proxy.py:115, pfb_dns_proxy.py:118, pfb_dns_proxy.py:121, pfb_dns_proxy.py:122 (+37)
+- L47 parameter `init_standard.env`
+- L47 parameter `init_standard.id`
+- L49 flow `try:`
+- L52 flow `except OSError as exc:`
+- L55 flow `if not register_inplace_cb_query_response(relay_upstream_response, env, id):`
+- L60 function `deinit` — searches pfb_dns_proxy.py:132, pfb_unbound.py:423, pfb_unbound.py:430, pfb_unbound.py:438, pfb_unbound.py:972 (+2)
+- L60 parameter `deinit.id`
+- L61 flow `if _sock is not None:`
+- L66 function `inform_super` — searches pfb_unbound.py:4033
+- L66 parameter `inform_super.id`
+- L66 parameter `inform_super.qdata`
+- L66 parameter `inform_super.qstate`
+- L66 parameter `inform_super.superqstate`
+- L70 function `operate` — searches pfb_dns_proxy.py:324, pfb_unbound.py:404, pfb_unbound.py:1211, pfb_unbound.py:2188, pfb_unbound.py:2373 (+42)
+- L70 parameter `operate.event`
+- L70 parameter `operate.id`
+- L70 parameter `operate.qdata`
+- L70 parameter `operate.qstate`
+- L71 flow `if event == MODULE_EVENT_NEW or event == MODULE_EVENT_PASS:`
+- L73 flow `elif event == MODULE_EVENT_MODDONE:`
+- L80 function `relay_upstream_response` — searches pfb_dns_proxy.py:420, pfb_dns_proxy.py:596, test_upstream_observer.py:193, test_upstream_observer.py:211, test_upstream_observer.py:212 (+7)
+- L80 parameter `relay_upstream_response.kwargs`
+- L80 parameter `relay_upstream_response.qstate`
+- L80 parameter `relay_upstream_response.response`
+- L82 flow `try:`
+- L85 flow `"client": str(reply_list.query_reply.addr) if reply_list is not None else "",`
+- L91 flow `if _sock is not None:`
+- L93 flow `except OSError:`
+- L95 flow `except Exception as exc:  # noqa: BLE001`
+- L96 flow `if not _warned:  # once: this runs for every upstream response`
+
+### src/usr/local/pkg/pfblockerng/dns_proxy/pfb_dns_proxy.py
+
+- L55 import `annotations` — searches pyproject.toml:190, pyproject.toml:196, dnswire.py:8, pfsense_dot.py:9, proxyv2.py:3 (+22)
+- L57 import `argparse` — searches test_listen_errors.py:11, test_listen_errors.py:67, 670, 671, 708
+- L58 import `asyncio` — searches dot_helpers.py:8, dot_helpers.py:102, dot_helpers.py:103, dot_helpers.py:108, dot_helpers.py:109 (+204)
+- L59 import `contextlib` — searches pfb_unbound.py:40, frontend_helpers.py:6, frontend_helpers.py:320, test_unbound_clause_shape.py:13, test_unbound_clause_shape.py:79 (+1)
+- L60 import `errno` — searches pfb_unbound.py:25, pfb_unbound.py:1028, test_hostile.py:10, test_hostile.py:190, test_listen_errors.py:13 (+6)
+- L61 import `ipaddress` — searches dnswire.py:10, dnswire.py:358, dnswire.py:359, proxyv2.py:5, proxyv2.py:14 (+24)
+- L62 import `json` — searches pfb_upstream_observer.py:24, pfb_upstream_observer.py:92, pfb_unbound.py:29, pfb_unbound.py:690, pfb_unbound.py:693 (+116)
+- L63 import `logging` — searches pfb_unbound.py:30, pfb_unbound.py:31, pfb_unbound.py:1589, pfb_unbound.py:1595, pfb_unbound.py:1603 (+61)
+- L64 import `os` — searches pfsense_dot.py:13, pfsense_dot.py:62, pfsense_dot.py:106, pfsense_dot.py:107, unbound_shim.py:17 (+106)
+- L65 import `pwd` — searches test_privilege_drop.py:12, test_privilege_drop.py:55, test_privilege_drop.py:209, test_privilege_drop.py:259, 142 (+2)
+- L66 import `secrets` — searches pfblockerng.inc:7338, 399
+- L67 import `signal` — searches pyproject.toml:111, pfb_unbound.py:696, pfb_unbound.py:719, pfb_unbound.py:2527, pfb_unbound.py:2541 (+42)
+- L68 import `socket` — searches pfb_upstream_observer.py:14, pfb_upstream_observer.py:25, pfb_upstream_observer.py:43, pfb_upstream_observer.py:50, pfb_upstream_observer.py:53 (+74)
+- L69 import `ssl` — searches pfsense_dot.py:14, pfsense_dot.py:97, pfsense_dot.py:100, pfsense_dot.py:101, pfsense_dot.py:112 (+60)
+- L70 import `stat` — searches pfb_unbound.py:35, pfb_unbound.py:366, pfb_unbound.py:367, pfb_unbound.py:5914, pfb_unbound.py:5930 (+29)
+- L71 import `struct` — searches dnswire.py:12, dnswire.py:78, dnswire.py:277, dnswire.py:285, dnswire.py:319 (+80)
+- L72 import `sys` — searches unbound_shim.py:19, unbound_shim.py:79, unbound_shim.py:80, unbound_shim.py:444, unbound_shim.py:448 (+141)
+- L73 import `traceback` — searches test_connection_limits.py:15, test_connection_limits.py:176, test_connection_limits.py:412, test_connection_limits.py:419, test_connection_limits.py:428 (+2)
+- L74 import `Awaitable` — searches test_integration_unbound.py:17, test_integration_unbound.py:231, test_upstream_observer.py:19, test_upstream_observer.py:391, 98
+- L74 import `Callable` — searches unbound_shim.py:20, unbound_shim.py:75, unbound_shim.py:95, unbound_shim.py:96, pfb_unbound.py:38 (+25)
+- L74 import `Coroutine` — searches 460
+- L74 import `Sequence` — searches unbound_shim.py:20, unbound_shim.py:196, pfb_unbound.py:38, pfb_unbound.py:656, frontend_helpers.py:16 (+8)
+- L75 import `partial` — searches pfb_unbound.py:6158, pfb_unbound.py:6216, pfblockerng.inc:4672, pfblockerng.inc:5325, pfblockerng.inc:7421 (+29)
+- L76 import `ModuleType` — searches unbound_shim.py:22, unbound_shim.py:430, unbound_shim.py:437, frontend_constants.py:9, frontend_constants.py:79 (+5)
+- L77 import `Any` — searches unbound_shim.py:23, unbound_shim.py:75, unbound_shim.py:95, unbound_shim.py:96, unbound_shim.py:110 (+296)
+- L77 import `NamedTuple` — searches 189
+- L79 import `dnswire` — searches unbound_shim.py:25, unbound_shim.py:50, unbound_shim.py:51, unbound_shim.py:176, unbound_shim.py:181 (+310)
+- L80 import `pfsense_dot` — searches test_connection_limits.py:22, test_connection_limits.py:70, test_connection_limits.py:394, test_dot.py:22, test_dot.py:60 (+37)
+- L81 import `proxyv2` — searches test_dot.py:23, test_dot.py:262, test_frontend_e2e.py:20, test_frontend_e2e.py:427, test_frontend_e2e.py:428 (+19)
+- L82 import `unbound_shim` — searches unbound_shim.py:441, conftest.py:1, test_connection_limits.py:24, test_connection_limits.py:192, test_connection_limits.py:225 (+150)
+- L84 binding `LOG_DIR` — searches test_frontend_e2e.py:372, test_frontend_e2e.py:379, 105, 107
+- L85 binding `TCP_IDLE_TIMEOUT` — searches test_connection_limits.py:247, test_connection_limits.py:253, test_hostile.py:210, 539, 540 (+1)
+- L86 binding `RCODE_FORMERR` — searches 340, 344
+- L87 binding `RCODE_SERVFAIL` — searches 351, 381, 410, 412
+- L88 binding `MAX_QUERY_RRS` — searches 339
+- L89 binding `MAX_UDP_INFLIGHT` — searches 303
+- L90 binding `MAX_TCP_CLIENTS` — searches 304
+- L91 binding `TLS_HANDSHAKE_TIMEOUT` — searches test_connection_limits.py:319, test_connection_limits.py:357, test_connection_limits.py:363, 536
+- L92 binding `OBSERVER_SOCKET` — searches pfb_upstream_observer.py:19, test_integration_unbound.py:170, test_no_module.py:268, test_no_module.py:316, test_upstream_observer.py:107 (+9)
+- L95 binding `MAX_REPORT_OPTIONS` — searches test_upstream_observer.py:264, test_upstream_observer.py:282, 277
+- L96 binding `MAX_REPORT_OPTION_HEX` — searches test_upstream_observer.py:263, test_upstream_observer.py:283, 285
+- L97 binding `MAX_REPORT_QNAME` — searches 275
+- L98 binding `Forward` — searches 327, 384
+- L104 function `ensure_stderr_sink` — searches test_frontend_e2e.py:374, test_frontend_e2e.py:380, 117
+- L107 flow `if not os.access(LOG_DIR, os.W_OK):`
+- L111 binding `_stderr_before_boot` — searches 116, 118, 125, 135
+- L114 function `boot` — searches pfb_unbound.py:3074, pfb_unbound.py:3772, pfb_unbound.py:6157, pfb_unbound.py:6268, pfb_unbound.py:6269 (+50)
+- L114 parameter `boot.module_dir`
+- L120 flow `try:`
+- L121 flow `if not module.init_standard(shim.MODULE_ID, shim.module_env()):`
+- L123 flow `except BaseException:`
+- L130 function `shutdown` — searches pfb_unbound.py:3969, pfblockerng.inc:21027, pfblockerng_extra.inc:8201, conftest.py:50, test_dot.py:335 (+3)
+- L130 parameter `shutdown.module`
+- L131 flow `try:`
+- L138 type `DropError` — searches 146, 157, 719, 768
+- L142 function `lookup_user` — searches 723
+- L142 parameter `lookup_user.name`
+- L143 flow `try:`
+- L145 flow `except KeyError:`
+- L149 function `drop_privileges` — searches 735
+- L149 parameter `drop_privileges.account`
+- L152 flow `try:`
+- L156 flow `except OSError as exc:`
+- L163 function `_unmapped` — searches 173
+- L163 parameter `_unmapped.host`
+- L165 flow `if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:`
+- L170 function `proxy_endpoints` — searches test_frontend_e2e.py:349, 530, 578
+- L170 parameter `proxy_endpoints.client`
+- L170 parameter `proxy_endpoints.local`
+- L174 flow `if src.version != dst.version:`
+- L175 flow `dst = ipaddress.ip_address("0.0.0.0" if src.version == 4 else "::")`
+- L179 function `parse_hostport` — searches test_frontend_e2e.py:385, test_frontend_e2e.py:386, test_frontend_e2e.py:389, 690, 741
+- L179 parameter `parse_hostport.value`
+- L181 flow `if not sep or not host or not port.isdigit() or not 0 < int(port) < 65536:`
+- L189 type `Listener` — searches frontend_helpers.py:45, frontend_helpers.py:47, test_connection_limits.py:48, test_connection_limits.py:66, test_connection_limits.py:70 (+18)
+- L190 field `Listener.host` — searches pfb_unbound.py:1756, pfb_unbound.py:4329, pfb_unbound.py:4591, pfb_unbound.py:4593, pfb_unbound.py:4595 (+446)
+- L191 field `Listener.tcp` — searches proxyv2.py:12, proxyv2.py:19, pfblockerng.inc:852, pfblockerng.inc:877, pfblockerng.inc:904 (+63)
+- L192 field `Listener.udp` — searches pfblockerng.inc:852, pfblockerng.inc:877, pfblockerng.inc:904, pfblockerng.inc:18674, pfblockerng.inc:18675 (+50)
+- L194 function `Listener.close` — searches pfb_upstream_observer.py:62, pfb_unbound.py:739, pfb_unbound.py:959, pfb_unbound.py:984, pfb_unbound.py:1016 (+111)
+- L195 flow `for sock in (self.tcp, self.udp):`
+- L196 flow `if sock is not None:`
+- L200 type `ListenError` — searches frontend_helpers.py:46, 225, 237, 719, 731 (+1)
+- L204 function `bind` — searches pfblockerng.inc:469, pfblockerng.inc:3149, pfblockerng.inc:3151, pfblockerng.inc:3163, pfblockerng.inc:3174 (+29)
+- L204 parameter `bind.host`
+- L204 parameter `bind.port`
+- L204 parameter `bind.udp`
+- L210 flow `family = socket.AF_INET6 if ":" in host else socket.AF_INET`
+- L212 flow `try:`
+- L216 flow `if udp:`
+- L220 flow `except BaseException as exc:`
+- L221 flow `for sock in opened:`
+- L223 flow `if isinstance(exc, OSError):`
+- L224 flow `reason = os.strerror(exc.errno) if exc.errno else str(exc)  # create_server() decorates exc.strerror`
+- L230 function `bind_all` — searches 729, 733
+- L230 parameter `bind_all.listen`
+- L230 parameter `bind_all.port`
+- L230 parameter `bind_all.udp`
+- L234 flow `for host in listen:`
+- L235 flow `try:`
+- L237 flow `except ListenError as exc:`
+- L245 function `_edns_for` — searches 253, 259, 399
+- L245 parameter `_edns_for.query`
+- L247 flow `return [] if opt is None else [dnswire.make_opt(do=bool(opt.ttl & 0x8000))]`
+- L250 function `_error` — searches 340, 344, 351, 417
+- L250 parameter `_error.query`
+- L250 parameter `_error.rcode`
+- L256 function `_answer` — searches 418
+- L256 parameter `_answer.msg`
+- L256 parameter `_answer.query`
+- L263 function `_is_u16` — searches 275, 283
+- L263 parameter `_is_u16.value`
+- L267 function `_upstream_report` — searches 425
+- L267 parameter `_upstream_report.data`
+- L270 flow `try:`
+- L273 flow `except (ValueError, TypeError, KeyError, RecursionError) as exc:`
+- L275 flow `if not (isinstance(qname, str) and 0 < len(qname) <= MAX_REPORT_QNAME and _is_u16(qtype) and _is_u16(flags)):`
+- L277 flow `if not (isinstance(client, str) and isinstance(opts, list) and len(opts) <= MAX_REPORT_OPTIONS):`
+- L279 flow `if client:`
+- L282 flow `for opt in opts:`
+- L283 flow `if not (isinstance(opt, list) and len(opt) == 2 and _is_u16(opt[0])):`
+- L285 flow `if not (isinstance(opt[1], str) and len(opt[1]) <= MAX_REPORT_OPTION_HEX):`
+- L297 type `Frontend` — searches frontend_helpers.py:58, frontend_helpers.py:64, test_connection_limits.py:33, test_connection_limits.py:34, test_connection_limits.py:53 (+29)
+- L298 function `Frontend.__init__` — searches unbound_shim.py:155, unbound_shim.py:169, unbound_shim.py:233, unbound_shim.py:260, unbound_shim.py:309 (+26)
+- L300 parameter `Frontend.__init__.module`
+- L301 parameter `Frontend.__init__.upstream`
+- L302 parameter `Frontend.__init__.timeout`
+- L303 parameter `Frontend.__init__.max_udp_inflight`
+- L304 parameter `Frontend.__init__.max_tcp_clients`
+- L306 field write `Frontend.__init__.module` — searches pyproject.toml:161, pyproject.toml:165, pyproject.toml:166, pyproject.toml:204, pfb_upstream_observer.py:12 (+341)
+- L307 field write `Frontend.__init__.upstream` — searches pyproject.toml:120, pfb_upstream_observer.py:2, pfb_upstream_observer.py:7, pfb_upstream_observer.py:10, pfb_upstream_observer.py:14 (+180)
+- L308 field write `Frontend.__init__.timeout` — searches pyproject.toml:78, pyproject.toml:126, pfb_unbound.py:548, pfb_unbound.py:595, pfb_unbound.py:992 (+182)
+- L309 field write `Frontend.__init__.max_udp_inflight` — searches test_hostile.py:155, test_no_module.py:205, 303, 567
+- L310 field write `Frontend.__init__.max_tcp_clients` — searches test_connection_limits.py:196, test_connection_limits.py:229, test_connection_limits.py:256, test_connection_limits.py:276, test_connection_limits.py:301 (+7)
+- L311 field write `Frontend.__init__.udp_inflight` — searches test_no_module.py:215, 567, 570, 572, 586 (+1)
+- L312 field write `Frontend.__init__.udp_overloaded` — searches 568, 569, 588
+- L313 field write `Frontend.__init__.tcp_overloaded` — searches 508, 509, 554
+- L314 field write `Frontend.__init__._servers` — searches 480, 488
+- L315 field write `Frontend.__init__._udp` — searches frontend_helpers.py:188, frontend_helpers.py:195, frontend_helpers.py:199, frontend_helpers.py:200, 483 (+1)
+- L316 field write `Frontend.__init__._clients` — searches test_connection_limits.py:310, 490, 523, 532, 552 (+1)
+- L317 field write `Frontend.__init__._tasks` — searches 462, 466, 500
+- L318 field write `Frontend.__init__._observer` — searches 456, 494, 495, 496
+- L319 field write `Frontend.__init__._malformed_reported` — searches 427, 428
+- L321 function `Frontend._operate` — searches 358, 372, 404
+- L321 parameter `Frontend._operate.event`
+- L321 parameter `Frontend._operate.qstate`
+- L327 function `Frontend.resolve` — searches pfb_upstream_observer.py:29, pfb_unbound.py:66, pfb_unbound.py:384, pfb_unbound.py:2393, pfb_unbound.py:2648 (+43)
+- L327 parameter `Frontend.resolve.client_ip`
+- L327 parameter `Frontend.resolve.forward`
+- L327 parameter `Frontend.resolve.wire`
+- L334 flow `if len(wire) < 12 or wire[2] & 0x80:  # no header, or a response: never answered (no reflection loops)`
+- L337 flow `if (flags >> 11) & 0xF:`
+- L339 flow `if qdcount != 1 or ancount + nscount + arcount > MAX_QUERY_RRS:`
+- L341 flow `try:`
+- L343 flow `except dnswire.WireError:`
+- L347 flow `if self.module is None:`
+- L349 flow `if reply is None:`
+- L357 flow `try:`
+- L359 flow `if state == shim.MODULE_WAIT_MODULE:`
+- L361 flow `if upstream_reply is None:`
+- L368 flow `base_rcode = reply.rcode if reply.rcode not in (shim.RCODE_NOERROR, shim.RCODE_NXDOMAIN) else 0`
+- L373 flow `if qstate.return_msg is unchanged and qstate.return_rcode == base_rcode:`
+- L375 flow `if state == shim.MODULE_RESTART_NEXT:`
+- L377 flow `except Exception:`
+- L380 flow `if state != shim.MODULE_FINISHED:`
+- L384 function `Frontend._chase_cname` — searches 376
+- L384 parameter `Frontend._chase_cname.forward`
+- L384 parameter `Frontend._chase_cname.qstate`
+- L384 parameter `Frontend._chase_cname.query`
+- L394 flow `if planted is None or len(planted.answer) != 1 or planted.answer[0].rtype != dnswire.TYPE_CNAME:`
+- L401 flow `answers = [] if wire is None else dnswire.parse(wire).answers  # an unparseable reply is a SERVFAIL, as above`
+- L406 function `Frontend._send` — searches 382
+- L406 parameter `Frontend._send.qstate`
+- L406 parameter `Frontend._send.query`
+- L406 parameter `Frontend._send.relay`
+- L409 flow `if msg is None and rcode == shim.RCODE_NOERROR:`
+- L412 flow `"reply_servfail" if rcode == RCODE_SERVFAIL else "reply", qstate, msg and msg.rep, rcode`
+- L414 flow `if relay is not None:`
+- L416 flow `if rcode != shim.RCODE_NOERROR or msg is None:`
+- L420 function `Frontend.relay_upstream_response` — searches pfb_upstream_observer.py:55, pfb_upstream_observer.py:80, test_upstream_observer.py:193, test_upstream_observer.py:211, test_upstream_observer.py:212 (+7)
+- L420 parameter `Frontend.relay_upstream_response.data`
+- L424 flow `try:`
+- L426 flow `except ValueError as exc:`
+- L427 flow `if not self._malformed_reported:`
+- L428 field write `Frontend.relay_upstream_response._malformed_reported` — searches 319, 427
+- L433 function `Frontend.serve_observer` — searches test_integration_unbound.py:237, test_upstream_observer.py:314, test_upstream_observer.py:332, test_upstream_observer.py:350, test_upstream_observer.py:366 (+1)
+- L433 parameter `Frontend.serve_observer.path`
+- L437 flow `try:`
+- L439 flow `except FileNotFoundError:`
+- L442 flow `if not stat.S_ISSOCK(mode):`
+- L446 flow `try:`
+- L453 flow `except BaseException:`
+- L456 field write `Frontend.serve_observer._observer` — searches 318, 494, 495, 496
+- L460 function `Frontend.spawn` — searches pfblockerng.inc:16015, pfblockerng.inc:16346, pfblockerng.inc:16361, 573
+- L460 parameter `Frontend.spawn.coro`
+- L465 function `Frontend._task_done` — searches 463
+- L465 parameter `Frontend._task_done.task`
+- L467 flow `if not task.cancelled() and task.exception() is not None:`
+- L470 function `Frontend.serve_listeners` — searches frontend_helpers.py:60, frontend_helpers.py:67, 208, 743, 744
+- L471 parameter `Frontend.serve_listeners.context`
+- L471 parameter `Frontend.serve_listeners.listeners`
+- L477 flow `handler = self._tcp_client if context is None else partial(self._tcp_client, context=context)`
+- L479 flow `for listener in listeners:`
+- L481 flow `if listener.udp is not None:`
+- L487 function `Frontend.stop` — searches pfb_unbound.py:420, pfb_unbound.py:427, pfb_unbound.py:435, pfb_unbound.py:549, pfb_unbound.py:921 (+115)
+- L488 flow `for server in self._servers:`
+- L490 flow `for writer in list(self._clients):`
+- L492 flow `for transport in self._udp:`
+- L494 flow `if self._observer is not None:`
+- L496 field write `Frontend.stop._observer` — searches 318, 456, 494, 495
+- L501 flow `for task in tasks:`
+- L505 function `Frontend._turn_away` — searches 524
+- L505 parameter `Frontend._turn_away.writer`
+- L508 flow `if not self.tcp_overloaded:  # one line per burst, not per connection`
+- L509 field write `Frontend._turn_away.tcp_overloaded` — searches 313, 508, 554
+- L515 function `Frontend._tcp_client` — searches frontend_helpers.py:192, frontend_helpers.py:204, test_connection_limits.py:40, test_connection_limits.py:42, test_connection_limits.py:306 (+2)
+- L516 parameter `Frontend._tcp_client.context`
+- L516 parameter `Frontend._tcp_client.reader`
+- L516 parameter `Frontend._tcp_client.writer`
+- L523 flow `if len(self._clients) >= self.max_tcp_clients:`
+- L527 flow `if peer is None or local is None:  # the peer reset the connection before this handler ran`
+- L533 flow `try:`
+- L535 flow `if context is not None:`
+- L537 flow `while True:`
+- L538 flow `try:`
+- L541 flow `except (asyncio.IncompleteReadError, TimeoutError, OSError):`
+- L544 flow `if reply is not None:`
+- L547 flow `except OSError:`
+- L553 flow `if not self._clients:`
+- L554 field write `Frontend._tcp_client.tcp_overloaded` — searches 313, 508, 509
+- L557 type `_UdpServer` — searches 482
+- L558 function `_UdpServer.__init__` — searches unbound_shim.py:155, unbound_shim.py:169, unbound_shim.py:233, unbound_shim.py:260, unbound_shim.py:309 (+26)
+- L558 parameter `_UdpServer.__init__.frontend`
+- L559 field write `_UdpServer.__init__.frontend` — searches frontend_helpers.py:58, frontend_helpers.py:60, frontend_helpers.py:64, frontend_helpers.py:67, test_connection_limits.py:53 (+145)
+- L560 field write `_UdpServer.__init__.transport` — searches pfb_unbound.py:1117, pfb_unbound.py:1362, pfb_unbound.py:1366, pfb_unbound.py:1702, pfb_unbound.py:2260 (+55)
+- L562 function `_UdpServer.connection_made` — searches frontend_helpers.py:225, test_hostile.py:340
+- L562 parameter `_UdpServer.connection_made.transport`
+- L563 field write `_UdpServer.connection_made.transport` — searches pfb_unbound.py:1117, pfb_unbound.py:1362, pfb_unbound.py:1366, pfb_unbound.py:1702, pfb_unbound.py:2260 (+55)
+- L565 function `_UdpServer.datagram_received` — searches frontend_helpers.py:228, frontend_helpers.py:239, test_hostile.py:142, test_hostile.py:343, test_no_module.py:66 (+2)
+- L565 parameter `_UdpServer.datagram_received.addr`
+- L565 parameter `_UdpServer.datagram_received.data`
+- L567 flow `if frontend.udp_inflight >= frontend.max_udp_inflight:`
+- L568 flow `if not frontend.udp_overloaded:  # one line per flood, not per packet`
+- L575 function `_UdpServer._handle` — searches 573
+- L575 parameter `_UdpServer._handle.addr`
+- L575 parameter `_UdpServer._handle.data`
+- L577 flow `try:`
+- L583 flow `if reply is not None:`
+- L587 flow `if self.frontend.udp_inflight == 0:`
+- L591 type `_ObserverServer` — searches 451
+- L592 function `_ObserverServer.__init__` — searches unbound_shim.py:155, unbound_shim.py:169, unbound_shim.py:233, unbound_shim.py:260, unbound_shim.py:309 (+26)
+- L592 parameter `_ObserverServer.__init__.frontend`
+- L593 field write `_ObserverServer.__init__.frontend` — searches frontend_helpers.py:58, frontend_helpers.py:60, frontend_helpers.py:64, frontend_helpers.py:67, test_connection_limits.py:53 (+145)
+- L595 function `_ObserverServer.datagram_received` — searches frontend_helpers.py:228, frontend_helpers.py:239, test_hostile.py:142, test_hostile.py:343, test_no_module.py:66 (+2)
+- L595 parameter `_ObserverServer.datagram_received.addr`
+- L595 parameter `_ObserverServer.datagram_received.data`
+- L599 type `_ReplyCatcher` — searches 619
+- L600 function `_ReplyCatcher.__init__` — searches unbound_shim.py:155, unbound_shim.py:169, unbound_shim.py:233, unbound_shim.py:260, unbound_shim.py:309 (+26)
+- L600 parameter `_ReplyCatcher.__init__.query_id`
+- L600 parameter `_ReplyCatcher.__init__.result`
+- L601 field write `_ReplyCatcher.__init__.query_id` — searches 600, 605
+- L602 field write `_ReplyCatcher.__init__.result` — searches pfb_unbound.py:203, pfb_unbound.py:204, pfb_unbound.py:206, pfb_unbound.py:270, pfb_unbound.py:2596 (+336)
+- L604 function `_ReplyCatcher.datagram_received` — searches frontend_helpers.py:228, frontend_helpers.py:239, test_hostile.py:142, test_hostile.py:343, test_no_module.py:66 (+2)
+- L604 parameter `_ReplyCatcher.datagram_received.addr`
+- L604 parameter `_ReplyCatcher.datagram_received.data`
+- L605 flow `if data[:2] == self.query_id and not self.result.done():`
+- L608 function `_ReplyCatcher.error_received`
+- L608 parameter `_ReplyCatcher.error_received.exc`
+- L609 flow `if not self.result.done():`
+- L613 function `_forward_udp` — searches 580
+- L613 parameter `_forward_udp.header`
+- L613 parameter `_forward_udp.timeout`
+- L613 parameter `_forward_udp.upstream`
+- L613 parameter `_forward_udp.wire`
+- L617 flow `try:`
+- L621 flow `except OSError:  # out of descriptors: the caller says so once, as for any silence from Unbound`
+- L623 flow `try:`
+- L626 flow `except (TimeoutError, OSError):`
+- L632 type `_TcpUpstream` — searches 531
+- L635 function `_TcpUpstream.__init__` — searches unbound_shim.py:155, unbound_shim.py:169, unbound_shim.py:233, unbound_shim.py:260, unbound_shim.py:309 (+26)
+- L635 parameter `_TcpUpstream.__init__.header`
+- L635 parameter `_TcpUpstream.__init__.timeout`
+- L635 parameter `_TcpUpstream.__init__.upstream`
+- L636 field write `_TcpUpstream.__init__.upstream` — searches pyproject.toml:120, pfb_upstream_observer.py:2, pfb_upstream_observer.py:7, pfb_upstream_observer.py:10, pfb_upstream_observer.py:14 (+180)
+- L637 field write `_TcpUpstream.__init__.header` — searches dnswire.py:267, pfb_upstream_observer.py:15, proxyv2.py:1, proxyv2.py:12, unbound_shim.py:42 (+567)
+- L638 field write `_TcpUpstream.__init__.timeout` — searches pyproject.toml:78, pyproject.toml:126, pfb_unbound.py:548, pfb_unbound.py:595, pfb_unbound.py:992 (+182)
+- L639 field write `_TcpUpstream.__init__._reader` — searches 646, 647, 653, 654, 664
+- L640 field write `_TcpUpstream.__init__._writer` — searches 644, 646, 647, 650, 651 (+4)
+- L642 function `_TcpUpstream.__call__` — searches frontend_helpers.py:124, test_safesearch.py:74
+- L642 parameter `_TcpUpstream.__call__.wire`
+- L643 flow `for _ in range(2):`
+- L645 flow `try:`
+- L646 flow `if self._reader is None or self._writer is None:`
+- L647 field write `_TcpUpstream.__call__._reader` — searches 639, 646, 653, 654, 664
+- L647 field write `_TcpUpstream.__call__._writer` — searches 640, 644, 646, 650, 651 (+4)
+- L655 flow `except (OSError, asyncio.IncompleteReadError, TimeoutError):`
+- L657 flow `if not reused:  # a connection Unbound closed while idle gets one fresh try, nothing else does`
+- L661 function `_TcpUpstream.close` — searches pfb_upstream_observer.py:62, pfb_unbound.py:739, pfb_unbound.py:959, pfb_unbound.py:984, pfb_unbound.py:1016 (+111)
+- L662 flow `if self._writer is not None:`
+- L664 field write `_TcpUpstream.close._reader` — searches 639, 646, 647, 653, 654
+- L664 field write `_TcpUpstream.close._writer` — searches 640, 644, 646, 647, 650 (+4)
+- L670 function `parse_args` — searches test_dot.py:239, test_dot.py:294, test_dot.py:296, test_frontend_e2e.py:393, test_frontend_e2e.py:395 (+11)
+- L670 parameter `parse_args.argv`
+- L672 option `--listen` — searches pfblockerng.inc:3145, pfblockerng.inc:3979, pfblockerng.inc:4002, pfblockerng.inc:4011, pfblockerng.inc:4013 (+56)
+- L673 option `--port` — searches pfsense_dot.py:4, pfsense_dot.py:30, pfsense_dot.py:84, pfsense_dot.py:86, unbound_shim.py:294 (+352)
+- L674 option `--upstream` — searches pyproject.toml:120, pfb_upstream_observer.py:2, pfb_upstream_observer.py:7, pfb_upstream_observer.py:10, pfb_upstream_observer.py:14 (+180)
+- L675 option `--module-dir` — searches unbound_shim.py:431, unbound_shim.py:437, unbound_shim.py:438, unbound_shim.py:442, unbound_shim.py:444 (+76)
+- L678 option `--timeout` — searches pyproject.toml:78, pyproject.toml:126, pfb_unbound.py:548, pfb_unbound.py:595, pfb_unbound.py:992 (+182)
+- L679 option `--dot` — searches pfsense_dot.py:5, pfsense_dot.py:102, pfb_unbound.py:1100, pfb_unbound.py:1244, pfb_unbound.py:2372 (+60)
+- L680 option `--pfsense-config` — searches test_dot.py:295, test_dot.py:297, 724
+- L686 option `--user` — searches pfb_unbound.py:826, pfb_unbound.py:833, pfb_unbound.py:852, pfb_unbound.py:1490, pfb_unbound.py:1777 (+219)
+- L687 option `--no-module` — searches test_no_module.py:227, test_no_module.py:228, test_privilege_drop.py:47, test_privilege_drop.py:49, test_privilege_drop.py:94 (+3)
+- L689 flow `try:`
+- L691 flow `except ValueError as exc:`
+- L696 function `_dot_setup` — searches 724
+- L696 parameter `_dot_setup.config_path`
+- L699 flow `try:`
+- L702 flow `except pfsense_dot.DotConfigError as exc:`
+- L707 function `serve` — searches pfb_unbound.py:3199, pfb_unbound.py:6070, pfblockerng.inc:1693, pfblockerng.inc:12377, pfblockerng.inc:22661 (+25)
+- L708 parameter `serve.args`
+- L710 parameter `serve.stop`
+- L711 parameter `serve.on_ready`
+- L723 flow `account = lookup_user(args.user) if args.user is not None else None`
+- L724 flow `dot, dot_context = _dot_setup(args.pfsense_config) if args.dot else (None, None)`
+- L728 flow `try:`
+- L730 flow `if not listeners:`
+- L732 flow `if dot is not None:`
+- L734 flow `if account is not None:`
+- L736 flow `module = None if args.no_module else boot(args.module_dir)`
+- L737 flow `except BaseException:`
+- L738 flow `for listener in (*listeners, *dot_listeners):`
+- L742 flow `try:`
+- L745 flow `if module is not None:`
+- L746 flow `try:`
+- L748 flow `except OSError as exc:`
+- L752 flow `if on_ready is not None:`
+- L754 flow `if stop is None:`
+- L756 flow `for sig in (signal.SIGINT, signal.SIGTERM):`
+- L761 flow `if module is not None:`
+- L765 function `main` — searches pfb_unbound.py:3035, pfblockerng.inc:278, pfblockerng.inc:5521, pfblockerng.inc:5529, pfblockerng.inc:5585 (+18)
+- L765 parameter `main.argv`
+- L766 flow `try:`
+- L768 flow `except (DropError, ListenError) as exc:`
+- L774 flow `if __name__ == "__main__":`
+
+### src/usr/local/pkg/pfblockerng/dns_proxy/dnswire.py
+
+- L8 import `annotations` — searches pyproject.toml:190, pyproject.toml:196, pfb_dns_proxy.py:55, pfsense_dot.py:9, proxyv2.py:3 (+22)
+- L10 import `ipaddress` — searches pfb_dns_proxy.py:61, pfb_dns_proxy.py:163, pfb_dns_proxy.py:164, pfb_dns_proxy.py:165, pfb_dns_proxy.py:175 (+24)
+- L11 import `shlex` — searches 341
+- L12 import `struct` — searches pfb_dns_proxy.py:71, pfb_dns_proxy.py:336, pfb_dns_proxy.py:539, pfb_dns_proxy.py:545, pfb_dns_proxy.py:651 (+80)
+- L13 import `dataclass` — searches pfsense_dot.py:17, pfsense_dot.py:28, unbound_shim.py:21, unbound_shim.py:121, unbound_shim.py:126 (+37)
+- L13 import `field` — searches pfsense_dot.py:39, pfsense_dot.py:40, pfsense_dot.py:43, pfsense_dot.py:47, pfb_unbound.py:41 (+207)
+- L15 binding `QR` — searches pfb_dns_proxy.py:252, pfb_dns_proxy.py:258, unbound_shim.py:50, unboundmodule.py:102, frontend_helpers.py:88 (+20)
+- L16 binding `AA` — searches pfb_dns_proxy.py:30, pfb_dns_proxy.py:258, pfb_upstream_observer.py:9, unbound_shim.py:50, unbound_shim.py:245 (+15)
+- L17 binding `TC` — searches unbound_shim.py:50
+- L18 binding `RD` — searches pfb_dns_proxy.py:251, pfb_dns_proxy.py:252, pfb_dns_proxy.py:258, pfb_dns_proxy.py:399, unbound_shim.py:50 (+22)
+- L19 binding `RA` — searches pfb_dns_proxy.py:30, pfb_dns_proxy.py:252, pfb_dns_proxy.py:258, pfb_upstream_observer.py:9, unbound_shim.py:51 (+30)
+- L20 binding `CD` — searches pfb_dns_proxy.py:251, pfb_dns_proxy.py:252, pfb_dns_proxy.py:258, unbound_shim.py:51, unbound_shim.py:249 (+1)
+- L22 binding `CLASS_IN` — searches test_dnswire.py:12, test_safesearch.py:153, 93, 380
+- L23 binding `TYPE_A` — searches frontend_helpers.py:32, test_connection_limits.py:29, test_dnswire.py:29, test_dnswire.py:45, test_dnswire.py:63 (+54)
+- L24 binding `TYPE_NS` — searches 62
+- L25 binding `TYPE_CNAME` — searches pfb_dns_proxy.py:394, test_dnswire.py:65, test_dnswire.py:76, test_dnswire.py:78, test_dnswire.py:124 (+7)
+- L26 binding `TYPE_SOA` — searches test_dnswire.py:71, test_dnswire.py:80, test_dnswire.py:128, test_frontend_e2e.py:90, test_frontend_e2e.py:122 (+2)
+- L27 binding `TYPE_PTR` — searches 70
+- L28 binding `TYPE_MX` — searches test_dnswire.py:79, test_frontend_e2e.py:88, 72
+- L29 binding `TYPE_TXT` — searches test_dnswire.py:66, test_dnswire.py:125, test_frontend_e2e.py:129, test_frontend_e2e.py:133, test_hostile.py:315 (+6)
+- L30 binding `TYPE_AAAA` — searches test_dnswire.py:52, test_dnswire.py:64, test_dnswire.py:123, test_frontend_e2e.py:80, test_frontend_e2e.py:82 (+11)
+- L31 binding `TYPE_SRV` — searches test_dnswire.py:91
+- L32 binding `TYPE_OPT` — searches pfb_dns_proxy.py:246, unbound_shim.py:206, unbound_shim.py:255, frontend_helpers.py:93, frontend_helpers.py:94 (+7)
+- L33 binding `TYPE_RRSIG` — searches unbound_shim.py:210
+- L35 binding `_TYPE_NAMES` — searches 86
+- L61 binding `_NAME_LAYOUTS` — searches 243
+- L75 binding `_MAX_NAME` — searches 184, 185, 233, 234
+- L76 binding `_MAX_LABEL` — searches 182, 183
+- L77 binding `_MAX_HOPS` — searches 201, 224, 225
+- L78 binding `_HEADER` — searches 266, 268, 269, 271, 302
+- L81 type `WireError` — searches pfb_dns_proxy.py:343, test_dnswire.py:9, test_dnswire.py:163, test_dnswire.py:168, test_dnswire.py:173 (+24)
+- L85 function `type_str` — searches pfb_dns_proxy.py:350, pfb_dns_proxy.py:362, unbound_shim.py:123, unbound_shim.py:185, unbound_shim.py:219 (+13)
+- L85 parameter `type_str.rtype`
+- L90 type `Question` — searches pfb_dns_proxy.py:398, unbound_shim.py:248, unboundmodule.py:429, frontend_helpers.py:41, test_dnswire.py:9 (+10)
+- L91 field `Question.name` — searches pyproject.toml:8, pyproject.toml:167, pfb_dns_proxy.py:97, pfb_dns_proxy.py:142, pfb_dns_proxy.py:144 (+638)
+- L92 field `Question.qtype` — searches pfb_dns_proxy.py:272, pfb_dns_proxy.py:275, pfb_dns_proxy.py:276, pfb_dns_proxy.py:288, pfb_dns_proxy.py:350 (+55)
+- L93 field `Question.qclass` — searches pfb_dns_proxy.py:354, pfb_dns_proxy.py:398, unbound_shim.py:169, unbound_shim.py:172, unbound_shim.py:189 (+14)
+- L97 type `RR` — searches pfb_dns_proxy.py:245, unbound_shim.py:196, unbound_shim.py:231, unbound_shim.py:237, unbound_shim.py:238 (+30)
+- L98 field `RR.name` — searches pyproject.toml:8, pyproject.toml:167, pfb_dns_proxy.py:97, pfb_dns_proxy.py:142, pfb_dns_proxy.py:144 (+638)
+- L99 field `RR.rtype` — searches pfb_dns_proxy.py:246, pfb_dns_proxy.py:394, unbound_shim.py:206, unbound_shim.py:210, unbound_shim.py:217 (+52)
+- L100 field `RR.rclass` — searches unbound_shim.py:211, unbound_shim.py:217, unbound_shim.py:220, test_dnswire.py:111, test_dnswire.py:135 (+6)
+- L101 field `RR.ttl` — searches pfb_dns_proxy.py:247, unbound_shim.py:155, unbound_shim.py:157, unbound_shim.py:208, unbound_shim.py:214 (+28)
+- L102 field `RR.rdata` — searches pfb_dns_proxy.py:398, unbound_shim.py:130, unbound_shim.py:192, unbound_shim.py:193, unbound_shim.py:210 (+55)
+- L106 type `Message` — searches pfb_dns_proxy.py:245, pfb_dns_proxy.py:250, pfb_dns_proxy.py:253, pfb_dns_proxy.py:256, pfb_dns_proxy.py:260 (+41)
+- L107 field `Message.id` — searches pfb_dns_proxy.py:253, pfb_dns_proxy.py:260, pfb_upstream_observer.py:47, pfb_upstream_observer.py:55, pfb_upstream_observer.py:60 (+262)
+- L108 field `Message.flags` — searches pfb_dns_proxy.py:252, pfb_dns_proxy.py:253, pfb_dns_proxy.py:258, pfb_dns_proxy.py:260, pfb_dns_proxy.py:272 (+109)
+- L109 field `Message.questions` — searches pfb_dns_proxy.py:253, pfb_dns_proxy.py:260, pfb_dns_proxy.py:346, unbound_shim.py:251, frontend_helpers.py:96 (+27)
+- L110 field `Message.answers` — searches pfb_dns_proxy.py:401, pfb_dns_proxy.py:402, unbound_shim.py:231, unbound_shim.py:256, pfb_unbound.py:1772 (+72)
+- L111 field `Message.authority` — searches pfb_dns_proxy.py:88, pfb_dns_proxy.py:260, unbound_shim.py:238, unbound_shim.py:242, unbound_shim.py:243 (+52)
+- L112 field `Message.additional` — searches pfb_dns_proxy.py:88, pfb_dns_proxy.py:246, pfb_dns_proxy.py:253, pfb_dns_proxy.py:259, pfb_dns_proxy.py:260 (+34)
+- L115 function `Message.rcode` — searches pfb_dns_proxy.py:250, pfb_dns_proxy.py:252, pfb_dns_proxy.py:366, pfb_dns_proxy.py:368, pfb_dns_proxy.py:407 (+71)
+- L119 function `Message.opcode` — searches pfb_unbound.py:5269, test_dnswire.py:51
+- L123 function `make_opt` — searches pfb_dns_proxy.py:247, frontend_helpers.py:40, test_dnswire.py:110, test_unbound_shim.py:274, test_unbound_shim.py:289
+- L123 parameter `make_opt.do`
+- L123 parameter `make_opt.udp_size`
+- L125 flow `return RR(".", TYPE_OPT, udp_size, 0x8000 if do else 0, b"")`
+- L131 function `_label_text` — searches 144
+- L131 parameter `_label_text.label`
+- L133 flow `for octet in label:`
+- L134 flow `if octet in (0x2E, 0x5C):`
+- L136 flow `elif 0x21 <= octet <= 0x7E:`
+- L143 function `labels_to_text` — searches 195, 279, 290
+- L143 parameter `labels_to_text.labels`
+- L147 function `name_to_labels` — searches unbound_shim.py:181, unbound_shim.py:276, 190, 314, 379
+- L147 parameter `name_to_labels.name`
+- L149 flow `if name == ".":`
+- L151 flow `if not name:`
+- L156 flow `while i < len(name):`
+- L158 flow `if char == "\\":`
+- L160 flow `if i >= len(name):`
+- L163 flow `if name[i].isdigit():`
+- L164 flow `if len(digits) != 3 or not digits.isdigit() or int(digits) > 255:`
+- L172 flow `if char == ".":`
+- L173 flow `if not current:`
+- L180 flow `if current:`
+- L182 flow `if any(len(label) > _MAX_LABEL for label in labels):`
+- L184 flow `if sum(len(label) + 1 for label in labels) + 1 > _MAX_NAME:`
+- L189 function `encode_name` — searches unbound_shim.py:176, test_dnswire.py:102, test_dnswire.py:199, test_dnswire.py:208, test_dnswire.py:213 (+8)
+- L189 parameter `encode_name.name`
+- L193 function `name_from_rdata` — searches pfb_dns_proxy.py:398
+- L193 parameter `name_from_rdata.rdata`
+- L198 function `_read_labels` — searches 195, 250, 274, 282
+- L198 parameter `_read_labels.data`
+- L198 parameter `_read_labels.pos`
+- L209 flow `while True:`
+- L210 flow `if cur >= len(data):`
+- L213 flow `if octet == 0:`
+- L214 flow `return labels, (end if end is not None else cur + 1)`
+- L215 flow `if octet & 0xC0 == 0xC0:`
+- L216 flow `if cur + 1 >= len(data):`
+- L219 flow `if end is None:`
+- L221 flow `if target >= cur:`
+- L224 flow `if hops > _MAX_HOPS:`
+- L228 flow `if octet & 0xC0:`
+- L230 flow `if cur + 1 + octet > len(data):`
+- L233 flow `if wire_len > _MAX_NAME:`
+- L242 function `_expand_rdata` — searches 290
+- L242 parameter `_expand_rdata.data`
+- L242 parameter `_expand_rdata.end`
+- L242 parameter `_expand_rdata.rtype`
+- L242 parameter `_expand_rdata.start`
+- L244 flow `if layout is None:`
+- L248 flow `for part in layout:`
+- L249 flow `if part is None:`
+- L251 flow `if cur > end:`
+- L255 flow `if cur + part > end:`
+- L259 flow `if cur != end:`
+- L264 function `parse` — searches pyproject.toml:56, pfb_dns_proxy.py:328, pfb_dns_proxy.py:342, pfb_dns_proxy.py:365, pfb_dns_proxy.py:401 (+214)
+- L264 parameter `parse.data`
+- L266 flow `if len(data) < _HEADER.size:`
+- L269 flow `if qdcount * 5 + (ancount + nscount + arcount) * 11 > len(data) - _HEADER.size:`
+- L273 flow `for _ in range(qdcount):`
+- L275 flow `if pos + 4 > len(data):`
+- L280 flow `for section, count in ((message.answers, ancount), (message.authority, nscount), (message.additional, arcount)):`
+- L281 flow `for _ in range(count):`
+- L283 flow `if pos + 10 > len(data):`
+- L287 flow `if pos + rdlength > len(data):`
+- L299 function `encode` — searches pfb_dns_proxy.py:253, pfb_dns_proxy.py:260, pfb_dns_proxy.py:400, pfb_upstream_observer.py:92, pfb_unbound.py:172 (+40)
+- L299 parameter `encode.message`
+- L313 function `encode.put_name` — searches 328, 331
+- L313 parameter `encode.put_name.name`
+- L316 flow `for i, label in enumerate(labels):`
+- L318 flow `if suffix in seen:`
+- L321 flow `if len(out) < 0x4000:`
+- L327 flow `for question in message.questions:`
+- L330 flow `for rr in (*message.answers, *message.authority, *message.additional):`
+- L340 function `_txt_rdata` — searches 361
+- L340 parameter `_txt_rdata.rest`
+- L342 flow `if not strings or any(len(s) > 255 for s in strings):`
+- L347 function `_soa_rdata` — searches 362
+- L347 parameter `_soa_rdata.rest`
+- L349 flow `if len(fields) != 7:`
+- L352 flow `if any(not 0 <= number <= 0xFFFFFFFF for number in numbers):`
+- L357 binding `_TEXT_RDATA` — searches 376, 378
+- L366 function `rr_from_text` — searches unbound_shim.py:278, frontend_helpers.py:95, frontend_helpers.py:96, frontend_helpers.py:121, test_dnswire.py:31 (+11)
+- L366 parameter `rr_from_text.line`
+- L369 flow `if len(parts) < 5:`
+- L372 flow `if not ttl.isdigit() or int(ttl) > 0xFFFFFFFF:`
+- L374 flow `if rclass.upper() != "IN":`
+- L376 flow `if rtype.upper() not in _TEXT_RDATA:`
