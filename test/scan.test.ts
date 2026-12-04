@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { beforeAll, describe, expect, it } from "vitest";
@@ -244,32 +244,86 @@ describe("P4 engines", () => {
     expect(result.findings[0]!.message).toMatch(/lodash@4\.17\.15/);
   });
 
-  it("govulncheck reports a reachable Go vulnerability at the module's call site", async () => {
-    mkdirSync(join(repo, "gosvc/cmd"), { recursive: true });
-    writeFileSync(
-      join(repo, "gosvc/go.mod"),
-      "module example.com/gosvc\n\ngo 1.21\n\nrequire golang.org/x/text v0.3.5\n",
-    );
-    writeFileSync(
-      join(repo, "gosvc/go.sum"),
+  describe("govulncheck", () => {
+    const GO_SUM =
       "golang.org/x/text v0.3.5 h1:i6eZZ+zk0SOf0xgBpEpPD18qWcJda6q1sxt3S0kzyUQ=\n" +
-        "golang.org/x/text v0.3.5/go.mod h1:5Zoc/QRtKVWzQhOtBMvqHzDpF6irO9z98xDceosuGiQ=\n" +
-        "golang.org/x/tools v0.0.0-20180917221912-90fa682c2a6e/go.mod h1:n7NCudcB/nEzxVGmLbDWY5pfWTLqBcC2KZ6jyYvM4mQ=\n",
-    );
-    writeFileSync(
-      join(repo, "gosvc/cmd/main.go"),
-      'package main\n\nimport (\n\t"fmt"\n\t"net/http"\n\n\t"golang.org/x/text/language"\n)\n\nfunc main() {\n\tt, _ := language.Parse("en")\n\tfmt.Println(t, http.CanonicalHeaderKey("x"))\n}\n',
-    );
-    const result = await scan({ repo, files: ["gosvc/cmd/main.go"], engines: ["govulncheck"] });
-    expect(result.findings.find((f) => f.rule === "GO-2021-0113")).toMatchObject({
-      engine: "govulncheck",
-      file: "gosvc/cmd/main.go",
-      line: 11,
-      message: expect.stringMatching(/^golang\.org\/x\/text@v0\.3\.5 golang\.org\/x\/text\/language\.Parse: .*\(fixed in v0\.3\.7\)$/),
+      "golang.org/x/text v0.3.5/go.mod h1:5Zoc/QRtKVWzQhOtBMvqHzDpF6irO9z98xDceosuGiQ=\n" +
+      "golang.org/x/tools v0.0.0-20180917221912-90fa682c2a6e/go.mod h1:n7NCudcB/nEzxVGmLbDWY5pfWTLqBcC2KZ6jyYvM4mQ=\n";
+
+    beforeAll(() => {
+      mkdirSync(join(repo, "gosvc/cmd"), { recursive: true });
+      mkdirSync(join(repo, "gosvc/lib"), { recursive: true });
+      // A quoted module path is valid go.mod syntax and must still match the trace frames.
+      writeFileSync(join(repo, "gosvc/go.mod"), 'module "example.com/gosvc"\n\ngo 1.21\n\nrequire golang.org/x/text v0.3.5\n');
+      writeFileSync(join(repo, "gosvc/go.sum"), GO_SUM);
+      writeFileSync(
+        join(repo, "gosvc/lib/lib.go"),
+        // Parse and MustParse on one line: two hits of one advisory at one call site.
+        'package lib\n\nimport "golang.org/x/text/language"\n\nfunc Tag(s string) string {\n\tt, _ := language.Parse(s); return language.MustParse(s).String() + t.String()\n}\n',
+      );
+      writeFileSync(
+        join(repo, "gosvc/cmd/main.go"),
+        'package main\n\nimport (\n\t"fmt"\n\t"net/http"\n\n\t"example.com/gosvc/lib"\n)\n\nfunc main() {\n\tfmt.Println(lib.Tag("en"), http.CanonicalHeaderKey("x"))\n}\n',
+      );
+      // A fixture module under testdata/ that does not build; the go command skips such dirs.
+      mkdirSync(join(repo, "gosvc/testdata/broken"), { recursive: true });
+      writeFileSync(join(repo, "gosvc/testdata/broken/go.mod"), "module example.com/broken\n\ngo 1.21\n");
+      writeFileSync(join(repo, "gosvc/testdata/broken/x.go"), 'package x\n\nimport _ "nope.invalid/x"\n');
     });
-    // The net/http call reaches stdlib vulnerabilities while the host Go is older than
-    // their fix; those describe Leveret's toolchain, not the reviewed module.
-    expect(result.findings.filter((f) => f.message.startsWith("stdlib@"))).toEqual([]);
+
+    it("reports a reachable vulnerability at the nearest call site in the module", async () => {
+      const result = await scan({
+        repo,
+        files: ["gosvc/cmd/main.go", "gosvc/testdata/broken/x.go"],
+        engines: ["govulncheck"],
+      });
+      expect(result.engines[0]).toMatchObject({ engine: "govulncheck", status: "findings" });
+      const hits = result.findings.filter((f) => f.rule === "GO-2021-0113");
+      expect(hits).toHaveLength(1);
+      expect(hits[0]).toMatchObject({
+        engine: "govulncheck",
+        file: "gosvc/lib/lib.go",
+        line: 6,
+        message: expect.stringMatching(/^golang\.org\/x\/text@v0\.3\.5 golang\.org\/x\/text\/language\.(Must)?Parse: .*\(fixed in v0\.3\.7\)$/),
+      });
+      // The net/http call reaches stdlib vulnerabilities while the host Go is older than
+      // their fix; those describe Leveret's toolchain, not the reviewed module.
+      expect(result.findings.filter((f) => f.message.startsWith("stdlib@"))).toEqual([]);
+    });
+
+    it("supersedes osv-scanner's go.mod finding for an advisory the code reaches", async () => {
+      const result = await scan({
+        repo,
+        files: ["gosvc/go.mod", "gosvc/cmd/main.go"],
+        engines: ["govulncheck", "osv-scanner"],
+      });
+      const osv = result.findings.filter((f) => f.engine === "osv-scanner").map((f) => f.rule);
+      // One finding per advisory: the GHSA alias of a GO- record is not reported again.
+      expect(new Set(osv).size).toBe(osv.length);
+      expect(osv.some((r) => r.startsWith("GHSA-"))).toBe(false);
+      // Reached advisories keep only the call site; unreached ones stay on go.mod.
+      expect(osv).not.toContain("GO-2021-0113");
+      expect(osv).toContain("GO-2022-1059");
+      expect(result.findings.some((f) => f.engine === "govulncheck" && f.rule === "GO-2021-0113")).toBe(true);
+    });
+
+    it("never fetches the toolchain a reviewed go.mod asks for", async () => {
+      mkdirSync(join(repo, "gonew"), { recursive: true });
+      writeFileSync(join(repo, "gonew/go.mod"), "module example.com/gonew\n\ngo 1.99\n");
+      writeFileSync(join(repo, "gonew/x.go"), "package x\n");
+      const result = await scan({ repo, files: ["gonew/x.go"], engines: ["govulncheck"] });
+      expect(result.engines[0]).toMatchObject({ status: "error", detail: expect.stringContaining("GOTOOLCHAIN=local") });
+    });
+
+    it("refuses a go.mod that is a symlink", async () => {
+      const outside = mkdtempSync(join(tmpdir(), "leveret-gomod-"));
+      writeFileSync(join(outside, "go.mod"), "module example.com/outside\n\ngo 1.21\n");
+      mkdirSync(join(repo, "golink"), { recursive: true });
+      symlinkSync(join(outside, "go.mod"), join(repo, "golink/go.mod"));
+      writeFileSync(join(repo, "golink/x.go"), "package x\n");
+      const result = await scan({ repo, files: ["golink/x.go"], engines: ["govulncheck"] });
+      expect(result.engines[0]).toMatchObject({ status: "error", detail: expect.stringContaining("not a regular file") });
+    });
   });
 
   it("profile-declared custom semgrep rules surface with their own rule id", async () => {

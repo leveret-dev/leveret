@@ -1,6 +1,7 @@
-import { existsSync, readFileSync } from "node:fs";
+import { lstatSync, realpathSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { run, safeChildEnvironment, scratchPath, which } from "../exec.js";
+import { defaultChildEnvironment, run, scratchPath, which } from "../exec.js";
+import { pathIsInside } from "../path.js";
 import type { Finding, Severity } from "../findings.js";
 
 export interface ScanContext {
@@ -265,6 +266,7 @@ const osvScanner: Engine = {
         packages: {
           package: { name: string; version: string };
           vulnerabilities: { id: string; summary?: string }[];
+          groups?: { ids: string[] }[];
         }[];
       }[];
     };
@@ -275,14 +277,19 @@ const osvScanner: Engine = {
         ? res.source.path.slice(ctx.repo.length + 1)
         : res.source.path;
       for (const p of res.packages) {
-        for (const v of p.vulnerabilities) {
+        // One advisory often has several records (GO-2021-0113 and its GHSA alias);
+        // osv groups them, and each group is one finding, named by its Go ID when it has one.
+        const groups = p.groups ?? p.vulnerabilities.map((v) => ({ ids: [v.id] }));
+        for (const { ids } of groups) {
+          const id = ids.find((i) => i.startsWith("GO-")) ?? ids[0]!;
+          const summary = p.vulnerabilities.find((v) => ids.includes(v.id) && v.summary)?.summary ?? id;
           findings.push({
             engine: "osv-scanner",
-            rule: v.id,
+            rule: id,
             severity: "warning" as Severity,
             file,
             line: 1, // lockfiles have no meaningful line for a dependency
-            message: `${p.package.name}@${p.package.version}: ${v.summary ?? v.id}`,
+            message: `${p.package.name}@${p.package.version}: ${summary}`,
           });
         }
       }
@@ -292,12 +299,15 @@ const osvScanner: Engine = {
 };
 
 /** Nearest directory at or above `file` (repo-relative) that holds a go.mod, or null. */
-function goModuleRoot(repo: string, file: string): string | null {
+export function goModuleRoot(repo: string, file: string): string | null {
   for (let dir = dirname(file); ; dir = dirname(dir)) {
-    if (existsSync(join(repo, dir, "go.mod"))) return dir;
+    if (lstatSync(join(repo, dir, "go.mod"), { throwIfNoEntry: false })) return dir;
     if (dir === "." || dir === "/") return null;
   }
 }
+
+/** Directories the go command itself skips in `./...` patterns. */
+const goIgnored = (root: string) => root.split("/").some((d) => d === "testdata" || d === "vendor" || /^[._]./.test(d));
 
 interface GovulnFrame {
   module: string;
@@ -308,48 +318,61 @@ interface GovulnFrame {
   position?: { filename: string; line: number } | null;
 }
 
+interface GovulnFinding {
+  osv: string;
+  fixed_version?: string;
+  trace: GovulnFrame[];
+}
+
 const govulncheck: Engine = {
   id: "govulncheck",
   bin: "govulncheck",
   // Reachability changes with any Go source edit, not only go.mod, so every Go file selects.
   select: (ctx) => ctx.files.filter((f) => f.endsWith(".go") || ["go.mod", "go.sum"].includes(f.split("/").pop() ?? "")),
   async scan(ctx, selected) {
-    const roots = [...new Set(selected.map((f) => goModuleRoot(ctx.repo, f)).filter((r): r is string => r !== null))];
-    // GOTOOLCHAIN=local: a reviewed go.mod must not make the scan download and run another Go toolchain.
-    const env = {
-      ...(process.env.LEVERET_SANITIZE_CHILD_ENV === "1" ? safeChildEnvironment() : process.env),
-      GOTOOLCHAIN: "local",
-    };
-    const findings: Finding[] = [];
+    const roots = [...new Set(selected.map((f) => goModuleRoot(ctx.repo, f)))].filter(
+      (r): r is string => r !== null && !goIgnored(r),
+    );
+    // GOTOOLCHAIN=local: a reviewed go.mod must not make the scan download and run another
+    // Go toolchain. CGO_ENABLED=0: package loading must not feed the checkout's C to the host compiler.
+    const env = { ...defaultChildEnvironment(), GOTOOLCHAIN: "local", CGO_ENABLED: "0" };
+    const repoReal = realpathSync(ctx.repo);
+    const findings = [];
     const seen = new Set<string>();
     for (const root of roots) {
       const dir = join(ctx.repo, root);
-      const modulePath = /^module\s+(\S+)/m.exec(readFileSync(join(dir, "go.mod"), "utf8"))?.[1];
+      // The checkout is hostile: a go.mod that is a symlink (to /dev/zero, say) or a module
+      // directory that leads outside the repository is refused before anything reads it.
+      if (!pathIsInside(repoReal, realpathSync(dir)) || !lstatSync(join(dir, "go.mod")).isFile()) {
+        throw new Error(`govulncheck: ${root}/go.mod is not a regular file inside the repository`);
+      }
+      const mod = await run("go", ["mod", "edit", "-json"], dir, { env });
+      if (mod.code !== 0) throw new Error(`go mod edit rc=${mod.code} in ${root}: ${mod.stderr.slice(0, 300)}`);
+      const modulePath = (JSON.parse(mod.stdout) as { Module?: { Path?: string } }).Module?.Path;
       const r = await run("govulncheck", ["-format", "json", "./..."], dir, { env });
       if (r.code !== 0) throw new Error(`govulncheck rc=${r.code} in ${root}: ${r.stderr.slice(0, 300)}`);
-      const summaries = new Map<string, string>();
-      const hits: { osv: string; fixed_version?: string; trace: GovulnFrame[] }[] = [];
+      const summaries = new Map<string, string | undefined>();
+      const hits: GovulnFinding[] = [];
       // The output is a stream of pretty-printed JSON objects, not one document.
       for (const chunk of r.stdout.split(/\n(?=\{)/).filter((c) => c.trim())) {
-        const msg = JSON.parse(chunk) as {
-          osv?: { id: string; summary?: string };
-          finding?: { osv: string; fixed_version?: string; trace: GovulnFrame[] };
-        };
-        if (msg.osv) summaries.set(msg.osv.id, msg.osv.summary ?? msg.osv.id);
+        const msg = JSON.parse(chunk) as { osv?: { id: string; summary?: string }; finding?: GovulnFinding };
+        if (msg.osv) summaries.set(msg.osv.id, msg.osv.summary);
         if (msg.finding) hits.push(msg.finding);
       }
       for (const hit of hits) {
         const [vuln, ...callers] = hit.trace;
-        // Only symbol-level hits are reachable. Standard-library hits describe the Go
-        // toolchain installed beside Leveret, not the reviewed project, so they are dropped.
-        if (!vuln?.function || vuln.module === "stdlib") continue;
+        // Standard-library hits describe the Go toolchain installed beside Leveret, not the
+        // reviewed project. Module- and package-level hits have no caller, so only reachable
+        // (symbol-level) hits get past the call-site lookup below.
+        if (!vuln || vuln.module === "stdlib") continue;
         // The nearest frame in the scanned module is the call site the reviewer can act on.
-        const site = callers.find((c) => c.module === modulePath && c.position);
-        if (!site?.position) continue;
-        const file = root === "." ? site.position.filename : `${root}/${site.position.filename}`;
-        const key = `${hit.osv}\0${file}\0${site.position.line}`;
+        const pos = callers.find((c) => c.module === modulePath && c.position)?.position;
+        if (!pos) continue;
+        const file = root === "." ? pos.filename : `${root}/${pos.filename}`;
+        const key = `${hit.osv}\0${file}\0${pos.line}`;
         if (seen.has(key)) continue;
         seen.add(key);
+        const where = `${vuln.module}${vuln.version ? `@${vuln.version}` : ""}`;
         const symbol = `${vuln.package}.${vuln.receiver ? `${vuln.receiver}.` : ""}${vuln.function}`;
         const fixed = hit.fixed_version ? ` (fixed in ${hit.fixed_version})` : "";
         findings.push({
@@ -357,8 +380,8 @@ const govulncheck: Engine = {
           rule: hit.osv,
           severity: "warning" as Severity,
           file,
-          line: site.position.line,
-          message: `${vuln.module}@${vuln.version} ${symbol}: ${summaries.get(hit.osv) ?? hit.osv}${fixed}`,
+          line: pos.line,
+          message: `${where} ${symbol}: ${summaries.get(hit.osv) ?? hit.osv}${fixed}`,
         });
       }
     }

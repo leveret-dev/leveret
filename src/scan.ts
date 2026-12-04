@@ -1,9 +1,9 @@
 import { existsSync, realpathSync } from "node:fs";
-import { join, matchesGlob, resolve } from "node:path";
+import { basename, dirname, join, matchesGlob, resolve } from "node:path";
 import { buildChangeManifest, validateChangeManifestCheckout, type ChangeManifest } from "./change-evidence.js";
 import { parseSarif } from "./sarif.js";
 import { baseFindingKeys, consumeKey, findingKey } from "./delta.js";
-import { ENGINES, which, type Engine, type ScanContext } from "./engines/registry.js";
+import { ENGINES, goModuleRoot, which, type Engine, type ScanContext } from "./engines/registry.js";
 import { run } from "./exec.js";
 import type { EngineReport, Finding, ScanResult } from "./findings.js";
 import { applyMemory } from "./memory.js";
@@ -114,7 +114,14 @@ async function runEngines(
       }
     }),
   );
-  return findings;
+  // osv-scanner reports a Go advisory at go.mod:1 whether or not the code calls it. When
+  // govulncheck shows the same advisory reached in that module, its call site supersedes it.
+  const reached = new Set(
+    findings.filter((f) => f.engine === "govulncheck").map((f) => `${goModuleRoot(ctx.repo, f.file)}\0${f.rule}`),
+  );
+  return findings.filter(
+    (f) => !(f.engine === "osv-scanner" && basename(f.file) === "go.mod" && reached.has(`${dirname(f.file)}\0${f.rule}`)),
+  );
 }
 
 export async function scan(opts: {

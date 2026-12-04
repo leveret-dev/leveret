@@ -88,10 +88,15 @@ export function safeChildEnvironment(source: NodeJS.ProcessEnv = process.env): N
   return env;
 }
 
+/** The environment a child gets when the caller passes none. */
+export function defaultChildEnvironment(): NodeJS.ProcessEnv {
+  return process.env.LEVERET_SANITIZE_CHILD_ENV === "1" ? safeChildEnvironment() : process.env;
+}
+
 export function run(cmd: string, args: string[], cwd: string, opts?: RunOpts): Promise<ExecResult> {
   return new Promise((resolve) => {
     const startedAt = Date.now();
-    const env = opts?.env ?? (process.env.LEVERET_SANITIZE_CHILD_ENV === "1" ? safeChildEnvironment() : undefined);
+    const env = opts?.env ?? defaultChildEnvironment();
     const timeoutMs = opts?.timeoutMs ?? DEFAULT_TIMEOUT_MS;
     execFile(cmd, args, { cwd, env, maxBuffer: opts?.maxBuffer ?? 64 * 1024 * 1024, timeout: timeoutMs }, (err, stdout, stderr) => {
       let code = 0;
@@ -134,7 +139,7 @@ export function runStreaming(cmd: string, args: string[], cwd: string, opts?: St
     const startedAt = Date.now();
     const timeoutMs = opts?.timeoutMs ?? DEFAULT_TIMEOUT_MS;
     const maxBuffer = opts?.maxBuffer ?? 64 * 1024 * 1024;
-    const env = opts?.env ?? (process.env.LEVERET_SANITIZE_CHILD_ENV === "1" ? safeChildEnvironment() : undefined);
+    const env = opts?.env ?? defaultChildEnvironment();
     const child = opts?.spawn
       ? opts.spawn(cmd, args, { cwd, env: (env ?? {}) as Record<string, string> })
       : spawn(cmd, args, { cwd, env, stdio: ["ignore", "pipe", "pipe"] });
