@@ -54,7 +54,7 @@ const CONNECT = (target: string) => `
   socket.on("end", () => { console.log(JSON.stringify(data.split("\\r\\n")[0] || "closed")); process.exit(0); });
 `;
 
-describe.skipIf(!runtime)("a container without web access", () => {
+describe.skipIf(skip !== undefined)("a container without web access", () => {
   beforeAll(async () => {
     checkout = await mkdtemp(join(tmpdir(), "leveret-checkout-"));
     await chmod(checkout, 0o755);

@@ -167,7 +167,7 @@ function offersWeb(harness: "claude" | "codex", body: string): boolean {
   return tools.some((tool) => tool.type?.startsWith("web_search"));
 }
 
-describe.skipIf(!runtime)("harness web access against a mock provider", () => {
+describe.skipIf(skip !== undefined)("harness web access against a mock provider", () => {
   for (const harness of ["claude", "codex"] as const) {
     const modelRequests = (requests: MockRequest[]) => requests.filter((request) => request.url.startsWith(harness === "claude" ? "/v1/messages" : "/v1/responses"));
     it(`${harness} without web access reaches its provider only through the egress proxy, offering no web tool`, async () => {
@@ -187,7 +187,7 @@ describe.skipIf(!runtime)("harness web access against a mock provider", () => {
   }
 });
 
-describe.skipIf(!runtime)("harness isolation against a mock provider", () => {
+describe.skipIf(skip !== undefined)("harness isolation against a mock provider", () => {
   it("Codex loads nothing an earlier turn wrote to its home: ~/.codex/AGENTS.md and skills cannot be planted", async () => {
     const plant = [
       `echo ${MARK}_home_agents > ~/.codex/AGENTS.md`,
