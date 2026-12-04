@@ -4,7 +4,7 @@ import { lstat, mkdtemp, readdir, readFile, readlink, stat } from "node:fs/promi
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { CONTAINER_UID, containerIdentity, containerLimits, containerLauncher, EGRESS_PROXY_ENV, egressProxyArgs, execArgs, LEVERET_IMAGES, LEVERET_PACKAGE_DIR, netLockArgs, PROXY_UID, resolveSandbox, runArgs, shareWithContainer, startContainer, type ContainerSpec } from "../src/runner/container.js";
+import { CONTAINER_UID, containerIdentity, containerLimits, defaultCpus, containerLauncher, EGRESS_PROXY_ENV, egressProxyArgs, execArgs, LEVERET_IMAGES, LEVERET_PACKAGE_DIR, netLockArgs, PROXY_UID, resolveSandbox, runArgs, shareWithContainer, startContainer, type ContainerSpec } from "../src/runner/container.js";
 import { HarnessPool } from "../src/runner/runner.js";
 import { ScriptedHarness } from "./scripted-harness.js";
 import { HARNESS_PROVIDER_HOSTS, HARNESS_SETTINGS_DIR, HARNESS_WRITABLE_HOME, harnessEnv } from "../src/runner/harness-env.js";
@@ -187,12 +187,12 @@ describe("container argv", () => {
     ].join(" "));
   });
 
-  it("bounds memory at 4g and CPUs not at all unless LEVERET_CONTAINER_MEMORY and LEVERET_CONTAINER_CPUS say otherwise", () => {
+  it("bounds memory at 4g, and CPUs only by default, unless LEVERET_CONTAINER_MEMORY and LEVERET_CONTAINER_CPUS say otherwise", () => {
     expect(containerLimits({})).toEqual({ memory: "4g" });
-    expect(containerLimits({ LEVERET_CONTAINER_MEMORY: "512M", LEVERET_CONTAINER_CPUS: "0.5" })).toEqual({ memory: "512M", cpus: "0.5" });
+    expect(containerLimits({ LEVERET_CONTAINER_MEMORY: "512M", LEVERET_CONTAINER_CPUS: "0.5" })).toEqual({ memory: "512m", cpus: "0.5" });
     expect(containerLimits({ LEVERET_CONTAINER_MEMORY: "64m", LEVERET_CONTAINER_CPUS: "0.01" })).toEqual({ memory: "64m", cpus: "0.01" });
     // No unit means bytes to the runtime, and below 6 MB it refuses to start.
-    for (const memory of ["0", "4096", "63m", "4 g", "4gb", "1b", "-1g", "unlimited", ""]) expect(() => containerLimits({ LEVERET_CONTAINER_MEMORY: memory })).toThrow(/LEVERET_CONTAINER_MEMORY/);
+    for (const memory of ["0", "4096", "63m", "99999999999999999999g", "4 g", "4gb", "1b", "-1g", "unlimited", ""]) expect(() => containerLimits({ LEVERET_CONTAINER_MEMORY: memory })).toThrow(/LEVERET_CONTAINER_MEMORY/);
     for (const cpus of ["0", "0.0", "0.001", "-1", "2 ", "two", ""]) expect(() => containerLimits({ LEVERET_CONTAINER_CPUS: cpus })).toThrow(/LEVERET_CONTAINER_CPUS/);
     expect(runArgs({ ...spec, limits: { memory: "4g" } }).join(" ")).toContain("--memory 4g --memory-swap 4g -v");
   });
@@ -308,12 +308,24 @@ esac
   it("runs the harness as a fixed non-root user when the runner is root, as 0:0 under rootless Docker, and as the host user otherwise", async () => {
     const own = `${process.getuid!()}:${process.getgid!()}`;
     expect(await containerIdentity("docker")).toEqual(root
-      ? { user: `${CONTAINER_UID}:${CONTAINER_UID}`, keepId: false, owner: { uid: CONTAINER_UID, gid: CONTAINER_UID } }
-      : { user: own, keepId: false });
+      ? { user: `${CONTAINER_UID}:${CONTAINER_UID}`, keepId: false, rootless: false, owner: { uid: CONTAINER_UID, gid: CONTAINER_UID } }
+      : { user: own, keepId: false, rootless: false });
     process.env.FAKE_INFO = '["name=seccomp,profile=builtin","name=rootless"]';
-    expect(await containerIdentity("docker")).toEqual({ user: "0:0", keepId: false });
+    expect(await containerIdentity("docker")).toEqual({ user: "0:0", keepId: false, rootless: true });
     process.env.FAKE_INFO = "true";
-    expect(await containerIdentity("podman")).toEqual({ user: own, keepId: true });
+    expect(await containerIdentity("podman")).toEqual({ user: own, keepId: true, rootless: true });
+  });
+
+  it("bounds CPUs by default under a rootful runtime only, and always when LEVERET_CONTAINER_CPUS is set", async () => {
+    const started = async (limits?: { memory: string; cpus?: string }) => {
+      const run = await newRun();
+      await (await startContainer({ runtime: "docker", harness: "claude", run, packageDir: pkg, ...(limits ? { limits } : {}) })).stop();
+      return calls().filter((line) => line.startsWith("run -d")).at(-1)!;
+    };
+    expect(await started()).toContain(`--memory 4g --memory-swap 4g --cpus ${defaultCpus()} `);
+    process.env.FAKE_INFO = '["name=rootless"]';
+    expect(await started()).not.toContain("--cpus");
+    expect(await started({ memory: "1g", cpus: "0.5" })).toContain("--memory 1g --memory-swap 1g --cpus 0.5 ");
   });
 
   it.skipIf(!root)("hands the run's home, work/ and socket directory to the container user", async () => {

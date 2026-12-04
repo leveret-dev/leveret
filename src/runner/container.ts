@@ -2,7 +2,7 @@ import { execFile, spawn, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { accessSync, constants, existsSync } from "node:fs";
 import { chmod, chown, lchown, readdir, realpath, stat } from "node:fs/promises";
-import { networkInterfaces } from "node:os";
+import { availableParallelism, networkInterfaces } from "node:os";
 import { delimiter, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
@@ -93,6 +93,8 @@ export interface ContainerIdentity {
   user: string;
   /** Rootless Podman maps the host user to the same uid inside (`--userns keep-id`). */
   keepId: boolean;
+  /** A rootless runtime: CPU limits need the `cpu` cgroup controller delegated to the user, which is not the default. */
+  rootless: boolean;
   /** Set when the run's files must be handed to `CONTAINER_UID` (the runner runs as root). */
   owner?: Owner;
 }
@@ -106,12 +108,12 @@ export async function containerIdentity(runtime: ContainerRuntime): Promise<Cont
   const uid = process.getuid?.() ?? 0;
   const gid = process.getgid?.() ?? 0;
   if (runtime === "podman") {
-    if ((await runtimeCall(runtime, ["info", "--format", "{{.Host.Security.Rootless}}"])).trim() === "true") return { user: `${uid}:${gid}`, keepId: true };
+    if ((await runtimeCall(runtime, ["info", "--format", "{{.Host.Security.Rootless}}"])).trim() === "true") return { user: `${uid}:${gid}`, keepId: true, rootless: true };
   } else if ((await runtimeCall(runtime, ["info", "--format", "{{json .SecurityOptions}}"])).includes("rootless")) {
-    return { user: "0:0", keepId: false };
+    return { user: "0:0", keepId: false, rootless: true };
   }
-  if (uid === 0) return { user: `${CONTAINER_UID}:${CONTAINER_UID}`, keepId: false, owner: { uid: CONTAINER_UID, gid: CONTAINER_UID } };
-  return { user: `${uid}:${gid}`, keepId: false };
+  if (uid === 0) return { user: `${CONTAINER_UID}:${CONTAINER_UID}`, keepId: false, rootless: false, owner: { uid: CONTAINER_UID, gid: CONTAINER_UID } };
+  return { user: `${uid}:${gid}`, keepId: false, rootless: false };
 }
 
 async function chownTree(root: string, { uid, gid }: Owner): Promise<void> {
@@ -135,9 +137,9 @@ export interface ContainerSpec {
 }
 
 /**
- * Memory (no swap beyond it) and, when set, CPUs of a harness container, in the runtime's notation (`4g`, `2`).
- * CPUs are unbounded by default: Docker refuses more than the host has, and rootless Podman needs the `cpu`
- * controller delegated, while memory, the limit a hostile checkout can exhaust, is delegated by default.
+ * Memory (no swap beyond it) and CPUs of a harness container, in the runtime's notation (`4g`, `2`). Without
+ * `cpus`, a rootful runtime gets `defaultCpus()`; a rootless one stays unbounded, since its `cpu` cgroup
+ * controller is not delegated by default and the runtime would refuse to start.
  */
 export interface ContainerLimits {
   memory: string;
@@ -146,14 +148,25 @@ export interface ContainerLimits {
 
 export const DEFAULT_CONTAINER_LIMITS: ContainerLimits = { memory: "4g" };
 
+function withDefaultCpus(limits: ContainerLimits, rootless: boolean): ContainerLimits {
+  return limits.cpus || rootless ? limits : { ...limits, cpus: defaultCpus() };
+}
+
+/** Two CPUs, or the host's count when lower: Docker refuses a quota above it. */
+export function defaultCpus(): string {
+  return String(Math.min(2, availableParallelism()));
+}
+
 /** The limits `LEVERET_CONTAINER_MEMORY` and `LEVERET_CONTAINER_CPUS` set, refusing values the runtime would not take. */
 export function containerLimits(env: Record<string, string | undefined>): ContainerLimits {
-  const memory = env.LEVERET_CONTAINER_MEMORY ?? DEFAULT_CONTAINER_LIMITS.memory;
-  const size = /^([1-9]\d*)([mg])$/i.exec(memory);
+  let memory = env.LEVERET_CONTAINER_MEMORY ?? DEFAULT_CONTAINER_LIMITS.memory;
+  const size = /^([1-9]\d{0,6})([mg])$/i.exec(memory);
   if (!size || (size[2]!.toLowerCase() === "m" && Number(size[1]) < 64)) {
     throw new Error(`LEVERET_CONTAINER_MEMORY must be at least 64m, with an m or g unit (4g), not ${JSON.stringify(memory)}`);
   }
   const cpus = env.LEVERET_CONTAINER_CPUS;
+  // One spelling per limit, so equal limits hash alike in the run's identity.
+  memory = memory.toLowerCase();
   if (cpus === undefined) return { memory };
   // Docker's smallest CPU quota is 0.01.
   if (!/^\d+(?:\.\d{1,2})?$/.test(cpus) || Number(cpus) === 0) throw new Error(`LEVERET_CONTAINER_CPUS must be a positive number with at most 2 decimals (2, 0.5), not ${JSON.stringify(cpus)}`);
@@ -393,7 +406,7 @@ export async function startContainer(options: StartContainerOptions): Promise<Co
     user: identity.user,
     nodeModules: await realpath(join(packageDir, "node_modules")),
     writable: HARNESS_WRITABLE_HOME[options.harness],
-    limits: options.limits ?? DEFAULT_CONTAINER_LIMITS,
+    limits: withDefaultCpus(options.limits ?? DEFAULT_CONTAINER_LIMITS, identity.rootless),
   };
   const allow = web === "off" ? [...HARNESS_PROVIDER_HOSTS[options.harness], ...(options.allow ?? [])] : undefined;
   const sidecar = `${spec.name}-egress`;

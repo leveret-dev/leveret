@@ -94,6 +94,8 @@ describe("runner configuration and tools", () => {
     });
     // A bad container limit stops the run before any work, not when the first container starts.
     expect(() => runtimeConfig({}, { LEVERET_CONTAINER_MEMORY: "4gb" })).toThrow(/LEVERET_CONTAINER_MEMORY/);
+    expect(runtimeConfig({}, { LEVERET_SANDBOX: "none", LEVERET_CONTAINER_MEMORY: "4gb" }).limits).toEqual({ memory: "4g" });
+    expect(runtimeConfig({}, { LEVERET_CONTAINER_MEMORY: "4G" }).limits).toEqual({ memory: "4g" });
     expect(runtimeConfig(cliParams(["--harness", "claude", "--effort=low", "--max-time", "20m", "--sandbox=none", "--container-runtime", "podman"]), {
       LEVERET_RUNNER_HARNESS: "codex",
       LEVERET_RUNNER_EFFORT: "high",

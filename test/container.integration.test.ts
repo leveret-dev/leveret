@@ -4,7 +4,7 @@ import { chmod, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { CONTAINER_MCP_COMMAND, CONTAINER_UID, containerIdentity, LEVERET_IMAGES, LEVERET_PACKAGE_DIR, resolveSandbox, startContainer, type Container, type ContainerRuntime } from "../src/runner/container.js";
+import { CONTAINER_MCP_COMMAND, CONTAINER_UID, containerIdentity, defaultCpus, LEVERET_IMAGES, LEVERET_PACKAGE_DIR, resolveSandbox, startContainer, type Container, type ContainerRuntime } from "../src/runner/container.js";
 import type { Harness } from "../src/runner/harness.js";
 import { startLeveretMcp, type LeveretMcp } from "../src/runner/mcp-server.js";
 import { HARNESS_INSTRUCTIONS_FILE, HARNESS_SETTINGS_DIR, HARNESS_WRITABLE_HOME } from "../src/runner/harness-env.js";
@@ -103,11 +103,15 @@ describe.skipIf(built.length === 0).each(built.length ? built : (["claude"] as c
     for (const line of caps) expect(line.split(/\s+/)[1], line).toBe("0000000000000000");
   });
 
-  it("bounds the processes the harness can start, its memory with no swap and the size of /tmp", async () => {
+  it("bounds the processes the harness can start, its memory with no swap, its CPUs and the size of /tmp", async () => {
     expect((await inContainer("cat", ["/sys/fs/cgroup/pids.max"])).stdout.trim()).toBe("1024");
     expect((await inContainer("cat", ["/sys/fs/cgroup/memory.max"])).stdout.trim()).toBe(String(4 * 1024 ** 3));
     // Without swap accounting in the kernel the file is absent, and there is no swap to bound.
-    expect((await inContainer("sh", ["-c", "cat /sys/fs/cgroup/memory.swap.max 2>/dev/null || echo 0"])).stdout.trim()).toBe("0");
+    expect((await inContainer("sh", ["-c", "f=/sys/fs/cgroup/memory.swap.max; if test -e $f; then cat $f; else echo 0; fi"])).stdout.trim()).toBe("0");
+    // A rootful runtime bounds CPUs by default: two, or the host's count when lower.
+    if (!(await containerIdentity(runtime as "docker" | "podman")).rootless) {
+      expect((await inContainer("cat", ["/sys/fs/cgroup/cpu.max"])).stdout.trim()).toBe(`${Number(defaultCpus()) * 100000} 100000`);
+    }
     const tmp = (await inContainer("sh", ["-c", "awk '$2 == \"/tmp\" { print $4 }' /proc/self/mounts"])).stdout;
     expect(tmp).toMatch(/(^|,)size=1048576k(,|$)/m);
   });
