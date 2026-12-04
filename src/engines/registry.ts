@@ -1,5 +1,5 @@
-import { existsSync, lstatSync, readdirSync, realpathSync } from "node:fs";
-import { readdir } from "node:fs/promises";
+import { existsSync, lstatSync, realpathSync } from "node:fs";
+import { readdir, realpath, stat } from "node:fs/promises";
 import { dirname, join, relative, resolve } from "node:path";
 import { defaultChildEnvironment, run, scratchPath, which } from "../exec.js";
 import { pathIsInside } from "../path.js";
@@ -314,16 +314,24 @@ function goScanRoot(repo: string, file: string): string | null {
   return root === null || root.split("/").includes("testdata") ? null : root;
 }
 
-/** Throws if the module tree under `dir` holds a symlink. A git checkout holds only regular
- * files, directories and symlinks, and the checkout is hostile: a symlink is how it would make
- * go read /dev/zero or a host file. Nested modules are left out; go loads them only through a
- * local replace, and those targets are walked on their own. */
-async function assertNoSymlinks(dir: string, shown: string, top = true): Promise<void> {
-  const entries = await readdir(dir, { withFileTypes: true });
-  if (!top && entries.some((e) => e.name === "go.mod")) return;
-  for (const entry of entries) {
-    if (entry.isSymbolicLink()) throw new Error(`govulncheck: ${shown}/${entry.name} is a symlink`);
-    if (entry.isDirectory() && entry.name !== ".git") await assertNoSymlinks(join(dir, entry.name), `${shown}/${entry.name}`, false);
+/** Throws if the checkout could make go read outside it. The checkout is hostile: a .go,
+ * go.mod or go.sum that is a symlink (to /dev/zero or a host file) or a FIFO, or a symlinked
+ * directory leading outside the repository, is refused. Dot directories are skipped: no Go
+ * import path can name them. */
+async function assertGoInputsInside(repoReal: string, dir = repoReal): Promise<void> {
+  for (const entry of await readdir(dir, { withFileTypes: true })) {
+    if (entry.name.startsWith(".")) continue;
+    const path = join(dir, entry.name);
+    const shown = relative(repoReal, path);
+    const goInput = entry.name.endsWith(".go") || entry.name === "go.mod" || entry.name === "go.sum";
+    if (entry.isDirectory()) await assertGoInputsInside(repoReal, path);
+    else if (goInput && !entry.isFile()) throw new Error(`govulncheck: ${shown} is not a regular file`);
+    else if (entry.isSymbolicLink()) {
+      const real = await realpath(path).catch(() => null);
+      if (real && !pathIsInside(repoReal, real) && (await stat(real)).isDirectory()) {
+        throw new Error(`govulncheck: ${shown} links to a directory outside the repository`);
+      }
+    }
   }
 }
 
@@ -357,16 +365,12 @@ const govulncheck: Engine = {
     // compiler. GOWORK=off: a go.work in or above the checkout must not pull in outside modules.
     const env = { ...defaultChildEnvironment(), GOTOOLCHAIN: "local", CGO_ENABLED: "0", GOWORK: "off" };
     const repoReal = realpathSync(ctx.repo);
+    await assertGoInputsInside(repoReal);
     const findings = [];
     const seen = new Set<string>();
     for (const root of roots) {
       const dir = join(ctx.repo, root);
-      // The checkout is hostile: a module directory that leads outside the repository, or a
-      // non-regular go.mod, is refused before anything reads it.
       const dirReal = realpathSync(dir);
-      if (!pathIsInside(repoReal, dirReal) || !lstatSync(join(dir, "go.mod")).isFile()) {
-        throw new Error(`govulncheck: ${root}/go.mod is not a regular file inside the repository`);
-      }
       const mod = await run("go", ["mod", "edit", "-json"], dir, { env });
       if (mod.code !== 0) throw new Error(`go mod edit rc=${mod.code} in ${root}: ${mod.stderr.slice(0, 300)}`);
       const modFile = JSON.parse(mod.stdout) as {
@@ -380,7 +384,6 @@ const govulncheck: Engine = {
         const real = existsSync(local) ? realpathSync(local) : local;
         if (!pathIsInside(repoReal, real)) throw new Error(`govulncheck: ${root}/go.mod replaces a module with a path outside the repository`);
       }
-      for (const d of [dirReal, ...localDirs.filter((l) => existsSync(l))]) await assertNoSymlinks(d, relative(repoReal, d) || ".");
       const r = await run("govulncheck", ["-format", "json", "./..."], dir, { env });
       if (r.code !== 0) throw new Error(`govulncheck rc=${r.code} in ${root}: ${r.stderr.slice(0, 300)}`);
       const summaries = new Map<string, string | undefined>();
