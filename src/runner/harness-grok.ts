@@ -1,8 +1,7 @@
 import { posix } from "node:path";
 import { createInterface } from "node:readline";
 import { HARNESS_SETTINGS_DIR } from "./harness-env.js";
-import { toml } from "./harness-codex.js";
-import { appendTail, exitMessage, graceKill, localLauncher, ZERO_USAGE, type Harness, type HarnessEvent, type HarnessOpenOptions, type HarnessSession, type ProcessLauncher, type Usage } from "./harness.js";
+import { appendTail, exitMessage, graceKill, localLauncher, toml, ZERO_USAGE, type Harness, type HarnessEvent, type HarnessOpenOptions, type HarnessSession, type ProcessLauncher, type Usage } from "./harness.js";
 
 /** The name of Leveret's MCP server in Grok's config; its tools are `leveret__<tool>`. */
 const MCP_SERVER = "leveret";
@@ -32,18 +31,28 @@ export function grokConfig(mcp: { command: string; args: string[] }): string {
 }
 
 /**
+ * Deny rules for every MCP tool whose `server__tool` name does not start with `leveret__`: one per prefix of it
+ * that ends in a different character. The login's account connectors (such as `user-GitHub-xai`) and Grok's
+ * internal namespaces (`cursor`, `builtin`) appear beside Leveret's server; under `dontAsk`, a call to one that
+ * no rule covers ends the whole headless run without a result, while a denied call fails alone. `MCPTool(*)`
+ * would deny Leveret's tools too, since a deny wins over an allow.
+ */
+const mcpDenyRules = (prefix = `${MCP_SERVER}__`): string[] =>
+  [...prefix].map((char, i) => `MCPTool(${prefix.slice(0, i)}[!${char}]*)`);
+
+/**
  * The `grok -p` arguments of one turn; the prompt follows on stdin.
  *
- * The permission rules do what Leveret's ACP permission handler did. `--tools` offers only the read-only
- * built-ins, and the deny rules refuse the shell and edits even if a Grok release renames a tool. Under
- * `dontAsk` only Leveret's MCP tools and web fetches are approved. Grok's read-only tools always run, so deny
- * rules keep them from its login and settings in the per-run home, from /proc (every process's environment,
- * the MCP token included) and from /dev/fd. In the container its mounts confine every other read, as for
- * Claude Code; on the host (`--sandbox=none`, only with LEVERET_SANDBOXED=1) Grok's reads are not confined
- * to the review's roots. Grok's own read-only sandbox needs bubblewrap, which the container refuses, so it
- * runs on the host only. Grok loads the working directory's AGENTS.md only for a trusted folder, and no
- * `--trust` is passed, so the runner puts Leveret's standing instructions at the start of the turn prompt
- * instead (`RunDir.turnPrompt`).
+ * The permission rules do what Leveret's ACP permission handler did, except for read confinement. `--tools`
+ * offers only the read-only built-ins, and the deny rules refuse the shell and edits even if a Grok release
+ * renames a tool. Under `dontAsk` Grok still runs its read-only built-ins (reads, searches, `web_search`)
+ * without any allow rule; the allow rules add only Leveret's MCP tools and web fetches. Grok's reads have no
+ * path allowlist, only deny rules: its login and settings in the per-run home, /proc (every process's
+ * environment, the MCP token included) and /dev/fd. In the container its mounts are the read boundary; on
+ * the host (`--sandbox=none`, only with LEVERET_SANDBOXED=1) Grok reads anything else the host user can.
+ * Grok's own read-only sandbox needs bubblewrap, which the container refuses, so it runs on the host only.
+ * Grok loads the working directory's AGENTS.md only for a trusted folder, and no `--trust` is passed, so the
+ * runner puts Leveret's standing instructions at the start of the turn prompt instead (`RunDir.turnPrompt`).
  */
 export function grokArgs(o: HarnessOpenOptions, contained: boolean): string[] {
   const web = o.web !== "off";
@@ -57,6 +66,7 @@ export function grokArgs(o: HarnessOpenOptions, contained: boolean): string[] {
     "--allow", `MCPTool(${MCP_SERVER}__*)`,
     ...(web ? ["--allow", "WebFetch"] : []),
     "--deny", "Bash", "--deny", "Edit",
+    ...mcpDenyRules().flatMap((rule) => ["--deny", rule]),
     "--deny", `Read(${posix.join(o.home, HARNESS_SETTINGS_DIR.grok)}/**)`, "--deny", "Read(/proc/**)", "--deny", "Read(/dev/fd/**)",
     "-m", o.model,
     ...(o.effort ? ["--reasoning-effort", o.effort] : []),

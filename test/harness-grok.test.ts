@@ -1,7 +1,7 @@
 import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { afterAll, describe, expect, it } from "vitest";
+import { join, matchesGlob } from "node:path";
+import { afterAll, describe, expect, it, vi } from "vitest";
 import { localLauncher, type HarnessEvent, type HarnessOpenOptions, type ProcessLauncher } from "../src/runner/harness.js";
 import { grokArgs, grokConfig, GrokHarness } from "../src/runner/harness-grok.js";
 
@@ -60,6 +60,8 @@ describe("GrokHarness", () => {
       "--tools", "read_file,list_dir,grep,web_search,web_fetch",
       "--allow", "MCPTool(leveret__*)", "--allow", "WebFetch",
       "--deny", "Bash", "--deny", "Edit",
+      "--deny", "MCPTool([!l]*)", "--deny", "MCPTool(l[!e]*)", "--deny", "MCPTool(le[!v]*)", "--deny", "MCPTool(lev[!e]*)", "--deny", "MCPTool(leve[!r]*)",
+      "--deny", "MCPTool(lever[!e]*)", "--deny", "MCPTool(levere[!t]*)", "--deny", "MCPTool(leveret[!_]*)", "--deny", "MCPTool(leveret_[!_]*)",
       "--deny", "Read(/home/leveret/.grok/**)", "--deny", "Read(/proc/**)", "--deny", "Read(/dev/fd/**)",
       "-m", "grok-4.7-high", "--reasoning-effort", "high",
       "--output-format", "stream-json", "-p",
@@ -140,6 +142,21 @@ ${result}`);
     ]);
   });
 
+  it("reports a run that exits 0 without a result line as failed, with Grok's reason from stderr", async () => {
+    const fake = fakeGrok(`process.stderr.write("permission required: GitHub__get_me was not run, as a headless run cannot ask for approval\\n");`);
+    expect(await collect((await new GrokHarness(fake.command).open(open)).runTurn("x", never))).toEqual([
+      { type: "terminal", status: "failed", error: "Grok ended without a result\npermission required: GitHub__get_me was not run, as a headless run cannot ask for approval", usage: ZERO },
+    ]);
+  });
+
+  it("survives a child that exits without reading the prompt", async () => {
+    const command = join(dir, "grok-exits.mjs");
+    writeFileSync(command, `#!${process.execPath}\nprocess.exit(0);\n`);
+    chmodSync(command, 0o755);
+    const events = await collect((await new GrokHarness(command).open(open)).runTurn("x".repeat(8 * 1024 * 1024), never));
+    expect(events).toEqual([{ type: "terminal", status: "failed", error: "Grok ended without a result", usage: ZERO }]);
+  });
+
   it("reports a missing binary as failed", async () => {
     const events = await collect((await new GrokHarness(join(dir, "no-such-grok")).open(open)).runTurn("x", never));
     expect(events).toEqual([expect.objectContaining({ type: "terminal", status: "failed", error: expect.stringContaining("ENOENT") })]);
@@ -160,6 +177,22 @@ setInterval(() => {}, 1000);`;
     }
     expect(events).toEqual([{ type: "tool", name: "shell", status: "started" }, { type: "terminal", status: "interrupted", usage: ZERO }]);
     expect(isAlive(fake.record().pid)).toBe(false);
+  });
+
+  it("never lets an already-aborted turn run, and leaves no abort listener behind", async () => {
+    // A child that would finish on its own: unless it is stopped, the turn would complete.
+    const fake = fakeGrok(`setTimeout(() => { ${result} }, 1000);`);
+    expect(await collect((await new GrokHarness(fake.command, 100).open(open)).runTurn("x", AbortSignal.abort()))).toEqual([{ type: "terminal", status: "interrupted", usage: ZERO }]);
+
+    const done = fakeGrok(result);
+    const controller = new AbortController();
+    const added = vi.spyOn(controller.signal, "addEventListener");
+    const removed = vi.spyOn(controller.signal, "removeEventListener");
+    await collect((await new GrokHarness(done.command).open(open)).runTurn("x", controller.signal));
+    expect(added).toHaveBeenCalledTimes(1);
+    expect(removed).toHaveBeenCalledWith("abort", added.mock.calls[0]![1]);
+    // An abort after the turn ended reaches no child.
+    controller.abort();
   });
 
   it("kills the child when the consumer stops iterating early, and interrupts a running turn on close", async () => {
@@ -188,6 +221,15 @@ describe("Grok Build with web access off", () => {
     expect(off[off.indexOf("--tools") + 1]).toBe("read_file,list_dir,grep");
     expect(off).not.toContain("WebFetch");
     expect(grokArgs(open, true)).not.toContain("--disable-web-search");
+  });
+});
+
+describe("Grok's MCP deny rules", () => {
+  it("deny every MCP tool outside Leveret's server, so a call to one is refused instead of ending the headless run", () => {
+    const denied = grokArgs(open, true).flatMap((arg, i, argv) => (argv[i - 1] === "--deny" && arg.startsWith("MCPTool(") ? [arg.slice(8, -1)] : []));
+    const blocked = (name: string) => denied.some((pattern) => matchesGlob(name, pattern));
+    for (const name of ["leveret__leveret_read", "leveret__leveret_submit_phase"]) expect(blocked(name), name).toBe(false);
+    for (const name of ["user-GitHub-xai__get_me", "cursor__FetchMcpResource", "builtin__Shell", "lev__x", "leveret_x__y", "leveretx__y", "leveret-evil__x", "Leveret__x", "l__x"]) expect(blocked(name), name).toBe(true);
   });
 });
 
