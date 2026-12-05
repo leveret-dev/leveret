@@ -159,8 +159,9 @@ export async function installSerena(runtime: ContainerRuntime, requested: readon
     await writeFile(join(out2, "manifest.json"), `${JSON.stringify({ ...manifest, generated_at: new Date().toISOString() }, null, 2)}\n`);
     await runtimeCall(runtime, ["run", "--rm", "--pull", "never", "--network", "none", "-v", `${SERENA_VOLUME}:${LSP_ROOT}`, "-v", `${out2}:/out:ro`, LEVERET_IMAGE,
       "sh", "-c", `cp /out/manifest.json ${LSP_ROOT}/home/.manifest.tmp && chmod a+r ${LSP_ROOT}/home/.manifest.tmp && mv ${LSP_ROOT}/home/.manifest.tmp ${LSP_ROOT}/home/leveret-lsp-manifest.json`]);
-    const failed = requested.filter((id) => manifest.unavailable[id]);
-    if (failed.length) throw new Error(`could not install ${failed.join(", ")}`);
+    // A requested server that did not verify, or an earlier one this install broke, fails it; the manifest is written regardless.
+    const failed = [...new Set([...requested, ...previous.languages])].filter((id) => serverById.has(id) && !manifest.languages.includes(id));
+    if (failed.length) throw new Error(`could not install or keep ${failed.join(", ")}`);
     return manifest;
   } finally {
     await rm(work, { recursive: true, force: true });
