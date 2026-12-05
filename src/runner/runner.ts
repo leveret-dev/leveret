@@ -69,7 +69,7 @@ import {
   type SpecializedDiscoveryResult,
 } from "./discovery-legs.js";
 import { addUsage, HARNESS_IDS, ZERO_USAGE, type Harness, type HarnessEvent, type ProcessLauncher, type Usage } from "./harness.js";
-import { checkEffort, DEFAULT_HARNESS, DEFAULT_MODELS, HARNESS_LOGIN_VARS, HARNESS_PROVIDER_HOSTS, HARNESS_SETTINGS_DIR, harnessEnv } from "./harness-env.js";
+import { checkEffort, DEFAULT_HARNESS, DEFAULT_MODELS, HARNESS_LOGIN_VARS, HARNESS_PROVIDER_HOSTS, HARNESS_SETTINGS_DIR, harnessEnv, harnessTelemetry } from "./harness-env.js";
 import { ClaudeHarness } from "./harness-claude.js";
 import { CodexHarness } from "./harness-codex.js";
 import { GrokHarness } from "./harness-grok.js";
@@ -164,6 +164,7 @@ export function runtimeConfig(params: RunnerParams, env: Record<string, string |
   if (!env.LEVERET_MODEL_ROUTING) checkEffort(harness as HarnessId, effort);
   const sandbox = params.sandbox ?? env.LEVERET_SANDBOX ?? "container";
   if (sandbox !== "container" && sandbox !== "none") throw new Error(`--sandbox must be container or none, not ${sandbox}`);
+  for (const id of HARNESS_IDS) harnessTelemetry(id, env);
   const containerRuntime = params.containerRuntime ?? env.LEVERET_CONTAINER_RUNTIME;
   return {
     harness: harness as HarnessId,
