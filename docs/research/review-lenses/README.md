@@ -202,7 +202,7 @@ between 10 and 60 findings unprobed per PR.
 
 ## Results
 
-All lens reviewers ran on Claude Fable 5.2, one reviewer per lens, except the GPT-6.2 repeats of v8 and v9. Pre-walk scouts ran on Claude Haiku 5.5.
+All lens reviewers ran on Claude Fable 5.2, one reviewer per lens, except the GPT-6.2 and Grok 4.7 repeats of v8 and v9. Pre-walk scouts ran on Claude Haiku 5.5.
 
 ### Starting point: one full review per model, on R7
 
@@ -455,43 +455,45 @@ show that any lens is redundant. The highest overlap between two lenses in v8 wa
 **Decision (2026-12-02).** All fifteen lenses are kept. Two lenses are combined into a broader one only if
 their overlap, measured over several pull requests where both have something to find, proves large.
 
-### v8 and v9 on R11 with GPT-6.2 Sol and GPT-6.2 Astra
+### v8 and v9 on R11 with GPT-6.2 Sol, GPT-6.2 Astra and Grok 4.7
 
-The v8 and v9 discovery runs were repeated with GPT-6.2 Sol and GPT-6.2 Astra as reviewers, to see whether the
-comparison holds on other models. Lens and area texts, briefs and replay rules are the same as in the Fable runs.
-Two differences: `ui-behaviour` was left out of the separate-lens runs (fourteen lenses per run, not fifteen),
-because R11 has no UI in scope; and the probe and rules stages of v8 were not run, so only recall is measured.
-The merges ran on Fable, except Astra run A and Sol runs A and B, which ran on Opus 5.5 because Fable had hit its
-usage limit. Each model's runs were scored by one GPT-6.2 Astra scorer with the brief used for the
-one-standard scoring of the Fable runs above. Files: [`runs/pfb3517-gpt/`](runs/pfb3517-gpt/).
+The v8 and v9 discovery runs were repeated with GPT-6.2 Sol, GPT-6.2 Astra and Grok 4.7 as reviewers, to see
+whether the comparison holds on other models. Lens and area texts, briefs and replay rules are the same as in the
+Fable runs. Two differences: `ui-behaviour` was left out of the separate-lens runs (fourteen lenses per run, not
+fifteen), because R11 has no UI in scope; and the probe and rules stages of v8 were not run, so only recall is
+measured. The merges ran on Fable, except Astra run A, Sol runs A and B, and all five Grok runs, which ran on
+Opus 5.5 because Fable had hit its usage limit. Each model's runs were scored by one GPT-6.2 Astra scorer with the
+brief used for the one-standard scoring of the Fable runs above. Files: [`runs/pfb3517-gpt/`](runs/pfb3517-gpt/)
+and [`runs/pfb3517-grok/`](runs/pfb3517-grok/).
 
 Found of the 46-issue pool:
 
-| Setup | Fable 5.2 | GPT-6.2 Sol | GPT-6.2 Astra |
-|---|---|---|---|
-| Separate lenses, run A / run B | 34 / 34 | 35 / 35 | 27 / 27 |
-| Separate lenses, two runs joined | 39 | 40 | 33 |
-| Five areas, runs 1 / 2 / 3 | 25 / 25 / 23 | 24 / 18 / 19 | 19 / 17 / 17 |
-| Five areas, three runs joined | 35 | 27 | 22 |
+| Setup | Fable 5.2 | GPT-6.2 Sol | GPT-6.2 Astra | Grok 4.7 |
+|---|---|---|---|---|
+| Separate lenses, run A / run B | 34 / 34 | 35 / 35 | 27 / 27 | 21 / 25 |
+| Separate lenses, two runs joined | 39 | 40 | 33 | 27 |
+| Five areas, runs 1 / 2 / 3 | 25 / 25 / 23 | 24 / 18 / 19 | 19 / 17 / 17 | 14 / 15 / 13 |
+| Five areas, three runs joined | 35 | 27 | 22 | 17 |
 
 The Fable column is the one-standard scoring from the v9 section.
 
-- **Separate lenses beat merged areas on every model**, by 8 to 17 issues per run. With Sol and Astra, one run
-  of separate lenses finds more than three area runs joined (35 against 27, 27 against 22). On Fable the two
-  tied at equal reviewer count (34 against 35); on the GPT models they do not. So the v9 conclusion that the
-  number of reviewers, not one lens per reviewer, explains recall holds for Fable only.
+- **Separate lenses beat merged areas on every model**, by 6 to 17 issues per run. With Sol, Astra and Grok, one
+  run of separate lenses finds more than three area runs joined (35 against 27, 27 against 22, 21 and 25 against
+  17). On Fable the two tied at equal reviewer count (34 against 35); on the GPT and Grok models they do not. So
+  the v9 conclusion that the number of reviewers, not one lens per reviewer, explains recall holds for Fable only.
 - **Sol matches Fable with separate lenses** (35 against 34 per run, 40 against 39 joined) and falls behind it
-  with areas. Astra is lowest in every setup.
+  with areas. Astra sits below both, and Grok 4.7 is lowest in every setup (though Grok found `I1`, buffered TCP
+  frames starving the event loop, in every run where Fable, Sol and Astra all missed it).
 - **Majors:** every separate-lens run on every model found all four. Astra missed one major in two of its three
-  area runs.
-- **Repeat runs:** both separate-lens runs of each model scored the same, yet joining them added five or six
-  issues, so a single run still misses issues another identical run finds.
+  area runs, and Grok missed one major (`I14`, unbounded per-query timeout logging) in all three area runs.
+- **Repeat runs:** joining the two separate-lens runs added five or six issues on Fable, Sol and Astra, and two
+  over run B (six over run A) on Grok, so a single run still misses issues another run finds.
 - **Merge model:** Astra run A (merged by Opus) and run B (merged by Fable) both scored 27. The merge model made
   no visible difference here.
 
 Each scorer scored one model's runs only, so the columns use the same brief but not the same scoring session.
-The GPT scorer shares a model family with the Sol and Astra reviewers; it also scored the Fable column, which
-keeps the scorer the same across all three.
+The GPT scorer shares a model family with the Sol and Astra reviewers; it also scored the Fable and Grok columns,
+which keeps the scorer the same across all four.
 
 ### Is the cleanup lens any good? A check against later history
 
@@ -638,6 +640,7 @@ The issue texts are in [`issues/`](issues/).
 | [`lenses/`](lenses/) | The nine lens sets. From v5 each also holds the stage files (`PREWALK.md`, `FILTER.md` or `MERGE.md` and `PROBE.md`, `RUN.md`). |
 | [`runs/pfb3517-v9/`](runs/pfb3517-v9/) | R11 with v9: `1/`, `2/`, `3/` hold the three runs' area reports and pre-walk lists; `MERGED-<run>.md`, and the two scorings `SCORING-recall.*` (same method as v8) and `SCORING-gpt.*` (GPT-6.2 Astra, one standard for v8 and v9). |
 | [`runs/pfb3517-gpt/`](runs/pfb3517-gpt/) | R11 with v8 and v9 on GPT-6.2 Sol (`sol/`) and GPT-6.2 Astra (`astra/`): `v8/` holds the two runs' lens reports (`A/`, `B/`), the merge inputs cut to candidate tables (`cand-A/`, `cand-B/`) and `MERGED-A.md`, `MERGED-B.md`; `v9/` holds the three area runs, their merges and `SCORING-gpt.*`, which scores both v8 and v9; `tasks-v8/` and `tasks-v9/` hold the task given to each reviewer, merger and scorer. |
+| [`runs/pfb3517-grok/`](runs/pfb3517-grok/) | R11 with v8 and v9 on Grok 4.7: same layout as `runs/pfb3517-gpt/sol/` (`v8/`, `v9/`, `tasks-v8/`, `tasks-v9/`, with `v9/SCORING-gpt.*` scoring both v8 and v9). |
 | [`reviews/`](reviews/) | The three outside critiques of this research, and under `judges/` the task, the claim lists and each judge's verdict table. |
 | [`literature/`](literature/) | The survey of published research and tooling: the report and the notes behind it. |
 | [`briefs/`](briefs/) | The review briefs: target, scope and replay rules for each pull request. |

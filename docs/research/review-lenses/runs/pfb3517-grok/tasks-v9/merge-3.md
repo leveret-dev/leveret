@@ -1,0 +1,11 @@
+Work only under S=`/tmp/claude-0/-root-git-leveret/4181ce68-c09e-4c36-8160-aa6101022445/scratchpad`. Never work in `/root/git/leveret`. Do not read `/root/git/ai-harness-settings/docs/`, `/root/.cache`, memory files, `/tmp/claude-0/-root-git-leveret/4181ce68-c09e-4c36-8160-aa6101022445/scratchpad/out6`, `/tmp/claude-0/-root-git-leveret/4181ce68-c09e-4c36-8160-aa6101022445/scratchpad/out8`, any other directory under `/tmp/claude-0/-root-git-leveret/4181ce68-c09e-4c36-8160-aa6101022445/scratchpad` whose name starts with `out`, `tasks` or `probe`, or anything online.
+
+Read `/tmp/claude-0/-root-git-leveret/4181ce68-c09e-4c36-8160-aa6101022445/scratchpad/brief9-full.md`. You merge the reports of ONE review run. Five reviewers, each with a different area of concern, reviewed the same change independently and reported every suspicion without proving any. Turn their reports into one list of distinct findings. You judge nothing and drop nothing.
+
+Input: the five reports `/tmp/claude-0/-root-git-leveret/4181ce68-c09e-4c36-8160-aa6101022445/scratchpad/out9-grok/3/<area>.md` for areas runtime, limits, boundaries, intent, tests-ui (ignore `prewalk-*.md`). Read every report's candidate list in full, closing rows included.
+
+Method: two candidates are the same finding when one fix would resolve both; merge them into one entry that keeps every reporting area with its candidate id, the clearest scenario and any detail only one had. Candidates that share a location and need different fixes stay separate; when in doubt, do not merge. Test gaps merge per behaviour left unpinned.
+
+Write ONE file `/tmp/claude-0/-root-git-leveret/4181ce68-c09e-4c36-8160-aa6101022445/scratchpad/out9-grok/MERGED-3.md`: entries numbered `R3-1`, `R3-2`, ... each with: title, `file:line`, what is wrong, scenario, consequence, then a line `Sources:` listing reporting candidates as `<area>:<candidate id>`, and `Cleanup: yes/no` (yes = unused, duplicated, superseded or over-built code with no wrong behaviour claimed). End with counts: raw candidates read per area, distinct entries. Every raw candidate must appear in exactly one entry's Sources; verify that before finishing.
+
+Final reply: number of raw candidates, number of entries, path. Nothing else.
