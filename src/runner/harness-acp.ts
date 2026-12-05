@@ -326,11 +326,16 @@ export class AcpHarness implements Harness {
         const opened = await session;
         sessionId = current.sessionId = opened.sessionId;
         if (cancelled) throw new Error("cancelled before the prompt");
-        const blocks = [{ type: "text", text: prompt }];
         turn = current;
-        const response = await rpc!.request("session/prompt", { sessionId, prompt: blocks });
-        stopReason = response.stopReason;
-        if (response.usage) responseUsage = acpUsage(record(response.usage), flavor.inputIncludesCache);
+        // A prompt that `onStop` returns continues the same session within this turn.
+        let text: string | undefined = prompt;
+        while (text !== undefined && !cancelled) {
+          const response = await rpc!.request("session/prompt", { sessionId, prompt: [{ type: "text", text }] });
+          stopReason = response.stopReason;
+          if (response.usage) responseUsage = addUsage(responseUsage ?? ZERO_USAGE, acpUsage(record(response.usage), flavor.inputIncludesCache));
+          flushText(current);
+          text = stopReason === "end_turn" && !current.error ? options.onStop?.() || undefined : undefined;
+        }
       } catch (caught) {
         error = caught as Error;
       } finally {

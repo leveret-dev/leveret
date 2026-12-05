@@ -44,6 +44,7 @@ function readRules(o: HarnessOpenOptions, contained: boolean): string[] {
 
 export function claudeQueryOptions(o: HarnessOpenOptions, abortController: AbortController, stderr: (data: string) => void, launcher?: ProcessLauncher): Options {
   const configDir = join(o.home, HARNESS_SETTINGS_DIR.claude);
+  const { onStop } = o;
   return {
     cwd: o.cwd,
     model: o.model,
@@ -73,6 +74,11 @@ export function claudeQueryOptions(o: HarnessOpenOptions, abortController: Abort
       DISABLE_AUTOUPDATER: "1",
       ENABLE_CLAUDEAI_MCP_SERVERS: "false",
     },
+    // An SDK callback, not a settings hook: it runs in Leveret's process, and no settings file can add one.
+    ...(onStop ? { hooks: { Stop: [{ hooks: [async () => {
+      const reason = onStop();
+      return reason ? { decision: "block" as const, reason } : {};
+    }] }] } } : {}),
     abortController,
     stderr,
     ...(launcher ? launcherSpawn(launcher, stderr) : {}),

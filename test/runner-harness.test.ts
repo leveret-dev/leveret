@@ -7,7 +7,7 @@ import { afterAll, describe, expect, it, vi } from "vitest";
 import { Type } from "typebox";
 import { auditConfig, createAuditRun } from "../src/audit.js";
 import { SPECIALIZED_LEG_DEFINITIONS } from "../src/runner/discovery-legs.js";
-import { HarnessPool, loginFile, main, runPhase, type HarnessId, runReview, usageSummary, type HarnessRuntime, type PhaseUsage, type RunPhaseOptions, type ToolMetric } from "../src/runner/runner.js";
+import { HarnessPool, loginFile, main, runPhase, SUBMISSION_NUDGE, type HarnessId, runReview, usageSummary, type HarnessRuntime, type PhaseUsage, type RunPhaseOptions, type ToolMetric } from "../src/runner/runner.js";
 import type { Container } from "../src/runner/container.js";
 import type { Harness } from "../src/runner/harness.js";
 import type { LeveretTool } from "../src/runner/tools.js";
@@ -144,7 +144,32 @@ describe("runPhase through a harness", () => {
     expect(options.usage[0]).toMatchObject({ status: "interrupted", cachedInput: 900 });
   });
 
-  it("retries a turn that ends without a submission once, then fails and keeps the assistant text in the audit", async () => {
+  it("reminds a turn that ends without a submission once, in the same turn, instead of rerunning the phase", async () => {
+    const prompts: string[] = [];
+    const harness = new ScriptedHarness(async (turn) => {
+      prompts.push(turn.prompt);
+      if (turn.prompt === SUBMISSION_NUDGE) await turn.call("leveret_submit_phase", { ids: ["R1", "R2"] });
+    });
+    const options = phaseOptions(await scriptedRuntime(harness));
+    await expect(runPhase(options)).resolves.toEqual({ ids: ["R1", "R2"] });
+    expect(prompts).toHaveLength(2);
+    expect(prompts[1]).toBe(SUBMISSION_NUDGE);
+    expect(harness.opened).toHaveLength(1);
+    expect(options.usage.map((item) => item.attempt)).toEqual([1]);
+  });
+
+  it("does not remind a turn that submitted", async () => {
+    let turns = 0;
+    const harness = new ScriptedHarness(async (turn) => {
+      turns++;
+      await turn.call("leveret_submit_phase", { ids: ["R1", "R2"] });
+    });
+    // The turn ends on its own, inside the submit grace, so the runner is asked and must decline.
+    await expect(runPhase(phaseOptions(await scriptedRuntime(harness)))).resolves.toEqual({ ids: ["R1", "R2"] });
+    expect(turns).toBe(1);
+  });
+
+  it("retries a turn that ends without a submission after its one reminder, then fails and keeps the assistant text in the audit", async () => {
     const data = scratch("leveret-runner-audit-");
     const audit = (await createAuditRun(auditConfig(data, { LEVERET_TRACE_ROOT: join(data, "traces"), LEVERET_TRACE_SINKS: "private" }), "run-missing"))!;
     let turns = 0;
@@ -154,16 +179,17 @@ describe("runPhase through a harness", () => {
     });
     const options = phaseOptions(await scriptedRuntime(harness), { audit });
     await expect(runPhase(options)).rejects.toThrow(/review ended without calling leveret_submit_phase/);
-    expect(turns).toBe(2);
+    // Each attempt: the turn, then its one reminder.
+    expect(turns).toBe(4);
     expect(options.usage.map((item) => item.attempt)).toEqual([1, 2]);
     const finalized = await audit.finalize("failed", new Error("missing submission fixture"));
     const runDir = finalized.runDir!;
     const events = readFileSync(join(runDir, "app.ndjson"), "utf8");
-    for (const expected of ["attempt_started", "request_metadata", "response_metadata", "attempt_submission_missing", "attempt_failed", "malformed-1", "malformed-2"]) expect(events).toContain(expected);
+    for (const expected of ["attempt_started", "request_metadata", "response_metadata", "submission_nudged", "attempt_submission_missing", "attempt_failed", "malformed-1", "malformed-4"]) expect(events).toContain(expected);
     expect(events).not.toContain("ghp_abcdefghijklmnopqrstuvwxyz");
     for (const attempt of [1, 2]) {
       const session = readFileSync(join(runDir, "sessions", `review-attempt-${attempt}.jsonl`), "utf8");
-      expect(session).toContain(`malformed-${attempt}`);
+      expect(session).toContain(`malformed-${attempt * 2}`);
       expect(session).not.toContain("ghp_abcdefghijklmnopqrstuvwxyz");
     }
   });
