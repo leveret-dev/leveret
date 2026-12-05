@@ -8,7 +8,7 @@ import { CONTAINER_MCP_COMMAND, CONTAINER_UID, containerIdentity, type HarnessCl
 import { HARNESS_IDS, type Harness } from "../src/runner/harness.js";
 import { HARNESS_INSTALL, latestClis } from "../src/runner/harness-install.js";
 import { startLeveretMcp, type LeveretMcp } from "../src/runner/mcp-server.js";
-import { HARNESS_CLI_PATHS, HARNESS_INSTRUCTIONS_FILE, HARNESS_SETTINGS_DIR, HARNESS_WRITABLE_HOME } from "../src/runner/harness-env.js";
+import { HARNESS_CLI_PATHS, HARNESS_INSTRUCTIONS_FILE, HARNESS_SETTINGS_DIR } from "../src/runner/harness-env.js";
 import { prepareRun, type RunDir } from "../src/runner/run-dir.js";
 
 // Needs Docker or Podman, the harness image (`npm run container:build`), the harnesses (`leveret-harness install`) and the built package (`npm run build`).
@@ -157,7 +157,6 @@ describe.skipIf(built.length === 0).each(built.length ? built : (["claude"] as c
   });
 
   it("starts in work/ under the home, mounts work/, project/, the socket directory and /opt/leveret read-only and the home writable", async () => {
-    const writable = HARNESS_WRITABLE_HOME[harness];
     const write = (path: string) => inContainer("sh", ["-c", 'echo x > "$1"', "sh", path]);
     expect((await inContainer("sh", ["-c", 'pwd; echo "$HOME"'])).stdout).toBe("/home/leveret/work\n/home/leveret\n");
     expect((await inContainer("cat", ["project/README.md"])).stdout).toBe("hello\n");
@@ -172,12 +171,10 @@ describe.skipIf(built.length === 0).each(built.length ? built : (["claude"] as c
     expect((await inContainer("sh", ["-c", "awk '$2 == \"/\" { print $4 }' /proc/self/mounts"])).stdout.split(",")[0]).toBe("ro");
     // Only Leveret's package is mounted: no sources or tests.
     expect((await inContainer("ls", ["/opt/leveret"])).stdout.split("\n").filter(Boolean)).toEqual(["dist", "node_modules", "package.json"]);
-    // A home that later turns could load instructions from is read-only, but for what the harness must write.
-    expect((await write("/home/leveret/note")).code !== 0).toBe(writable !== undefined);
-    for (const path of writable?.files ?? []) expect((await inContainer("sh", ["-c", 'echo x >> "$1"', "sh", `/home/leveret/${path}`])).code, path).toBe(0);
-    for (const path of writable?.dirs ?? []) expect((await write(`/home/leveret/${path}/note`)).code, path).toBe(0);
-    // The CLI's mount points leave the rest of a writable home's ~/.local to the harness (Claude keeps state there).
-    if (!writable) expect((await inContainer("mkdir", ["-p", "/home/leveret/.local/state/x"])).code).toBe(0);
+    // The home is writable: the harness keeps its transcripts there.
+    expect((await write(`/home/leveret/${HARNESS_SETTINGS_DIR[harness]}/note`)).code).toBe(0);
+    // The CLI's mount points leave the rest of ~/.local to the harness (Claude keeps state there).
+    expect((await inContainer("mkdir", ["-p", "/home/leveret/.local/state/x"])).code).toBe(0);
     // Only this harness's settings directory and its CLI (from the store, linked in ~/.local/bin) are in the home.
     expect((await inContainer("ls", ["-A", "/home/leveret"])).stdout.split("\n").filter((name) => name.startsWith(".")).sort()).toEqual([HARNESS_SETTINGS_DIR[harness], ".local"].sort());
     expect((await inContainer(HARNESS_INSTALL[harness].bin, ["--version"])).code).toBe(0);

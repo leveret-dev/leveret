@@ -49,17 +49,6 @@ export const HARNESS_SETTINGS_DIR: Record<Harness["id"], string> = {
 };
 
 /**
- * A harness whose per-run home is mounted read-only in the container, because one turn could otherwise leave
- * instructions there that a later turn loads (Codex reads AGENTS.md and skills from ~/.codex and ~/.agents):
- * only these files (bind-mounted writable) and directories (tmpfs) under it are writable. `prepareRun`
- * creates them. Codex rotates its login in auth.json, writes its installation_id, and keeps its SQLite
- * state in sqlite/ (CODEX_SQLITE_HOME); none of them is read as instructions.
- */
-export const HARNESS_WRITABLE_HOME: Partial<Record<Harness["id"], { files: readonly string[]; dirs: readonly string[] }>> = {
-  codex: { files: [".codex/auth.json", ".codex/installation_id"], dirs: [".codex/tmp", ".codex/shell_snapshots", ".codex/sqlite"] },
-};
-
-/**
  * Where each harness's CLI lives in a home, as its official installer lays it out (measured with Claude Code
  * 2.1.337, Codex 0.174.0, Grok Build 2.0.9 and Antigravity 1.5.24; ~/.local/bin holds every launcher). Only these
  * paths are copied into the CLI store (src/runner/harness-install.ts), from which a review mounts them read-only at

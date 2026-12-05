@@ -342,7 +342,7 @@ reviewer to read code it cites through `leveret_read`.
 that harness in the review:
 
 ```
-<run>/home/             per-run HOME (container: /home/leveret; writable, but read-only for Codex)
+<run>/home/             per-run HOME (container: /home/leveret; writable)
   .claude/ | .codex/ | .grok/ | .gemini/   that harness's settings and a copy of its login only
     CLAUDE.md           standing instructions (Claude Code only)
 <run>/work/             harness working directory (container: /home/leveret/work, read-only)
@@ -352,12 +352,8 @@ that harness in the review:
 <run>/mcp/p<n>.sock     a phase attempt's MCP socket, mode 0600 (container: /run/leveret, read-only directory)
 ```
 
-Codex reads `AGENTS.md` and skills from `~/.codex` and `~/.agents`, and its shell runs
-in the same container for every turn, so one turn could leave instructions for the
-next. Its home is therefore mounted read-only, with only `auth.json` and
-`installation_id` writable and tmpfs scratch directories for its temporary files,
-shell snapshots and SQLite state (`CODEX_SQLITE_HOME`), none of which it loads as
-instructions.
+Every harness's home is writable, so it can keep its transcripts and state; the home
+is fresh for each review, and the CLI itself is mounted read-only.
 
 All four harnesses discover instruction files from their working directory upward,
 so the checkout's own `AGENTS.md`, `.claude/`, `.agents/`, `.cursor/` and the like

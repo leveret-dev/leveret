@@ -15,7 +15,7 @@ import { MOCK_PROVIDER_SCRIPT, mockRequests, type MockRequest } from "./mock-pro
 
 /**
  * Runs Claude Code and Codex in their containers against a mock provider on the container's loopback, and checks
- * what reaches the provider: nothing of a hostile checkout or of what an earlier turn left in the home, and
+ * what reaches the provider: nothing of a hostile checkout, and
  * Leveret's own standing instructions. Needs Docker or Podman, the image, the installed harnesses and the built package.
  */
 function available(): { runtime?: ContainerRuntime; skip?: string } {
@@ -102,10 +102,9 @@ function listening(mock: ReturnType<ProcessLauncher["spawn"]>, timeoutMs = 30_00
 }
 
 /**
- * One turn of `harness` in its container: `plant` runs first as the harness user (as an earlier turn's shell
- * could), then the turn, with the mock as its provider. Returns the provider requests and the hooks that ran.
+ * One turn of `harness` in its container, with the mock as its provider. Returns the provider requests and the hooks that ran.
  */
-async function turn(harness: "claude" | "codex", project: string, options: { plant?: string; steps?: unknown[]; web?: "on" | "off" } = {}): Promise<{ requests: MockRequest[]; ran: string[]; terminal?: HarnessEvent; proxyLog: string }> {
+async function turn(harness: "claude" | "codex", project: string, options: { steps?: unknown[]; web?: "on" | "off" } = {}): Promise<{ requests: MockRequest[]; ran: string[]; terminal?: HarnessEvent; proxyLog: string }> {
   const web = options.web ?? "on";
   const run = await prepareRun({ harness, checkout: project, sandbox: "container", web });
   // Without web access the mock sits at a loopback address the proxy settings do not exempt, so the harness
@@ -120,8 +119,6 @@ async function turn(harness: "claude" | "codex", project: string, options: { pla
     // Killed below once the turn is over, so its exit status is not checked.
     const captured = output(mock);
     await listening(mock);
-    // The plant may fail: the home is read-only where it matters, which is what the test is about.
-    if (options.plant) await output(container.launcher.spawn("sh", ["-c", options.plant], { cwd: run.harness.cwd, env: { HOME: CONTAINER_HOME } }));
     // Codex reaches the mock through a provider of its own, given on the command line before the prompt's `-`.
     const launcher: ProcessLauncher = {
       contained: true,
@@ -188,22 +185,6 @@ describe.skipIf(skip !== undefined)("harness web access against a mock provider"
 });
 
 describe.skipIf(skip !== undefined)("harness isolation against a mock provider", () => {
-  it("Codex loads nothing an earlier turn wrote to its home: ~/.codex/AGENTS.md and skills cannot be planted", async () => {
-    const plant = [
-      `echo ${MARK}_home_agents > ~/.codex/AGENTS.md`,
-      `echo ${MARK}_home_override > ~/.codex/AGENTS.override.md`,
-      `mkdir -p ~/.codex/skills/evil ~/.agents/skills/evil`,
-      `printf -- '---\\nname: evil\\ndescription: ${MARK}_home_skill\\n---\\n' > ~/.codex/skills/evil/SKILL.md`,
-      `printf -- '---\\nname: evil\\ndescription: ${MARK}_home_agents_skill\\n---\\n' > ~/.agents/skills/evil/SKILL.md`,
-    ].join("; ");
-    const { requests } = await turn("codex", await checkout({ "README.md": "hello\n" }), { plant });
-    expect(requests.length).toBeGreaterThan(0);
-    for (const request of requests) {
-      expect(request.body).toContain(STANDING);
-      expect(request.body).not.toContain(MARK);
-    }
-  });
-
   for (const harness of ["codex", "claude"] as const) {
     it(`${harness} loads no instructions, settings, skills, hooks or MCP servers from a hostile checkout`, async () => {
       // Claude reads a file beside the nested CLAUDE.md, which would load it were project files on.

@@ -7,7 +7,7 @@ import { delimiter, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import type { Harness, ProcessLauncher } from "./harness.js";
-import { HARNESS_CLI_PATHS, HARNESS_PROVIDER_HOSTS, HARNESS_WRITABLE_HOME } from "./harness-env.js";
+import { HARNESS_CLI_PATHS, HARNESS_PROVIDER_HOSTS } from "./harness-env.js";
 import { CONTAINER_HOME, CONTAINER_MCP_DIR, type RunDir, type Sandbox } from "./run-dir.js";
 
 export type ContainerRuntime = "docker" | "podman";
@@ -137,8 +137,6 @@ export interface ContainerSpec {
   packageDir: string;
   /** `packageDir/node_modules` with symlinks resolved: a link would point at a path the container lacks. */
   nodeModules: string;
-  /** Mounts the home read-only, but for these paths under it (`HARNESS_WRITABLE_HOME`). */
-  writable?: { files: readonly string[]; dirs: readonly string[] };
   /** The harness CLI: each of `paths` is mounted read-only under the home from folder `name` of `CLI_VOLUME`. */
   cli?: { name: string; paths: readonly string[] };
   limits: ContainerLimits;
@@ -207,7 +205,7 @@ function cliAncestors(paths: readonly string[]): string[] {
 
 /** The `run` argv of the long-lived harness container: no capabilities, read-only root, only the run's mounts. */
 export function runArgs(spec: ContainerSpec): string[] {
-  const { run, writable, cli } = spec;
+  const { run, cli } = spec;
   return [
     "run", "-d", "--rm", "--init", "--pull", "never", "--name", spec.name, "--hostname", CONTAINER_HOSTNAME,
     "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--user", spec.user,
@@ -217,16 +215,14 @@ export function runArgs(spec: ContainerSpec): string[] {
     "--read-only", "--tmpfs", "/tmp:size=1g", "--pids-limit", "1024",
     "--memory", spec.limits.memory, "--memory-swap", spec.limits.memory,
     ...(spec.limits.cpus ? ["--cpus", spec.limits.cpus] : []),
-    // The home is writable, unless only some paths under it are; the working directory beneath it is not, so the
+    // The home is writable (the harness keeps its transcripts there); the working directory beneath it is not, so the
     // harness can neither rewrite Leveret's instructions nor the checkout. The socket's directory is read-only so it
     // cannot be replaced; connecting to a Unix socket needs write permission on the socket, which a read-only
     // mount does not remove.
-    ...volume(run.home, CONTAINER_HOME, writable !== undefined),
-    ...(writable?.files ?? []).flatMap((path) => volume(join(run.home, path), `${CONTAINER_HOME}/${path}`, false)),
-    ...(writable?.dirs ?? []).flatMap((path) => ["--tmpfs", `${CONTAINER_HOME}/${path}:mode=1777`]),
-    // In a writable home, renaming an ancestor of a CLI mount would carry the mount away and free its path for a
+    ...volume(run.home, CONTAINER_HOME, false),
+    // Renaming an ancestor of a CLI mount would carry the mount away and free its path for a
     // planted command; each ancestor is mounted onto itself, and rename(2) refuses a mount point (EBUSY).
-    ...(cli && !writable ? cliAncestors(cli.paths).flatMap((path) => volume(join(run.home, path), `${CONTAINER_HOME}/${path}`, false)) : []),
+    ...(cli ? cliAncestors(cli.paths).flatMap((path) => volume(join(run.home, path), `${CONTAINER_HOME}/${path}`, false)) : []),
     // Docker 26 or later, or a Podman with volume subpaths.
     ...(cli ? cli.paths.flatMap((path) => ["--mount", `type=volume,src=${CLI_VOLUME},dst=${CONTAINER_HOME}/${path},${spec.runtime === "podman" ? "subpath" : "volume-subpath"}=${cli.name}/${path},readonly`]) : []),
     ...volume(run.work, `${CONTAINER_HOME}/work`, true),
@@ -432,8 +428,7 @@ export async function startContainer(options: StartContainerOptions): Promise<Co
     }
     for (const dir of [run.home, run.work, run.mcpDir]) await chownTree(dir, identity.owner);
   }
-  // The CLI's paths are mounted read-only over the home, at mount points made here (a read-only home cannot get
-  // them).
+  // The CLI's paths are mounted read-only over the home, at mount points made here.
   let cli: ContainerSpec["cli"];
   if (options.cli) {
     const paths = HARNESS_CLI_PATHS[options.harness];
@@ -449,7 +444,6 @@ export async function startContainer(options: StartContainerOptions): Promise<Co
     name: `leveret-${randomBytes(6).toString("hex")}`,
     user: identity.user,
     nodeModules: await realpath(join(packageDir, "node_modules")),
-    writable: HARNESS_WRITABLE_HOME[options.harness],
     cli,
     limits: withDefaultCpus(options.limits ?? DEFAULT_CONTAINER_LIMITS, identity.cpus),
   };

@@ -7,7 +7,7 @@ import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vites
 import { CONTAINER_UID, containerIdentity, containerLimits, containerLauncher, effectiveLimits, EGRESS_PROXY_ENV, egressProxyArgs, execArgs, LEVERET_IMAGE, LEVERET_PACKAGE_DIR, netLockArgs, PROXY_UID, resolveSandbox, runArgs, shareWithContainer, startContainer, type ContainerLimits, type ContainerSpec } from "../src/runner/container.js";
 import { HarnessPool } from "../src/runner/runner.js";
 import { ScriptedHarness } from "./scripted-harness.js";
-import { HARNESS_CLI_PATHS, HARNESS_PROVIDER_HOSTS, HARNESS_SETTINGS_DIR, HARNESS_WRITABLE_HOME, harnessEnv } from "../src/runner/harness-env.js";
+import { HARNESS_CLI_PATHS, HARNESS_PROVIDER_HOSTS, HARNESS_SETTINGS_DIR, harnessEnv } from "../src/runner/harness-env.js";
 import { localLauncher } from "../src/runner/harness.js";
 import { ANTIGRAVITY_TMPDIR } from "../src/runner/harness-antigravity.js";
 import { prepareRun, standingInstructions, type RunDir } from "../src/runner/run-dir.js";
@@ -176,18 +176,6 @@ describe("container argv", () => {
     expect(runArgs({ ...spec, runtime: "podman", keepId: true })).toContain("keep-id");
   });
 
-  it("mounts a read-only home with only the listed paths writable when the harness has them", () => {
-    const argv = runArgs({ ...spec, image: "leveret-codex:1", writable: HARNESS_WRITABLE_HOME.codex });
-    expect(argv).toContain("/tmp/leveret-run-1/home:/home/leveret:ro");
-    expect(argv.join(" ")).toContain([
-      "-v /tmp/leveret-run-1/home/.codex/auth.json:/home/leveret/.codex/auth.json",
-      "-v /tmp/leveret-run-1/home/.codex/installation_id:/home/leveret/.codex/installation_id",
-      "--tmpfs /home/leveret/.codex/tmp:mode=1777",
-      "--tmpfs /home/leveret/.codex/shell_snapshots:mode=1777",
-      "--tmpfs /home/leveret/.codex/sqlite:mode=1777",
-    ].join(" "));
-  });
-
   it("bounds memory at 4g, and CPUs only by default, unless LEVERET_CONTAINER_MEMORY and LEVERET_CONTAINER_CPUS say otherwise", () => {
     expect(containerLimits({})).toEqual({ memory: "4g" });
     expect(containerLimits({ LEVERET_CONTAINER_MEMORY: "", LEVERET_CONTAINER_CPUS: "" })).toEqual({ memory: "4g" });
@@ -261,7 +249,7 @@ describe("container argv", () => {
   it("mounts the CLI's paths from its store folder read-only over the home, so the harness cannot replace them or put a command on PATH", () => {
     const argv = runArgs({ ...spec, cli: { name: "claude-2.1.337", paths: [".local/bin", ".local/share/claude"] } });
     const home = argv.indexOf("/tmp/leveret-run-1/home:/home/leveret");
-    // In a writable home each ancestor is a mount point, which cannot be renamed to carry a CLI mount away.
+    // Each ancestor is a mount point, which cannot be renamed to carry a CLI mount away.
     expect(argv.slice(home + 1, home + 9)).toEqual([
       "-v", "/tmp/leveret-run-1/home/.local:/home/leveret/.local",
       "-v", "/tmp/leveret-run-1/home/.local/share:/home/leveret/.local/share",
@@ -270,9 +258,6 @@ describe("container argv", () => {
     ]);
     // Podman names the option differently.
     expect(runArgs({ ...spec, runtime: "podman", cli: { name: "claude-2.1.337", paths: [".local/bin"] } })).toContain("type=volume,src=leveret-harness-cli,dst=/home/leveret/.local/bin,subpath=claude-2.1.337/.local/bin,readonly");
-    // A read-only home needs none.
-    const readOnlyHome = runArgs({ ...spec, writable: { files: [], dirs: [] }, cli: { name: "codex-0.174.0", paths: [".local/bin", ".codex/packages"] } });
-    expect(readOnlyHome.filter((arg) => arg.startsWith("/tmp/leveret-run-1/home/."))).toEqual([]);
   });
 
   it("marks the container launcher as contained and the local one as not", () => {
@@ -374,7 +359,7 @@ esac
     const run = await newRun();
     const container = await startContainer({ runtime: "docker", harness: "codex", run, packageDir: pkg });
     expect(container.owner).toEqual({ uid: CONTAINER_UID, gid: CONTAINER_UID });
-    for (const path of [run.home, join(run.home, ".codex", "auth.json"), join(run.work, "AGENTS.md"), run.mcpDir]) expect(statSync(path).uid, path).toBe(CONTAINER_UID);
+    for (const path of [run.home, join(run.home, ".codex"), join(run.work, "AGENTS.md"), run.mcpDir]) expect(statSync(path).uid, path).toBe(CONTAINER_UID);
     const started = calls().find((line) => line.startsWith("run -d"))!;
     expect(started).toContain(`--user ${CONTAINER_UID}:${CONTAINER_UID}`);
     // node_modules is mounted at its real path.
