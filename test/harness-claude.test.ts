@@ -1,33 +1,38 @@
-import type { Options, query as sdkQuery } from "@anthropic-ai/claude-agent-sdk";
-import { PassThrough } from "node:stream";
-import { describe, expect, it } from "vitest";
-import type { HarnessEvent, HarnessOpenOptions, ProcessLauncher } from "../src/runner/harness.js";
-import { ClaudeHarness, claudeQueryOptions } from "../src/runner/harness-claude.js";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterAll, describe, expect, it, vi } from "vitest";
+import { localLauncher, type HarnessEvent, type HarnessOpenOptions, type ProcessLauncher } from "../src/runner/harness.js";
+import { ClaudeHarness, claudeArgs } from "../src/runner/harness-claude.js";
+
+const dir = mkdtempSync(join(tmpdir(), "leveret-claude-test-"));
+process.env.LEVERET_TEST_SENTINEL = "leak";
+afterAll(() => { delete process.env.LEVERET_TEST_SENTINEL; });
 
 const open: HarnessOpenOptions = {
-  cwd: "/home/leveret/work",
+  cwd: dir,
   home: "/home/leveret",
   model: "claude-haiku-5-5",
   effort: "low",
   mcp: { command: "/usr/bin/node", args: ["/opt/leveret/mcp-stdio.js"], env: { LEVERET_MCP_SOCKET: "/run/leveret/mcp.sock", LEVERET_MCP_TOKEN: "t" } },
-  env: { PATH: "/usr/bin", ANTHROPIC_API_KEY: "k" },
+  env: { PATH: "/usr/bin:/bin", ANTHROPIC_API_KEY: "k" },
 };
 
-/** A fake `query` that records its call and replays the given messages, or blocks until aborted. */
-function fakeQuery(messages: unknown[], opts: { hangUntilAbort?: boolean } = {}) {
-  const calls: Array<{ prompt: unknown; options: Options }> = [];
-  const query = ((params: { prompt: unknown; options: Options }) => {
-    calls.push(params);
-    return (async function* () {
-      for (const message of messages) yield message;
-      if (opts.hangUntilAbort) {
-        const signal = params.options.abortController!.signal;
-        if (!signal.aborted) await new Promise((resolve) => signal.addEventListener("abort", resolve, { once: true }));
-        throw new Error("Claude Code process aborted by user");
-      }
-    })();
-  }) as unknown as typeof sdkQuery;
-  return { query, calls };
+let scripts = 0;
+/** A fake `claude` that records its argv, env, cwd, pid and stdin, then runs `body` (JS with `out(event)` in scope). */
+function fakeClaude(body: string): { command: string; record: () => { argv: string[]; env: Record<string, string>; cwd: string; pid: number; stdin: string } } {
+  const command = join(dir, `claude-${++scripts}.mjs`);
+  const recordPath = `${command}.json`;
+  writeFileSync(command, `#!${process.execPath}
+import { writeFileSync } from "node:fs";
+const out = (event) => process.stdout.write(JSON.stringify(event) + "\\n");
+let stdin = "";
+for await (const chunk of process.stdin) stdin += chunk;
+writeFileSync(${JSON.stringify(recordPath)}, JSON.stringify({ argv: process.argv.slice(2), env: process.env, cwd: process.cwd(), pid: process.pid, stdin }));
+${body}
+`);
+  chmodSync(command, 0o755);
+  return { command, record: () => JSON.parse(readFileSync(recordPath, "utf8")) };
 }
 
 async function collect(events: AsyncIterable<HarnessEvent>): Promise<HarnessEvent[]> {
@@ -38,53 +43,57 @@ async function collect(events: AsyncIterable<HarnessEvent>): Promise<HarnessEven
 
 const assistant = (id: string, content: unknown[], usage = { input_tokens: 10, cache_read_input_tokens: 100, cache_creation_input_tokens: 5, output_tokens: 3 }) =>
   ({ type: "assistant", parent_tool_use_id: null, message: { id, role: "assistant", content, usage } });
+const success = { type: "result", subtype: "success", is_error: false, result: "ok", usage: { input_tokens: 1, cache_read_input_tokens: 2, cache_creation_input_tokens: 3, output_tokens: 4 }, modelUsage: {} };
+const emit = (...events: unknown[]) => events.map((event) => `out(${JSON.stringify(event)});`).join("\n");
 
 describe("ClaudeHarness", () => {
-  it("passes isolation settings, the replaced environment, the MCP server and the tool lists", async () => {
-    const { query, calls } = fakeQuery([]);
-    const session = await new ClaudeHarness(query).open({ ...open, readable: ["/run/work", "/src/repo"] });
-    await collect(session.runTurn("review", new AbortController().signal));
-    expect(calls).toHaveLength(1);
-    const { prompt, options } = calls[0];
-    expect(prompt).toBe("review");
-    const { abortController, stderr, disallowedTools, ...rest } = options;
-    expect(abortController).toBeInstanceOf(AbortController);
-    expect(typeof stderr).toBe("function");
-    expect(rest).toEqual({
-      cwd: "/home/leveret/work",
-      model: "claude-haiku-5-5",
-      effort: "low",
-      systemPrompt: { type: "preset", preset: "claude_code" },
-      settingSources: ["user"],
-      strictMcpConfig: true,
-      persistSession: false,
-      permissionMode: "dontAsk",
-      mcpServers: { leveret: { type: "stdio", command: "/usr/bin/node", args: ["/opt/leveret/mcp-stdio.js"], env: { LEVERET_MCP_SOCKET: "/run/leveret/mcp.sock", LEVERET_MCP_TOKEN: "t" } } },
+  it("runs claude -p with the isolation flags, the MCP server, the prompt on stdin and only the given environment", async () => {
+    const fake = fakeClaude(emit(success));
+    const session = await new ClaudeHarness(fake.command).open({ ...open, readable: ["/run/work", "/src/repo"] });
+    const events = await collect(session.runTurn("review this", new AbortController().signal));
+    expect(events.at(-1)).toMatchObject({ type: "terminal", status: "completed" });
+    const rec = fake.record();
+    expect(rec.argv).toEqual([
+      "-p", "--output-format", "stream-json", "--verbose",
+      "--model", "claude-haiku-5-5",
+      "--effort", "low",
+      // Only the user source, the per-run CLAUDE_CONFIG_DIR: Leveret's standing CLAUDE.md and nothing of the checkout.
+      "--setting-sources", "user",
+      "--strict-mcp-config",
+      // The server inherits its variables (the bearer token) from the claude process, never from argv, which `ps` shows.
+      `--mcp-config=${JSON.stringify({ mcpServers: { leveret: { type: "stdio", command: "/usr/bin/node", args: ["/opt/leveret/mcp-stdio.js"] } } })}`,
+      "--no-session-persistence",
+      "--permission-mode", "dontAsk",
       // Exactly these built-ins load; on the host the file tools may read only work/, the checkout and the docs.
-      tools: ["Read", "Grep", "Glob", "WebFetch", "WebSearch", "ToolSearch"],
-      allowedTools: ["Read(//run/work)", "Read(//run/work/**)", "Read(//src/repo)", "Read(//src/repo/**)", "WebFetch", "WebSearch", "mcp__leveret__*"],
-      env: {
-        PATH: "/usr/bin",
-        ANTHROPIC_API_KEY: "k",
-        HOME: "/home/leveret",
-        CLAUDE_CONFIG_DIR: "/home/leveret/.claude",
-        DISABLE_AUTOUPDATER: "1",
-        CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1",
-        ENABLE_CLAUDEAI_MCP_SERVERS: "false",
-      },
+      "--tools=Read,Grep,Glob,WebFetch,WebSearch,ToolSearch",
+      "--allowedTools=Read(//run/work),Read(//run/work/**),Read(//src/repo),Read(//src/repo/**),WebFetch,WebSearch,mcp__leveret__*",
+      // The login directory and /proc (the processes' environments) are denied by path: `//` marks an absolute path.
+      "--disallowedTools=Read(//home/leveret/.claude/**),Read(//proc/**),Read(//dev/fd/**)",
+    ]);
+    expect(rec.argv).not.toContain("--bare");
+    expect(rec.stdin).toBe("review this");
+    expect(rec.cwd).toBe(dir);
+    expect(rec.env).toEqual({
+      PATH: "/usr/bin:/bin",
+      ANTHROPIC_API_KEY: "k",
+      LEVERET_MCP_SOCKET: "/run/leveret/mcp.sock",
+      LEVERET_MCP_TOKEN: "t",
+      HOME: "/home/leveret",
+      CLAUDE_CONFIG_DIR: "/home/leveret/.claude",
+      CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1",
+      DISABLE_AUTOUPDATER: "1",
+      ENABLE_CLAUDEAI_MCP_SERVERS: "false",
+      BUN_ENABLE_CRASH_REPORTING: "0",
     });
-    // The login directory and /proc (the processes' environments) are denied by path: `//` marks an absolute path in a permission rule.
-    expect(disallowedTools).toEqual(["Read(//home/leveret/.claude/**)", "Read(//proc/**)", "Read(//dev/fd/**)"]);
+    expect(rec.argv.join(" ")).not.toContain('"t"');
   });
 
-  it("leaves effort unset when none is given", async () => {
-    const { query, calls } = fakeQuery([]);
-    await collect((await new ClaudeHarness(query).open({ ...open, effort: undefined })).runTurn("x", new AbortController().signal));
-    expect(calls[0].options).not.toHaveProperty("effort");
+  it("leaves effort unset when none is given", () => {
+    expect(claudeArgs({ ...open, effort: undefined })).not.toContain("--effort");
   });
 
   it("maps tool calls, results, text and the result message, summing usage over models", async () => {
-    const { query } = fakeQuery([
+    const fake = fakeClaude(`${emit(
       { type: "system", subtype: "init" },
       assistant("m1", [{ type: "text", text: "Looking." }]),
       assistant("m1", [{ type: "tool_use", id: "t1", name: "Read", input: {} }]),
@@ -93,6 +102,9 @@ describe("ClaudeHarness", () => {
         { type: "tool_result", tool_use_id: "t1", content: "ok" },
         { type: "tool_result", tool_use_id: "t2", content: "boom", is_error: true },
       ] } },
+    )}
+process.stdout.write("not json\\n");
+${emit(
       assistant("m2", [{ type: "text", text: "Done." }]),
       {
         type: "result", subtype: "success", is_error: false, result: "Done.",
@@ -102,8 +114,8 @@ describe("ClaudeHarness", () => {
           "claude-sonnet-5": { inputTokens: 5, cacheReadInputTokens: 50, cacheCreationInputTokens: 0, outputTokens: 1 },
         },
       },
-    ]);
-    const events = await collect((await new ClaudeHarness(query).open(open)).runTurn("x", new AbortController().signal));
+    )}`);
+    const events = await collect((await new ClaudeHarness(fake.command).open(open)).runTurn("x", new AbortController().signal));
     expect(events).toEqual([
       { type: "message", text: "Looking." },
       { type: "tool", name: "Read", status: "started" },
@@ -116,67 +128,157 @@ describe("ClaudeHarness", () => {
   });
 
   it("falls back to the result's usage when modelUsage is empty, and reports error results as failed", async () => {
-    const { query } = fakeQuery([{
+    const fake = fakeClaude(`${emit({
       type: "result", subtype: "error_max_turns", is_error: true, errors: ["too many turns"],
       usage: { input_tokens: 1, cache_read_input_tokens: 2, cache_creation_input_tokens: 3, output_tokens: 4 }, modelUsage: {},
-    }]);
-    const events = await collect((await new ClaudeHarness(query).open(open)).runTurn("x", new AbortController().signal));
+    })}\nprocess.exitCode = 1;`);
+    const events = await collect((await new ClaudeHarness(fake.command).open(open)).runTurn("x", new AbortController().signal));
     expect(events).toEqual([{ type: "terminal", status: "failed", error: "error_max_turns: too many turns", usage: { input: 1, cachedInput: 2, cacheWrite: 3, output: 4 } }]);
   });
 
-  it("ends an aborted turn as interrupted, with the usage of the API calls seen so far", async () => {
-    const { query, calls } = fakeQuery([assistant("m1", [{ type: "tool_use", id: "t1", name: "Grep", input: {} }])], { hangUntilAbort: true });
+  it("reports an exit without a result as failed, with the stderr tail and the usage seen so far", async () => {
+    const fake = fakeClaude(`${emit(assistant("m1", [{ type: "text", text: "hi" }]))}
+process.stderr.write("x".repeat(5000) + "boom at the end");
+process.exitCode = 1;`);
+    const events = await collect((await new ClaudeHarness(fake.command).open(open)).runTurn("x", new AbortController().signal));
+    expect(events).toHaveLength(2);
+    expect(events[1]).toMatchObject({ type: "terminal", status: "failed", usage: { input: 10, cachedInput: 100, cacheWrite: 5, output: 3 } });
+    const error = (events[1] as { error: string }).error;
+    expect(error.startsWith("claude exited with code 1\n")).toBe(true);
+    expect(error.endsWith("boom at the end")).toBe(true);
+  });
+
+  it("reports a success result flagged is_error as failed, with its text", async () => {
+    const fake = fakeClaude(emit({ ...success, is_error: true, result: "Invalid API key" }));
+    const events = await collect((await new ClaudeHarness(fake.command).open(open)).runTurn("x", new AbortController().signal));
+    expect(events).toEqual([{ type: "terminal", status: "failed", error: "Invalid API key", usage: { input: 1, cachedInput: 2, cacheWrite: 3, output: 4 } }]);
+  });
+
+  it("skips non-object lines and messages without content or usage", async () => {
+    const fake = fakeClaude(`process.stdout.write("null\\n42\\n");\n${emit({ type: "assistant", message: { id: "m" } }, { type: "user", message: {} }, { type: "assistant" }, success)}`);
+    const events = await collect((await new ClaudeHarness(fake.command).open(open)).runTurn("x", new AbortController().signal));
+    expect(events).toEqual([{ type: "terminal", status: "completed", usage: { input: 1, cachedInput: 2, cacheWrite: 3, output: 4 } }]);
+    const bare = fakeClaude(emit({ type: "result", subtype: "success", is_error: false }));
+    expect(await collect((await new ClaudeHarness(bare.command).open(open)).runTurn("x", new AbortController().signal)))
+      .toEqual([{ type: "terminal", status: "completed", usage: { input: 0, cachedInput: 0, cacheWrite: 0, output: 0 } }]);
+  });
+
+  it("survives EPIPE when claude exits before reading a large prompt", async () => {
+    const command = join(dir, "early-exit.sh");
+    writeFileSync(command, "#!/bin/sh\nexit 3\n");
+    chmodSync(command, 0o755);
+    const events = await collect((await new ClaudeHarness(command).open(open)).runTurn("y".repeat(4_000_000), new AbortController().signal));
+    expect(events).toEqual([expect.objectContaining({ type: "terminal", status: "failed", error: "claude exited with code 3" })]);
+  });
+
+  it("reports a clean exit without a result as failed", async () => {
+    const events = await collect((await new ClaudeHarness(fakeClaude("").command).open(open)).runTurn("x", new AbortController().signal));
+    expect(events).toEqual([{ type: "terminal", status: "failed", error: "Claude Code ended without a result", usage: { input: 0, cachedInput: 0, cacheWrite: 0, output: 0 } }]);
+  });
+
+  it("reports a missing binary as failed", async () => {
+    const events = await collect((await new ClaudeHarness(join(dir, "no-such-claude")).open(open)).runTurn("x", new AbortController().signal));
+    expect(events).toEqual([expect.objectContaining({ type: "terminal", status: "failed", error: expect.stringContaining("ENOENT") })]);
+  });
+
+  const hang = `
+process.on("SIGTERM", () => {});
+${emit(assistant("m1", [{ type: "tool_use", id: "t1", name: "Grep", input: {} }]))}
+setInterval(() => {}, 1000);
+`;
+  const isAlive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+
+  it("ends an aborted turn as interrupted, with the usage seen so far, and kills a child that ignores SIGTERM", async () => {
+    const fake = fakeClaude(hang);
     const signal = new AbortController();
     const events: HarnessEvent[] = [];
-    for await (const event of (await new ClaudeHarness(query).open(open)).runTurn("x", signal.signal)) {
+    for await (const event of (await new ClaudeHarness(fake.command, 100).open(open)).runTurn("x", signal.signal)) {
       events.push(event);
       if (event.type === "tool") signal.abort();
     }
-    expect(calls[0].options.abortController!.signal.aborted).toBe(true);
-    expect(events.at(-1)).toEqual({ type: "terminal", status: "interrupted", usage: { input: 10, cachedInput: 100, cacheWrite: 5, output: 3 } });
+    expect(events).toEqual([
+      { type: "tool", name: "Grep", status: "started" },
+      { type: "terminal", status: "interrupted", usage: { input: 10, cachedInput: 100, cacheWrite: 5, output: 3 } },
+    ]);
+    expect(isAlive(fake.record().pid)).toBe(false);
   });
 
-  it("reports a crash without a result as failed", async () => {
-    const query = (() => (async function* () { throw new Error("spawn claude ENOENT"); })()) as unknown as typeof sdkQuery;
-    const events = await collect((await new ClaudeHarness(query).open(open)).runTurn("x", new AbortController().signal));
-    expect(events).toEqual([{ type: "terminal", status: "failed", error: "spawn claude ENOENT", usage: { input: 0, cachedInput: 0, cacheWrite: 0, output: 0 } }]);
+  it("interrupts a turn whose signal is already aborted", async () => {
+    const fake = fakeClaude(hang);
+    const signal = new AbortController();
+    signal.abort();
+    const events = await collect((await new ClaudeHarness(fake.command, 100).open(open)).runTurn("x", signal.signal));
+    expect(events.at(-1)).toMatchObject({ type: "terminal", status: "interrupted" });
   });
 
-  it("starts the claude CLI through the launcher, forwarding its stderr", async () => {
-    const { query, calls } = fakeQuery([]);
-    const spawned: Array<{ command: string; args: string[]; cwd: string; env: Record<string, string> }> = [];
-    const stderr = new PassThrough();
-    const child = { stderr } as unknown as ReturnType<ProcessLauncher["spawn"]>;
-    const launcher: ProcessLauncher = { contained: true, spawn: (command, args, options) => { spawned.push({ command, args, ...options }); return child; } };
-    await collect((await new ClaudeHarness(query, launcher).open(open)).runTurn("x", new AbortController().signal));
-    const options = calls[0].options;
-    expect(options.pathToClaudeCodeExecutable).toBe("claude");
-    // The container's mounts confine the file tools.
-    expect(options.allowedTools).toEqual(["Read", "Grep", "Glob", "WebFetch", "WebSearch", "mcp__leveret__*"]);
-    expect(options.disallowedTools).toEqual(["Read(//home/leveret/.claude/**)", "Read(//proc/**)", "Read(//dev/fd/**)"]);
-    const seen: string[] = [];
-    const wrapped = claudeQueryOptions(open, new AbortController(), (data) => seen.push(data), launcher);
-    expect(wrapped.spawnClaudeCodeProcess!({ command: "claude", args: ["--print"], cwd: "/home/leveret/work", env: { A: "1", B: undefined }, signal: new AbortController().signal })).toBe(child);
-    expect(spawned).toEqual([{ command: "claude", args: ["--print"], cwd: "/home/leveret/work", env: { A: "1" } }]);
-    stderr.write("boom");
-    await new Promise((resolve) => setImmediate(resolve));
-    expect(seen).toEqual(["boom"]);
+  // The child marks when its stdout has closed, so the test cancels it only then, however slowly it starts.
+  const closedStdout = `process.on("SIGTERM", () => {}); process.stdout.end(() => writeFileSync(process.argv[1] + ".closed", "")); setInterval(() => {}, 1000);`;
+  const stdoutClosed = (fake: { command: string }) => vi.waitFor(() => { if (!existsSync(`${fake.command}.closed`)) throw new Error("stdout open"); }, { timeout: 10_000 });
+
+  it("still aborts a child that closed its stdout but keeps running", async () => {
+    const fake = fakeClaude(closedStdout);
+    const signal = new AbortController();
+    const events = collect((await new ClaudeHarness(fake.command, 100).open(open)).runTurn("x", signal.signal));
+    await stdoutClosed(fake);
+    signal.abort();
+    expect((await events).at(-1)).toMatchObject({ type: "terminal", status: "interrupted" });
+    expect(isAlive(fake.record().pid)).toBe(false);
   });
 
-  it("leaves the SDK's own spawn in place without a launcher", async () => {
-    const { query, calls } = fakeQuery([]);
-    await collect((await new ClaudeHarness(query).open(open)).runTurn("x", new AbortController().signal));
-    expect(calls[0].options).not.toHaveProperty("spawnClaudeCodeProcess");
-    expect(calls[0].options).not.toHaveProperty("pathToClaudeCodeExecutable");
+  it("closes a child that closed its stdout but keeps running", async () => {
+    const fake = fakeClaude(closedStdout);
+    const session = await new ClaudeHarness(fake.command, 100).open(open);
+    const events = collect(session.runTurn("x", new AbortController().signal));
+    await stdoutClosed(fake);
+    void session.close();
+    expect((await events).at(-1)).toMatchObject({ type: "terminal", status: "interrupted" });
+    expect(isAlive(fake.record().pid)).toBe(false);
+  });
+
+  it("interrupts a running turn on close", async () => {
+    const fake = fakeClaude(hang);
+    const session = await new ClaudeHarness(fake.command, 100).open(open);
+    const events: HarnessEvent[] = [];
+    for await (const event of session.runTurn("x", new AbortController().signal)) {
+      events.push(event);
+      if (event.type === "tool") await session.close();
+    }
+    expect(events.at(-1)).toMatchObject({ type: "terminal", status: "interrupted" });
+    expect(isAlive(fake.record().pid)).toBe(false);
+  });
+
+  it("kills the child when the consumer stops iterating early", async () => {
+    const fake = fakeClaude(hang);
+    for await (const event of (await new ClaudeHarness(fake.command, 100).open(open)).runTurn("x", new AbortController().signal)) {
+      if (event.type === "tool") break;
+    }
+    const pid = fake.record().pid;
+    for (let i = 0; i < 50 && isAlive(pid); i++) await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(isAlive(pid)).toBe(false);
+  });
+
+  it("starts claude through the launcher, where the container's mounts confine the file tools", async () => {
+    const fake = fakeClaude(emit(success));
+    const calls: Array<{ command: string; cwd: string }> = [];
+    const launcher: ProcessLauncher = {
+      contained: true,
+      spawn: (command, args, options) => { calls.push({ command, cwd: options.cwd }); return localLauncher.spawn(command, args, options); },
+    };
+    const events = await collect((await new ClaudeHarness(fake.command, 5_000, launcher).open(open)).runTurn("x", new AbortController().signal));
+    expect(events.at(-1)).toMatchObject({ type: "terminal", status: "completed" });
+    expect(calls).toEqual([{ command: fake.command, cwd: dir }]);
+    const argv = fake.record().argv;
+    expect(argv).toContain("--allowedTools=Read,Grep,Glob,WebFetch,WebSearch,mcp__leveret__*");
+    expect(argv).toContain("--disallowedTools=Read(//home/leveret/.claude/**),Read(//proc/**),Read(//dev/fd/**)");
   });
 });
 
 describe("Claude Code with web access off", () => {
   it("loads and allows neither WebFetch nor WebSearch, in the container or on the host", () => {
     for (const contained of [true, false]) {
-      const options = claudeQueryOptions({ ...open, web: "off" }, new AbortController(), () => {}, { contained, spawn: () => { throw new Error("unused"); } });
-      expect(options.tools).toEqual(["Read", "Grep", "Glob", "ToolSearch"]);
-      expect(options.allowedTools!.filter((rule) => /^Web/.test(rule))).toEqual([]);
+      const args = claudeArgs({ ...open, web: "off" }, contained);
+      expect(args).toContain("--tools=Read,Grep,Glob,ToolSearch");
+      expect(args.find((arg) => arg.startsWith("--allowedTools="))).not.toMatch(/Web/);
     }
   });
 });

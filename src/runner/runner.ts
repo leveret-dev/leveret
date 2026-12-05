@@ -482,7 +482,7 @@ export type HarnessFactory = (id: HarnessId, launcher: ProcessLauncher | undefin
 
 export const createHarness: HarnessFactory = (id, launcher) => {
   switch (id) {
-    case "claude": return new ClaudeHarness(undefined, launcher);
+    case "claude": return new ClaudeHarness(undefined, undefined, launcher);
     case "codex": return new CodexHarness(undefined, undefined, launcher);
     case "grok": return new GrokHarness(undefined, undefined, launcher);
     case "antigravity": return new AntigravityHarness(undefined, undefined, launcher);
