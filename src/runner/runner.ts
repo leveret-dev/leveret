@@ -184,7 +184,6 @@ export function runtimeConfig(params: RunnerParams, env: Record<string, string |
 
 export interface StartupIndexState {
   required: boolean;
-  codegraph: boolean;
   serenaTools: number;
   lspError?: string;
 }
@@ -192,7 +191,6 @@ export interface StartupIndexState {
 /** Host-owned fail-closed gate: required indexes must be ready before model work. */
 export function startupIndexProblem(state: StartupIndexState): string | null {
   if (!state.required) return null;
-  if (!state.codegraph) return "CodeGraph was not pre-indexed";
   if (state.serenaTools < 1) return `Serena indexing unavailable${state.lspError ? `: ${state.lspError}` : ""}`;
   return null;
 }
@@ -211,7 +209,7 @@ export interface ToolMetric {
   output_bytes: number;
   output_tokens_estimate: number;
   args_sha256: string;
-  server: "leveret" | "codegraph" | "serena" | "probe";
+  server: "leveret" | "serena" | "probe";
   cache: "unknown" | "n/a";
 }
 
@@ -608,7 +606,7 @@ export interface RunPhaseOptions {
 }
 
 function toolServer(name: string): ToolMetric["server"] {
-  return name.startsWith("codegraph_") ? "codegraph" : name.startsWith("lsp_") ? "serena" : name === "leveret_probe" ? "probe" : "leveret";
+  return name.startsWith("lsp_") ? "serena" : name === "leveret_probe" ? "probe" : "leveret";
 }
 
 /** Wraps a tool so each call becomes a phase-attributed metric and audit record under its evidence id. */
@@ -651,7 +649,7 @@ function measuredTool(tool: LeveretTool, options: RunPhaseOptions, attempt: numb
           output_tokens_estimate: Math.ceil(Buffer.byteLength(output) / 4),
           args_sha256: sha256(encoded),
           server,
-          cache: server === "serena" || server === "codegraph" ? "unknown" : "n/a",
+          cache: server === "serena" ? "unknown" : "n/a",
         });
         backgroundAudit(options.audit?.record("tools", "execution_end", isError
           ? { tool: tool.name, error: String(failure), is_error: true, timed_out: timedOut }
@@ -1016,7 +1014,6 @@ export async function runReview(options: ReviewOptions): Promise<void> {
       : undefined;
     const indexProblem = startupIndexProblem({
       required: env.LEVERET_REQUIRE_INDEXES === "1",
-      codegraph: env.LEVERET_GRAPH === "1",
       serenaTools: serena?.tools.length ?? 0,
       ...(lspError ? { lspError } : {}),
     });
@@ -1030,8 +1027,6 @@ export async function runReview(options: ReviewOptions): Promise<void> {
     }
     bundle = await buildLeveretTools({
       repo,
-      graphLive: env.LEVERET_GRAPH === "1",
-      codegraphBin: env.LEVERET_CODEGRAPH_BIN ?? "codegraph",
       // Probes run inside the review's container; on the host only when the operator vouches for it as a sandbox.
       sandboxed: sandbox.sandbox === "container" || env.LEVERET_SANDBOXED === "1",
       probeInContainer: sandbox.sandbox === "container",
