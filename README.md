@@ -145,10 +145,11 @@ The engines and structural indexes are capabilities of the reviewer, not the
 reviewed repository: install them beside Leveret. Full belt:
 `semgrep`, `gitleaks`, `shellcheck`, `ruff`, `actionlint`, `zizmor`,
 `osv-scanner`, `govulncheck`, `typos`, `jscpd`, `ast-grep`, `lizard`, and a pre-staged Serena
-LSP bundle for semantic navigation. From a clone, build one with
-`node dist/runner/prefetch-serena.js --bundle /opt/leveret/serena-bundle` and run
-with `LEVERET_SERENA_BUNDLE` set to that path (the installed package also exposes
-`leveret-prefetch-serena`). Runtime downloads are refused.
+LSP volume for semantic navigation: `leveret-serena install` downloads Serena, its
+language servers and their toolchains into the `leveret-serena` volume once, naming
+each server and its license first, and every review mounts it read-only into
+Serena's own no-network container ([details](docs/app.md)). Runtime downloads are
+refused.
 
 `govulncheck` also needs the `go` command. It runs with `GOTOOLCHAIN=local`, `CGO_ENABLED=0` and
 `GOWORK=off`. It refuses a checkout holding a symlink whose target is outside the repository, or
@@ -159,7 +160,7 @@ configured Go proxy; set `GOPRIVATE` (with `go env -w` when `LEVERET_SANITIZE_CH
 the environment) so private module paths stay off the public proxy.
 
 Before autonomous model work, Leveret warms one Serena symbol query per
-detected packaged language. Missing indexes fail closed by default; set
+detected installed language. Missing indexes fail closed by default; set
 `LEVERET_REQUIRE_INDEXES=0` only for an explicitly degraded run.
 
 Optional Java reference evidence requires the installed Inspect distribution,

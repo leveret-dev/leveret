@@ -30,7 +30,7 @@ import {
   type ToolResult,
 } from "./tools.js";
 import { startLeveretMcp } from "./mcp-server.js";
-import { connectSerena, serenaBundleProblem } from "./serena.js";
+import { connectSerena, connectSerenaContainer, serenaBundleProblem } from "./serena.js";
 import { materializeTrustedReviewState, type TrustedReviewState } from "../trusted-state.js";
 import { assembleVerifierOutput, completeVerificationCoverage, mergeVerificationCoverage, parseReviewOutput, reviewSubmissionSchema, verifierModelOutputSchema, verifySchemaGaps, type ReviewOutput } from "./verify-output.js";
 import {
@@ -898,19 +898,29 @@ export async function runReview(options: ReviewOptions): Promise<void> {
   // Serena connects only now, right before the cleanup below owns it: no earlier startup failure can leave it running.
   let serena: Awaited<ReturnType<typeof connectSerena>> | undefined;
   let lspError: string | undefined;
-  const serenaCommand = env.LEVERET_SERENA_BIN ?? "serena";
-  const serenaExists = serenaCommand.includes("/") ? existsSync(serenaCommand) : await which(serenaCommand);
-  const bundleProblem = serenaBundleProblem(repo, env);
-  if (bundleProblem) {
-    lspError = bundleProblem;
-  } else if (serenaExists) {
+  if (sandbox.sandbox === "container") {
+    // Serena and its servers run in their own container, from the leveret-serena volume.
     try {
-      serena = await connectSerena(repo, runtimeDir, serenaCommand);
+      serena = await connectSerenaContainer(repo, runtimeDir, sandbox.runtime, { limits: runtime.limits });
     } catch (error) {
       lspError = String(error).slice(0, 500);
     }
   } else {
-    lspError = `${serenaCommand} not found`;
+    const serenaCommand = env.LEVERET_SERENA_BIN ?? "serena";
+    const serenaExists = serenaCommand.includes("/") ? existsSync(serenaCommand) : await which(serenaCommand);
+    const bundleProblem = serenaBundleProblem(repo, env);
+    if (bundleProblem) {
+      lspError = bundleProblem;
+    } else if (serenaExists) {
+      try {
+        // On the host, servers that run checkout code start only when the operator vouches for the host as a sandbox.
+        serena = await connectSerena(repo, runtimeDir, serenaCommand, undefined, { projectCode: env.LEVERET_SANDBOXED === "1" });
+      } catch (error) {
+        lspError = String(error).slice(0, 500);
+      }
+    } else {
+      lspError = `${serenaCommand} not found`;
+    }
   }
 
   let bundle: LeveretToolsBundle | undefined;
@@ -1006,12 +1016,6 @@ export async function runReview(options: ReviewOptions): Promise<void> {
     }
     const preparationDurationMs = Math.max(0, performance.now() - wallStartedAt);
 
-    const serenaManifest = env.LEVERET_SERENA_BUNDLE
-      ? join(env.LEVERET_SERENA_BUNDLE, "leveret-lsp-manifest.json")
-      : undefined;
-    const serenaBundleSha256 = serenaManifest && existsSync(serenaManifest)
-      ? createHash("sha256").update(await readFile(serenaManifest)).digest("hex")
-      : undefined;
     const indexProblem = startupIndexProblem({
       required: env.LEVERET_REQUIRE_INDEXES === "1",
       serenaTools: serena?.tools.length ?? 0,
@@ -1037,7 +1041,6 @@ export async function runReview(options: ReviewOptions): Promise<void> {
       memoryRepo: trusted.root,
       base: pinnedBase,
       evidence,
-      serenaBundleSha256,
     });
     // Antigravity has no switch for its web tools: without web access it would keep them, and they may run at the provider.
     const webless = active.find((agent) => web[agent].web === "off" && routing.routes[agent].harness === "antigravity");
