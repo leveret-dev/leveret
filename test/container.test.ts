@@ -366,7 +366,8 @@ esac
     const run = await newRun();
     const container = await startContainer({ runtime: "docker", harness: "codex", run, packageDir: pkg });
     expect(container.owner).toEqual({ uid: CONTAINER_UID, gid: CONTAINER_UID });
-    for (const path of [run.home, join(run.home, ".codex"), join(run.work, "AGENTS.md"), run.mcpDir]) expect(statSync(path).uid, path).toBe(CONTAINER_UID);
+    // The pinned instruction files too, which a restrictive umask would otherwise leave readable by root alone.
+    for (const path of [run.home, join(run.home, ".codex"), join(run.work, "AGENTS.md"), run.mcpDir, join(run.dir, "pinned", ".codex", "AGENTS.md")]) expect(statSync(path).uid, path).toBe(CONTAINER_UID);
     const started = calls().find((line) => line.startsWith("run -d"))!;
     expect(started).toContain(`--user ${CONTAINER_UID}:${CONTAINER_UID}`);
     // node_modules is mounted at its real path.

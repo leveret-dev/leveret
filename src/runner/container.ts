@@ -428,7 +428,8 @@ export async function startContainer(options: StartContainerOptions): Promise<Co
       const { mode, gid } = await stat(path);
       if ((mode & 0o005) !== 0o005 && (gid !== CONTAINER_UID || (mode & 0o050) !== 0o050)) throw new Error(`the harness runs as uid ${CONTAINER_UID} when Leveret runs as root, and cannot read ${path}: make it readable by others (chmod o+rx) or run Leveret as another user`);
     }
-    for (const dir of [run.home, run.work, run.mcpDir]) await chownTree(dir, identity.owner);
+    // The pinned instructions too: only read-only mounts expose them, and a restrictive umask leaves them root's alone.
+    for (const dir of [run.home, run.work, run.mcpDir, ...(run.pinned.length ? [join(run.dir, "pinned")] : [])]) await chownTree(dir, identity.owner);
   }
   // The CLI's paths are mounted read-only over the home, at mount points made here.
   let cli: ContainerSpec["cli"];

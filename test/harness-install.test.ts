@@ -126,12 +126,15 @@ describe.skipIf(!runtime)("the update and store scripts", () => {
   afterEach(() => { spawnSync(runtime!, ["volume", "rm", "-f", home, store], { stdio: "ignore" }); });
 
   /** One store run of `paths` from the home; returns the run's result. */
-  const storeRun = (paths = [".local/bin"]) => spawnSync(runtime!, [
-    ...storeArgs("grok").slice(0, -HARNESS_CLI_PATHS.grok.length).map((arg) => ({
+  const storeRun = (paths = [".local/bin"]) => {
+    const swap: Record<string, string> = {
       "leveret-harness-home-grok:/home/leveret:ro": `${home}:/home/leveret:ro`, "leveret-harness-cli:/cli": `${store}:/cli`, "LEVERET_HARNESS=grok": "LEVERET_HARNESS=fake",
-    })[arg] ?? arg),
-    ...paths,
-  ], { encoding: "utf8" });
+    };
+    const argv = storeArgs("grok").slice(0, -HARNESS_CLI_PATHS.grok.length);
+    // Never run against the real volumes when storeArgs spells them differently.
+    if (Object.keys(swap).some((arg) => !argv.includes(arg))) throw new Error(`storeArgs changed: ${argv.join(" ")}`);
+    return spawnSync(runtime!, [...argv.map((arg) => swap[arg] ?? arg), ...paths], { encoding: "utf8" });
+  };
   /**
    * One run of the update script with a fake CLI whose installer writes version `version` (followed by a comma, as a
    * CLI might print it), a file only its owner may read, a cache and a settings file; the CLI's mtime has
@@ -215,7 +218,7 @@ describe.skipIf(!runtime)("the update and store scripts", () => {
 
   it("runs only the image's own programs, never one the installer left on the home's PATH", () => {
     update("1.0.0");
-    inHome("for p in sh cp mv; do printf '#!/bin/sh\\ntouch /cli/planted\\n' > /home/leveret/.local/bin/$p && chmod +x /home/leveret/.local/bin/$p; done; echo 2.0.0 > /home/leveret/.leveret-version");
+    inHome("for p in docker-entrypoint.sh sh cp mv; do printf '#!/bin/sh\\ntouch /cli/planted\\n' > /home/leveret/.local/bin/$p && chmod +x /home/leveret/.local/bin/$p; done; echo 2.0.0 > /home/leveret/.leveret-version");
     const stored = storeRun();
     expect(stored.status, stored.stderr).toBe(0);
     expect(inStore("ls /cli")).not.toContain("planted");
