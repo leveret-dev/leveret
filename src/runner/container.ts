@@ -14,17 +14,20 @@ export type ContainerRuntime = "docker" | "podman";
 const RUNTIMES: readonly ContainerRuntime[] = ["podman", "docker"];
 
 /**
- * The harness image, built from `container/` by `npm run container:build`: no harness CLI inside (each arrives as an
- * archive, src/runner/harness-install.ts). Bump the tag with any change to it, since it is part of the reviewer identity.
+ * The harness image, built from `container/` by `npm run container:build`: no harness CLI inside (each comes from
+ * the CLI store, src/runner/harness-install.ts). Bump the tag with any change to it, since it is part of the reviewer identity.
  */
 export const LEVERET_IMAGE = "leveret-harness:1";
 /**
  * Every harness container, update containers included, gets this hostname: Grok names its unpacked runtime after
- * the host, so only the same name lets a review reuse the archived runtime from its read-only mount.
+ * the host, so only the same name lets a review reuse the stored runtime from its read-only mount.
  */
 export const CONTAINER_HOSTNAME = "leveret";
-/** The volume holding the harness archives; only install, update and review-start containers mount it. */
-export const ARCHIVE_VOLUME = "leveret-harness-archives";
+/**
+ * The volume holding each harness's CLI versions, one folder each (`<harness>-<version>`). Only the store and
+ * review-start containers mount it whole; a harness container mounts its version's CLI paths from it read-only.
+ */
+export const CLI_VOLUME = "leveret-harness-cli";
 /** Leveret's package (dist/, node_modules/ and package.json) is mounted here read-only, not baked into the image. */
 export const LEVERET_PACKAGE_MOUNT = "/opt/leveret";
 /** The package root: two levels above this module, in src/ and dist/ alike. */
@@ -136,8 +139,8 @@ export interface ContainerSpec {
   nodeModules: string;
   /** Mounts the home read-only, but for these paths under it (`HARNESS_WRITABLE_HOME`). */
   writable?: { files: readonly string[]; dirs: readonly string[] };
-  /** The harness CLI: each of `volumes` is mounted read-only at the matching path of `paths` under the home. */
-  cli?: { volumes: readonly string[]; paths: readonly string[] };
+  /** The harness CLI: each of `paths` is mounted read-only under the home from folder `name` of `CLI_VOLUME`. */
+  cli?: { name: string; paths: readonly string[] };
   limits: ContainerLimits;
 }
 
@@ -194,18 +197,8 @@ function volume(source: string, target: string, readOnly: boolean): string[] {
   return ["-v", `${source}:${target}${readOnly ? ":ro" : ""}`];
 }
 
-/** A review's harness archive (`latestArchives`): its name and the SHA-256 recorded when it was written. */
-export interface HarnessArchive { archive: string; sha256: string }
-
-/**
- * The volume holding the `index`th CLI path (`HARNESS_CLI_PATHS`) of the archive with digest `sha256`, filled once
- * when the archive is made (src/runner/harness-install.ts) and mounted read-only by every review that runs it.
- */
-export function cliVolume(harness: string, sha256: string, index: number): string {
-  if (!/^[0-9a-f]{64}$/.test(sha256)) throw new Error(`not a SHA-256: ${sha256}`);
-  return `${cliVolumePrefix(harness)}${sha256.slice(0, 16)}-${index}`;
-}
-export const cliVolumePrefix = (harness: string): string => `leveret-harness-cli-${harness}-`;
+/** A review's harness CLI (`latestClis`): its folder in `CLI_VOLUME` and the digest of its files. */
+export interface HarnessCli { name: string; sha256: string }
 
 /** Every proper ancestor of the CLI paths under the home, parents first. */
 function cliAncestors(paths: readonly string[]): string[] {
@@ -234,7 +227,8 @@ export function runArgs(spec: ContainerSpec): string[] {
     // In a writable home, renaming an ancestor of a CLI mount would carry the mount away and free its path for a
     // planted command; each ancestor is mounted onto itself, and rename(2) refuses a mount point (EBUSY).
     ...(cli && !writable ? cliAncestors(cli.paths).flatMap((path) => volume(join(run.home, path), `${CONTAINER_HOME}/${path}`, false)) : []),
-    ...(cli ? cli.paths.flatMap((path, index) => volume(cli.volumes[index]!, `${CONTAINER_HOME}/${path}`, true)) : []),
+    // Docker 26 or later, or a Podman with volume subpaths.
+    ...(cli ? cli.paths.flatMap((path) => ["--mount", `type=volume,src=${CLI_VOLUME},dst=${CONTAINER_HOME}/${path},${spec.runtime === "podman" ? "subpath" : "volume-subpath"}=${cli.name}/${path},readonly`]) : []),
     ...volume(run.work, `${CONTAINER_HOME}/work`, true),
     ...volume(run.checkout, `${CONTAINER_HOME}/work/project`, true),
     ...Object.entries(run.docs).flatMap(([name, path]) => volume(path, `${CONTAINER_HOME}/work/docs/${name}`, true)),
@@ -384,8 +378,8 @@ export interface StartContainerOptions {
   /** Each harness runs in a container of its own. */
   harness: Harness["id"];
   run: RunDir;
-  /** The review's harness archive (`latestArchives`), whose CLI volumes the container mounts read-only. */
-  archive?: HarnessArchive;
+  /** The review's harness CLI (`latestClis`), which the container mounts read-only. */
+  cli?: HarnessCli;
   image?: string;
   packageDir?: string;
   /** `off`: only the egress proxy's allowlist is reachable (default `on`). */
@@ -438,17 +432,17 @@ export async function startContainer(options: StartContainerOptions): Promise<Co
     }
     for (const dir of [run.home, run.work, run.mcpDir]) await chownTree(dir, identity.owner);
   }
-  // The CLI's volumes are mounted read-only over the home, at mount points made here (a read-only home cannot get
+  // The CLI's paths are mounted read-only over the home, at mount points made here (a read-only home cannot get
   // them).
   let cli: ContainerSpec["cli"];
-  if (options.archive) {
-    const { harness, archive } = options;
+  if (options.cli) {
+    const { harness } = options;
     const paths = HARNESS_CLI_PATHS[harness];
     for (const path of paths) {
       const made = await mkdir(join(run.home, path), { recursive: true });
       if (made && identity.owner) await chownTree(made, identity.owner);
     }
-    cli = { volumes: paths.map((_, index) => cliVolume(harness, archive.sha256, index)), paths };
+    cli = { name: options.cli.name, paths };
   }
   const spec: ContainerSpec = {
     runtime, image, run, packageDir,

@@ -1,7 +1,7 @@
 # The sandbox image for Leveret's harnesses: Node (which runs leveret-mcp-stdio and the egress proxy), the
 # network-lock script and the tools the official harness installers need. No harness CLI is baked in: each is
-# installed with its vendor's installer into a volume, archived, and unpacked once into volumes that reviews
-# mount read-only over the per-run home (src/runner/harness-install.ts). `npm run container:build` builds it.
+# installed with its vendor's installer into a volume and copied once per version into the CLI store, from which
+# reviews mount it read-only over the per-run home (src/runner/harness-install.ts). `npm run container:build` builds it.
 # Leveret itself is not baked in; the runner bind-mounts its package read-only at /opt/leveret.
 # The image tag (LEVERET_IMAGE in src/runner/container.ts) is part of the reviewer identity: bump it with any
 # change here.
@@ -10,9 +10,9 @@
 # a new digest is a change to the image.
 FROM node:22-bookworm-slim@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df9314debd6eb
 # iptables (with ip6tables) is used only by net-lock.sh, run from a separate helper container. curl runs the
-# installers; zstd packs and unpacks the harness archives.
+# installers.
 RUN apt-get update \
- && apt-get install -y --no-install-recommends ca-certificates curl iptables ripgrep zstd \
+ && apt-get install -y --no-install-recommends ca-certificates curl iptables ripgrep \
  && rm -rf /var/lib/apt/lists/*
 COPY net-lock.sh /opt/net-lock.sh
 # Bundled runtimes (agy's Python among them) look for the CA bundle in other distributions' places.

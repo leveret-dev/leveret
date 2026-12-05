@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { CONTAINER_MCP_COMMAND, EGRESS_PROXY_ENV, LEVERET_IMAGE, LEVERET_PACKAGE_DIR, resolveSandbox, startContainer, type Container, type ContainerRuntime } from "../src/runner/container.js";
-import { latestArchives } from "../src/runner/harness-install.js";
+import { latestClis } from "../src/runner/harness-install.js";
 import type { Harness, HarnessEvent, ProcessLauncher } from "../src/runner/harness.js";
 import { ClaudeHarness } from "../src/runner/harness-claude.js";
 import { CodexHarness } from "../src/runner/harness-codex.js";
@@ -29,10 +29,10 @@ function available(): { runtime?: ContainerRuntime; skip?: string } {
   if (spawnSync(runtime, ["image", "inspect", LEVERET_IMAGE], { stdio: "ignore" }).status !== 0) return { skip: `${LEVERET_IMAGE} not built (npm run container:build)` };
   return { runtime };
 }
-/** Only a harness that is not installed skips; any other failure to read the archives fails the run. */
+/** Only a harness that is not installed skips; any other failure to read the CLI store fails the run. */
 const notInstalled = (error: Error): undefined => { if (/harness is not installed/.test(error.message)) return undefined; throw error; };
 const { runtime, skip: unavailable } = available();
-const archives = runtime ? await latestArchives(runtime, ["claude", "codex"]).catch(notInstalled) : undefined;
+const archives = runtime ? await latestClis(runtime, ["claude", "codex"]).catch(notInstalled) : undefined;
 const skip = unavailable ?? (archives ? undefined : "claude or codex not installed (leveret-harness install claude codex)");
 if (skip) console.warn(`harness isolation integration tests skipped: ${skip}`);
 
@@ -114,7 +114,7 @@ async function turn(harness: "claude" | "codex", project: string, options: { pla
   let container: Container | undefined;
   let mcp: LeveretMcp | undefined;
   try {
-    container = await startContainer({ runtime: runtime!, harness, run, web, archive: archives![harness]!, ...(web === "off" ? { allow: [`${mockHost}:8787`] } : {}) });
+    container = await startContainer({ runtime: runtime!, harness, run, web, cli: archives![harness]!, ...(web === "off" ? { allow: [`${mockHost}:8787`] } : {}) });
     mcp = await startLeveretMcp({ tools: [], socketPath: run.socketPath, ...(container.owner ? { owner: container.owner } : {}) });
     const mock = container.launcher.spawn("node", ["-e", MOCK_PROVIDER_SCRIPT], { cwd: "/", env: { MOCK_STEPS: JSON.stringify(options.steps ?? []), MOCK_HOST: mockHost } });
     // Killed below once the turn is over, so its exit status is not checked.

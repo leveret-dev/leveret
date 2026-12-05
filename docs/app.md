@@ -23,20 +23,19 @@ The image contains no harness CLI. `leveret-harness install` runs each vendor's
 official installer, at its latest version, in a container whose home is a volume of
 its own (`leveret-harness-home-<harness>`) and nothing else, so one vendor's installer
 cannot touch another harness's files. A separate container without network access then
-archives the CLI's own files (its binaries and the runtime it unpacks, never its
-settings, logins or caches) into the volume `leveret-harness-archives`. Running it again updates each harness with its own
-update command (`claude update`, `codex update`, `grok update`, `agy update`) and
-archives a new version, unpacked once into one volume per CLI path
-(`leveret-harness-cli-<harness>-<digest>-<n>`). A review picks each harness's latest
-archive once, at its start, and mounts those volumes read-only at their places in the
-fresh per-run home, so reviews never share a home,
-the harness can neither change its CLI nor put a command on `PATH`, and an update
-never changes a running review. The archive name and its SHA-256 are part
-of the reviewer identity. Deleting a `leveret-harness-home-<harness>` volume resets
-that harness: the next install starts from its installer again. The three newest
-archives of each harness, and their volumes, are kept; a volume a running review
-mounts is removed by a later update. Deleting the `leveret-harness-archives` volume
-and the `leveret-harness-cli-*` volumes resets every archive.
+copies the CLI's own files (its binaries and the runtime it unpacks, never its
+settings, logins or caches), once per version, into a folder `<harness>-<version>` of
+the volume `leveret-harness-cli`. Running it again updates each harness with its own
+update command (`claude update`, `codex update`, `grok update`, `agy update`). A review
+picks each harness's latest version once, at its start, and mounts that folder's paths
+read-only (volume subpaths: Docker 26 or later, or a Podman that supports them) at
+their places in the fresh per-run home, so reviews never share a home, the harness can
+neither change its CLI nor put a command on `PATH`, and an update never changes the
+version a running review uses. The version's name and the SHA-256 of its files are
+part of the reviewer identity. Deleting a `leveret-harness-home-<harness>` volume
+resets that harness: the next install starts from its installer again. The three
+newest versions of each harness are kept. Deleting the `leveret-harness-cli` volume
+resets the store.
 
 Log in once with the harness's own command on the host (for example `codex login`),
 or set its API key in the server's environment. See [Logins](#logins) for what the
@@ -281,7 +280,7 @@ node dist/app/server.js
 
 `--provider` and `LEVERET_RUNNER_PROVIDER` were removed and are refused: the harness
 implies the provider. Each harness runs in the
-`leveret-harness` image (built by `npm run container:build`), from its archive
+`leveret-harness` image (built by `npm run container:build`), from its stored CLI
 mounted read-only into a per-run home (step 1 above), so
 host settings, skills, hooks, plugins and memory never load. Its working directory
 holds Leveret's standing instructions and the checkout under `project/`, so the

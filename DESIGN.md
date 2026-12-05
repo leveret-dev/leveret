@@ -382,19 +382,16 @@ Podman, `--container-runtime`, detected when not given; rootless Podman is prefe
 from one image built by `npm run container:build` that contains no harness CLI. Only
 Codex's license allows redistributing its CLI, so no image carries one: `leveret-harness
 install` runs each vendor's official installer (latest version) in a container whose
-home is a per-harness volume and which mounts nothing else, so vendor code never reaches another harness's archives;
-an offline container then archives the CLI's own files (binaries and unpacked runtime, an allowlist per harness;
-never settings, logins or caches). Updates run the CLI's
-own update command in that volume, on demand or hourly or daily
-(`LEVERET_<HARNESS>_AUTOUPDATE`), and archive only a new version. A review picks each
-harness's latest archive at its start; the archive is unpacked once, when it is made,
-into one volume per CLI path, which every container mounts read-only into the per-run
-home, so no review copies a CLI, all its containers run one
-version, no two reviews share a home, and the harness cannot change its CLI or add a
-command to `PATH`. Every harness container, update containers included, has the
-hostname `leveret` and the archives keep nanosecond mtimes (pax format): Grok reuses
-its unpacked runtime only when both match. The
-image tag and each archive's name and SHA-256 are part of the reviewer identity. A review starts each harness's
+home is a per-harness volume and which mounts nothing else, so vendor code never reaches the CLI store; an
+offline container then copies the CLI's own files (binaries and unpacked runtime, an allowlist per harness; never
+settings, logins or caches), once per version, into a folder of the `leveret-harness-cli` volume. Updates run the
+CLI's own update command in that volume, on demand or hourly or daily (`LEVERET_<HARNESS>_AUTOUPDATE`). A review
+picks each harness's latest version at its start, and every container mounts that folder's paths read-only into the
+per-run home as volume subpaths, so no review copies a CLI, all its containers run one version, no two reviews
+share a home, and the harness cannot change its CLI or add a command to `PATH`. Every harness container, update
+containers included, has the hostname `leveret` and the store keeps nanosecond mtimes: Grok reuses its unpacked
+runtime only when both match. The image tag and each version's name and the SHA-256 of its files are part of the
+reviewer identity. A review starts each harness's
 container on first use, reuses it across that harness's phases and legs, and removes
 it at the end or on abort. The container runs with every capability dropped, a
 read-only root, and only the run directory, the checkout, the docs mounts and

@@ -4,9 +4,9 @@ import { chmod, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { CONTAINER_MCP_COMMAND, CONTAINER_UID, containerIdentity, type HarnessArchive, LEVERET_IMAGE, LEVERET_PACKAGE_DIR, resolveSandbox, startContainer, type Container, type ContainerRuntime } from "../src/runner/container.js";
+import { CONTAINER_MCP_COMMAND, CONTAINER_UID, containerIdentity, type HarnessCli, LEVERET_IMAGE, LEVERET_PACKAGE_DIR, resolveSandbox, startContainer, type Container, type ContainerRuntime } from "../src/runner/container.js";
 import { HARNESS_IDS, type Harness } from "../src/runner/harness.js";
-import { HARNESS_INSTALL, latestArchives } from "../src/runner/harness-install.js";
+import { HARNESS_INSTALL, latestClis } from "../src/runner/harness-install.js";
 import { startLeveretMcp, type LeveretMcp } from "../src/runner/mcp-server.js";
 import { HARNESS_CLI_PATHS, HARNESS_INSTRUCTIONS_FILE, HARNESS_SETTINGS_DIR, HARNESS_WRITABLE_HOME } from "../src/runner/harness-env.js";
 import { prepareRun, type RunDir } from "../src/runner/run-dir.js";
@@ -23,13 +23,13 @@ function available(): { runtime?: string; skip?: string } {
   return { runtime };
 }
 const { runtime, skip } = available();
-/** Only a harness that is not installed skips; any other failure to read the archives fails the run. */
+/** Only a harness that is not installed skips; any other failure to read the CLI store fails the run. */
 const notInstalled = (error: Error): undefined => { if (/harness is not installed/.test(error.message)) return undefined; throw error; };
 const imageBuilt = Boolean(runtime) && spawnSync(runtime!, ["image", "inspect", LEVERET_IMAGE], { stdio: "ignore" }).status === 0;
-const archives: Partial<Record<Harness["id"], HarnessArchive>> = {};
+const archives: Partial<Record<Harness["id"], HarnessCli>> = {};
 if (imageBuilt) {
   for (const harness of HARNESS_IDS) {
-    const found = await latestArchives(runtime as ContainerRuntime, [harness]).catch(notInstalled);
+    const found = await latestClis(runtime as ContainerRuntime, [harness]).catch(notInstalled);
     if (found) archives[harness] = found[harness];
   }
 }
@@ -63,7 +63,7 @@ describe.skipIf(built.length === 0).each(built.length ? built : (["claude"] as c
     run = await prepareRun({ harness, checkout, sandbox: "container" });
     const ping = { name: "leveret_ping", description: "Returns pong.", inputSchema: { type: "object", properties: {} }, async execute() { return { content: [{ type: "text" as const, text: "pong" }], details: {} }; } };
     mcp = await startLeveretMcp({ tools: [ping], socketPath: run.socketPath });
-    container = await startContainer({ runtime: runtime as "docker" | "podman", harness, run, archive: archives[harness] });
+    container = await startContainer({ runtime: runtime as "docker" | "podman", harness, run, cli: archives[harness] });
   });
 
   afterAll(async () => {
@@ -178,7 +178,7 @@ describe.skipIf(built.length === 0).each(built.length ? built : (["claude"] as c
     for (const path of writable?.dirs ?? []) expect((await write(`/home/leveret/${path}/note`)).code, path).toBe(0);
     // The CLI's mount points leave the rest of a writable home's ~/.local to the harness (Claude keeps state there).
     if (!writable) expect((await inContainer("mkdir", ["-p", "/home/leveret/.local/state/x"])).code).toBe(0);
-    // Only this harness's settings directory and its CLI (from the archive, linked in ~/.local/bin) are in the home.
+    // Only this harness's settings directory and its CLI (from the store, linked in ~/.local/bin) are in the home.
     expect((await inContainer("ls", ["-A", "/home/leveret"])).stdout.split("\n").filter((name) => name.startsWith(".")).sort()).toEqual([HARNESS_SETTINGS_DIR[harness], ".local"].sort());
     expect((await inContainer(HARNESS_INSTALL[harness].bin, ["--version"])).code).toBe(0);
     // The CLI is mounted read-only: a checkout script the harness runs can neither replace it nor put a command on PATH.

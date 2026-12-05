@@ -4,7 +4,7 @@ import { lstat, mkdtemp, readdir, readFile, readlink, stat } from "node:fs/promi
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { CONTAINER_UID, containerIdentity, containerLimits, containerLauncher, effectiveLimits, EGRESS_PROXY_ENV, egressProxyArgs, execArgs, cliVolume, LEVERET_IMAGE, LEVERET_PACKAGE_DIR, netLockArgs, PROXY_UID, resolveSandbox, runArgs, shareWithContainer, startContainer, type ContainerLimits, type ContainerSpec } from "../src/runner/container.js";
+import { CONTAINER_UID, containerIdentity, containerLimits, containerLauncher, effectiveLimits, EGRESS_PROXY_ENV, egressProxyArgs, execArgs, LEVERET_IMAGE, LEVERET_PACKAGE_DIR, netLockArgs, PROXY_UID, resolveSandbox, runArgs, shareWithContainer, startContainer, type ContainerLimits, type ContainerSpec } from "../src/runner/container.js";
 import { HarnessPool } from "../src/runner/runner.js";
 import { ScriptedHarness } from "./scripted-harness.js";
 import { HARNESS_CLI_PATHS, HARNESS_PROVIDER_HOSTS, HARNESS_SETTINGS_DIR, HARNESS_WRITABLE_HOME, harnessEnv } from "../src/runner/harness-env.js";
@@ -258,23 +258,20 @@ describe("container argv", () => {
     expect(dockerfile).toMatch(/^ENV PATH=\/home\/leveret\/\.local\/bin:/m);
   });
 
-  it("names one CLI volume per archive digest and CLI path, and refuses anything but a SHA-256", () => {
-    expect(cliVolume("claude", SHA, 1)).toBe("leveret-harness-cli-claude-aaaaaaaaaaaaaaaa-1");
-    for (const bad of ["-", "a".repeat(63), `${"a".repeat(63)}:`, "A".repeat(64)]) expect(() => cliVolume("claude", bad, 0)).toThrow(/not a SHA-256/);
-  });
-
-  it("mounts the CLI volumes read-only over the home, so the harness cannot replace them or put a command on PATH", () => {
-    const argv = runArgs({ ...spec, cli: { volumes: ["cli-0", "cli-1"], paths: [".local/bin", ".local/share/claude"] } });
+  it("mounts the CLI's paths from its store folder read-only over the home, so the harness cannot replace them or put a command on PATH", () => {
+    const argv = runArgs({ ...spec, cli: { name: "claude-2.1.337", paths: [".local/bin", ".local/share/claude"] } });
     const home = argv.indexOf("/tmp/leveret-run-1/home:/home/leveret");
     // In a writable home each ancestor is a mount point, which cannot be renamed to carry a CLI mount away.
     expect(argv.slice(home + 1, home + 9)).toEqual([
       "-v", "/tmp/leveret-run-1/home/.local:/home/leveret/.local",
       "-v", "/tmp/leveret-run-1/home/.local/share:/home/leveret/.local/share",
-      "-v", "cli-0:/home/leveret/.local/bin:ro",
-      "-v", "cli-1:/home/leveret/.local/share/claude:ro",
+      "--mount", "type=volume,src=leveret-harness-cli,dst=/home/leveret/.local/bin,volume-subpath=claude-2.1.337/.local/bin,readonly",
+      "--mount", "type=volume,src=leveret-harness-cli,dst=/home/leveret/.local/share/claude,volume-subpath=claude-2.1.337/.local/share/claude,readonly",
     ]);
+    // Podman names the option differently.
+    expect(runArgs({ ...spec, runtime: "podman", cli: { name: "claude-2.1.337", paths: [".local/bin"] } })).toContain("type=volume,src=leveret-harness-cli,dst=/home/leveret/.local/bin,subpath=claude-2.1.337/.local/bin,readonly");
     // A read-only home needs none.
-    const readOnlyHome = runArgs({ ...spec, writable: { files: [], dirs: [] }, cli: { volumes: ["cli-0", "cli-1"], paths: [".local/bin", ".codex/packages"] } });
+    const readOnlyHome = runArgs({ ...spec, writable: { files: [], dirs: [] }, cli: { name: "codex-0.174.0", paths: [".local/bin", ".codex/packages"] } });
     expect(readOnlyHome.filter((arg) => arg.startsWith("/tmp/leveret-run-1/home/."))).toEqual([]);
   });
 
@@ -400,16 +397,16 @@ esac
     expect(execFileSync("git", ["rev-parse", "--git-dir"], { cwd: clone, encoding: "utf8" }).trim()).toBe(".git");
   });
 
-  it("mounts the review's CLI volumes read-only, with their mount points made in the home, and nothing without an archive", async () => {
+  it("mounts the review's CLI read-only, with its mount points made in the home, and nothing without one", async () => {
     const run = await newRun();
-    await (await startContainer({ runtime: "docker", harness: "codex", run, packageDir: pkg, archive: { archive: "codex-0.174.0.tar.zst", sha256: SHA } })).stop();
+    await (await startContainer({ runtime: "docker", harness: "codex", run, packageDir: pkg, cli: { name: "codex-0.174.0", sha256: SHA } })).stop();
     const start = calls().find((line) => line.startsWith("run -d"))!;
-    expect(start).toContain(`${cliVolume("codex", SHA, 0)}:/home/leveret/.local/bin:ro`);
-    expect(start).toContain(`${cliVolume("codex", SHA, 1)}:/home/leveret/.codex/packages:ro`);
+    expect(start).toContain("dst=/home/leveret/.local/bin,volume-subpath=codex-0.174.0/.local/bin,readonly");
+    expect(start).toContain("dst=/home/leveret/.codex/packages,volume-subpath=codex-0.174.0/.codex/packages,readonly");
     for (const path of HARNESS_CLI_PATHS.codex) expect(statSync(join(run.home, path)).isDirectory()).toBe(true);
     writeFileSync(log, "");
     await (await startContainer({ runtime: "docker", harness: "codex", run: await newRun(), packageDir: pkg })).stop();
-    expect(calls().find((line) => line.startsWith("run -d"))).not.toContain("leveret-harness-cli-");
+    expect(calls().find((line) => line.startsWith("run -d"))).not.toContain("leveret-harness-cli");
   });
 
   it("says to build a missing image, but reports any other runtime failure as it is", async () => {
@@ -490,13 +487,13 @@ esac
     await pool.close();
   });
 
-  it.skipIf(!built)("gives every container of a harness the archive the review picked", async () => {
+  it.skipIf(!built)("gives every container of a harness the CLI version the review picked", async () => {
     const checkout = await mkdtemp(join(tmpdir(), "leveret-checkout-"));
     chmodSync(checkout, 0o755);
-    const archives = { claude: { archive: "claude-2.1.337.tar.zst", sha256: SHA } };
-    const pool = new HarnessPool({ checkout, docs: {}, sandbox: { sandbox: "container", runtime: "docker" }, env: { PATH: "/bin" }, archives, factory: (id) => new ScriptedHarness(async () => {}, undefined, id) });
+    const clis = { claude: { name: "claude-2.1.337", sha256: SHA } };
+    const pool = new HarnessPool({ checkout, docs: {}, sandbox: { sandbox: "container", runtime: "docker" }, env: { PATH: "/bin" }, clis, factory: (id) => new ScriptedHarness(async () => {}, undefined, id) });
     await Promise.all([pool.get("claude", "on"), pool.get("claude", "off")]);
-    expect(calls().filter((line) => line.startsWith("run -d") && line.includes(`${cliVolume("claude", SHA, 0)}:/home/leveret/.local/bin:ro`))).toHaveLength(2);
+    expect(calls().filter((line) => line.startsWith("run -d") && line.includes("volume-subpath=claude-2.1.337/.local/bin,readonly"))).toHaveLength(2);
     await pool.close();
   });
 

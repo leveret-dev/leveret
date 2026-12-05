@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { startLeveretMcp, type LeveretMcp } from "../src/runner/mcp-server.js";
 import { CONTAINER_MCP_COMMAND, EGRESS_PROXY_ENV, EGRESS_PROXY_PORT, LEVERET_IMAGE, LEVERET_PACKAGE_DIR, PROXY_UID, resolveSandbox, startContainer, type Container } from "../src/runner/container.js";
-import { latestArchives } from "../src/runner/harness-install.js";
+import { latestClis } from "../src/runner/harness-install.js";
 import { prepareRun, type RunDir } from "../src/runner/run-dir.js";
 
 // Needs Docker or Podman, the harness image (`npm run container:build`), Claude Code (`leveret-harness install claude`) and the built package (`npm run build`).
@@ -19,10 +19,10 @@ function available(): { runtime?: "docker" | "podman"; skip?: string } {
     return { runtime: choice.runtime };
   } catch (error) { return { skip: String(error) }; }
 }
-/** Only a harness that is not installed skips; any other failure to read the archives fails the run. */
+/** Only a harness that is not installed skips; any other failure to read the CLI store fails the run. */
 const notInstalled = (error: Error): undefined => { if (/harness is not installed/.test(error.message)) return undefined; throw error; };
 const { runtime, skip: unavailable } = available();
-const archive = runtime ? (await latestArchives(runtime, ["claude"]).catch(notInstalled))?.claude : undefined;
+const archive = runtime ? (await latestClis(runtime, ["claude"]).catch(notInstalled))?.claude : undefined;
 const skip = unavailable ?? (archive ? undefined : "Claude Code not installed (leveret-harness install claude)");
 if (skip) console.warn(`web-off container integration tests skipped: ${skip}`);
 
@@ -61,7 +61,7 @@ describe.skipIf(skip !== undefined)("a container without web access", () => {
     await writeFile(join(checkout, "README.md"), "hello\n");
     run = await prepareRun({ harness: "claude", checkout, sandbox: "container", web: "off" });
     // 169.254.169.254 is allowlisted here only to show that the proxy cannot reach it either.
-    container = await startContainer({ runtime: runtime!, harness: "claude", run, web: "off", allow: ["169.254.169.254:80"], archive: archive! });
+    container = await startContainer({ runtime: runtime!, harness: "claude", run, web: "off", allow: ["169.254.169.254:80"], cli: archive! });
     const ping = { name: "leveret_ping", description: "Returns pong.", inputSchema: { type: "object", properties: {} }, async execute() { return { content: [{ type: "text" as const, text: "pong" }], details: {} }; } };
     mcp = await startLeveretMcp({ tools: [ping], socketPath: run.socketPath, ...(container.owner ? { owner: container.owner } : {}) });
   }, 60_000);
