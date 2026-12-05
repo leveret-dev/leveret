@@ -227,6 +227,7 @@ describe("Grok Build with web access off", () => {
 describe("Grok's MCP deny rules", () => {
   it("deny every MCP tool outside Leveret's server, so a call to one is refused instead of ending the headless run", () => {
     const denied = grokArgs(open, true).flatMap((arg, i, argv) => (argv[i - 1] === "--deny" && arg.startsWith("MCPTool(") ? [arg.slice(8, -1)] : []));
+    // matchesGlob stands in for Grok's matcher; it treats `/` and a leading `.` as path rules do, which MCP names do not use.
     const blocked = (name: string) => denied.some((pattern) => matchesGlob(name, pattern));
     for (const name of ["leveret__leveret_read", "leveret__leveret_submit_phase"]) expect(blocked(name), name).toBe(false);
     for (const name of ["user-GitHub-xai__get_me", "cursor__FetchMcpResource", "builtin__Shell", "lev__x", "leveret_x__y", "leveretx__y", "leveret-evil__x", "Leveret__x", "l__x"]) expect(blocked(name), name).toBe(true);
