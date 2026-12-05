@@ -34,16 +34,6 @@ function presentProbeOutput(value: string): { text: string; truncated: boolean }
 }
 
 
-async function codegraph(bin: string, repo: string, args: string[]) {
-  const result = await run(bin, args, repo, {
-    timeoutMs: 120_000,
-    env: safeChildEnvironment(),
-    maxBuffer: 8 * 1024 * 1024,
-  });
-  if (result.code !== 0) throw new ToolExecutionError(`${bin} ${args[0]} rc=${result.code}: ${result.stderr.slice(0, 500)}`, result.timedOut);
-  return text(result.stdout, { command: args[0] });
-}
-
 async function jailedPath(root: string, requested = "."): Promise<string> {
   if (isAbsolute(requested)) throw new Error("tool paths must be relative to the reviewed checkout");
   const canonicalRoot = await realpath(root);
@@ -147,8 +137,6 @@ export async function executeWithEvidence(
 
 export interface LeveretToolsOptions {
   repo: string;
-  graphLive: boolean;
-  codegraphBin?: string;
   /** Offers `leveret_probe` when the review runs inside a container. */
   sandboxed: boolean;
   /** Runs `leveret_probe` only inside the review's container (`ToolContext.container`), never on the host. */
@@ -167,7 +155,6 @@ export interface LeveretToolsBundle {
   tools: LeveretTool[];
   close(): Promise<void>;
   capabilities: {
-    graph: boolean;
     lsp: boolean;
     probe: boolean;
     java_references:
@@ -375,43 +362,6 @@ export async function buildLeveretTools(options: LeveretToolsOptions): Promise<L
     }));
   }
 
-  if (options.graphLive) {
-    tools.push(
-      tool({
-        name: "codegraph_explore",
-        description: "Return relevant symbols, source, and call paths for an architectural question.",
-        inputSchema: Type.Object({ query: Type.String(), max_files: Type.Optional(Type.Number({ minimum: 1, maximum: 50 })) }),
-        async execute(params) {
-          return codegraph(options.codegraphBin ?? "codegraph", repo, ["explore", "--path", repo, ...(params.max_files ? ["--max-files", String(params.max_files)] : []), params.query]);
-        },
-      }),
-      tool({
-        name: "codegraph_node",
-        description: "Return one symbol or file with its caller/callee or dependent trail.",
-        inputSchema: Type.Object({ name: Type.String() }),
-        async execute(params) {
-          return codegraph(options.codegraphBin ?? "codegraph", repo, ["node", "--path", repo, params.name]);
-        },
-      }),
-      tool({
-        name: "codegraph_impact",
-        description: "Traverse the impact radius of changing a symbol.",
-        inputSchema: Type.Object({ symbol: Type.String(), depth: Type.Optional(Type.Number({ minimum: 1, maximum: 10 })) }),
-        async execute(params) {
-          return codegraph(options.codegraphBin ?? "codegraph", repo, ["impact", "--path", repo, "--depth", String(params.depth ?? 2), params.symbol]);
-        },
-      }),
-      tool({
-        name: "codegraph_affected",
-        description: "Find tests affected by the supplied changed files.",
-        inputSchema: Type.Object({ files: Type.Array(Type.String()), depth: Type.Optional(Type.Number({ minimum: 1, maximum: 10 })) }),
-        async execute(params) {
-          return codegraph(options.codegraphBin ?? "codegraph", repo, ["affected", "--path", repo, "--depth", String(params.depth ?? 5), ...params.files]);
-        },
-      }),
-    );
-  }
-
   if (options.serena) tools.push(...options.serena.tools);
 
   if (options.sandboxed) {
@@ -476,7 +426,6 @@ export async function buildLeveretTools(options: LeveretToolsOptions): Promise<L
   return {
     tools,
     capabilities: {
-      graph: options.graphLive,
       lsp: Boolean(options.serena?.tools.length),
       probe: options.sandboxed,
       java_references: options.inspectJava

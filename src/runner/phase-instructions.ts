@@ -26,12 +26,11 @@ Tool routing (Leveret's tools take paths relative to the checkout root, without 
 - leveret_diff: bounded exact-base/head change evidence for explicit manifest paths; never request an unscoped whole diff.
 - leveret_scan: deterministic leads, only in phases where the host supplies them.
 - leveret_context: complexity, churn, and recency for prioritization only.
-- codegraph_*: symbol relationships, cross-file paths, impact, and affected tests.
 - lsp_*: definitions, implementations, semantic references, symbols, and diagnostics.
 - leveret_java_references: when available for a changed Java method, select its exact declaration name token on base or head; checked calls and method-reference expressions are distinct. Follow delivery cursors, disclose unresolved/skipped scope, and treat zero checked references only as zero within stated coverage, never proof of safety. A failed or unavailable analysis is not an empty result.
 - leveret_ast_search: syntax-shaped occurrences and repeated structural patterns.
 - leveret_probe: bounded runtime evidence when available.
-- leveret_read, leveret_grep, leveret_find, and leveret_ls: contained discovery with evidence IDs; do not recreate available graph or LSP results file by file. Your own read and search tools may browse project/ as well.
+- leveret_read, leveret_grep, leveret_find, and leveret_ls: contained discovery with evidence IDs; do not recreate available LSP results file by file. Your own read and search tools may browse project/ as well.
 
 Choose the surface whose semantics match the question. Use only active tools. Account honestly for omissions and unavailable capabilities. Stop when the phase contract's evidence and accounting obligations are complete.
 

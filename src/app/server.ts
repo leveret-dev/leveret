@@ -14,7 +14,6 @@ import { scan } from "../scan.js";
 import type { Finding, ScanResult } from "../findings.js";
 import { ENGINES } from "../engines/registry.js";
 import { projectFacts, type ProjectFacts } from "../project-facts.js";
-import { ensureGraph } from "./graph.js";
 import { appAccess, fetchReviewThreads, makeApp, postComment, postReview, replyInThread, resolveThread, tokenAccess, updateComment, type GitHubAccess } from "./github.js";
 import { parsePriorThreads, resolvedReply, type PriorFinding } from "./incremental.js";
 import {
@@ -126,7 +125,7 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
   log.info("review job started", { headSha: job.headSha, action: job.action });
   await audit?.record("app", "review_job_received", job);
   await audit?.record("app", "work_item_captured", job.workItem);
-  await audit?.writeCapabilities({ graph: "not-run", scanner: "not-run", node: process.version });
+  await audit?.writeCapabilities({ scanner: "not-run", node: process.version });
   let ackId: number | undefined;
   const work = await mkdtemp(join(tmpdir(), "leveret-app-"));
   // a root App runs the harness container as an unprivileged uid, which must read the clone; nobody else may
@@ -208,8 +207,6 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
           log.warn("acknowledgement publication failed", { err: error });
         }
       }
-      // the checkout gets its code graph before any agent looks at it (owner ruling:
-      // the graph is derived and always buildable — structure is queried, not grepped)
       const preparationStartedAt = performance.now();
       cache = await ReviewCache.open({
         dataRoot: DATA_DIR,
@@ -222,19 +219,6 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
       await audit?.record("repository", "cache_metadata", cache.lastCompletedDecision);
       const boundary = await incrementalDependencyBoundary(work, lastCompleted?.head ?? null, job.headSha);
       await audit?.record("repository", "incremental_range", boundary);
-
-      // The checkout-local graph index is intentionally rebuilt. A cached status
-      // cannot stand in for files that tools must query in this exact checkout.
-      const codegraphBin = process.env.LEVERET_CODEGRAPH_BIN ?? "codegraph";
-      const graphKey = cache.key("graph-toolchain", base, job.headSha, {
-        node: process.version,
-        codegraph_binary: codegraphBin,
-        sandbox: "disabled",
-      }, boundary);
-      await audit?.record("repository", "cache_decision", cache.fallback(graphKey, "checkout-local indexes must be rebuilt; dependency/tool sandbox is disabled"));
-      const graph = await ensureGraph(work, codegraphBin);
-      if (!graph.ok) log.warn("codegraph unavailable", { detail: graph.detail });
-      await audit?.record("repository", "startup_indexes", { codegraph: graph });
       const evidencePath = join(runnerWork, "change-evidence.v1.json");
       const manifestKey = cache.key("change-manifest", base, job.headSha, {
         schema_version: 1,
@@ -296,7 +280,7 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
         allowCustomEngines: false,
       });
       if (!cachedScanResult) cache.stage(scanKey, result);
-      await audit?.record("repository", "scan_completed", { base_ref: baseRef, base_sha: base, head_sha: job.headSha, graph, scan: result });
+      await audit?.record("repository", "scan_completed", { base_ref: baseRef, base_sha: base, head_sha: job.headSha, scan: result });
 
       const factsKey = cache.key("project-facts", base, job.headSha, {
         manifest_sha256: manifestSha256,
@@ -371,7 +355,6 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
         { status: analyzer.staticResult, lifecycle: analyzer.lifecycle, ...(analyzer.executable ?? { available: false }) },
       ]));
       await audit?.writeCapabilities({
-        graph,
         scanner: { engines: engineCapabilities },
         evidence_pack: { schema: evidencePack.schema, sha256: evidencePackFile.sha256, bytes: evidencePackFile.bytes },
         guidance: { schema: guidanceFile.guidance.schema, sha256: guidanceFile.sha256, bytes: guidanceFile.bytes },
@@ -429,9 +412,7 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
           LEVERET_GUIDANCE: guidanceFile.path,
           LEVERET_CACHE_RUN: cacheRunPath,
           LEVERET_GUIDANCE_SHA256: guidanceFile.sha256,
-          LEVERET_CODEGRAPH_BIN: codegraphBin,
           LEVERET_REQUIRE_INDEXES: process.env.LEVERET_REQUIRE_INDEXES ?? "1",
-          LEVERET_GRAPH: graph.ok ? "1" : "0",
           ...(prior.length > 0 ? { LEVERET_PRIOR: join(runnerWork, "prior.json") } : {}),
           ...(audit ? { LEVERET_TRACE_DIR: audit.partialDir, LEVERET_RUN_ID: runId, LEVERET_DATA: DATA_DIR } : {}),
         };
@@ -556,7 +537,7 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
             job.repo,
             job.pr,
             job.headSha,
-            renderWalkthrough(publicationVerify, result, graph),
+            renderWalkthrough(publicationVerify, result),
             renderInline(publicationVerify),
           );
         } catch (error) {
@@ -603,7 +584,7 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
           findings: publicationVerify.report.length,
         });
       } else {
-        const walkthrough = renderWalkthrough(publicationVerify, result, graph);
+        const walkthrough = renderWalkthrough(publicationVerify, result);
         log.info("review completed without GitHub publication", {
           findings: publicationVerify.report.length,
           walkthroughBytes: Buffer.byteLength(walkthrough),

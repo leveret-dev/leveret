@@ -57,7 +57,6 @@ const toolOptions = (repo: string, sandboxed = false) => ({
   profilePath: `${repo}/.trusted-profile.yml`,
   rulesRoot: repo,
   memoryRepo: repo,
-  graphLive: false,
   sandboxed,
   evidence: TEST_CHANGE_EVIDENCE,
 });
@@ -150,10 +149,9 @@ describe("runner configuration and tools", () => {
   });
 
   it("fails closed before model work when required indexes are unavailable", () => {
-    expect(startupIndexProblem({ required: false, codegraph: false, serenaTools: 0 })).toBeNull();
-    expect(startupIndexProblem({ required: true, codegraph: false, serenaTools: 1 })).toMatch(/CodeGraph/);
-    expect(startupIndexProblem({ required: true, codegraph: true, serenaTools: 0, lspError: "bundle missing" })).toContain("bundle missing");
-    expect(startupIndexProblem({ required: true, codegraph: true, serenaTools: 6 })).toBeNull();
+    expect(startupIndexProblem({ required: false, serenaTools: 0 })).toBeNull();
+    expect(startupIndexProblem({ required: true, serenaTools: 0, lspError: "bundle missing" })).toContain("bundle missing");
+    expect(startupIndexProblem({ required: true, serenaTools: 6 })).toBeNull();
   });
 
   it("registers no mutation or unrestricted shell tools", async () => {
@@ -378,8 +376,8 @@ describe("runner configuration and tools", () => {
 
 
   it("builds each phase's instructions from exactly its active tools and role", () => {
-    const prompt = buildPhaseInstructions(["leveret_scan", "codegraph_explore", "leveret_submit_phase"], "ROLE");
-    expect(prompt).toContain("- codegraph_explore\n- leveret_scan\n- leveret_submit_phase");
+    const prompt = buildPhaseInstructions(["leveret_scan", "lsp_find_declaration", "leveret_submit_phase"], "ROLE");
+    expect(prompt).toContain("- leveret_scan\n- leveret_submit_phase\n- lsp_find_declaration");
     expect(prompt).not.toContain("lsp_references");
     expect(prompt).not.toContain("leveret_skill");
     expect(prompt).toMatch(/read-only/i);
@@ -659,13 +657,13 @@ describe("runner result and metrics parsing", () => {
 
   it("summarizes phase-attributed tool events", () => {
     const summary = toolMetricsSummary([
-      { phase: "review", toolCallId: "1", toolName: "codegraph_explore", startedAt: 10, endedAt: 30, duration_ms: 20, isError: false, outcome: "success", nonzero_exit: false, input_bytes: 5, output_bytes: 8, output_tokens_estimate: 2, args_sha256: "a", server: "codegraph", cache: "unknown" },
-      { phase: "review", toolCallId: "2", toolName: "codegraph_explore", startedAt: 40, endedAt: 55, duration_ms: 15, isError: true, outcome: "error", nonzero_exit: false, input_bytes: 5, output_bytes: 8, output_tokens_estimate: 2, args_sha256: "b", server: "codegraph", cache: "unknown" },
+      { phase: "review", toolCallId: "1", toolName: "lsp_find_declaration", startedAt: 10, endedAt: 30, duration_ms: 20, isError: false, outcome: "success", nonzero_exit: false, input_bytes: 5, output_bytes: 8, output_tokens_estimate: 2, args_sha256: "a", server: "serena", cache: "unknown" },
+      { phase: "review", toolCallId: "2", toolName: "lsp_find_declaration", startedAt: 40, endedAt: 55, duration_ms: 15, isError: true, outcome: "error", nonzero_exit: false, input_bytes: 5, output_bytes: 8, output_tokens_estimate: 2, args_sha256: "b", server: "serena", cache: "unknown" },
       { phase: "verify", toolCallId: "3", toolName: "lsp_references", startedAt: 60, endedAt: 70, duration_ms: 10, isError: false, outcome: "success", nonzero_exit: false, input_bytes: 5, output_bytes: 8, output_tokens_estimate: 2, args_sha256: "c", server: "serena", cache: "unknown" },
       { phase: "verify", toolCallId: "4", toolName: "leveret_probe", startedAt: 80, endedAt: 90, duration_ms: 10, isError: false, outcome: "success", nonzero_exit: true, input_bytes: 5, output_bytes: 8, output_tokens_estimate: 2, args_sha256: "d", server: "probe", cache: "n/a" },
     ]);
     expect(summary).toEqual({
-      review: { codegraph_explore: { calls: 2, errors: 1, nonzero_exits: 0, duration_ms: 35 } },
+      review: { lsp_find_declaration: { calls: 2, errors: 1, nonzero_exits: 0, duration_ms: 35 } },
       verify: {
         lsp_references: { calls: 1, errors: 0, nonzero_exits: 0, duration_ms: 10 },
         leveret_probe: { calls: 1, errors: 0, nonzero_exits: 1, duration_ms: 10 },

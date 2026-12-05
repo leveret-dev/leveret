@@ -44,7 +44,7 @@ flowchart TD
 
     subgraph repo["📁 The reviewed repo"]
         direction LR
-        CODE["working tree<br>+ code graph"]:::store
+        CODE["working tree"]:::store
         PROF[".leveret.yml"]:::store
         STORE[(".leveret/memory.jsonl")]:::store
     end

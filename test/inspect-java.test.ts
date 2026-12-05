@@ -162,7 +162,7 @@ describe("Inspect Java boundary", () => {
     };
     const bundle = await buildEvidenceTools({
       repo, base: manifest.base, evidence, inspectJava: bridge,
-      graphLive: false, sandboxed: false, profilePath: join(home, "profile"),
+      sandboxed: false, profilePath: join(home, "profile"),
       rulesRoot: home, memoryRepo: home,
     });
     try {
@@ -223,7 +223,7 @@ describe("Inspect Java boundary", () => {
         evidence: { manifest: incomplete,
           async retrieve() { throw new Error("diff retrieval not needed"); },
           async auditPatch() { throw new Error("audit patch not needed"); } },
-        graphLive: false, sandboxed: false, profilePath: join(home, "profile"), rulesRoot: home, memoryRepo: home,
+        sandboxed: false, profilePath: join(home, "profile"), rulesRoot: home, memoryRepo: home,
       });
       try {
         const tool = bundle.tools.find((item) => item.name === "leveret_java_references")!;
@@ -254,7 +254,7 @@ describe("Inspect Java boundary", () => {
         evidence: { manifest: deletion,
           async retrieve() { throw new Error("diff retrieval not needed"); },
           async auditPatch() { throw new Error("audit patch not needed"); } },
-        graphLive: false, sandboxed: false, profilePath: join(home, "profile"), rulesRoot: home, memoryRepo: home,
+        sandboxed: false, profilePath: join(home, "profile"), rulesRoot: home, memoryRepo: home,
       });
       try {
         const tool = bundle.tools.find((item) => item.name === "leveret_java_references")!;

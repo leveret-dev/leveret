@@ -23,7 +23,7 @@ leveret replicates each pillar with local, inspectable pieces:
 | Pillar | leveret component |
 | --- | --- |
 | Deterministic first pass | engine registry behind the `scan` MCP tool |
-| Code graph | Leveret-owned exact-checkout CodeGraph, built and validated before model work and exposed through fixed Leveret tools over MCP. |
+| Structural context | Serena language servers for definitions and references, plus checked Java references from Leveret Inspect, exposed through fixed Leveret tools over MCP. |
 | AST grounding | `ast_search` (ast-grep) + custom rule packs; Serena starts from a staged bundle and warms one symbol query per detected packaged language before model work. |
 | Verification filter | three-layer filter pipeline (below) ending in a verification agent |
 | Memory | in-repo, versioned finding-verdict store + `remember` tool |
@@ -144,8 +144,7 @@ Repo-scope memory lives **in the reviewed repo**, versioned and reviewable —
   maintainer's ruling on it; ingest that same feedback, giving leveret the identical
   training signal CodeRabbit received.
 
-Deliberately not wrapped: code-graph queries (CodeGraph MCP exists), LSP diagnostics
-(client surface), shell probes (the driving agent already executes commands — leveret
+Deliberately not wrapped: LSP diagnostics (client surface), shell probes (the driving agent already executes commands — leveret
 never needs its own sandbox because the agent *is* the sandbox).
 
 ## Deployment modes and conversational state (owner decisions, 2026-08-21)
@@ -282,8 +281,7 @@ through it.
 
 Prompt contracts alone do not standardize a reviewer: the harness (tool
 orchestration, system framing, output discipline) shapes the review as much as the
-model. The same ruling as the code graph applies — **the harness is part of the
-reviewer**. The standardized client is `leveret-runner`, which drives the vendors'
+model. **The harness is part of the reviewer.** The standardized client is `leveret-runner`, which drives the vendors'
 own agent harnesses instead of a general-purpose one: Claude Code (`claude -p
 --output-format stream-json`), Codex (`codex exec --json`), Grok Build
 (`grok -p --output-format stream-json`) and Antigravity (`agy acp`, ACP). The lens experiments in
@@ -328,12 +326,12 @@ retried once; one that exceeds its deadline or is aborted is not. A turn aborted
 terminal event, so a timed-out phase keeps its token usage.
 
 **Tools over MCP.** Leveret's tools (scan, diff, context, AST search, memory, Java
-references, the CodeGraph adapters, the read-only Serena proxy, the contained
+references, the read-only Serena proxy, the contained
 read/grep/find/ls tools, the bounded probe, and the submission tool) are served by one MCP server per phase inside the
 runner process, over streamable HTTP on a Unix socket in the run directory, behind a
 per-phase bearer token. The harness starts `leveret-mcp-stdio` inside its sandbox as a
 stdio MCP server that forwards to that socket, so no network path to the host is
-needed. Tools that need host binaries (engines, ast-grep, Serena, CodeGraph) run in
+needed. Tools that need host binaries (engines, ast-grep, Serena) run in
 the runner, outside the harness sandbox, and every call's evidence id is the
 runner's own. The exception is `leveret_probe`, which runs the checkout's code inside the review's
 container as the harness user, never on the host. Native harness tools return no
@@ -452,8 +450,7 @@ the shadow as the active project, and successfully queries one representative
 source file for every detected packaged language before exposing any model phase.
 Runtime LSP downloads are refused. Its dashboard, HTTP server, GUI, tray manager,
 and anonymous usage reporting are disabled. The runner records durable index
-identity, warmup seeds, and tool metrics. CodeGraph must report a complete
-non-empty exact-checkout index.
+identity, warmup seeds, and tool metrics.
 
 The initial fixed-path bundle is intentionally limited to
 TypeScript/JavaScript, PHP, Bash, YAML, JSON, and HTML; its manifest records
@@ -482,7 +479,7 @@ per harness.
 
 ```
 [diff] → scan (profile + memory applied) ─┐
-         CodeGraph blast radius ──────────┼→ [review agent] → concerns
+         LSP blast radius ────────────────┼→ [review agent] → concerns
          LSP diagnostics on touched files ┘        ↓
                                         [verification agent]
                                  refute-or-evidence, 3-grade verdicts
@@ -492,7 +489,7 @@ per harness.
 ```
 
 - **Review agent** (read-only): input is the diff, graded leads, and structural
-  context. It must trace changed symbols through the code graph to call sites outside
+  context. It must trace changed symbols through the language servers to call sites outside
   the diff — cross-file breakage is the class a diff-only reviewer structurally
   misses. Output: concerns with location and claimed impact.
 - **Verification agent** (read-only, adversarial): tries to refute every concern and

@@ -56,13 +56,9 @@ prefetch fails instead of advertising a language backed only by a host toolchain
 or uvx cache. Python, C/C++, Go, Rust, and Java remain explicitly unavailable
 until packaged.
 
-Install `codegraph` on the App host too. By default autonomous
-reviews set `LEVERET_REQUIRE_INDEXES=1` and fail before model work unless:
-
-- CodeGraph completes `init` + `index` and `status --json` proves a non-empty,
-  complete exact-checkout index;
-- Serena starts from the staged bundle and successfully queries one representative
-  source file for every detected packaged language.
+By default autonomous reviews set `LEVERET_REQUIRE_INDEXES=1` and fail before
+model work unless Serena starts from the staged bundle and successfully queries one
+representative source file for every detected packaged language.
 
 Set `LEVERET_REQUIRE_INDEXES=0` only for an explicitly degraded run.
 
@@ -172,9 +168,8 @@ flowchart TD
             direction TB
             WH["📥 Webhook receiver<br>signature check"]:::core
             CO["📦 Throwaway checkout<br>of the PR head"]:::core
-            CG["🕸️ Code graph<br>at that commit"]:::core
             SCAN["🔍 scan: engines + delta<br>+ profile + memory"]:::core
-            WH --> CO --> CG --> SCAN
+            WH --> CO --> SCAN
         end
         subgraph ag["agents — your model & credentials"]
             direction TB
@@ -205,9 +200,8 @@ The pieces, top to bottom:
   forwards it to the local server, which verifies the HMAC signature (the webhook
   secret from setup) and acknowledges immediately. Only two event types are
   subscribed: pull requests and replies on review comments.
-- **Checkout, graph, scan.** The server clones the PR head into a temp directory,
-  generates the code graph at exactly that commit (the graph is Leveret's own
-  capability — the reviewed repo needs nothing), and runs the deterministic engines
+- **Checkout, scan.** The server clones the PR head into a temp directory and runs
+  the deterministic engines
   with delta scanning against the base: only findings the change introduced
   survive, with everything dropped accounted for.
 - **The runner.** `leveret-runner` drives an official agent harness (Claude Code,
@@ -403,7 +397,7 @@ A custom
 `LEVERET_REPO`, `LEVERET_BASE`, `LEVERET_CHANGE_MANIFEST`,
 `LEVERET_EVIDENCE_PACK` and its required `LEVERET_EVIDENCE_PACK_SHA256`,
 `LEVERET_GUIDANCE` and its required `LEVERET_GUIDANCE_SHA256`,
-`LEVERET_WORK_ITEM`, `LEVERET_GRAPH`, `LEVERET_DISCOVERY_MODE`,
+`LEVERET_WORK_ITEM`, `LEVERET_DISCOVERY_MODE`,
 `LEVERET_DISCOVERY_SCHEDULER`, `LEVERET_DISCOVERY_CONCURRENCY`, the paired
 `LEVERET_MODEL_ROUTING` / `LEVERET_MODEL_ROUTING_SHA256`, optional
 `LEVERET_PRIOR`, `LEVERET_TRACE_DIR`, and `LEVERET_RUN_ID`, and must print the
@@ -458,10 +452,9 @@ phase. Its dashboard, HTTP stats endpoint, GUI, tray process, and anonymous usag
 reporting are disabled. Metrics and seed-file/language readiness are captured
 durably by the runner.
 
-CodeGraph is also prebuilt before the runner starts. Its adapters and Serena's
-read-only proxy run in the runner on the host and reach the harness through
-Leveret's per-phase MCP server, next to the other Leveret tools. Checkout-provided
-resources remain untrusted. Override the binary with `LEVERET_CODEGRAPH_BIN`.
+Serena's read-only proxy runs in the runner on the host and reaches the harness
+through Leveret's per-phase MCP server, next to the other Leveret tools.
+Checkout-provided resources remain untrusted.
 
 Without any runner configured, reviews are deterministic-only: engine findings
 post directly and the walkthrough says the agent lenses did not run.
@@ -554,7 +547,7 @@ Stable categories are `app`, `repository`, `prompts`, `assistant`, `tools`,
 `subprocess`, `provider`, `lifecycle`, `operational`, and `result`. Narrowing any of
 the transcript categories disables the unfiltered session JSONL and retains
 only policy-filtered normalized events; the manifest records that distinction.
-The capability ledger records CodeGraph version/hash/index counts, Serena server/bundle/index-seed
+The capability ledger records Serena server/bundle/index-seed
 identity, and the effective Leveret tool-schema and source hashes. Its harness-keyed
 visibility matrix states which prompt, response, reasoning, and assembled-request
 surfaces were captured or unavailable.

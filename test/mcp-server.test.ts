@@ -63,7 +63,7 @@ beforeAll(async () => {
   const evidence = await materializeChangeEvidence(repo, base, join(root, "change-evidence.v1.json"));
   bundle = await buildLeveretTools({
     repo, base, profilePath: join(repo, ".trusted-profile.yml"), rulesRoot: repo, memoryRepo: repo,
-    graphLive: false, sandboxed: false, evidence,
+    sandboxed: false, evidence,
   });
   mcp = await startLeveretMcp({
     tools: [...bundle.tools, throwing],

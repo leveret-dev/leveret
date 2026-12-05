@@ -234,25 +234,6 @@ async function fixtureCases(fixed: Fixture, config: InspectJavaConfig, output: s
 }
 
 async function fixedComparisons(repo: string, output: string): Promise<Record<string, unknown>> {
-  let codegraph: Record<string, unknown>;
-  try {
-    execFileSync("codegraph", ["init", "--yes", repo], {
-      cwd: repo, encoding: "utf8", maxBuffer: 4 * 1024 * 1024, timeout: 120_000,
-    });
-    const parsed = JSON.parse(execFileSync("codegraph", ["callers", "--path", repo, "--limit", "20", "--json", "example.Pricing.price"], {
-      cwd: repo, encoding: "utf8", maxBuffer: 4 * 1024 * 1024, timeout: 30_000,
-    })) as { callers?: Array<{ name: string; filePath: string; startLine: number }> };
-    if (!Array.isArray(parsed.callers)) throw new Error("No CodeGraph caller result for fixed example");
-    const candidates = [];
-    for (const caller of parsed.callers) {
-      if (!/^src\/(main|test)\/java\//.test(caller.filePath)) continue;
-      const line = (await readFile(join(repo, caller.filePath), "utf8")).split("\n")[caller.startLine - 1] ?? "";
-      candidates.push({ ...caller, source_line: line.trim(), basis: "structural-candidate" });
-    }
-    codegraph = { availability: "available", overload_selection: "not asserted", candidates };
-  } catch (error) {
-    codegraph = { availability: "unavailable", reason: String(error).slice(0, 300) };
-  }
   const problem = serenaBundleProblem(repo);
   let serena: Record<string, unknown> = { availability: "unavailable", reason: problem ?? "Java LSP not available" };
   if (!problem) {
@@ -270,7 +251,7 @@ async function fixedComparisons(repo: string, output: string): Promise<Record<st
       } finally { await connection.close(); }
     } catch (error) { serena = { availability: "unavailable", reason: String(error).slice(0, 300) }; }
   }
-  return { codegraph, serena };
+  return { serena };
 }
 
 interface OutlineMember { symbolType: string; name: string; range: { start: { line: number; column: number }; byteOffset: { start: number } }; signature: string }
@@ -375,31 +356,7 @@ async function evaluateCorpus(repo: string, cache: string, output: string, templ
         inspect = { error: error instanceof InspectJavaError ? { code: error.code, message: error.message } : String(error) };
       }
       const inspectMs = Math.round(performance.now() - before);
-      const codegraphStarted = performance.now();
-      const packagePath = dirname(path.replace(/^src\/(?:main|test)\/java\//, ""));
-      const fqn = [packagePath === "." ? "" : packagePath.replaceAll("/", "."), item.owner, item.name].filter(Boolean).join(".");
-      let codegraph: Record<string, unknown>;
-      let rawCodegraph: string | undefined;
-      try {
-        rawCodegraph = execFileSync("codegraph", ["callers", "--path", repo, "--limit", "200", "--json", fqn],
-          { cwd: repo, encoding: "utf8", maxBuffer: 4 * 1024 * 1024, timeout: 30_000 });
-        const found = JSON.parse(rawCodegraph) as { callers?: Array<{ filePath: string; startLine: number; name: string }> };
-        if (!Array.isArray(found.callers)) throw new Error("CodeGraph did not return a caller list");
-        const candidates = [];
-        for (const caller of found.callers) {
-          if (!/^src\/(main|test)\/java\//.test(caller.filePath)) continue;
-          const source = await readFile(join(repo, caller.filePath), "utf8");
-          const nearby = source.split(/\r?\n/).slice(Math.max(0, caller.startLine - 1), caller.startLine + 60).join("\n");
-          candidates.push({ ...caller, name_seen_near_candidate: nearby.includes(`${item.name}(`), basis: "structural-candidate" });
-        }
-        codegraph = { availability: "available", resolution: "candidate-only", candidates, truncated: found.callers.length >= 200 };
-      } catch (error) {
-        codegraph = rawCodegraph === undefined
-          ? { availability: "unavailable", reason: String(error).slice(0, 300) }
-          : { availability: "available", resolution: "indeterminate", diagnostic: rawCodegraph.slice(0, 300), candidates: null };
-      }
-      rows.push({ selector: item, inspect, codegraph, inspect_query_ms: inspectMs,
-        codegraph_query_ms: Math.round(performance.now() - codegraphStarted) });
+      rows.push({ selector: item, inspect, inspect_query_ms: inspectMs });
     }
   } finally { await bridge.close(); }
   const serenaProblem = serenaBundleProblem(repo);
@@ -424,14 +381,11 @@ async function evaluateCorpus(repo: string, cache: string, output: string, templ
       } finally { await connection.close(); }
     } catch (error) { serena = { availability: "unavailable", reason: String(error).slice(0, 300) }; }
   }
-  let codegraphVersion: string | null = null;
-  try { codegraphVersion = execFileSync("codegraph", ["--version"], { encoding: "utf8" }).trim(); }
-  catch { /* Individual selectors already record comparison unavailability. */ }
   return { revision: corpusRevision, java_level: javaLevel, frozen_selectors: selected.length,
     enumerated_methods: enumerated, analysis_id: bridge.summaries.head.analysisId,
     coverage: bridge.summaries.head.coverage, analysis_ms: analysisMs,
     total_comparison_ms: Math.round(performance.now() - started),
-    configuration_sha256: trusted.sha256, codegraph_version: codegraphVersion,
+    configuration_sha256: trusted.sha256,
     ast_grep_version: execFileSync("ast-grep", ["--version"], { encoding: "utf8" }).trim(),
     serena, selectors: rows };
 }
