@@ -2,7 +2,7 @@ import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import { realpathSync } from "node:fs";
 import { posix } from "node:path";
 import { createInterface } from "node:readline";
-import { addUsage, appendTail, exitMessage, graceKill, localLauncher, ZERO_USAGE, type Harness, type HarnessEvent, type HarnessOpenOptions, type HarnessSession, type ProcessLauncher, type Usage } from "./harness.js";
+import { appendTail, exitMessage, graceKill, localLauncher, ZERO_USAGE, type Harness, type HarnessEvent, type HarnessOpenOptions, type HarnessSession, type ProcessLauncher, type Usage } from "./harness.js";
 
 /** The name Leveret's MCP server gets in `session/new`; tool calls on it are pre-approved. */
 export const ACP_MCP_SERVER = "leveret";
@@ -23,7 +23,7 @@ const record = (value: unknown): Json => (value && typeof value === "object" ? v
 
 /** What differs between ACP agents: how to start them and log in. The agent's own system prompt is left as it is. */
 export interface AcpFlavor {
-  id: Extract<Harness["id"], "grok" | "antigravity">;
+  id: Extract<Harness["id"], "antigravity">;
   /** The agent's argv; `contained` is true inside the review's container. */
   args(o: HarnessOpenOptions, contained: boolean): string[];
   /** The agent's whole environment, built from the caller's allowlist and the per-run home. */
@@ -32,8 +32,6 @@ export interface AcpFlavor {
   authMethod(env: Record<string, string>): string;
   /** Model and effort go through `session/set_config_option` (otherwise the argv carries them). */
   configModel: boolean;
-  /** The agent's `inputTokens` includes the cache read and write tokens. */
-  inputIncludesCache: boolean;
   /** The error an agent message reports for a turn the agent still ends with `end_turn`. */
   turnError?(message: string): string | undefined;
 }
@@ -43,33 +41,24 @@ interface AcpUsage {
   outputTokens?: number;
   cachedReadTokens?: number;
   cachedWriteTokens?: number;
-  cacheCreationTokens?: number;
   thoughtTokens?: number;
-  reasoningTokens?: number;
 }
 
-/**
- * ACP's (unstable) `PromptResponse.usage` and Grok's `turn_completed` usage, mapped to `Usage`, whose
- * `input` excludes both cache counts. Grok counts the cached tokens in `inputTokens`; Antigravity does not.
- */
-export function acpUsage(u: AcpUsage, inputIncludesCache: boolean): Usage {
-  const cachedInput = u.cachedReadTokens ?? 0;
-  const cacheWrite = u.cachedWriteTokens ?? u.cacheCreationTokens ?? 0;
-  const input = u.inputTokens ?? 0;
+/** ACP's (unstable) `PromptResponse.usage`, mapped to `Usage`; Antigravity's `inputTokens` already excludes the cache. */
+export function acpUsage(u: AcpUsage): Usage {
   return {
-    input: inputIncludesCache ? Math.max(0, input - cachedInput - cacheWrite) : input,
-    cachedInput,
-    cacheWrite,
+    input: u.inputTokens ?? 0,
+    cachedInput: u.cachedReadTokens ?? 0,
+    cacheWrite: u.cachedWriteTokens ?? 0,
     output: u.outputTokens ?? 0,
-    reasoning: u.thoughtTokens ?? u.reasoningTokens ?? 0,
+    reasoning: u.thoughtTokens ?? 0,
   };
 }
 
-/** `server.tool` for an MCP call (Antigravity's `ServerName`/`ToolName`, Grok's `use_tool` `server__tool`), else the ACP tool kind. */
+/** `server.tool` for an MCP call (Antigravity's `ServerName`/`ToolName`), else the ACP tool kind. */
 export function acpToolName(toolCall: Json): string {
   const input = record(toolCall.rawInput);
   if (typeof input.ServerName === "string" && typeof input.ToolName === "string") return `${input.ServerName}.${input.ToolName}`;
-  if (typeof input.tool_name === "string" && input.tool_name.indexOf("__") > 0) return input.tool_name.replace("__", ".");
   return typeof toolCall.kind === "string" ? toolCall.kind : "other";
 }
 
@@ -183,11 +172,10 @@ interface Turn {
   error?: string;
   /** Tool names by call id: updates often leave out the kind and input. */
   started: Map<string, string>;
-  usage?: Usage;
 }
 
 /**
- * Drives an agent that speaks the Agent Client Protocol over stdio (Grok Build, Antigravity): one agent
+ * Drives an agent that speaks the Agent Client Protocol over stdio (Antigravity): one agent
  * process and one ACP session per harness session, started on the first turn, so a failed start ends
  * that turn as `failed` like any other failure.
  */
@@ -248,9 +236,6 @@ export class AcpHarness implements Harness {
           }
           break;
         }
-        case "turn_completed": // Grok's per-turn usage notification.
-          if (update.usage) current.usage = addUsage(current.usage ?? ZERO_USAGE, acpUsage(record(update.usage), flavor.inputIncludesCache));
-          break;
       }
     };
 
@@ -330,7 +315,7 @@ export class AcpHarness implements Harness {
         turn = current;
         const response = await rpc!.request("session/prompt", { sessionId, prompt: blocks });
         stopReason = response.stopReason;
-        if (response.usage) responseUsage = acpUsage(record(response.usage), flavor.inputIncludesCache);
+        if (response.usage) responseUsage = acpUsage(record(response.usage));
       } catch (caught) {
         error = caught as Error;
       } finally {
@@ -340,7 +325,7 @@ export class AcpHarness implements Harness {
         if (turn === current) turn = undefined;
       }
       flushText(current);
-      const usage = current.usage ?? responseUsage ?? { ...ZERO_USAGE };
+      const usage = responseUsage ?? { ...ZERO_USAGE };
       if (cancelled || stopReason === "cancelled") {
         push({ type: "terminal", status: "interrupted", usage });
       } else if (!error && !current.error && stopReason === "end_turn") {

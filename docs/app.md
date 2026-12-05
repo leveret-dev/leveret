@@ -350,7 +350,7 @@ fails the review.
   `NODE_USE_ENV_PROXY=1`. A client that ignores them fails closed.
 - **Tools.** Claude Code loads neither `WebFetch` nor `WebSearch`; Codex runs with
   `web_search="disabled"`; Grok Build runs with `--disable-web-search` and
-  `GROK_WEB_FETCH=0`. Antigravity has no setting Leveret could verify that removes its
+  `GROK_WEB_FETCH=0`, and its web tools are left out of its `--tools` list. Antigravity has no setting Leveret could verify that removes its
   web tools (`search_web`, `read_url_content`), and its search may run at the provider,
   so the runner refuses an agent without web access whose route is Antigravity.
 - **Instructions.** The standing instructions tell the agent that web access is off,

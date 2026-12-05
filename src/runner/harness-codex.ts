@@ -4,7 +4,7 @@ import { createInterface } from "node:readline";
 import { appendTail, exitMessage, graceKill, localLauncher, ZERO_USAGE, type Harness, type HarnessEvent, type HarnessOpenOptions, type HarnessSession, type ProcessLauncher, type Usage } from "./harness.js";
 
 /** A TOML basic string; JSON escapes are valid TOML escapes, except that TOML also forbids a raw DEL. */
-const toml = (value: string) => JSON.stringify(value).replace(/\x7f/g, "\\u007f");
+export const toml = (value: string) => JSON.stringify(value).replace(/\x7f/g, "\\u007f");
 
 /**
  * The `codex exec` arguments of one turn; the prompt follows on stdin (`-`).

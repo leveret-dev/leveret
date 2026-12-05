@@ -38,8 +38,6 @@ export const antigravityFlavor: AcpFlavor = {
   }),
   authMethod: (env) => (env.GEMINI_API_KEY ? "gemini-api-key" : "oauth-personal"),
   configModel: true,
-  // Antigravity's inputTokens leaves out cachedReadTokens; outputTokens already includes thoughtTokens.
-  inputIncludesCache: false,
   // A failed model call (a bad key, an exhausted quota) arrives as a message, and the prompt still ends with end_turn.
   // Only a message that is the diagnostic, as the CLI sends it: a review quoting one still completes.
   turnError: (message) => /^\s*⚠ agent executor error: (.+)$/s.exec(message)?.[1].trim(),

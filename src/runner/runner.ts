@@ -72,7 +72,7 @@ import { addUsage, HARNESS_IDS, ZERO_USAGE, type Harness, type HarnessEvent, typ
 import { checkEffort, DEFAULT_HARNESS, DEFAULT_MODELS, HARNESS_LOGIN_VARS, HARNESS_PROVIDER_HOSTS, HARNESS_SETTINGS_DIR, harnessEnv, harnessTelemetry } from "./harness-env.js";
 import { ClaudeHarness } from "./harness-claude.js";
 import { CodexHarness } from "./harness-codex.js";
-import { GrokHarness } from "./harness-grok.js";
+import { grokConfig, GrokHarness } from "./harness-grok.js";
 import { AntigravityHarness, ANTIGRAVITY_APP_DIR } from "./harness-antigravity.js";
 import { CONTAINER_MCP_COMMAND, containerLimits, DEFAULT_CONTAINER_LIMITS, effectiveLimits, EGRESS_PROXY_ENV, type ContainerLimits, type HarnessCli, LEVERET_IMAGE, onPath, onSignal, resolveSandbox, startContainer, type Container, type SandboxChoice } from "./container.js";
 import { latestClis } from "./harness-install.js";
@@ -542,6 +542,9 @@ export class HarnessPool {
         await chmod(copy, 0o600);
         login = { source: found.source, copy, original };
       }
+      const mcpCommand = options.sandbox.sandbox === "container" ? CONTAINER_MCP_COMMAND : hostMcpCommand();
+      // Grok takes its MCP servers from its user config only; the container start hands the home to the harness user.
+      if (id === "grok") await writeFile(join(run.home, HARNESS_SETTINGS_DIR.grok, "config.toml"), grokConfig(mcpCommand), { mode: 0o600 });
       if (options.sandbox.sandbox === "container") container = await startContainer({ runtime: options.sandbox.runtime, harness: id, run, web, limits: options.limits, cli: options.clis?.[id] });
       return {
         id,
@@ -550,7 +553,7 @@ export class HarnessPool {
         ...(container ? { container } : {}),
         ...(login ? { login } : {}),
         harness: (options.factory ?? createHarness)(id, container?.launcher),
-        mcpCommand: container ? CONTAINER_MCP_COMMAND : hostMcpCommand(),
+        mcpCommand,
         env: { ...harnessEnv(id, env), ...(container?.egress ? EGRESS_PROXY_ENV : {}) },
       };
     } catch (error) {
@@ -879,7 +882,7 @@ export async function runReview(options: ReviewOptions): Promise<void> {
   const sandbox = resolveSandbox({ sandbox: runtime.sandbox, runtime: runtime.containerRuntime }, (name) => onPath(name, env.PATH));
   if (sandbox.sandbox === "none" && env.LEVERET_SANDBOXED !== "1") {
     // On the host only Claude confines its file reads to work/, the checkout and the docs (path-scoped read rules);
-    // Codex's read-only sandbox and the ACP agents' own tools read anywhere the host user can.
+    // Codex's read-only sandbox and Grok's and Antigravity's own tools read anywhere the host user can.
     const unconfined = [...new Set(Object.values(routing.routes).map((route) => route.harness))].filter((id) => id !== "claude").sort();
     if (unconfined.length) {
       throw new Error(`--sandbox=none would run ${unconfined.join(", ")} on the host, where only Claude confines its reads to the checkout and docs: run in a container, or set LEVERET_SANDBOXED=1 if this host is itself a sandbox`);

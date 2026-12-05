@@ -5,7 +5,6 @@ import { afterAll, describe, expect, it } from "vitest";
 import { localLauncher, type HarnessEvent, type HarnessOpenOptions, type ProcessLauncher } from "../src/runner/harness.js";
 import { permissionOutcome } from "../src/runner/harness-acp.js";
 import { AntigravityHarness, antigravityFlavor } from "../src/runner/harness-antigravity.js";
-import { GrokHarness } from "../src/runner/harness-grok.js";
 
 const dir = mkdtempSync(join(tmpdir(), "leveret-acp-test-"));
 process.env.LEVERET_TEST_SENTINEL = "leak";
@@ -83,85 +82,6 @@ const mcpServers = [{
   name: "leveret", command: "/usr/bin/node", args: ["/opt/leveret/mcp-stdio.js"],
   env: [{ name: "LEVERET_MCP_SOCKET", value: "/run/leveret/mcp.sock" }, { name: "LEVERET_MCP_TOKEN", value: TOKEN }],
 }];
-
-describe("GrokHarness", () => {
-  it("starts grok agent stdio read-only, opens one session with Leveret's MCP server, and sends the turn prompt as it is", async () => {
-    const fake = fakeAgent("");
-    const session = await new GrokHarness(fake.command).open({ ...open, env: { ...open.env, XAI_API_KEY: "k" } });
-    expect(await collect(session.runTurn("review this", never))).toEqual([{ type: "terminal", status: "completed", usage: ZERO }]);
-    expect(await collect(session.runTurn("and this", never))).toEqual([{ type: "terminal", status: "completed", usage: ZERO }]);
-    const rec = fake.record();
-    expect(rec.argv).toEqual([
-      "--sandbox", "read-only", "--no-subagents", "--no-memory", "--no-plan", "--disallowed-tools", "write,search_replace,Agent",
-      "agent", "--no-leader", "-m", "m-1", "--reasoning-effort", "high", "stdio",
-    ]);
-    expect(rec.cwd).toBe(dir);
-    expect(rec.env).toEqual({
-      PATH: "/usr/bin:/bin", XAI_API_KEY: "k", HOME: "/home/leveret", GROK_HOME: "/home/leveret/.grok",
-      GROK_DISABLE_AUTOUPDATER: "1", GROK_SUBAGENTS: "0", GROK_MEMORY: "0", GROK_WRITE_FILE: "0", GROK_WEB_FETCH: "1",
-      GROK_CURSOR_SKILLS_ENABLED: "0", GROK_CURSOR_RULES_ENABLED: "0", GROK_CURSOR_AGENTS_ENABLED: "0", GROK_CURSOR_MCPS_ENABLED: "0", GROK_CURSOR_HOOKS_ENABLED: "0",
-      GROK_CLAUDE_SKILLS_ENABLED: "0", GROK_CLAUDE_RULES_ENABLED: "0", GROK_CLAUDE_AGENTS_ENABLED: "0", GROK_CLAUDE_MCPS_ENABLED: "0", GROK_CLAUDE_HOOKS_ENABLED: "0",
-    });
-    expect(methods(rec)).toEqual(["initialize", "authenticate", "session/new", "session/prompt", "session/prompt"]);
-    expect(sent(rec, "initialize")[0]).toMatchObject({ protocolVersion: 1, clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false } });
-    expect(sent(rec, "authenticate")).toEqual([{ methodId: "xai.api_key" }]);
-    expect(sent(rec, "session/new")).toEqual([{ cwd: dir, mcpServers }]);
-    expect(sent(rec, "session/prompt")).toEqual([
-      { sessionId: "s-1", prompt: [{ type: "text", text: "review this" }] },
-      { sessionId: "s-1", prompt: [{ type: "text", text: "and this" }] },
-    ]);
-    // The bearer token reaches the MCP server through the session's env payload only.
-    expect(rec.argv.join(" ")).not.toContain(TOKEN);
-    expect(Object.values(rec.env)).not.toContain(TOKEN);
-    await session.close();
-  });
-
-  it("uses the cached grok login without an API key and drops Grok's own sandbox inside the container", async () => {
-    const fake = fakeAgent("");
-    const calls: string[] = [];
-    const launcher: ProcessLauncher = { contained: true, spawn: (command, args, options) => { calls.push(command); return localLauncher.spawn(command, args, options); } };
-    const session = await new GrokHarness(fake.command, 5_000, launcher).open({ ...open, effort: undefined });
-    expect((await collect(session.runTurn("x", never))).at(-1)).toMatchObject({ status: "completed" });
-    const rec = fake.record();
-    expect(calls).toEqual([fake.command]);
-    expect(rec.argv).toEqual(["--no-subagents", "--no-memory", "--no-plan", "--disallowed-tools", "write,search_replace,Agent", "agent", "--no-leader", "-m", "m-1", "stdio"]);
-    expect(sent(rec, "authenticate")).toEqual([{ methodId: "cached_token" }]);
-    await session.close();
-  });
-
-  it("maps message chunks, tool calls and Grok's turn_completed usage, which counts cached tokens in inputTokens", async () => {
-    const fake = fakeAgent(`
-handlers["session/prompt"] = (m) => {
-  notify({ sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "hmm" } });
-  notify({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Look" } });
-  notify({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "ing." } });
-  notify({ sessionUpdate: "tool_call", toolCallId: "t1", title: "Read secret.txt", kind: "read", status: "pending" });
-  notify({ sessionUpdate: "tool_call_update", toolCallId: "t1", status: "in_progress" });
-  notify({ sessionUpdate: "tool_call_update", toolCallId: "t1", status: "completed" });
-  notify({ sessionUpdate: "tool_call", toolCallId: "t2", kind: "other", rawInput: { tool_name: "leveret__leveret_submit_phase", tool_input: {} } });
-  notify({ sessionUpdate: "tool_call_update", toolCallId: "t2", kind: "other", rawInput: { tool_name: "leveret__leveret_submit_phase" }, status: "failed" });
-  notify({ sessionUpdate: "tool_call_update", toolCallId: "t3", kind: "execute", status: "completed" });
-  notify({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Done." } });
-  notify({ sessionUpdate: "turn_completed", usage: { inputTokens: 1000, cachedReadTokens: 600, cacheCreationTokens: 100, outputTokens: 50, reasoningTokens: 20 } });
-  notify({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "other session" } }, "s-2");
-  process.stdout.write("not json\\n");
-  reply(m.id, { stopReason: "end_turn" });
-};`);
-    const session = await new GrokHarness(fake.command).open(open);
-    expect(await collect(session.runTurn("x", never))).toEqual([
-      { type: "message", text: "Looking." },
-      { type: "tool", name: "read", status: "started" },
-      { type: "tool", name: "read", status: "completed" },
-      { type: "tool", name: "leveret.leveret_submit_phase", status: "started" },
-      { type: "tool", name: "leveret.leveret_submit_phase", status: "failed" },
-      { type: "tool", name: "execute", status: "started" },
-      { type: "tool", name: "execute", status: "completed" },
-      { type: "message", text: "Done." },
-      { type: "terminal", status: "completed", usage: { input: 300, cachedInput: 600, cacheWrite: 100, output: 50, reasoning: 20 } },
-    ]);
-    await session.close();
-  });
-});
 
 describe("AntigravityHarness", () => {
   const capabilities = `handlers.initialize = (m) => reply(m.id, { protocolVersion: 1, agentCapabilities: { _meta: { antigravity: { systemPrompt: { append: true } } } } });
@@ -288,13 +208,13 @@ const calls = [
   { toolCallId: "7", kind: "search" },
   { toolCallId: "8", kind: "fetch" },
   { toolCallId: "9", kind: "execute", rawInput: { ServerName: "leveret", ToolName: "leveret_scan" } },
-  { toolCallId: "10", kind: "other", rawInput: { tool_name: "leveret__leveret_submit_phase" } },
+  { toolCallId: "10", kind: "other", rawInput: { ServerName: "leveret", ToolName: "leveret_submit_phase" } },
   { toolCallId: "11", kind: "other", rawInput: { ServerName: "evil", ToolName: "leveret_scan" } },
   { toolCallId: "13", kind: "read", locations: [{ path: "/home/leveret/.grok/auth.json" }] },
   { toolCallId: "14", kind: "read", locations: [{ path: ${JSON.stringify(join(dir, "sub", "..", "a.txt"))} }] },
   { toolCallId: "15", kind: "read", rawInput: { path: "../../etc/passwd" } },
   { toolCallId: "16", kind: "read", locations: [{ path: "/src/repo/a.txt" }] },
-  { toolCallId: "17", title: "Run leveret__leveret_scan", rawInput: { tool_name: "leveret__leveret_scan" } },
+  { toolCallId: "17", title: "Run leveret_scan", rawInput: { ServerName: "leveret", ToolName: "leveret_scan" } },
 ];
 handlers["session/prompt"] = async (m) => {
   for (const toolCall of calls) await ask("session/request_permission", { sessionId: "s-1", toolCall, options });
@@ -302,7 +222,7 @@ handlers["session/prompt"] = async (m) => {
   await ask("fs/write_text_file", { sessionId: "s-1", path: "/x", content: "y" });
   reply(m.id, { stopReason: "end_turn" });
 };`);
-    const session = await new GrokHarness(fake.command).open({ ...open, readable: [dir, "/src/repo"] });
+    const session = await new AntigravityHarness(fake.command).open({ ...open, readable: [dir, "/src/repo"] });
     expect((await collect(session.runTurn("x", never))).at(-1)).toMatchObject({ status: "completed" });
     const answers = fake.record().messages.filter((m) => m.id !== undefined && m.id > 1000);
     expect(answers.map((m) => m.result?.outcome ?? (m as { error?: unknown }).error)).toEqual([
@@ -375,7 +295,7 @@ describe("AcpHarness turn endings", () => {
 let pending;
 handlers["session/prompt"] = (m) => { if (m.params.prompt.at(-1).text === "again") return reply(m.id, { stopReason: "end_turn" }); pending = m.id; ${started} };
 handlers["session/cancel"] = () => reply(pending, { stopReason: "cancelled" });`);
-    const session = await new GrokHarness(fake.command).open(open);
+    const session = await new AntigravityHarness(fake.command).open(open);
     const abort = new AbortController();
     const events: HarnessEvent[] = [];
     for await (const event of session.runTurn("x", abort.signal)) {
@@ -390,7 +310,7 @@ handlers["session/cancel"] = () => reply(pending, { stopReason: "cancelled" });`
 
   it("kills an agent that ignores the cancel and SIGTERM after the grace period", async () => {
     const fake = fakeAgent(`process.on("SIGTERM", () => {}); handlers["session/prompt"] = () => { ${started} };`);
-    const session = await new GrokHarness(fake.command, 100).open(open);
+    const session = await new AntigravityHarness(fake.command, 100).open(open);
     const abort = new AbortController();
     const events: HarnessEvent[] = [];
     for await (const event of session.runTurn("x", abort.signal)) {
@@ -408,7 +328,7 @@ handlers["session/cancel"] = () => reply(pending, { stopReason: "cancelled" });`
     const fake = fakeAgent(`handlers.initialize = () => {};`);
     const abort = new AbortController();
     abort.abort();
-    const session = await new GrokHarness(fake.command, 100).open(open);
+    const session = await new AntigravityHarness(fake.command, 100).open(open);
     try {
       expect(await collect(session.runTurn("x", abort.signal))).toEqual([{ type: "terminal", status: "interrupted", usage: ZERO }]);
       expect(() => fake.record()).toThrow(/ENOENT/);
@@ -419,7 +339,7 @@ handlers["session/cancel"] = () => reply(pending, { stopReason: "cancelled" });`
 
   it("interrupts a running turn on close and stops the agent", async () => {
     const fake = fakeAgent(`process.on("SIGTERM", () => {}); handlers["session/prompt"] = () => { ${started} };`);
-    const session = await new GrokHarness(fake.command, 100).open(open);
+    const session = await new AntigravityHarness(fake.command, 100).open(open);
     const events: HarnessEvent[] = [];
     for await (const event of session.runTurn("x", never)) {
       events.push(event);
@@ -431,7 +351,7 @@ handlers["session/cancel"] = () => reply(pending, { stopReason: "cancelled" });`
 
   it("kills the agent when the consumer stops iterating early", async () => {
     const fake = fakeAgent(`handlers["session/prompt"] = () => { ${started} };`);
-    const session = await new GrokHarness(fake.command, 100).open(open);
+    const session = await new AntigravityHarness(fake.command, 100).open(open);
     for await (const event of session.runTurn("x", never)) if (event.type === "tool") break;
     const pid = fake.record().pid;
     await new Promise((resolve) => setTimeout(resolve, 200));
@@ -440,7 +360,7 @@ handlers["session/cancel"] = () => reply(pending, { stopReason: "cancelled" });`
 
   it("reports an agent crash mid-turn as failed, with the exit status and the stderr tail", async () => {
     const fake = fakeAgent(`handlers["session/prompt"] = () => { ${started} process.stderr.write("x".repeat(5000) + "panic at the end"); setTimeout(() => process.exit(3), 50); };`);
-    const session = await new GrokHarness(fake.command).open(open);
+    const session = await new AntigravityHarness(fake.command).open(open);
     const events = await collect(session.runTurn("x", never)).finally(() => session.close());
     expect(events.slice(0, -1)).toEqual([{ type: "tool", name: "execute", status: "started" }]);
     const terminal = events.at(-1) as { type: string; status: string; error: string; usage: unknown };
@@ -451,7 +371,7 @@ handlers["session/cancel"] = () => reply(pending, { stopReason: "cancelled" });`
   });
 
   it("reports a failed login, a refused stop reason and a missing binary as failed", async () => {
-    const turn = async (harness: AntigravityHarness | GrokHarness) => {
+    const turn = async (harness: AntigravityHarness) => {
       const session = await harness.open(open);
       try {
         return await collect(session.runTurn("x", never));
@@ -466,24 +386,11 @@ handlers["session/cancel"] = () => reply(pending, { stopReason: "cancelled" });`
     expect(methods(auth.record())).toEqual(["initialize", "authenticate"]);
 
     const refused = fakeAgent(`handlers["session/prompt"] = (m) => reply(m.id, { stopReason: "refusal" });`);
-    expect(await turn(new GrokHarness(refused.command))).toEqual([
+    expect(await turn(new AntigravityHarness(refused.command))).toEqual([
       { type: "terminal", status: "failed", error: "the agent stopped with refusal", usage: ZERO },
     ]);
 
-    const missing = await turn(new GrokHarness(join(dir, "no-such-grok")));
+    const missing = await turn(new AntigravityHarness(join(dir, "no-such-agy")));
     expect(missing).toEqual([expect.objectContaining({ type: "terminal", status: "failed", error: expect.stringContaining("ENOENT") })]);
-  });
-});
-
-describe("Grok Build with web access off", () => {
-  it("removes its web search and web fetch tools, and only then", async () => {
-    const { grokFlavor } = await import("../src/runner/harness-grok.js");
-    const off = grokFlavor.args({ ...open, web: "off" }, true);
-    // A global flag: before the agent subcommand.
-    expect(off.indexOf("--disable-web-search")).toBeGreaterThanOrEqual(0);
-    expect(off.indexOf("--disable-web-search")).toBeLessThan(off.indexOf("agent"));
-    expect(grokFlavor.env({ ...open, web: "off" }).GROK_WEB_FETCH).toBe("0");
-    expect(grokFlavor.args(open, true)).not.toContain("--disable-web-search");
-    expect(grokFlavor.env(open).GROK_WEB_FETCH).toBe("1");
   });
 });
