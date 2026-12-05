@@ -1,11 +1,11 @@
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { LEVERET_IMAGE, resolveSandbox } from "../src/runner/container.js";
 import { HARNESS_CLI_PATHS } from "../src/runner/harness-env.js";
-import { autoupdateSettings, HARNESS_INSTALL, latestArchives, POPULATE_SCRIPT, populateArgs, scheduleUpdates, UPDATE_SCRIPT, updateArgs, updateHarness } from "../src/runner/harness-install.js";
+import { ARCHIVE_SCRIPT, archiveArgs, autoupdateSettings, HARNESS_INSTALL, latestArchives, POPULATE_SCRIPT, populateArgs, scheduleUpdates, UPDATE_SCRIPT, updateArgs, updateHarness } from "../src/runner/harness-install.js";
 
 describe("harness install settings", () => {
   it("reads LEVERET_<HARNESS>_AUTOUPDATE as never by default, hourly or daily, and refuses anything else", () => {
@@ -17,12 +17,17 @@ describe("harness install settings", () => {
     }
   });
 
-  it("installs or updates in the harness's own home volume, with the archive volume beside it and the CLI's paths as arguments", () => {
+  it("installs or updates in the harness's own home volume and nothing else, then archives from it read-only and offline", () => {
     const argv = updateArgs("grok");
-    expect(argv).toEqual(expect.arrayContaining(["-v", "leveret-harness-home-grok:/home/leveret", "-v", "leveret-harness-archives:/archives", "-e", "HOME=/home/leveret", "--hostname", "leveret"]));
+    expect(argv).toEqual(expect.arrayContaining(["-v", "leveret-harness-home-grok:/home/leveret", "-e", "HOME=/home/leveret", "--hostname", "leveret"]));
+    // Vendor code never sees the other harnesses' archives.
+    expect(argv.filter((_, i) => argv[i - 1] === "-v")).toEqual(["leveret-harness-home-grok:/home/leveret"]);
     expect(argv).toContain(`LEVERET_INSTALL=${HARNESS_INSTALL.grok.install}`);
     expect(argv).toContain("LEVERET_UPDATE=grok update");
-    expect(argv.slice(argv.indexOf(LEVERET_IMAGE))).toEqual([LEVERET_IMAGE, "sh", "-c", UPDATE_SCRIPT, "sh", ...HARNESS_CLI_PATHS.grok]);
+    expect(argv.slice(argv.indexOf(LEVERET_IMAGE))).toEqual([LEVERET_IMAGE, "sh", "-c", UPDATE_SCRIPT]);
+    const archive = archiveArgs("grok", "2.0.9");
+    expect(archive).toEqual(expect.arrayContaining(["--network", "none", "-v", "leveret-harness-home-grok:/home/leveret:ro", "-v", "leveret-harness-archives:/archives"]));
+    expect(archive.slice(archive.indexOf(LEVERET_IMAGE))).toEqual([LEVERET_IMAGE, "sh", "-c", ARCHIVE_SCRIPT, "sh", "2.0.9", ...HARNESS_CLI_PATHS.grok]);
   });
 });
 
@@ -36,7 +41,8 @@ case "$*" in
   "volume inspect"*) [ -z "\${FAKE_NO_VOLUME:-}" ] ;;
   "volume ls"*) printf "%b" "$FAKE_VOLUMES" ;;
   "volume rm"*) [ "$3" != leveret-harness-cli-claude-cccccccccccccccc-0 ] || { echo "volume is in use" >&2; exit 1; } ;;
-  *LEVERET_INSTALL*) echo "claude-2.1.338.tar.zst \${FAKE_SHA}" ;;
+  *LEVERET_INSTALL*) echo 2.1.338 ;;
+  *"/home/leveret:ro"*) echo "claude-2.1.338.tar.zst \${FAKE_SHA}" ;;
   *"/cli/"*) printf "aaaaaaaaaaaaaaaa\\n\${FAKE_SHA%\${FAKE_SHA#????????????????}}\\n" ;;
   *) printf "%b" "$FAKE_OUT" ;;
 esac
@@ -73,9 +79,9 @@ esac
     process.env.FAKE_VOLUMES = ["aaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbb", "cccccccccccccccc", "dddddddddddddddd"].flatMap((sha) => [0, 1].map((i) => `leveret-harness-cli-claude-${sha}-${i}`)).join("\\n");
     expect(await updateHarness("docker", "claude")).toBe("claude-2.1.338.tar.zst");
     const log = calls().join("\n");
-    const populate = log.indexOf(populateArgs("claude", { archive: "claude-2.1.338.tar.zst", sha256: "d".repeat(64) }).join(" "));
-    expect(populate).toBeGreaterThan(log.indexOf("LEVERET_INSTALL"));
-    expect(log.indexOf("LEVERET_INSTALL")).toBeGreaterThan(-1);
+    const steps = [updateArgs("claude"), archiveArgs("claude", "2.1.338"), populateArgs("claude", { archive: "claude-2.1.338.tar.zst", sha256: "d".repeat(64) })].map((argv) => log.indexOf(argv.join(" ")));
+    expect(steps[0]).toBeGreaterThan(-1);
+    expect(steps).toEqual([...steps].sort((a, b) => a - b));
     expect(calls().filter((line) => line.startsWith("volume rm"))).toEqual([
       "volume rm leveret-harness-cli-claude-bbbbbbbbbbbbbbbb-0", "volume rm leveret-harness-cli-claude-bbbbbbbbbbbbbbbb-1",
       "volume rm leveret-harness-cli-claude-cccccccccccccccc-0", "volume rm leveret-harness-cli-claude-cccccccccccccccc-1",
@@ -137,24 +143,35 @@ describe.skipIf(!runtime)("the update script", () => {
   const cli = `leveret-test-cli-${id}`;
   afterEach(() => { spawnSync(runtime!, ["volume", "rm", "-f", home, archives, cli], { stdio: "ignore" }); });
 
-  /** One update with a fake CLI whose installer writes version `version` (followed by a comma, as a CLI might print it), a cache and a settings file; the CLI's mtime has nanoseconds, as Grok's unpacked runtime does. */
-  const update = (version: string) => {
-    const install = `mkdir -p "$HOME/.local/bin" "$HOME/.cache/x" "$HOME/.fake" && printf '#!/bin/sh\\necho "fake ${version}, (build)"\\n' > "$HOME/.local/bin/fake" && chmod +x "$HOME/.local/bin/fake" && touch -d "2020-01-01 00:00:00.123456789" "$HOME/.local/bin/fake" && echo s > "$HOME/.fake/settings.toml" && echo c > "$HOME/.cache/x/c"`;
+  /**
+   * One update with a fake CLI whose installer writes version `version` (followed by a comma, as a CLI might print
+   * it), a file only its owner may read, a cache and a settings file; the CLI's mtime has nanoseconds, as Grok's
+   * unpacked runtime does. Then the archive run; returns the archive's name, or the update's result for another script.
+   */
+  const update = (version: string, script = UPDATE_SCRIPT) => {
+    const install = `mkdir -p "$HOME/.local/bin" "$HOME/.cache/x" "$HOME/.fake" && printf '#!/bin/sh\\necho "fake ${version}, (build)"\\n' > "$HOME/.local/bin/fake" && chmod +x "$HOME/.local/bin/fake" && touch -d "2020-01-01 00:00:00.123456789" "$HOME/.local/bin/fake" && echo p > "$HOME/.local/bin/private" && chmod 600 "$HOME/.local/bin/private" && echo s > "$HOME/.fake/settings.toml" && echo c > "$HOME/.cache/x/c"`;
     const result = spawnSync(runtime!, [
-      "run", "--rm", "-v", `${home}:/home/leveret`, "-v", `${archives}:/archives`, "-e", "HOME=/home/leveret",
-      "-e", "LEVERET_HARNESS=fake", "-e", "LEVERET_BIN=fake", "-e", `LEVERET_INSTALL=${install}`, "-e", `LEVERET_UPDATE=${install}`,
-      LEVERET_IMAGE, "sh", "-c", UPDATE_SCRIPT, "sh", ".local/bin",
+      "run", "--rm", "-v", `${home}:/home/leveret`, "-e", "HOME=/home/leveret",
+      "-e", "LEVERET_BIN=fake", "-e", `LEVERET_INSTALL=${install}`, "-e", `LEVERET_UPDATE=${install}`,
+      LEVERET_IMAGE, "sh", "-c", script,
     ], { encoding: "utf8" });
-    expect(result.stderr).not.toMatch(/error|cannot/i);
-    return result.stdout.trim().split(" ")[0];
+    if (script !== UPDATE_SCRIPT) return result;
+    expect(result.status, result.stderr).toBe(0);
+    const archived = spawnSync(runtime!, [
+      "run", "--rm", "--network", "none", "-v", `${home}:/home/leveret:ro`, "-v", `${archives}:/archives`, "-e", "HOME=/home/leveret",
+      "-e", "LEVERET_HARNESS=fake", LEVERET_IMAGE, "sh", "-c", ARCHIVE_SCRIPT, "sh", result.stdout.trim(), ".local/bin",
+    ], { encoding: "utf8" });
+    expect(archived.status, archived.stderr).toBe(0);
+    return archived.stdout.trim().split(" ")[0];
   };
+  /** One populate run of archive `name` into the CLI volume mounted at `path`. */
+  const populateRun = (name: string, path = ".local/bin") => spawnSync(runtime!, [
+    "run", "--rm", "-v", `${archives}:/archives`, "-v", `${cli}:/cli/${path}`, "-e", "LEVERET_HARNESS=fake",
+    LEVERET_IMAGE, "sh", "-c", POPULATE_SCRIPT, "sh", name, inArchives(`cat /archives/${name}.sha256`).trim(), path,
+  ], { encoding: "utf8" });
   /** Fills the CLI volume from archive `name` and makes it the latest; returns the kept digests' prefixes. */
   const populate = (name: string) => {
-    const sha = inArchives(`cat /archives/${name}.sha256`).trim();
-    const result = spawnSync(runtime!, [
-      "run", "--rm", "-v", `${archives}:/archives`, "-v", `${cli}:/cli/.local/bin`, "-e", "LEVERET_HARNESS=fake",
-      LEVERET_IMAGE, "sh", "-c", POPULATE_SCRIPT, "sh", name, sha, ".local/bin",
-    ], { encoding: "utf8" });
+    const result = populateRun(name);
     expect(result.status, result.stderr).toBe(0);
     return result.stdout.trim().split("\n");
   };
@@ -163,24 +180,26 @@ describe.skipIf(!runtime)("the update script", () => {
 
   it("archives only the CLI's paths of a new version, keeps three, and skips an unchanged version", () => {
     expect(update("1.0.0")).toBe("fake-1.0.0.tar.zst");
-    expect(inArchives("tar --zstd -tf /archives/fake-1.0.0.tar.zst | sort").split("\n").filter(Boolean)).toEqual([".local/bin/", ".local/bin/fake"]);
+    expect(inArchives("tar --zstd -tf /archives/fake-1.0.0.tar.zst | sort").split("\n").filter(Boolean)).toEqual([".local/bin/", ".local/bin/fake", ".local/bin/private"]);
     // Grok re-unpacks its runtime (and fails on the read-only mount) unless the nanoseconds survive.
     expect(inArchives("cd /tmp && tar --zstd -xf /archives/fake-1.0.0.tar.zst && stat -c %y .local/bin/fake")).toMatch(/\.123456789 /);
     expect(inArchives("sha256sum /archives/fake-1.0.0.tar.zst | cut -d ' ' -f 1")).toBe(inArchives("cat /archives/fake-1.0.0.tar.zst.sha256"));
-    const before = inArchives("stat -c %Y /archives/fake-1.0.0.tar.zst");
+    const before = inArchives("stat -c %i /archives/fake-1.0.0.tar.zst");
     expect(update("1.0.0")).toBe("fake-1.0.0.tar.zst");
-    expect(inArchives("stat -c %Y /archives/fake-1.0.0.tar.zst")).toBe(before);
+    expect(inArchives("stat -c %i /archives/fake-1.0.0.tar.zst")).toBe(before);
     expect(populate("fake-1.0.0.tar.zst")).toHaveLength(1);
     for (const version of ["1.1.0", "1.2.0", "1.3.0"]) update(version);
     expect(inArchives("ls -A /archives | sort")).toBe(
-      ".fake-1.0.0.tar.zst.populated\n".slice(0, 0) + "fake-1.1.0.tar.zst\nfake-1.1.0.tar.zst.sha256\nfake-1.2.0.tar.zst\nfake-1.2.0.tar.zst.sha256\nfake-1.3.0.tar.zst\nfake-1.3.0.tar.zst.sha256\nfake.latest\n",
+      ".fake.lock\nfake-1.1.0.tar.zst\nfake-1.1.0.tar.zst.sha256\nfake-1.2.0.tar.zst\nfake-1.2.0.tar.zst.sha256\nfake-1.3.0.tar.zst\nfake-1.3.0.tar.zst.sha256\nfake.latest\n",
     );
-    // A vendor rollback to a kept, older version: latest points at it and the prune keeps it.
+    // A vendor rollback to a kept, older version: it counts as the newest, so the next release's prune keeps it.
     expect(update("1.1.0")).toBe("fake-1.1.0.tar.zst");
     update("1.4.0");
-    expect(update("1.1.0")).toBe("fake-1.1.0.tar.zst");
     expect(inArchives("ls /archives/*.tar.zst | sort")).toBe("/archives/fake-1.1.0.tar.zst\n/archives/fake-1.3.0.tar.zst\n/archives/fake-1.4.0.tar.zst\n");
-  }, 120_000);
+    // A stalled installer is killed, so the update fails instead of holding its lock.
+    const stalled = update("1.5.0", UPDATE_SCRIPT.replace(/timeout \d+ /g, "timeout 1 ").replace(/LEVERET_UPDATE"/, 'LEVERET_UPDATE; sleep 60"')) as ReturnType<typeof spawnSync>;
+    expect(stalled.status).not.toBe(0);
+  }, 300_000);
 
   it("fills the CLI volume once, then points latest at the archive; refills an emptied volume and refuses an archive without the path", () => {
     update("1.0.0");
@@ -192,19 +211,40 @@ describe.skipIf(!runtime)("the update script", () => {
     inCli("printf '#!/bin/sh\\necho changed\\n' > /cli/fake");
     populate("fake-1.0.0.tar.zst");
     expect(inCli("/cli/fake")).toBe("changed\n");
+    // The review's user reads what only the installing root could.
+    expect(spawnSync(runtime!, ["run", "--rm", "--user", "1000", "-v", `${cli}:/cli:ro`, LEVERET_IMAGE, "cat", "/cli/private"], { encoding: "utf8" }).stdout).toBe("p\n");
     // A volume removed and recreated empty is filled again.
-    inCli("rm -f /cli/*");
+    inCli("find /cli -mindepth 1 -delete");
     populate("fake-1.0.0.tar.zst");
     expect(inCli("/cli/fake")).toBe("fake 1.0.0, (build)\n");
+    // A refill that was cut short left no marker, and is redone.
+    inCli("rm /cli/.leveret-filled && echo partial > /cli/fake");
+    populate("fake-1.0.0.tar.zst");
+    expect(inCli("/cli/fake")).toBe("fake 1.0.0, (build)\n");
+    // An archive that does not match its digest fills nothing.
+    spawnSync(runtime!, ["run", "--rm", "-v", `${archives}:/archives`, LEVERET_IMAGE, "sh", "-c", "echo x >> /archives/fake-1.0.0.tar.zst"]);
+    inCli("find /cli -mindepth 1 -delete");
+    expect(populateRun("fake-1.0.0.tar.zst").stderr).toContain("fake-1.0.0.tar.zst does not match its SHA-256");
+    expect(inCli("ls -A /cli")).toBe("");
     // An archive lacking a CLI path never becomes the latest.
     update("1.1.0");
     spawnSync(runtime!, ["volume", "rm", "-f", cli], { stdio: "ignore" });
-    const sha = inArchives("cat /archives/fake-1.1.0.tar.zst.sha256").trim();
-    const result = spawnSync(runtime!, [
-      "run", "--rm", "-v", `${archives}:/archives`, "-v", `${cli}:/cli/.grok/bin`, "-e", "LEVERET_HARNESS=fake",
-      LEVERET_IMAGE, "sh", "-c", POPULATE_SCRIPT, "sh", "fake-1.1.0.tar.zst", sha, ".grok/bin",
-    ], { encoding: "utf8" });
-    expect(result.stderr).toContain("fake-1.1.0.tar.zst has no .grok/bin");
+    expect(populateRun("fake-1.1.0.tar.zst", ".grok/bin").stderr).toContain(".grok/bin: Not found in archive");
     expect(inArchives("cat /archives/fake.latest")).toBe("fake-1.0.0.tar.zst\n");
-  }, 120_000);
+    // A populate of an older archive, by an update that ran alongside a newer one, leaves latest alone.
+    populate("fake-1.1.0.tar.zst");
+    expect(inArchives("cat /archives/fake.latest")).toBe("fake-1.1.0.tar.zst\n");
+    populate("fake-1.0.0.tar.zst");
+    expect(inArchives("cat /archives/fake.latest")).toBe("fake-1.1.0.tar.zst\n");
+  }, 300_000);
+
+  it("waits for another process's populate of the same harness", async () => {
+    update("1.0.0");
+    const holder = spawn(runtime!, ["run", "--rm", "-v", `${archives}:/archives`, LEVERET_IMAGE, "sh", "-c", "exec 9>/archives/.fake.lock; flock 9; echo held; sleep 4"]);
+    await new Promise((resolve) => holder.stdout.once("data", resolve));
+    const start = Date.now();
+    populate("fake-1.0.0.tar.zst");
+    expect(Date.now() - start).toBeGreaterThan(2_000);
+    await new Promise((resolve) => holder.once("exit", resolve));
+  }, 60_000);
 });

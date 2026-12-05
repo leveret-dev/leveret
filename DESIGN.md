@@ -382,8 +382,9 @@ Podman, `--container-runtime`, detected when not given; rootless Podman is prefe
 from one image built by `npm run container:build` that contains no harness CLI. Only
 Codex's license allows redistributing its CLI, so no image carries one: `leveret-harness
 install` runs each vendor's official installer (latest version) in a container whose
-home is a per-harness volume, then archives the CLI's own files (binaries and unpacked runtime, an allowlist per
-harness; never settings, logins or caches). Updates run the CLI's
+home is a per-harness volume and which mounts nothing else, so vendor code never reaches another harness's archives;
+an offline container then archives the CLI's own files (binaries and unpacked runtime, an allowlist per harness;
+never settings, logins or caches). Updates run the CLI's
 own update command in that volume, on demand or hourly or daily
 (`LEVERET_<HARNESS>_AUTOUPDATE`), and archive only a new version. A review picks each
 harness's latest archive at its start; the archive is unpacked once, when it is made,

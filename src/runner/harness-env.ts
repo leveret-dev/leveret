@@ -63,8 +63,8 @@ export const HARNESS_WRITABLE_HOME: Partial<Record<Harness["id"], { files: reado
  * Where each harness's CLI lives in a home, as its official installer lays it out (measured with Claude Code
  * 2.1.337, Codex 0.174.0, Grok Build 2.0.9 and Antigravity 1.5.24; ~/.local/bin holds every launcher). Only these
  * paths are archived and unpacked into volumes (src/runner/harness-install.ts), which a review mounts read-only at
- * the same paths, so the
- * harness, or a checkout script it runs, can neither replace its CLI nor plant a command on PATH.
+ * the same paths, so the harness, or a checkout script it runs, can neither replace its CLI nor plant a command on
+ * PATH.
  */
 export const HARNESS_CLI_PATHS: Record<Harness["id"], readonly string[]> = {
   claude: [".local/bin", ".local/share/claude"],

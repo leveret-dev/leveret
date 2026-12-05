@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { isEntryPoint } from "../path.js";
-import { ARCHIVE_VOLUME, cliVolume, CONTAINER_HOSTNAME, type HarnessArchive, LEVERET_IMAGE, resolveSandbox, runtimeCall, type ContainerRuntime } from "./container.js";
+import { ARCHIVE_VOLUME, cliVolume, cliVolumePrefix, CONTAINER_HOSTNAME, type HarnessArchive, LEVERET_IMAGE, resolveSandbox, runtimeCall, type ContainerRuntime } from "./container.js";
 import { HARNESS_IDS, type Harness } from "./harness.js";
 import { HARNESS_CLI_PATHS } from "./harness-env.js";
 import { CONTAINER_HOME } from "./run-dir.js";
@@ -35,64 +35,99 @@ export const HARNESS_INSTALL: Record<HarnessId, InstallSpec> = {
 
 /** How many archives of one harness are kept: a review picks its archive at its start and may outlive a release or two. */
 const KEEP = 3;
+/** How long an install or update may take before it is killed and reported as failed. */
+const UPDATE_TIMEOUT_S = 1800;
 
 /**
- * Installs the harness when its home has none, else updates it, and archives the CLI's paths (the arguments) when
- * that version has no archive yet. POSIX sh, run as `sh -c SCRIPT sh <paths...>` with the spec in the environment.
- * `flock` keeps two updates of one harness from running at once. The pax format keeps sub-second mtimes, which Grok
- * checks before it reuses its unpacked runtime. Prints the archive's name and SHA-256; `POPULATE_SCRIPT` then makes
- * it the latest.
+ * Installs the harness when its home has none, else updates it, and prints its version. POSIX sh, run with the spec
+ * in the environment. Vendor code runs only here, with nothing but its own home mounted, so it cannot touch another
+ * harness's archives. `flock` keeps two updates of one harness from running at once, and `timeout` keeps a stalled
+ * download from holding it for good.
  */
 export const UPDATE_SCRIPT = `set -eu
 exec 9>"$HOME/.leveret-update.lock"
 flock 9
-if command -v "$LEVERET_BIN" >/dev/null 2>&1; then sh -c "$LEVERET_UPDATE" >&2; else sh -c "$LEVERET_INSTALL" >&2; fi
+if command -v "$LEVERET_BIN" >/dev/null 2>&1; then timeout ${UPDATE_TIMEOUT_S} sh -c "$LEVERET_UPDATE" >&2; else timeout ${UPDATE_TIMEOUT_S} sh -c "$LEVERET_INSTALL" >&2; fi
 version=$("$LEVERET_BIN" --version 2>/dev/null | grep -oE '[0-9]+\\.[0-9]+\\.[0-9]+[0-9A-Za-z.+-]*' | head -n 1)
 [ -n "$version" ] || { echo "cannot read the version of $LEVERET_BIN" >&2; exit 1; }
+echo "$version"
+`;
+
+/**
+ * Archives the CLI's paths (the arguments after the version) from the read-only home when that version has no
+ * archive yet, holding the home's lock so an update cannot change it meanwhile. The pax format keeps sub-second
+ * mtimes, which Grok checks before it reuses its unpacked runtime. An archive that already exists is touched, so the
+ * prune (newest first) keeps the version in use after a vendor rollback. Prints the archive's name and SHA-256.
+ */
+export const ARCHIVE_SCRIPT = `set -eu
+version=$1
+shift
+exec 8<"$HOME/.leveret-update.lock"
+flock 8
+exec 9>"/archives/.$LEVERET_HARNESS.lock"
+flock 9
+# Left by an archive run that was killed.
+rm -f /archives/."$LEVERET_HARNESS"-*.tmp
 name="$LEVERET_HARNESS-$version.tar.zst"
 if [ ! -e "/archives/$name" ]; then
   tar --zstd --format=posix -cf "/archives/.$name.tmp" -C "$HOME" "$@" || { rm -f "/archives/.$name.tmp"; exit 1; }
   sha256sum "/archives/.$name.tmp" | cut -d ' ' -f 1 > "/archives/.$name.sha256.tmp"
   mv "/archives/.$name.sha256.tmp" "/archives/$name.sha256"
   mv "/archives/.$name.tmp" "/archives/$name"
+else
+  touch "/archives/$name"
 fi
-ls -t /archives/"$LEVERET_HARNESS"-*.tar.zst | tail -n +${KEEP + 1} | while read -r old; do rm -f "$old" "$old.sha256" "/archives/.\${old##*/}.populated"; done
+ls -t /archives/"$LEVERET_HARNESS"-*.tar.zst | tail -n +${KEEP + 1} | while read -r old; do rm -f "$old" "$old.sha256"; done
 printf '%s %s\\n' "$name" "$(cat "/archives/$name.sha256")"
 `;
 
 /**
- * Fills the archive's CLI volumes, mounted at `/cli/<path>` for each CLI path (the arguments after the name and
- * SHA-256), once: the `.populated` marker, written last, skips it later, while reviews may run from them. Then
- * points `latest` at the archive and prints the first 16 digits of every kept archive's SHA-256.
+ * Fills each of the archive's CLI volumes, mounted at `/cli/<path>` for each CLI path (the arguments after the name
+ * and SHA-256), that has no `.leveret-filled` marker: the marker, written last, means a volume is complete and is
+ * never rewritten while reviews may run from it. Files are made readable to the review's user. Then points `latest`
+ * at the archive unless a newer one exists (an update that ran meanwhile), and prints the first 16 digits of every
+ * kept archive's SHA-256. `flock` serializes it with another process's archive or populate run.
  */
 export const POPULATE_SCRIPT = `set -eu
 name=$1 sha=$2
 shift 2
-filled=1
-for path; do [ -n "$(ls -A "/cli/$path")" ] || filled=; done
-if [ ! -e "/archives/.$name.populated" ] || [ -z "$filled" ]; then
-  echo "$sha  /archives/$name" | sha256sum -c --status -
-  tar --zstd -xf "/archives/$name" -C /cli
-  for path; do [ -n "$(ls -A "/cli/$path")" ] || { echo "$name has no $path: delete it and reinstall" >&2; exit 1; }; done
-  touch "/archives/.$name.populated"
+exec 9>"/archives/.$LEVERET_HARNESS.lock"
+flock 9
+checked=
+for path; do
+  [ ! -e "/cli/$path/.leveret-filled" ] || continue
+  [ -n "$checked" ] || { echo "$sha  /archives/$name" | sha256sum -c --status - || { echo "$name does not match its SHA-256" >&2; exit 1; }; checked=1; }
+  tar --zstd -xf "/archives/$name" -C /cli "$path"
+  chmod -R a+rX "/cli/$path"
+  touch "/cli/$path/.leveret-filled"
+done
+if [ "$(ls -t /archives/"$LEVERET_HARNESS"-*.tar.zst | head -n 1)" = "/archives/$name" ]; then
+  printf '%s\\n' "$name" > "/archives/.$LEVERET_HARNESS.latest.tmp"
+  mv "/archives/.$LEVERET_HARNESS.latest.tmp" "/archives/$LEVERET_HARNESS.latest"
 fi
-printf '%s\\n' "$name" > "/archives/.$LEVERET_HARNESS.latest.tmp"
-mv "/archives/.$LEVERET_HARNESS.latest.tmp" "/archives/$LEVERET_HARNESS.latest"
-for f in /archives/"$LEVERET_HARNESS"-*.tar.zst.sha256; do cut -c 1-16 "$f"; done
+cut -c 1-16 /archives/"$LEVERET_HARNESS"-*.tar.zst.sha256
 `;
 
-/** The `run` argv that installs or updates a harness in its home volume and archives it. */
+/** The `run` argv that installs or updates a harness in its home volume. */
 export function updateArgs(harness: HarnessId): string[] {
   const spec = HARNESS_INSTALL[harness];
   return [
     "run", "--rm", "--pull", "never", "--hostname", CONTAINER_HOSTNAME,
-    "-v", `${homeVolume(harness)}:${CONTAINER_HOME}`, "-v", `${ARCHIVE_VOLUME}:/archives`,
+    "-v", `${homeVolume(harness)}:${CONTAINER_HOME}`,
     "-e", `HOME=${CONTAINER_HOME}`, "-w", CONTAINER_HOME,
     // Claude Code writes its config (.claude.json) there, outside the home.
     "-e", "CLAUDE_CONFIG_DIR=/tmp/claude-config",
-    "-e", `LEVERET_HARNESS=${harness}`, "-e", `LEVERET_BIN=${spec.bin}`,
-    "-e", `LEVERET_INSTALL=${spec.install}`, "-e", `LEVERET_UPDATE=${spec.update}`,
-    LEVERET_IMAGE, "sh", "-c", UPDATE_SCRIPT, "sh", ...HARNESS_CLI_PATHS[harness],
+    "-e", `LEVERET_BIN=${spec.bin}`, "-e", `LEVERET_INSTALL=${spec.install}`, "-e", `LEVERET_UPDATE=${spec.update}`,
+    LEVERET_IMAGE, "sh", "-c", UPDATE_SCRIPT,
+  ];
+}
+
+/** The `run` argv that archives `version` of a harness from its home, offline. */
+export function archiveArgs(harness: HarnessId, version: string): string[] {
+  return [
+    "run", "--rm", "--pull", "never", "--network", "none",
+    "-v", `${homeVolume(harness)}:${CONTAINER_HOME}:ro`, "-v", `${ARCHIVE_VOLUME}:/archives`, "-e", `HOME=${CONTAINER_HOME}`,
+    "-e", `LEVERET_HARNESS=${harness}`, LEVERET_IMAGE, "sh", "-c", ARCHIVE_SCRIPT, "sh", version, ...HARNESS_CLI_PATHS[harness],
   ];
 }
 
@@ -112,9 +147,10 @@ export function populateArgs(harness: HarnessId, { archive, sha256 }: HarnessArc
  */
 export async function updateHarness(runtime: ContainerRuntime, harness: HarnessId): Promise<string> {
   // The installers' progress goes to stderr, which the error carries when one fails.
-  const [archive, sha256] = (await runtimeCall(runtime, updateArgs(harness), 16 << 20)).trim().split(" ") as [string, string];
+  const version = (await runtimeCall(runtime, updateArgs(harness), 16 << 20)).trim();
+  const [archive, sha256] = (await runtimeCall(runtime, archiveArgs(harness, version))).trim().split(" ") as [string, string];
   const kept = (await runtimeCall(runtime, populateArgs(harness, { archive, sha256 }))).trim().split("\n");
-  const prefix = `leveret-harness-cli-${harness}-`;
+  const prefix = cliVolumePrefix(harness);
   for (const name of (await runtimeCall(runtime, ["volume", "ls", "-q", "--filter", `name=${prefix}`])).split("\n")) {
     if (name.startsWith(prefix) && !kept.includes(name.slice(prefix.length, prefix.length + 16))) await runtimeCall(runtime, ["volume", "rm", name]).catch(() => undefined);
   }

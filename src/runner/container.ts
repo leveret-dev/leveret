@@ -203,8 +203,9 @@ export interface HarnessArchive { archive: string; sha256: string }
  */
 export function cliVolume(harness: string, sha256: string, index: number): string {
   if (!/^[0-9a-f]{64}$/.test(sha256)) throw new Error(`not a SHA-256: ${sha256}`);
-  return `leveret-harness-cli-${harness}-${sha256.slice(0, 16)}-${index}`;
+  return `${cliVolumePrefix(harness)}${sha256.slice(0, 16)}-${index}`;
 }
+export const cliVolumePrefix = (harness: string): string => `leveret-harness-cli-${harness}-`;
 
 /** Every proper ancestor of the CLI paths under the home, parents first. */
 function cliAncestors(paths: readonly string[]): string[] {
@@ -456,7 +457,7 @@ export async function startContainer(options: StartContainerOptions): Promise<Co
     user: identity.user,
     nodeModules: await realpath(join(packageDir, "node_modules")),
     writable: HARNESS_WRITABLE_HOME[options.harness],
-    ...(cli ? { cli } : {}),
+    cli,
     limits: withDefaultCpus(options.limits ?? DEFAULT_CONTAINER_LIMITS, identity.cpus),
   };
   const allow = web === "off" ? [...HARNESS_PROVIDER_HOSTS[options.harness], ...(options.allow ?? [])] : undefined;

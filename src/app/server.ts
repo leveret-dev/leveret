@@ -857,7 +857,7 @@ export async function main(): Promise<void> {
   // Harness updates on LEVERET_<HARNESS>_AUTOUPDATE (hourly or daily); a bad value refuses to start.
   const autoupdate = autoupdateSettings(process.env);
   if (Object.values(autoupdate).some((setting) => setting !== "never")) {
-    const sandbox = resolveSandbox({ runtime: process.env.LEVERET_CONTAINER_RUNTIME });
+    const sandbox = resolveSandbox({ sandbox: process.env.LEVERET_SANDBOX === "none" ? "none" : undefined, runtime: process.env.LEVERET_CONTAINER_RUNTIME });
     if (sandbox.sandbox === "container") {
       scheduleUpdates(sandbox.runtime, autoupdate, (harness, error) => process.stderr.write(`${formatLine("warn", "harness update failed", { component: "app", harness, error: error.message })}\n`));
     }

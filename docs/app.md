@@ -21,9 +21,10 @@ npx leveret-harness install            # or name some: claude codex grok antigra
 
 The image contains no harness CLI. `leveret-harness install` runs each vendor's
 official installer, at its latest version, in a container whose home is a volume of
-its own (`leveret-harness-home-<harness>`), and archives the CLI's own files (its
-binaries and the runtime it unpacks, never its settings, logins or caches) into the
-volume `leveret-harness-archives`. Running it again updates each harness with its own
+its own (`leveret-harness-home-<harness>`) and nothing else, so one vendor's installer
+cannot touch another harness's files. A separate container without network access then
+archives the CLI's own files (its binaries and the runtime it unpacks, never its
+settings, logins or caches) into the volume `leveret-harness-archives`. Running it again updates each harness with its own
 update command (`claude update`, `codex update`, `grok update`, `agy update`) and
 archives a new version, unpacked once into one volume per CLI path
 (`leveret-harness-cli-<harness>-<digest>-<n>`). A review picks each harness's latest
