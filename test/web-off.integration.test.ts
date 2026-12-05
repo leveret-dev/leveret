@@ -22,8 +22,8 @@ function available(): { runtime?: "docker" | "podman"; skip?: string } {
 /** Only a harness that is not installed skips; any other failure to read the CLI store fails the run. */
 const notInstalled = (error: Error): undefined => { if (/harness is not installed/.test(error.message)) return undefined; throw error; };
 const { runtime, skip: unavailable } = available();
-const archive = runtime ? (await latestClis(runtime, ["claude"]).catch(notInstalled))?.claude : undefined;
-const skip = unavailable ?? (archive ? undefined : "Claude Code not installed (leveret-harness install claude)");
+const cli = runtime ? (await latestClis(runtime, ["claude"]).catch(notInstalled))?.claude : undefined;
+const skip = unavailable ?? (cli ? undefined : "Claude Code not installed (leveret-harness install claude)");
 if (skip) console.warn(`web-off container integration tests skipped: ${skip}`);
 
 let run: RunDir;
@@ -61,7 +61,7 @@ describe.skipIf(skip !== undefined)("a container without web access", () => {
     await writeFile(join(checkout, "README.md"), "hello\n");
     run = await prepareRun({ harness: "claude", checkout, sandbox: "container", web: "off" });
     // 169.254.169.254 is allowlisted here only to show that the proxy cannot reach it either.
-    container = await startContainer({ runtime: runtime!, harness: "claude", run, web: "off", allow: ["169.254.169.254:80"], cli: archive! });
+    container = await startContainer({ runtime: runtime!, harness: "claude", run, web: "off", allow: ["169.254.169.254:80"], cli: cli! });
     const ping = { name: "leveret_ping", description: "Returns pong.", inputSchema: { type: "object", properties: {} }, async execute() { return { content: [{ type: "text" as const, text: "pong" }], details: {} }; } };
     mcp = await startLeveretMcp({ tools: [ping], socketPath: run.socketPath, ...(container.owner ? { owner: container.owner } : {}) });
   }, 60_000);

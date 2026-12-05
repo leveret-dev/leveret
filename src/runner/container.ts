@@ -436,8 +436,7 @@ export async function startContainer(options: StartContainerOptions): Promise<Co
   // them).
   let cli: ContainerSpec["cli"];
   if (options.cli) {
-    const { harness } = options;
-    const paths = HARNESS_CLI_PATHS[harness];
+    const paths = HARNESS_CLI_PATHS[options.harness];
     for (const path of paths) {
       const made = await mkdir(join(run.home, path), { recursive: true });
       if (made && identity.owner) await chownTree(made, identity.owner);

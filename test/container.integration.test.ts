@@ -26,14 +26,14 @@ const { runtime, skip } = available();
 /** Only a harness that is not installed skips; any other failure to read the CLI store fails the run. */
 const notInstalled = (error: Error): undefined => { if (/harness is not installed/.test(error.message)) return undefined; throw error; };
 const imageBuilt = Boolean(runtime) && spawnSync(runtime!, ["image", "inspect", LEVERET_IMAGE], { stdio: "ignore" }).status === 0;
-const archives: Partial<Record<Harness["id"], HarnessCli>> = {};
+const clis: Partial<Record<Harness["id"], HarnessCli>> = {};
 if (imageBuilt) {
   for (const harness of HARNESS_IDS) {
     const found = await latestClis(runtime as ContainerRuntime, [harness]).catch(notInstalled);
-    if (found) archives[harness] = found[harness];
+    if (found) clis[harness] = found[harness];
   }
 }
-const built = Object.keys(archives) as Harness["id"][];
+const built = Object.keys(clis) as Harness["id"][];
 const unbuilt = HARNESS_IDS.filter((harness) => !built.includes(harness));
 if (skip || unbuilt.length) console.warn(`container integration tests skipped: ${skip ?? (imageBuilt ? `harnesses not installed: ${unbuilt.join(", ")} (leveret-harness install)` : `${LEVERET_IMAGE} not built (npm run container:build)`)}`);
 
@@ -63,7 +63,7 @@ describe.skipIf(built.length === 0).each(built.length ? built : (["claude"] as c
     run = await prepareRun({ harness, checkout, sandbox: "container" });
     const ping = { name: "leveret_ping", description: "Returns pong.", inputSchema: { type: "object", properties: {} }, async execute() { return { content: [{ type: "text" as const, text: "pong" }], details: {} }; } };
     mcp = await startLeveretMcp({ tools: [ping], socketPath: run.socketPath });
-    container = await startContainer({ runtime: runtime as "docker" | "podman", harness, run, cli: archives[harness] });
+    container = await startContainer({ runtime: runtime as "docker" | "podman", harness, run, cli: clis[harness] });
   });
 
   afterAll(async () => {

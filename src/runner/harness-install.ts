@@ -47,28 +47,29 @@ export const UPDATE_SCRIPT = `set -eu
 exec 9>"$HOME/.leveret-update.lock"
 flock 9
 if command -v "$LEVERET_BIN" >/dev/null 2>&1; then timeout ${UPDATE_TIMEOUT_S} sh -c "$LEVERET_UPDATE" >&2; else timeout ${UPDATE_TIMEOUT_S} sh -c "$LEVERET_INSTALL" >&2; fi
-version=$("$LEVERET_BIN" --version 2>/dev/null | grep -oE '[0-9]+\\.[0-9]+\\.[0-9]+[0-9A-Za-z.+-]*' | head -n 1)
+version=$(timeout 60 "$LEVERET_BIN" --version 2>/dev/null | grep -oE '[0-9]+\\.[0-9]+\\.[0-9]+[0-9A-Za-z.+-]*' | head -n 1)
 [ -n "$version" ] || { echo "cannot read the version of $LEVERET_BIN" >&2; exit 1; }
 echo "$version" > "$HOME/.leveret-version"
 `;
 
 /**
  * Copies the CLI's paths (the arguments) from the read-only home into the store folder `<harness>-<version>`, when
- * that version has none yet, holding the home's lock so an update cannot change it meanwhile; the version comes from
- * the home, which vendor code writes, so it is checked before it names a folder. A copy is renamed into place only
+ * that version has none yet, holding the home's lock so an update, or another store run, cannot change it meanwhile.
+ * The home is written by vendor code: the version is checked before it names a folder, and each path must be a
+ * directory with no symlink on the way, which a subpath mount could otherwise follow. A copy is renamed into place only
  * when complete, made readable to the review's user, with nanosecond mtimes kept (Grok checks them before it reuses
- * its unpacked runtime). Its digest (paths, types, modes, link targets and file contents) goes beside it. A version
- * already stored is touched, so the prune (newest first) keeps it after a vendor rollback. Then points `latest` at
- * it and prints its name.
+ * its unpacked runtime), and with its digest (paths, types, modes, link targets and file contents) in
+ * `.leveret-sha256` at its top, outside every mounted path. A version already stored is touched, so the prune
+ * (newest first) keeps it after a vendor rollback; a pruned folder is renamed away before it is deleted. Then points
+ * `latest` at it and prints its name.
  */
 export const STORE_SCRIPT = `set -eu
 exec 8<"$HOME/.leveret-update.lock"
 flock 8
-exec 9>"/cli/.$LEVERET_HARNESS.lock"
-flock 9
 version=$(cat "$HOME/.leveret-version")
 case $version in [0-9]*.*) ;; *) echo "bad version: $version" >&2; exit 1 ;; esac
 case $version in *[!0-9A-Za-z.+-]*) echo "bad version: $version" >&2; exit 1 ;; esac
+for path; do [ -d "$HOME/$path" ] && [ "$(cd "$HOME/$path" && pwd -P)" = "$HOME/$path" ] || { echo "not a directory of its own: $path" >&2; exit 1; }; done
 name="$LEVERET_HARNESS-$version"
 # Left by a copy that was killed.
 rm -rf /cli/."$LEVERET_HARNESS"-*.tmp
@@ -76,13 +77,13 @@ if [ ! -d "/cli/$name" ]; then
   mkdir "/cli/.$name.tmp"
   (cd "$HOME" && cp -a --parents "$@" "/cli/.$name.tmp/")
   chmod -R a+rX "/cli/.$name.tmp"
-  (cd "/cli/.$name.tmp" && { find . -printf '%p %y %m %l\\n' | LC_ALL=C sort; find . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum; } | sha256sum | cut -c 1-64) > "/cli/.$name.sha256.tmp"
-  mv "/cli/.$name.sha256.tmp" "/cli/$name.sha256"
+  digest=$(cd "/cli/.$name.tmp" && { find . -mindepth 1 -printf '%p %y %m %l\\n' | LC_ALL=C sort; find . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum; } | sha256sum | cut -c 1-64)
+  echo "$digest" > "/cli/.$name.tmp/.leveret-sha256"
   mv "/cli/.$name.tmp" "/cli/$name"
 else
   touch "/cli/$name"
 fi
-ls -td /cli/"$LEVERET_HARNESS"-*/ | tail -n +${KEEP + 1} | while read -r old; do rm -rf "\${old%/}" "\${old%/}.sha256"; done
+ls -td /cli/"$LEVERET_HARNESS"-*/ | tail -n +${KEEP + 1} | while read -r old; do old=\${old%/}; mv "$old" "/cli/.\${old##*/}.tmp" && rm -rf "/cli/.\${old##*/}.tmp"; done
 printf '%s\\n' "$name" > "/cli/.$LEVERET_HARNESS.latest.tmp"
 mv "/cli/.$LEVERET_HARNESS.latest.tmp" "/cli/$LEVERET_HARNESS.latest"
 echo "$name"
@@ -124,7 +125,7 @@ export async function updateHarness(runtime: ContainerRuntime, harness: HarnessI
 /** Each harness's latest stored version, read once at a review's start; a harness without one is not installed. */
 export async function latestClis(runtime: ContainerRuntime, harnesses: readonly HarnessId[]): Promise<Partial<Record<HarnessId, HarnessCli>>> {
   if (harnesses.length === 0) return {};
-  const script = 'for h; do n=$(cat "/cli/$h.latest" 2>/dev/null) && [ -d "/cli/$n" ] && s=$(cat "/cli/$n.sha256" 2>/dev/null) || { n=- s=-; }; printf "%s %s %s\\n" "$h" "$n" "$s"; done';
+  const script = 'for h; do n=$(cat "/cli/$h.latest" 2>/dev/null) && s=$(cat "/cli/$n/.leveret-sha256" 2>/dev/null) || { n=- s=-; }; printf "%s %s %s\\n" "$h" "$n" "$s"; done';
   const out = await runtimeCall(runtime, ["run", "--rm", "--pull", "never", "--network", "none", "-v", `${CLI_VOLUME}:/cli:ro`, LEVERET_IMAGE, "sh", "-c", script, "sh", ...harnesses]);
   const found: Partial<Record<HarnessId, HarnessCli>> = {};
   for (const line of out.trim().split("\n")) {

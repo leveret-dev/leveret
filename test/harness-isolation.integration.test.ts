@@ -32,8 +32,8 @@ function available(): { runtime?: ContainerRuntime; skip?: string } {
 /** Only a harness that is not installed skips; any other failure to read the CLI store fails the run. */
 const notInstalled = (error: Error): undefined => { if (/harness is not installed/.test(error.message)) return undefined; throw error; };
 const { runtime, skip: unavailable } = available();
-const archives = runtime ? await latestClis(runtime, ["claude", "codex"]).catch(notInstalled) : undefined;
-const skip = unavailable ?? (archives ? undefined : "claude or codex not installed (leveret-harness install claude codex)");
+const clis = runtime ? await latestClis(runtime, ["claude", "codex"]).catch(notInstalled) : undefined;
+const skip = unavailable ?? (clis ? undefined : "claude or codex not installed (leveret-harness install claude codex)");
 if (skip) console.warn(`harness isolation integration tests skipped: ${skip}`);
 
 const MARK = "HOSTILE_MARK";
@@ -114,7 +114,7 @@ async function turn(harness: "claude" | "codex", project: string, options: { pla
   let container: Container | undefined;
   let mcp: LeveretMcp | undefined;
   try {
-    container = await startContainer({ runtime: runtime!, harness, run, web, cli: archives![harness]!, ...(web === "off" ? { allow: [`${mockHost}:8787`] } : {}) });
+    container = await startContainer({ runtime: runtime!, harness, run, web, cli: clis![harness]!, ...(web === "off" ? { allow: [`${mockHost}:8787`] } : {}) });
     mcp = await startLeveretMcp({ tools: [], socketPath: run.socketPath, ...(container.owner ? { owner: container.owner } : {}) });
     const mock = container.launcher.spawn("node", ["-e", MOCK_PROVIDER_SCRIPT], { cwd: "/", env: { MOCK_STEPS: JSON.stringify(options.steps ?? []), MOCK_HOST: mockHost } });
     // Killed below once the turn is over, so its exit status is not checked.
