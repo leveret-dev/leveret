@@ -60,7 +60,8 @@ describe("ClaudeHarness", () => {
       // Only the user source, the per-run CLAUDE_CONFIG_DIR: Leveret's standing CLAUDE.md and nothing of the checkout.
       "--setting-sources", "user",
       "--strict-mcp-config",
-      `--mcp-config=${JSON.stringify({ mcpServers: { leveret: { type: "stdio", command: "/usr/bin/node", args: ["/opt/leveret/mcp-stdio.js"], env: { LEVERET_MCP_SOCKET: "/run/leveret/mcp.sock", LEVERET_MCP_TOKEN: "t" } } } })}`,
+      // The server inherits its variables (the bearer token) from the claude process, never from argv, which `ps` shows.
+      `--mcp-config=${JSON.stringify({ mcpServers: { leveret: { type: "stdio", command: "/usr/bin/node", args: ["/opt/leveret/mcp-stdio.js"] } } })}`,
       "--no-session-persistence",
       "--permission-mode", "dontAsk",
       // Exactly these built-ins load; on the host the file tools may read only work/, the checkout and the docs.
@@ -75,12 +76,16 @@ describe("ClaudeHarness", () => {
     expect(rec.env).toEqual({
       PATH: "/usr/bin:/bin",
       ANTHROPIC_API_KEY: "k",
+      LEVERET_MCP_SOCKET: "/run/leveret/mcp.sock",
+      LEVERET_MCP_TOKEN: "t",
       HOME: "/home/leveret",
       CLAUDE_CONFIG_DIR: "/home/leveret/.claude",
       CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1",
       DISABLE_AUTOUPDATER: "1",
       ENABLE_CLAUDEAI_MCP_SERVERS: "false",
+      BUN_ENABLE_CRASH_REPORTING: "0",
     });
+    expect(rec.argv.join(" ")).not.toContain('"t"');
   });
 
   it("leaves effort unset when none is given", () => {
@@ -143,6 +148,29 @@ process.exitCode = 1;`);
     expect(error.endsWith("boom at the end")).toBe(true);
   });
 
+  it("reports a success result flagged is_error as failed, with its text", async () => {
+    const fake = fakeClaude(emit({ ...success, is_error: true, result: "Invalid API key" }));
+    const events = await collect((await new ClaudeHarness(fake.command).open(open)).runTurn("x", new AbortController().signal));
+    expect(events).toEqual([{ type: "terminal", status: "failed", error: "Invalid API key", usage: { input: 1, cachedInput: 2, cacheWrite: 3, output: 4 } }]);
+  });
+
+  it("skips non-object lines and messages without content or usage", async () => {
+    const fake = fakeClaude(`process.stdout.write("null\\n42\\n");\n${emit({ type: "assistant", message: { id: "m" } }, { type: "user", message: {} }, { type: "assistant" }, success)}`);
+    const events = await collect((await new ClaudeHarness(fake.command).open(open)).runTurn("x", new AbortController().signal));
+    expect(events).toEqual([{ type: "terminal", status: "completed", usage: { input: 1, cachedInput: 2, cacheWrite: 3, output: 4 } }]);
+    const bare = fakeClaude(emit({ type: "result", subtype: "success", is_error: false }));
+    expect(await collect((await new ClaudeHarness(bare.command).open(open)).runTurn("x", new AbortController().signal)))
+      .toEqual([{ type: "terminal", status: "completed", usage: { input: 0, cachedInput: 0, cacheWrite: 0, output: 0 } }]);
+  });
+
+  it("survives EPIPE when claude exits before reading a large prompt", async () => {
+    const command = join(dir, "early-exit.sh");
+    writeFileSync(command, "#!/bin/sh\nexit 3\n");
+    chmodSync(command, 0o755);
+    const events = await collect((await new ClaudeHarness(command).open(open)).runTurn("y".repeat(4_000_000), new AbortController().signal));
+    expect(events).toEqual([expect.objectContaining({ type: "terminal", status: "failed", error: "claude exited with code 3" })]);
+  });
+
   it("reports a clean exit without a result as failed", async () => {
     const events = await collect((await new ClaudeHarness(fakeClaude("").command).open(open)).runTurn("x", new AbortController().signal));
     expect(events).toEqual([{ type: "terminal", status: "failed", error: "Claude Code ended without a result", usage: { input: 0, cachedInput: 0, cacheWrite: 0, output: 0 } }]);
@@ -172,6 +200,33 @@ setInterval(() => {}, 1000);
       { type: "tool", name: "Grep", status: "started" },
       { type: "terminal", status: "interrupted", usage: { input: 10, cachedInput: 100, cacheWrite: 5, output: 3 } },
     ]);
+    expect(isAlive(fake.record().pid)).toBe(false);
+  });
+
+  it("interrupts a turn whose signal is already aborted", async () => {
+    const fake = fakeClaude(hang);
+    const signal = new AbortController();
+    signal.abort();
+    const events = await collect((await new ClaudeHarness(fake.command, 100).open(open)).runTurn("x", signal.signal));
+    expect(events.at(-1)).toMatchObject({ type: "terminal", status: "interrupted" });
+  });
+
+  const closedStdout = `process.on("SIGTERM", () => {}); process.stdout.end(); setInterval(() => {}, 1000);`;
+
+  it("still aborts a child that closed its stdout but keeps running", async () => {
+    const fake = fakeClaude(closedStdout);
+    const signal = new AbortController();
+    setTimeout(() => signal.abort(), 300);
+    const events = await collect((await new ClaudeHarness(fake.command, 100).open(open)).runTurn("x", signal.signal));
+    expect(events.at(-1)).toMatchObject({ type: "terminal", status: "interrupted" });
+    expect(isAlive(fake.record().pid)).toBe(false);
+  });
+
+  it("closes a child that closed its stdout but keeps running", async () => {
+    const fake = fakeClaude(closedStdout);
+    const session = await new ClaudeHarness(fake.command, 100).open(open);
+    setTimeout(() => void session.close(), 300);
+    expect((await collect(session.runTurn("x", new AbortController().signal))).at(-1)).toMatchObject({ type: "terminal", status: "interrupted" });
     expect(isAlive(fake.record().pid)).toBe(false);
   });
 

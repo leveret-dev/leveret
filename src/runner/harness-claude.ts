@@ -31,7 +31,8 @@ function readRules(o: HarnessOpenOptions, contained: boolean): string[] {
  */
 export function claudeArgs(o: HarnessOpenOptions, contained = false): string[] {
   const configDir = join(o.home, HARNESS_SETTINGS_DIR.claude);
-  const mcp = { mcpServers: { leveret: { type: "stdio", command: o.mcp.command, args: o.mcp.args, env: o.mcp.env } } };
+  // No `env`: the server inherits its variables (the bearer token) from the claude process, never from argv, which `ps` shows.
+  const mcp = { mcpServers: { leveret: { type: "stdio", command: o.mcp.command, args: o.mcp.args } } };
   return [
     "-p", "--output-format", "stream-json", "--verbose",
     "--model", o.model,
@@ -52,16 +53,19 @@ export function claudeArgs(o: HarnessOpenOptions, contained = false): string[] {
   ];
 }
 
-/** The child environment: exactly the caller's allowlist and the per-run home; `process.env` is not inherited. */
+/** The child environment: exactly the caller's allowlist, the MCP server's variables and the per-run home; `process.env` is not inherited. */
 export function claudeEnv(o: HarnessOpenOptions): Record<string, string> {
   return {
     ...o.env,
+    ...o.mcp.env,
     HOME: o.home,
     CLAUDE_CONFIG_DIR: join(o.home, HARNESS_SETTINGS_DIR.claude),
     CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1",
     // The version a review runs is the one it picked from the CLI store; updates go through leveret-harness.
     DISABLE_AUTOUPDATER: "1",
     ENABLE_CLAUDEAI_MCP_SERVERS: "false",
+    // As the Agent SDK set it: the CLI's runtime sends no crash reports.
+    BUN_ENABLE_CRASH_REPORTING: "0",
   };
 }
 
@@ -77,7 +81,7 @@ interface ApiUsage {
 interface ModelUsage { inputTokens: number; cacheReadInputTokens: number; cacheCreationInputTokens: number; outputTokens: number; thinkingTokens?: number }
 
 /** The stream-json `result` event, the last line of a `claude -p` run. */
-interface ResultMessage { type: "result"; subtype: string; is_error: boolean; result?: string; errors?: string[]; usage: ApiUsage; modelUsage?: Record<string, ModelUsage> }
+interface ResultMessage { type: "result"; subtype: string; is_error: boolean; result?: string; errors?: string[]; usage?: ApiUsage; modelUsage?: Record<string, ModelUsage> }
 
 function apiUsage(usage: ApiUsage): Usage {
   return {
@@ -97,7 +101,7 @@ function addUsage(a: Usage, b: Usage): Usage {
 /** Sums `modelUsage` over every model the turn used (subagents and internal calls included); falls back to the main loop's `usage`. */
 export function claudeResultUsage(result: ResultMessage): Usage {
   const models = Object.values(result.modelUsage ?? {});
-  if (models.length === 0) return apiUsage(result.usage);
+  if (models.length === 0) return apiUsage(result.usage ?? {});
   return models.reduce<Usage>((sum, m) => addUsage(sum, {
     input: m.inputTokens,
     cachedInput: m.cacheReadInputTokens,
@@ -117,8 +121,8 @@ function resultEvent(result: ResultMessage, aborted: boolean): HarnessEvent {
 
 interface Block { type: string; id?: string; name?: string; text?: string; tool_use_id?: string; is_error?: boolean }
 type StreamMessage =
-  | { type: "assistant"; message: { id: string; content: Block[]; usage?: ApiUsage } }
-  | { type: "user"; message: { content: string | Block[] } }
+  | { type: "assistant"; message?: { id: string; content?: Block[]; usage?: ApiUsage } }
+  | { type: "user"; message?: { content?: string | Block[] } }
   | ResultMessage
   | { type: "system" };
 
@@ -161,10 +165,11 @@ export class ClaudeHarness implements Harness {
           for await (const line of createInterface({ input: child.stdout, crlfDelay: Infinity })) {
             let message: StreamMessage;
             try { message = JSON.parse(line) as StreamMessage; } catch { continue; }
+            if (typeof message !== "object" || message === null) continue;
             if (message.type === "assistant") {
-              if (message.message.usage) callUsage.set(message.message.id, apiUsage(message.message.usage));
+              if (message.message?.usage) callUsage.set(message.message.id, apiUsage(message.message.usage));
               const text: string[] = [];
-              for (const block of message.message.content) {
+              for (const block of message.message?.content ?? []) {
                 if (block.type === "text" && block.text) text.push(block.text);
                 if (block.type === "tool_use" && block.id && block.name) {
                   toolNames.set(block.id, block.name);
@@ -172,7 +177,7 @@ export class ClaudeHarness implements Harness {
                 }
               }
               if (text.length) yield { type: "message", text: text.join("") };
-            } else if (message.type === "user" && Array.isArray(message.message.content)) {
+            } else if (message.type === "user" && Array.isArray(message.message?.content)) {
               for (const block of message.message.content) {
                 if (block.type !== "tool_result" || !block.tool_use_id) continue;
                 const name = toolNames.get(block.tool_use_id);
