@@ -286,7 +286,7 @@ model. The same ruling as the code graph applies — **the harness is part of th
 reviewer**. The standardized client is `leveret-runner`, which drives the vendors'
 own agent harnesses instead of a general-purpose one: Claude Code (`claude -p
 --output-format stream-json`), Codex (`codex exec --json`), Grok Build
-(`grok agent stdio`, ACP) and Antigravity (`agy acp`, ACP). The lens experiments in
+(`grok -p --output-format stream-json`) and Antigravity (`agy acp`, ACP). The lens experiments in
 `docs/research/review-lenses/` all ran in official harnesses, and that is the setup
 Leveret ships. The harness owns the model call, the agent loop and its native read,
 search and shell tools; Leveret owns the phase instructions, its own tools, the
@@ -345,6 +345,7 @@ that harness in the review:
 <run>/home/             per-run HOME (container: /home/leveret; writable)
   .claude/ | .codex/ | .grok/ | .gemini/   that harness's settings and a copy of its login only
     CLAUDE.md           standing instructions (Claude Code only)
+    config.toml         Leveret's MCP server (Grok Build only, which takes none by flag)
 <run>/work/             harness working directory (container: /home/leveret/work, read-only)
   AGENTS.md             standing instructions (Codex only)
   project/              the checkout under review, read-only, never copied

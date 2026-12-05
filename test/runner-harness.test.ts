@@ -10,6 +10,7 @@ import { SPECIALIZED_LEG_DEFINITIONS } from "../src/runner/discovery-legs.js";
 import { HarnessPool, loginFile, main, runPhase, type HarnessId, runReview, usageSummary, type HarnessRuntime, type PhaseUsage, type RunPhaseOptions, type ToolMetric } from "../src/runner/runner.js";
 import type { Container } from "../src/runner/container.js";
 import type { Harness } from "../src/runner/harness.js";
+import { grokConfig } from "../src/runner/harness-grok.js";
 import type { LeveretTool } from "../src/runner/tools.js";
 import { aborted, ScriptedHarness, type ScriptedTurn } from "./scripted-harness.js";
 
@@ -340,6 +341,15 @@ describe("harness pool and logins", () => {
     expect(off.env).not.toHaveProperty("HTTPS_PROXY");
     expect(readFileSync(join(off.run.work, "AGENTS.md"), "utf8")).toMatch(/Web access is off/);
     expect(readFileSync(join(on.run.work, "AGENTS.md"), "utf8")).not.toMatch(/Web access is off/);
+  });
+
+  it("gives Grok Leveret's MCP server in its per-run user config, and no other harness a Grok config", async () => {
+    const pool = new HarnessPool({ checkout: scratch("leveret-pool-checkout-"), docs: {}, sandbox: { sandbox: "none" }, env: { PATH: "/bin" }, factory: (id) => new ScriptedHarness(async () => {}, undefined, id) });
+    pools.push(pool);
+    const [grok, codex] = await Promise.all([pool.get("grok"), pool.get("codex")]);
+    expect(readFileSync(join(grok.run.home, ".grok", "config.toml"), "utf8")).toBe(grokConfig(grok.mcpCommand));
+    expect(grok.mcpCommand.args.at(-1)).toMatch(/mcp-stdio-proxy\.(ts|js)$/);
+    expect(existsSync(join(codex.run.home, ".grok"))).toBe(false);
   });
 
   it("closes the pool, removing its run directories, before dying of SIGINT, SIGTERM or SIGHUP", async () => {

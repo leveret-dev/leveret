@@ -22,6 +22,9 @@ export function addUsage(a: Usage, b: Usage): Usage {
   };
 }
 
+/** A TOML basic string; JSON escapes are valid TOML escapes, except that TOML also forbids a raw DEL. */
+export const toml = (value: string): string => JSON.stringify(value).replace(/\x7f/g, "\\u007f");
+
 /** How much of a harness process's stderr a failed turn reports: its tail. */
 export const STDERR_TAIL = 2_000;
 export const appendTail = (tail: string, data: string): string => (tail + data).slice(-STDERR_TAIL);
