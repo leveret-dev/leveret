@@ -485,18 +485,22 @@ export const SERENA_VOLUME = "leveret-serena";
 /**
  * Builds the project Serena opens inside its container: a tree of symlinks to the read-only checkout, without the
  * checkout's own .serena (never configuration) or the directories the host-side shadow skips, plus Leveret's
- * project.yml; and a fresh Serena home whose language servers are the volume's, read-only.
+ * project.yml; and a fresh Serena home whose language servers are the volume's. Their directories are a symlink
+ * tree in tmpfs, since some servers write next to their own files (JDTLS workspaces, lua-language-server logs).
  */
 export const SERENA_SETUP = `set -eu
-mkdir -p /tmp/project /tmp/home
-cd /checkout
+mkdir -p /tmp/leveret-project /tmp/home
+cd /leveret-checkout
 find . \\( -name .git -o -name .serena -o -name node_modules -o -name vendor -o -name dist -o -name build -o -name target -o -name .venv \\) -prune \\
-  -o -type d -exec sh -c 'for d; do mkdir -p "/tmp/project/$d"; done' sh {} + \\
-  -o -type f -exec sh -c 'for f; do ln -s "/checkout/$f" "/tmp/project/$f"; done' sh {} +
-mkdir /tmp/project/.serena
-cp /config/project.yml /tmp/project/.serena/project.yml
+  -o -type d -exec sh -c 'for d; do mkdir -p "/tmp/leveret-project/$d"; done' sh {} + \\
+  -o -type f -exec sh -c 'for f; do ln -s "/leveret-checkout/$f" "/tmp/leveret-project/$f"; done' sh {} +
+mkdir /tmp/leveret-project/.serena
+cp /config/project.yml /tmp/leveret-project/.serena/project.yml
 cp /config/serena_config.yml /tmp/home/serena_config.yml
-ln -s /lsp/home/language_servers /tmp/home/language_servers
+cp -rs /lsp/home/language_servers /tmp/home/language_servers
+# lua-language-server logs next to its real path, so it runs from a copy.
+lua=/tmp/home/language_servers/static/LuaLanguageServer/lua/bin/lua-language-server
+[ ! -L "$lua" ] || cp --remove-destination "$(readlink "$lua")" "$lua"
 `;
 
 export interface SerenaContainer {
@@ -518,7 +522,6 @@ export async function startSerenaContainer(runtime: ContainerRuntime, options: {
   const identity = await containerIdentity(runtime);
   const limits = withDefaultCpus(options.limits ?? DEFAULT_CONTAINER_LIMITS, identity.cpus);
   const name = `leveret-serena-${randomBytes(6).toString("hex")}`;
-  if (identity.owner) await chownTree(options.configDir, identity.owner);
   live.set(name, runtime);
   hookExit();
   const stop = async () => {
@@ -533,7 +536,7 @@ export async function startSerenaContainer(runtime: ContainerRuntime, options: {
       "--read-only", "--tmpfs", "/tmp:size=4g,exec", "--pids-limit", "2048",
       "--memory", limits.memory, "--memory-swap", limits.memory, ...(limits.cpus ? ["--cpus", limits.cpus] : []),
       "--mount", `type=volume,src=${SERENA_VOLUME},dst=/lsp,readonly`,
-      ...volume(options.checkout, "/checkout", true),
+      ...volume(options.checkout, "/leveret-checkout", true),
       ...volume(options.configDir, "/config", true),
       options.image ?? LEVERET_IMAGE, "sleep", "infinity",
     ]);
