@@ -12,7 +12,7 @@ FROM node:22-bookworm-slim@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48
 # iptables (with ip6tables) is used only by net-lock.sh, run from a separate helper container. curl runs the
 # installers.
 RUN apt-get update \
- && apt-get install -y --no-install-recommends ca-certificates curl iptables ripgrep \
+ && apt-get install -y --no-install-recommends ca-certificates curl iptables ripgrep unzip \
  && rm -rf /var/lib/apt/lists/*
 COPY net-lock.sh /opt/net-lock.sh
 # Bundled runtimes (agy's Python among them) look for the CA bundle in other distributions' places.
