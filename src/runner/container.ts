@@ -17,7 +17,7 @@ const RUNTIMES: readonly ContainerRuntime[] = ["podman", "docker"];
  * The harness image, built from `container/` by `npm run container:build`: no harness CLI inside (each comes from
  * the CLI store, src/runner/harness-install.ts). Bump the tag with any change to it, since it is part of the reviewer identity.
  */
-export const LEVERET_IMAGE = "leveret-harness:1";
+export const LEVERET_IMAGE = "leveret-harness:2";
 /**
  * Every harness container, update containers included, gets this hostname: Grok names its unpacked runtime after
  * the host, so only the same name lets a review reuse the stored runtime from its read-only mount.
@@ -477,4 +477,69 @@ export async function startContainer(options: StartContainerOptions): Promise<Co
     throw error;
   }
   return { runtime, name: spec.name, launcher: containerLauncher(spec), ...(identity.owner ? { owner: identity.owner } : {}), ...(allow ? { egress: { allow } } : {}), stop };
+}
+
+/** The volume holding Serena, its language servers and their toolchains (`leveret-serena install`). */
+export const SERENA_VOLUME = "leveret-serena";
+
+/**
+ * Builds the project Serena opens inside its container: a tree of symlinks to the read-only checkout, without the
+ * checkout's own .serena (never configuration) or the directories the host-side shadow skips, plus Leveret's
+ * project.yml; and a fresh Serena home whose language servers are the volume's, read-only.
+ */
+export const SERENA_SETUP = `set -eu
+mkdir -p /tmp/project /tmp/home
+cd /checkout
+find . \\( -name .git -o -name .serena -o -name node_modules -o -name vendor -o -name dist -o -name build -o -name target -o -name .venv \\) -prune \\
+  -o -type d -exec sh -c 'for d; do mkdir -p "/tmp/project/$d"; done' sh {} + \\
+  -o -type f -exec sh -c 'for f; do ln -s "/checkout/$f" "/tmp/project/$f"; done' sh {} +
+mkdir /tmp/project/.serena
+cp /config/project.yml /tmp/project/.serena/project.yml
+cp /config/serena_config.yml /tmp/home/serena_config.yml
+ln -s /lsp/home/language_servers /tmp/home/language_servers
+`;
+
+export interface SerenaContainer {
+  runtime: ContainerRuntime;
+  name: string;
+  user: string;
+  /** Runs a command in it as the review's user and returns its stdout. */
+  exec(args: readonly string[]): Promise<string>;
+  stop(): Promise<void>;
+}
+
+/**
+ * Starts a review's Serena container: no network and no capabilities, a read-only root, the checkout, Leveret's
+ * generated config and the Serena volume mounted read-only, and only /tmp writable. `SERENA_SETUP` then builds its
+ * project, once the config is written. Language servers that build or
+ * load checkout code run here, never on the host.
+ */
+export async function startSerenaContainer(runtime: ContainerRuntime, options: { checkout: string; configDir: string; limits?: ContainerLimits; image?: string }): Promise<SerenaContainer> {
+  const identity = await containerIdentity(runtime);
+  const limits = withDefaultCpus(options.limits ?? DEFAULT_CONTAINER_LIMITS, identity.cpus);
+  const name = `leveret-serena-${randomBytes(6).toString("hex")}`;
+  if (identity.owner) await chownTree(options.configDir, identity.owner);
+  live.set(name, runtime);
+  hookExit();
+  const stop = async () => {
+    if (live.delete(name)) await runtimeCall(runtime, ["rm", "-f", name]).catch(() => {});
+  };
+  try {
+    await runtimeCall(runtime, [
+      "run", "-d", "--rm", "--init", "--pull", "never", "--name", name, "--hostname", CONTAINER_HOSTNAME,
+      "--network", "none", "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--user", identity.user,
+      ...(identity.keepId ? ["--userns", "keep-id"] : []),
+      // Language servers keep caches and unpack helpers under /tmp (the home), and some run what they unpack there.
+      "--read-only", "--tmpfs", "/tmp:size=4g,exec", "--pids-limit", "2048",
+      "--memory", limits.memory, "--memory-swap", limits.memory, ...(limits.cpus ? ["--cpus", limits.cpus] : []),
+      "--mount", `type=volume,src=${SERENA_VOLUME},dst=/lsp,readonly`,
+      ...volume(options.checkout, "/checkout", true),
+      ...volume(options.configDir, "/config", true),
+      options.image ?? LEVERET_IMAGE, "sleep", "infinity",
+    ]);
+  } catch (error) {
+    await stop();
+    throw error;
+  }
+  return { runtime, name, user: identity.user, exec: (args) => runtimeCall(runtime, ["exec", "--user", identity.user, name, ...args], 16 << 20), stop };
 }
