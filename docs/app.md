@@ -496,7 +496,7 @@ Each run records the exact prior-head-to-head range, affected paths, and every
 artifact decision (`hit`, `miss`, `invalidated`, `fallback`, or
 `corrupt-recovered`) with its reason, duration, and bytes. Source, policy, tool,
 card/rule, or knowledge uncertainty falls back to recomputing the owning
-artifact. Checkout-local graph indexes are always rebuilt; the optional
+artifact. The optional
 dependency/tool sandbox is explicitly `disabled`. Preparation and result entries,
 finding lifecycle, and last-completed head advance only after successful result
 and audit finalization. Failed or partial runs leave last-completed unchanged.
