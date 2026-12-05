@@ -120,7 +120,7 @@ export async function installSerena(runtime: ContainerRuntime, requested: readon
     await mkdir(join(fixtures, ".toolchains"));
     for (const name of toolchains) await writeFile(join(fixtures, ".toolchains", `${name}.sh`), `${TOOLCHAINS[name]!.install}\n`);
     await writeFile(join(fixtures, ".pypi"), pypi.map((server) => `${server.id} ${PYPI_SERVERS[server.id]!.package}==${server.version}\n`).join(""));
-    await writeFile(join(fixtures, ".env"), Object.entries({ ...toolchainEnvironment(), ...UV_ENV }).map(([key, value]) => `${key}='${value}'\n`).join(""));
+    await writeFile(join(fixtures, ".env"), Object.entries(toolchainEnvironment()).map(([key, value]) => `${key}='${value}'\n`).join(""));
     const out = await runLive(runtime, [
       "run", "--rm", "--pull", "never", "-v", `${SERENA_VOLUME}:${LSP_ROOT}`, "-v", `${fixtures}:/fixtures:ro`,
       "-e", `LEVERET_SERENA_VERSION=${SERENA_VERSION}`, ...Object.entries(UV_ENV).flatMap(([key, value]) => ["-e", `${key}=${value}`]),
@@ -138,7 +138,7 @@ export async function installSerena(runtime: ContainerRuntime, requested: readon
       const server = serverById.get(id)!;
       const runtimeRoot = join(work, "verify", id);
       await mkdir(runtimeRoot, { recursive: true });
-      const project = await writeFixture(join(work, "projects"), server);
+      const project = await writeFixture(fixtures, server); // earlier servers have no fixture from this run
       try {
         const bridge = await connectSerenaContainer(project, runtimeRoot, runtime, { manifest: { languages: [id] } });
         const indexed = bridge.indexing?.languages.includes(id);
