@@ -130,7 +130,7 @@ async function turn(harness: "claude" | "codex", project: string, options: { pla
         ? [...args.slice(0, -1), "-c", 'model_provider="mock"', "-c", `model_providers.mock={ name = "mock", base_url = "http://${mockHost}:8787/v1", wire_api = "responses" }`, "-"]
         : args, spawnOptions),
     };
-    const adapter: Harness = harness === "claude" ? new ClaudeHarness(undefined, launcher) : new CodexHarness("codex", 2_000, launcher);
+    const adapter: Harness = harness === "claude" ? new ClaudeHarness("claude", 2_000, launcher) : new CodexHarness("codex", 2_000, launcher);
     const session = await adapter.open({
       cwd: run.harness.cwd,
       home: run.harness.home,

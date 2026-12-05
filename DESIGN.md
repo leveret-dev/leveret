@@ -284,8 +284,8 @@ Prompt contracts alone do not standardize a reviewer: the harness (tool
 orchestration, system framing, output discipline) shapes the review as much as the
 model. The same ruling as the code graph applies — **the harness is part of the
 reviewer**. The standardized client is `leveret-runner`, which drives the vendors'
-own agent harnesses instead of a general-purpose one: Claude Code (through
-`@anthropic-ai/claude-agent-sdk`), Codex (`codex exec --json`), Grok Build
+own agent harnesses instead of a general-purpose one: Claude Code (`claude -p
+--output-format stream-json`), Codex (`codex exec --json`), Grok Build
 (`grok agent stdio`, ACP) and Antigravity (`agy acp`, ACP). The lens experiments in
 `docs/research/review-lenses/` all ran in official harnesses, and that is the setup
 Leveret ships. The harness owns the model call, the agent loop and its native read,
@@ -301,7 +301,7 @@ checked against the harness at startup: Codex takes `minimal` through `xhigh` (`
 sent as its `none`), Claude Code `low` through `max`.
 
 **Instructions.** Every harness keeps its own system prompt: Claude Code runs with its
-`claude_code` preset, Codex gets neither `developer_instructions` nor a model
+default one, Codex gets neither `developer_instructions` nor a model
 instructions file, and Antigravity gets no system-prompt append. Leveret's
 instructions come in two parts. Short standing instructions, identical for every
 phase, sit where the harness reads instruction files natively: `work/AGENTS.md` for

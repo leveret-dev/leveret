@@ -290,7 +290,7 @@ unless `--sandbox none` is given. The container reaches the internet but not loc
 networks.
 
 With `--sandbox none` the runner runs only Claude Code, unless `LEVERET_SANDBOXED=1`
-is set. On the host only Claude Code confines its file reads to `work/`, the checkout
+is set, and it runs the `claude` on the host's `PATH`. On the host only Claude Code confines its file reads to `work/`, the checkout
 and the docs, through path-scoped read rules. Codex's read-only sandbox reads the whole
 filesystem, and Grok's and Antigravity's own tools are not confined either, so a
 prompt-injected checkout could make them read the host user's files. Set
