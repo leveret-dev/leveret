@@ -351,6 +351,7 @@ esac
     writeFileSync(at("config/project.yml"), "leveret\n");
     writeFileSync(at("config/serena_config.yml"), "projects: []\n");
     writeFileSync(at("lsp/static/LuaLanguageServer/lua/bin/lua-language-server"), "binary\n");
+    writeFileSync(at("lsp/static/LuaLanguageServer/lua/main.lua"), "-- main\n");
     const script = SERENA_SETUP.replaceAll("/leveret-checkout", at("checkout")).replaceAll("/tmp/leveret-project", at("project"))
       .replaceAll("/tmp/home", at("home")).replaceAll("/config/", `${at("config")}/`).replaceAll("/lsp/home/language_servers", at("lsp"));
     execFileSync("sh", ["-c", script], { cwd: root });
@@ -360,8 +361,13 @@ esac
     expect(existsSync(at("project/src/build"))).toBe(false);
     expect(existsSync(at("project/src/passwd.go"))).toBe(false);
     expect(existsSync(at("checkout/pwned")) || existsSync(at("pwned"))).toBe(false);
-    expect((await lstat(at("home/language_servers/static/LuaLanguageServer/lua/bin/lua-language-server"))).isSymbolicLink()).toBe(false);
-    expect((await lstat(at("home/language_servers/static/LuaLanguageServer/lua/bin"))).isDirectory()).toBe(true);
+    // Directories are real (writable in tmpfs), files link to the volume, and the lua binary is a copy.
+    expect((await lstat(at("home/language_servers"))).isSymbolicLink()).toBe(false);
+    expect((await lstat(at("home/language_servers/static/LuaLanguageServer/lua/bin"))).isSymbolicLink()).toBe(false);
+    expect(await readlink(at("home/language_servers/static/LuaLanguageServer/lua/main.lua"))).toBe(at("lsp/static/LuaLanguageServer/lua/main.lua"));
+    const lua = at("home/language_servers/static/LuaLanguageServer/lua/bin/lua-language-server");
+    expect((await lstat(lua)).isSymbolicLink()).toBe(false);
+    expect((await stat(lua)).ino).not.toBe((await stat(at("lsp/static/LuaLanguageServer/lua/bin/lua-language-server"))).ino);
   });
 
   it("starts Serena with no network or capabilities and only /tmp writable, the checkout, config and volume read-only", async () => {

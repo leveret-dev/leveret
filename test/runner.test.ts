@@ -33,7 +33,7 @@ import {
 } from "../src/runner/serena.js";
 import { describeServer, selectServers } from "../src/runner/serena-catalog.js";
 import { SERENA_SERVERS } from "../src/runner/serena-servers.js";
-import { parseInstallOutput } from "../src/runner/serena-install.js";
+import { parseInstallOutput, SERENA_SITECUSTOMIZE } from "../src/runner/serena-install.js";
 import { buildEvidenceTools } from "./evidence-tools.js";
 import { localLauncher, type ProcessLauncher } from "../src/runner/harness.js";
 import { buildLeveretTools } from "../src/runner/tools.js";
@@ -742,6 +742,32 @@ describe("Serena headless and offline staging", () => {
     const php = SERENA_SERVERS.find((server) => server.id === "php")!;
     expect(describeServer(php)).toBe(`php: Intelephense 1.14.4 (npm package; license: ${php.license})`);
     expect(describeServer(SERENA_SERVERS.find((server) => server.id === "go")!)).toMatch(/^go: gopls \(toolchain installed by Leveret \(go\); license: BSD-3-Clause\)$/);
+  });
+
+  it("lets Serena's chmod of a read-only server binary through only when the mode is already set", () => {
+    const root = mkdtempSync(join(tmpdir(), "leveret-sitecustomize-"));
+    try {
+      writeFileSync(join(root, "sitecustomize.py"), SERENA_SITECUSTOMIZE);
+      writeFileSync(join(root, "server"), "");
+      chmodSync(join(root, "server"), 0o755);
+      // The real chmod is replaced by one failing as a read-only filesystem would.
+      const script = `import errno, os, stat, sitecustomize
+def read_only(*args, **kwargs): raise OSError(errno.EROFS, "Read-only file system")
+sitecustomize._chmod = read_only
+path = ${JSON.stringify(join(root, "server"))}
+os.chmod(path, os.stat(path).st_mode | stat.S_IEXEC)
+os.chmod(path, 0o755)
+try:
+    os.chmod(path, 0o4755)
+except OSError as error:
+    print("raised", error.errno == errno.EROFS)
+`;
+      const result = spawnSync("python3", ["-c", script], { env: { ...process.env, PYTHONPATH: root }, encoding: "utf8" });
+      expect(result.stderr).toBe("");
+      expect(result.stdout).toBe("raised True\n");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 
   it("reads the install script's verdict for each server and ignores its progress output", () => {

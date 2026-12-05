@@ -20,7 +20,7 @@ const serverById = new Map(SERENA_SERVERS.map((server) => [server.id, server]));
  */
 export const INSTALL_SCRIPT = `set -eu
 ARCH=$(uname -m)
-mkdir -p ${LSP_ROOT}/bin ${LSP_ROOT}/toolchains ${LSP_ROOT}/home /tmp/home /tmp/fx
+mkdir -p ${LSP_ROOT}/bin ${LSP_ROOT}/toolchains ${LSP_ROOT}/home/language_servers /tmp/home /tmp/fx
 exec 9>${LSP_ROOT}/.install.lock
 flock 9
 [ -x ${LSP_ROOT}/bin/uv ] || curl -fsSL https://astral.sh/uv/install.sh | env UV_INSTALL_DIR=${LSP_ROOT}/bin UV_NO_MODIFY_PATH=1 sh >&2
@@ -67,7 +67,7 @@ def _chmod_read_only(path, mode, *args, **kwargs):
     try:
         return _chmod(path, mode, *args, **kwargs)
     except OSError as error:
-        if error.errno != errno.EROFS or stat.S_IMODE(os.stat(path).st_mode) & mode != mode:
+        if error.errno != errno.EROFS or stat.S_IMODE(os.stat(path).st_mode) & stat.S_IMODE(mode) != stat.S_IMODE(mode):
             raise
 
 
@@ -159,8 +159,8 @@ export async function installSerena(runtime: ContainerRuntime, requested: readon
     await writeFile(join(out2, "manifest.json"), `${JSON.stringify({ ...manifest, generated_at: new Date().toISOString() }, null, 2)}\n`);
     await runtimeCall(runtime, ["run", "--rm", "--pull", "never", "--network", "none", "-v", `${SERENA_VOLUME}:${LSP_ROOT}`, "-v", `${out2}:/out:ro`, LEVERET_IMAGE,
       "sh", "-c", `cp /out/manifest.json ${LSP_ROOT}/home/.manifest.tmp && chmod a+r ${LSP_ROOT}/home/.manifest.tmp && mv ${LSP_ROOT}/home/.manifest.tmp ${LSP_ROOT}/home/leveret-lsp-manifest.json`]);
-    const failed = Object.keys(manifest.unavailable);
-    if (requested.length && failed.length) throw new Error(`could not install ${failed.join(", ")}`);
+    const failed = requested.filter((id) => manifest.unavailable[id]);
+    if (failed.length) throw new Error(`could not install ${failed.join(", ")}`);
     return manifest;
   } finally {
     await rm(work, { recursive: true, force: true });

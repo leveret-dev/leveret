@@ -503,8 +503,9 @@ cp /config/project.yml /tmp/leveret-project/.serena/project.yml
 cp /config/serena_config.yml /tmp/home/serena_config.yml
 cp -rs /lsp/home/language_servers /tmp/home/language_servers
 # lua-language-server logs next to its real path, so it runs from a copy.
+cd /
 lua=/tmp/home/language_servers/static/LuaLanguageServer/lua/bin/lua-language-server
-[ ! -L "$lua" ] || cp --remove-destination "$(readlink "$lua")" "$lua"
+[ ! -L "$lua" ] || cp --remove-destination "$(readlink -f "$lua")" "$lua"
 `;
 
 export interface SerenaContainer {
