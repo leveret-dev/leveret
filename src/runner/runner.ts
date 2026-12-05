@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync } from "node:fs";
-import { chmod, chown, mkdir, mkdtemp, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
+import { constants, existsSync } from "node:fs";
+import { chmod, chown, mkdir, mkdtemp, open, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import { homedir, hostname, tmpdir } from "node:os";
 import { basename, dirname, join, posix, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
@@ -74,7 +74,8 @@ import { ClaudeHarness } from "./harness-claude.js";
 import { CodexHarness } from "./harness-codex.js";
 import { GrokHarness } from "./harness-grok.js";
 import { AntigravityHarness, ANTIGRAVITY_APP_DIR } from "./harness-antigravity.js";
-import { CONTAINER_MCP_COMMAND, containerLimits, DEFAULT_CONTAINER_LIMITS, effectiveLimits, EGRESS_PROXY_ENV, type ContainerLimits, LEVERET_IMAGES, onPath, onSignal, resolveSandbox, startContainer, type Container, type SandboxChoice } from "./container.js";
+import { CONTAINER_MCP_COMMAND, containerLimits, DEFAULT_CONTAINER_LIMITS, effectiveLimits, EGRESS_PROXY_ENV, type ContainerLimits, type HarnessCli, LEVERET_IMAGE, onPath, onSignal, resolveSandbox, startContainer, type Container, type SandboxChoice } from "./container.js";
+import { latestClis } from "./harness-install.js";
 import { prepareRun, type RunDir, type Sandbox } from "./run-dir.js";
 
 export type HarnessId = Harness["id"];
@@ -407,6 +408,17 @@ function withoutRotated(text: string): unknown {
   return login;
 }
 
+/** Reads the login copy the harness may have replaced: only a small regular file, never a link, FIFO or device. */
+async function readCopy(path: string): Promise<string | undefined> {
+  const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const info = await file.stat();
+    return info.isFile() && info.size <= 1 << 20 ? await file.readFile("utf8") : undefined;
+  } finally {
+    await file.close();
+  }
+}
+
 /**
  * Writes a rotated copy back to the host file when it still names the same account, changed nothing but the
  * rotated fields, and the host file is still the one copied (compare-and-swap). The write goes to a temporary
@@ -414,7 +426,7 @@ function withoutRotated(text: string): unknown {
  * fails, it overwrites the real path in place.
  */
 async function returnLogin(id: HarnessId, login: LoginCopy): Promise<void> {
-  const after = await readFile(login.copy, "utf8").catch(() => undefined);
+  const after = await readCopy(login.copy).catch(() => undefined);
   if (after === undefined || after === login.original) return;
   const account = loginAccount(id, login.original);
   const why = account === undefined ? "Leveret cannot tell which account it names"
@@ -484,6 +496,8 @@ export interface HarnessPoolOptions {
   env?: Record<string, string | undefined>;
   factory?: HarnessFactory;
   limits?: ContainerLimits;
+  /** Each harness's CLI version, picked once at the review's start, so every container of the review runs the same version. */
+  clis?: Partial<Record<HarnessId, HarnessCli>>;
 }
 
 /**
@@ -527,7 +541,7 @@ export class HarnessPool {
         await chmod(copy, 0o600);
         login = { source: found.source, copy, original };
       }
-      if (options.sandbox.sandbox === "container") container = await startContainer({ runtime: options.sandbox.runtime, harness: id, run, web, limits: options.limits });
+      if (options.sandbox.sandbox === "container") container = await startContainer({ runtime: options.sandbox.runtime, harness: id, run, web, limits: options.limits, cli: options.clis?.[id] });
       return {
         id,
         run,
@@ -1033,7 +1047,8 @@ export async function runReview(options: ReviewOptions): Promise<void> {
     const webless = active.find((agent) => web[agent].web === "off" && routing.routes[agent].harness === "antigravity");
     if (webless) throw new Error(`${webless} runs on Antigravity, whose web tools cannot be turned off: give it web access or route it to another harness`);
     const harnesses = [...new Set(Object.values(routing.routes).map((route) => route.harness))].sort();
-    const images = sandbox.sandbox === "container" ? Object.fromEntries(harnesses.map((harness) => [harness, LEVERET_IMAGES[harness]])) : null;
+    // Picked once: an update during the review stores a newer version, which this review never mixes in.
+    const clis = sandbox.sandbox === "container" ? await latestClis(sandbox.runtime, [...new Set(active.map((agent) => routing.routes[agent].harness))].sort()) : undefined;
     // What a container without web access may reach, per harness that runs one.
     const egressAllowlist = sandbox.sandbox === "container" && webOff
       ? Object.fromEntries([...new Set(active.filter((agent) => web[agent].web === "off").map((agent) => routing.routes[agent].harness))].sort().map((harness) => [harness, HARNESS_PROVIDER_HOSTS[harness]]))
@@ -1041,7 +1056,7 @@ export async function runReview(options: ReviewOptions): Promise<void> {
     // Resolved once, so the record shows the default CPUs the containers get. An unreachable daemon fails the
     // first container start instead, and records only the configured limits.
     const limits = sandbox.sandbox === "container" ? await effectiveLimits(sandbox.runtime, runtime.limits).catch(() => runtime.limits) : runtime.limits;
-    const sandboxIdentity = sandbox.sandbox === "container" ? { level: "container", runtime: sandbox.runtime, images, limits, ...(egressAllowlist ? { egress_allowlist: egressAllowlist } : {}) } : { level: "none" };
+    const sandboxIdentity = sandbox.sandbox === "container" ? { level: "container", runtime: sandbox.runtime, image: LEVERET_IMAGE, harnesses: clis, limits, ...(egressAllowlist ? { egress_allowlist: egressAllowlist } : {}) } : { level: "none" };
     const docNames = Object.keys(runtime.docs).sort();
     await audit?.writeCapabilities({
       provider_visibility: Object.fromEntries(harnesses.map((harness) => [harness, {
@@ -1110,7 +1125,8 @@ export async function runReview(options: ReviewOptions): Promise<void> {
         verifier_role: "targeted-verifier",
         phase_deadline_ms: runtime.deadlineMs,
         sandbox: sandbox.sandbox,
-        harness_images: images,
+        harness_image: sandbox.sandbox === "container" ? LEVERET_IMAGE : null,
+        harness_clis: clis ?? null,
         web: Object.fromEntries(WEB_AGENTS.map((agent) => [agent, web[agent].web])),
         egress_allowlist: egressAllowlist ?? null,
         docs: docNames,
@@ -1137,7 +1153,7 @@ export async function runReview(options: ReviewOptions): Promise<void> {
       }, null, 2));
       return;
     }
-    pool = new HarnessPool({ checkout: repo, docs: runtime.docs, sandbox, env, factory: options.factory, limits });
+    pool = new HarnessPool({ checkout: repo, docs: runtime.docs, sandbox, env, factory: options.factory, limits, clis });
     /** Runs a phase as `agent`: on its route, in the runtime of its route's harness and its web policy. */
     const phaseRun = async (phase: string, agent: RoutedPhase, extra: Omit<RunPhaseOptions, "phase" | "route" | "runtime" | "metrics" | "usage" | "harnessTools" | "deadlineMs" | "audit">) => runPhase({
       phase,

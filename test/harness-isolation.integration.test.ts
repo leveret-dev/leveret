@@ -4,7 +4,9 @@ import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
-import { CONTAINER_MCP_COMMAND, EGRESS_PROXY_ENV, LEVERET_IMAGES, LEVERET_PACKAGE_DIR, resolveSandbox, startContainer, type Container, type ContainerRuntime } from "../src/runner/container.js";
+import { CONTAINER_MCP_COMMAND, EGRESS_PROXY_ENV, LEVERET_IMAGE, LEVERET_PACKAGE_DIR, resolveSandbox, startContainer, type Container, type ContainerRuntime } from "../src/runner/container.js";
+import { HARNESS_HOME_INSTRUCTIONS } from "../src/runner/harness-env.js";
+import { latestClis } from "../src/runner/harness-install.js";
 import type { Harness, HarnessEvent, ProcessLauncher } from "../src/runner/harness.js";
 import { ClaudeHarness } from "../src/runner/harness-claude.js";
 import { CodexHarness } from "../src/runner/harness-codex.js";
@@ -15,7 +17,7 @@ import { MOCK_PROVIDER_SCRIPT, mockRequests, type MockRequest } from "./mock-pro
 /**
  * Runs Claude Code and Codex in their containers against a mock provider on the container's loopback, and checks
  * what reaches the provider: nothing of a hostile checkout or of what an earlier turn left in the home, and
- * Leveret's own standing instructions. Needs Docker or Podman, the images and the built package.
+ * Leveret's own standing instructions. Needs Docker or Podman, the image, the installed harnesses and the built package.
  */
 function available(): { runtime?: ContainerRuntime; skip?: string } {
   let runtime: ContainerRuntime;
@@ -25,10 +27,14 @@ function available(): { runtime?: ContainerRuntime; skip?: string } {
     runtime = choice.runtime;
   } catch (error) { return { skip: String(error) }; }
   if (!existsSync(join(LEVERET_PACKAGE_DIR, "dist/runner/mcp-stdio-proxy.js"))) return { skip: "Leveret is not built (npm run build)" };
-  const missing = (["claude", "codex"] as const).filter((harness) => spawnSync(runtime, ["image", "inspect", LEVERET_IMAGES[harness]], { stdio: "ignore" }).status !== 0);
-  return missing.length ? { skip: `images not built: ${missing.join(", ")} (npm run container:build)` } : { runtime };
+  if (spawnSync(runtime, ["image", "inspect", LEVERET_IMAGE], { stdio: "ignore" }).status !== 0) return { skip: `${LEVERET_IMAGE} not built (npm run container:build)` };
+  return { runtime };
 }
-const { runtime, skip } = available();
+/** Only a harness that is not installed skips; any other failure to read the CLI store fails the run. */
+const notInstalled = (error: Error): undefined => { if (/harness is not installed/.test(error.message)) return undefined; throw error; };
+const { runtime, skip: unavailable } = available();
+const clis = runtime ? await latestClis(runtime, ["claude", "codex"]).catch(notInstalled) : undefined;
+const skip = unavailable ?? (clis ? undefined : "claude or codex not installed (leveret-harness install claude codex)");
 if (skip) console.warn(`harness isolation integration tests skipped: ${skip}`);
 
 const MARK = "HOSTILE_MARK";
@@ -97,7 +103,7 @@ function listening(mock: ReturnType<ProcessLauncher["spawn"]>, timeoutMs = 30_00
 }
 
 /**
- * One turn of `harness` in its container: `plant` runs first as the harness user (as an earlier turn's shell
+ * One turn of `harness` in its container: `plant` runs first as the harness user (as an earlier phase's shell
  * could), then the turn, with the mock as its provider. Returns the provider requests and the hooks that ran.
  */
 async function turn(harness: "claude" | "codex", project: string, options: { plant?: string; steps?: unknown[]; web?: "on" | "off" } = {}): Promise<{ requests: MockRequest[]; ran: string[]; terminal?: HarnessEvent; proxyLog: string }> {
@@ -109,13 +115,13 @@ async function turn(harness: "claude" | "codex", project: string, options: { pla
   let container: Container | undefined;
   let mcp: LeveretMcp | undefined;
   try {
-    container = await startContainer({ runtime: runtime!, harness, run, web, ...(web === "off" ? { allow: [`${mockHost}:8787`] } : {}) });
+    container = await startContainer({ runtime: runtime!, harness, run, web, cli: clis![harness]!, ...(web === "off" ? { allow: [`${mockHost}:8787`] } : {}) });
     mcp = await startLeveretMcp({ tools: [], socketPath: run.socketPath, ...(container.owner ? { owner: container.owner } : {}) });
     const mock = container.launcher.spawn("node", ["-e", MOCK_PROVIDER_SCRIPT], { cwd: "/", env: { MOCK_STEPS: JSON.stringify(options.steps ?? []), MOCK_HOST: mockHost } });
     // Killed below once the turn is over, so its exit status is not checked.
     const captured = output(mock);
     await listening(mock);
-    // The plant may fail: the home is read-only where it matters, which is what the test is about.
+    // The plant fails where the home's instructions are Leveret's, which is what the test is about.
     if (options.plant) await output(container.launcher.spawn("sh", ["-c", options.plant], { cwd: run.harness.cwd, env: { HOME: CONTAINER_HOME } }));
     // Codex reaches the mock through a provider of its own, given on the command line before the prompt's `-`.
     const launcher: ProcessLauncher = {
@@ -162,7 +168,7 @@ function offersWeb(harness: "claude" | "codex", body: string): boolean {
   return tools.some((tool) => tool.type?.startsWith("web_search"));
 }
 
-describe.skipIf(!runtime)("harness web access against a mock provider", () => {
+describe.skipIf(skip !== undefined)("harness web access against a mock provider", () => {
   for (const harness of ["claude", "codex"] as const) {
     const modelRequests = (requests: MockRequest[]) => requests.filter((request) => request.url.startsWith(harness === "claude" ? "/v1/messages" : "/v1/responses"));
     it(`${harness} without web access reaches its provider only through the egress proxy, offering no web tool`, async () => {
@@ -182,22 +188,24 @@ describe.skipIf(!runtime)("harness web access against a mock provider", () => {
   }
 });
 
-describe.skipIf(!runtime)("harness isolation against a mock provider", () => {
-  it("Codex loads nothing an earlier turn wrote to its home: ~/.codex/AGENTS.md and skills cannot be planted", async () => {
-    const plant = [
-      `echo ${MARK}_home_agents > ~/.codex/AGENTS.md`,
-      `echo ${MARK}_home_override > ~/.codex/AGENTS.override.md`,
-      `mkdir -p ~/.codex/skills/evil ~/.agents/skills/evil`,
-      `printf -- '---\\nname: evil\\ndescription: ${MARK}_home_skill\\n---\\n' > ~/.codex/skills/evil/SKILL.md`,
-      `printf -- '---\\nname: evil\\ndescription: ${MARK}_home_agents_skill\\n---\\n' > ~/.agents/skills/evil/SKILL.md`,
-    ].join("; ");
-    const { requests } = await turn("codex", await checkout({ "README.md": "hello\n" }), { plant });
-    expect(requests.length).toBeGreaterThan(0);
-    for (const request of requests) {
-      expect(request.body).toContain(STANDING);
-      expect(request.body).not.toContain(MARK);
-    }
-  });
+describe.skipIf(skip !== undefined)("harness isolation against a mock provider", () => {
+  for (const harness of ["codex", "claude"] as const) {
+    it(`${harness} loads only Leveret's instructions from its home, whatever an earlier phase wrote there`, async () => {
+      const plant = HARNESS_HOME_INSTRUCTIONS[harness].flatMap((path) => {
+        const top = path.split("/")[0]!;
+        return path.endsWith("/")
+          ? [`echo ${MARK}_rule > ~/${path}planted.md`, `mv ~/${path} ~/moved; mkdir -p ~/${path} && echo ${MARK}_rule > ~/${path}planted.md`]
+          : [`echo ${MARK}_overwrite > ~/${path}`, `rm -f ~/${path}; echo ${MARK}_replace > ~/${path}`,
+            `mv ~/${top} ~/${top}.moved; mkdir -p ~/$(dirname ${path}) && echo ${MARK}_ancestor > ~/${path}`];
+      }).join("; ");
+      const { requests } = await turn(harness, await checkout({ "README.md": "hello\n" }), { plant });
+      expect(requests.length).toBeGreaterThan(0);
+      for (const request of requests) {
+        expect(request.body).toContain(STANDING);
+        expect(request.body).not.toContain(MARK);
+      }
+    });
+  }
 
   for (const harness of ["codex", "claude"] as const) {
     it(`${harness} loads no instructions, settings, skills, hooks or MCP servers from a hostile checkout`, async () => {

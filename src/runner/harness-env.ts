@@ -49,14 +49,17 @@ export const HARNESS_SETTINGS_DIR: Record<Harness["id"], string> = {
 };
 
 /**
- * A harness whose per-run home is mounted read-only in the container, because one turn could otherwise leave
- * instructions there that a later turn loads (Codex reads AGENTS.md and skills from ~/.codex and ~/.agents):
- * only these files (bind-mounted writable) and directories (tmpfs) under it are writable. `prepareRun`
- * creates them. Codex rotates its login in auth.json, writes its installation_id, and keeps its SQLite
- * state in sqlite/ (CODEX_SQLITE_HOME); none of them is read as instructions.
+ * Where each harness's CLI lives in a home, as its official installer lays it out (measured with Claude Code
+ * 2.1.337, Codex 0.174.0, Grok Build 2.0.9 and Antigravity 1.5.24; ~/.local/bin holds every launcher). Only these
+ * paths are copied into the CLI store (src/runner/harness-install.ts), from which a review mounts them read-only at
+ * the same paths, so the harness, or a checkout script it runs, can neither replace its CLI nor plant a command on
+ * PATH.
  */
-export const HARNESS_WRITABLE_HOME: Partial<Record<Harness["id"], { files: readonly string[]; dirs: readonly string[] }>> = {
-  codex: { files: [".codex/auth.json", ".codex/installation_id"], dirs: [".codex/tmp", ".codex/shell_snapshots", ".codex/sqlite"] },
+export const HARNESS_CLI_PATHS: Record<Harness["id"], readonly string[]> = {
+  claude: [".local/bin", ".local/share/claude"],
+  codex: [".local/bin", ".codex/packages"],
+  grok: [".local/bin", ".grok/bin", ".grok/downloads", ".grok/runtime"],
+  antigravity: [".local/bin"],
 };
 
 /**
@@ -71,6 +74,20 @@ export const HARNESS_WRITABLE_HOME: Partial<Record<Harness["id"], { files: reado
 export const HARNESS_INSTRUCTIONS_FILE: Partial<Record<Harness["id"], string>> = {
   codex: "work/AGENTS.md",
   claude: ".claude/CLAUDE.md",
+};
+
+/**
+ * Where each harness loads instructions from its own home (measured by planting a file at each candidate path:
+ * Grok Build 2.0.13, Antigravity 1.5.25 with its default customizations on), relative to the per-run home; a trailing
+ * `/` names a directory of rule files. The home is writable and shared by a review's phases, so a turn could leave
+ * instructions here for the next phase; in the container each is mounted read-only from Leveret's own copy:
+ * the standing instructions for the harness's `HARNESS_INSTRUCTIONS_FILE`, an empty file or directory otherwise.
+ */
+export const HARNESS_HOME_INSTRUCTIONS: Record<Harness["id"], readonly string[]> = {
+  claude: [".claude/CLAUDE.md", ".claude/rules/"],
+  codex: [".codex/AGENTS.md", ".codex/AGENTS.override.md"],
+  grok: [".grok/AGENTS.md", ".grok/rules/"],
+  antigravity: [".gemini/GEMINI.md", ".gemini/AGENTS.md", ".gemini/config/GEMINI.md"],
 };
 
 const PASSED = ["PATH", "LANG", "TZ"];

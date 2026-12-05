@@ -4,13 +4,14 @@ import { chmod, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { CONTAINER_MCP_COMMAND, CONTAINER_UID, containerIdentity, LEVERET_IMAGES, LEVERET_PACKAGE_DIR, resolveSandbox, startContainer, type Container, type ContainerRuntime } from "../src/runner/container.js";
-import type { Harness } from "../src/runner/harness.js";
+import { CONTAINER_MCP_COMMAND, CONTAINER_UID, containerIdentity, type HarnessCli, LEVERET_IMAGE, LEVERET_PACKAGE_DIR, resolveSandbox, startContainer, type Container, type ContainerRuntime } from "../src/runner/container.js";
+import { HARNESS_IDS, type Harness } from "../src/runner/harness.js";
+import { HARNESS_INSTALL, latestClis } from "../src/runner/harness-install.js";
 import { startLeveretMcp, type LeveretMcp } from "../src/runner/mcp-server.js";
-import { HARNESS_INSTRUCTIONS_FILE, HARNESS_SETTINGS_DIR, HARNESS_WRITABLE_HOME } from "../src/runner/harness-env.js";
+import { HARNESS_CLI_PATHS, HARNESS_INSTRUCTIONS_FILE, HARNESS_SETTINGS_DIR } from "../src/runner/harness-env.js";
 import { prepareRun, type RunDir } from "../src/runner/run-dir.js";
 
-// Needs Docker or Podman, the harness images (`npm run container:build`) and the built package (`npm run build`).
+// Needs Docker or Podman, the harness image (`npm run container:build`), the harnesses (`leveret-harness install`) and the built package (`npm run build`).
 function available(): { runtime?: string; skip?: string } {
   let runtime: string;
   try {
@@ -22,10 +23,19 @@ function available(): { runtime?: string; skip?: string } {
   return { runtime };
 }
 const { runtime, skip } = available();
-const built = (Object.keys(LEVERET_IMAGES) as Harness["id"][])
-  .filter((harness) => runtime && spawnSync(runtime, ["image", "inspect", LEVERET_IMAGES[harness]], { stdio: "ignore" }).status === 0);
-const unbuilt = runtime ? (Object.keys(LEVERET_IMAGES) as Harness["id"][]).filter((harness) => !built.includes(harness)) : [];
-if (skip || unbuilt.length) console.warn(`container integration tests skipped: ${skip ?? `images not built: ${unbuilt.join(", ")} (npm run container:build)`}`);
+/** Only a harness that is not installed skips; any other failure to read the CLI store fails the run. */
+const notInstalled = (error: Error): undefined => { if (/harness is not installed/.test(error.message)) return undefined; throw error; };
+const imageBuilt = Boolean(runtime) && spawnSync(runtime!, ["image", "inspect", LEVERET_IMAGE], { stdio: "ignore" }).status === 0;
+const clis: Partial<Record<Harness["id"], HarnessCli>> = {};
+if (imageBuilt) {
+  for (const harness of HARNESS_IDS) {
+    const found = await latestClis(runtime as ContainerRuntime, [harness]).catch(notInstalled);
+    if (found) clis[harness] = found[harness];
+  }
+}
+const built = Object.keys(clis) as Harness["id"][];
+const unbuilt = HARNESS_IDS.filter((harness) => !built.includes(harness));
+if (skip || unbuilt.length) console.warn(`container integration tests skipped: ${skip ?? (imageBuilt ? `harnesses not installed: ${unbuilt.join(", ")} (leveret-harness install)` : `${LEVERET_IMAGE} not built (npm run container:build)`)}`);
 
 let run: RunDir;
 let mcp: LeveretMcp;
@@ -53,7 +63,7 @@ describe.skipIf(built.length === 0).each(built.length ? built : (["claude"] as c
     run = await prepareRun({ harness, checkout, sandbox: "container" });
     const ping = { name: "leveret_ping", description: "Returns pong.", inputSchema: { type: "object", properties: {} }, async execute() { return { content: [{ type: "text" as const, text: "pong" }], details: {} }; } };
     mcp = await startLeveretMcp({ tools: [ping], socketPath: run.socketPath });
-    container = await startContainer({ runtime: runtime as "docker" | "podman", harness, run });
+    container = await startContainer({ runtime: runtime as "docker" | "podman", harness, run, cli: clis[harness] });
   });
 
   afterAll(async () => {
@@ -147,7 +157,6 @@ describe.skipIf(built.length === 0).each(built.length ? built : (["claude"] as c
   });
 
   it("starts in work/ under the home, mounts work/, project/, the socket directory and /opt/leveret read-only and the home writable", async () => {
-    const writable = HARNESS_WRITABLE_HOME[harness];
     const write = (path: string) => inContainer("sh", ["-c", 'echo x > "$1"', "sh", path]);
     expect((await inContainer("sh", ["-c", 'pwd; echo "$HOME"'])).stdout).toBe("/home/leveret/work\n/home/leveret\n");
     expect((await inContainer("cat", ["project/README.md"])).stdout).toBe("hello\n");
@@ -162,12 +171,26 @@ describe.skipIf(built.length === 0).each(built.length ? built : (["claude"] as c
     expect((await inContainer("sh", ["-c", "awk '$2 == \"/\" { print $4 }' /proc/self/mounts"])).stdout.split(",")[0]).toBe("ro");
     // Only Leveret's package is mounted: no sources or tests.
     expect((await inContainer("ls", ["/opt/leveret"])).stdout.split("\n").filter(Boolean)).toEqual(["dist", "node_modules", "package.json"]);
-    // A home that later turns could load instructions from is read-only, but for what the harness must write.
-    expect((await write("/home/leveret/note")).code !== 0).toBe(writable !== undefined);
-    for (const path of writable?.files ?? []) expect((await inContainer("sh", ["-c", 'echo x >> "$1"', "sh", `/home/leveret/${path}`])).code, path).toBe(0);
-    for (const path of writable?.dirs ?? []) expect((await write(`/home/leveret/${path}/note`)).code, path).toBe(0);
-    // Only this harness's settings directory is in the home.
-    expect((await inContainer("ls", ["-A", "/home/leveret"])).stdout.split("\n").filter((name) => name.startsWith("."))).toEqual([HARNESS_SETTINGS_DIR[harness]]);
+    // The home is writable: the harness keeps its transcripts there.
+    expect((await write(`/home/leveret/${HARNESS_SETTINGS_DIR[harness]}/note`)).code).toBe(0);
+    // The CLI's mount points leave the rest of ~/.local to the harness (Claude keeps state there).
+    expect((await inContainer("mkdir", ["-p", "/home/leveret/.local/state/x"])).code).toBe(0);
+    // Only this harness's settings directory and its CLI (from the store, linked in ~/.local/bin) are in the home.
+    expect((await inContainer("ls", ["-A", "/home/leveret"])).stdout.split("\n").filter((name) => name.startsWith(".")).sort()).toEqual([HARNESS_SETTINGS_DIR[harness], ".local"].sort());
+    expect((await inContainer(HARNESS_INSTALL[harness].bin, ["--version"])).code).toBe(0);
+    // The CLI is mounted read-only: a checkout script the harness runs can neither replace it nor put a command on PATH.
+    for (const path of HARNESS_CLI_PATHS[harness]) expect((await write(`/home/leveret/${path}/node`)).code, path).not.toBe(0);
+    // Nor can it carry a CLI mount away by renaming an ancestor and plant a command in its place.
+    for (const path of HARNESS_CLI_PATHS[harness]) {
+      const parts = path.split("/");
+      for (let depth = 1; depth < parts.length; depth++) {
+        const ancestor = parts.slice(0, depth).join("/");
+        // Into its own parent, so the rename stays on one mount (across mounts, mv copies and cannot move a mount).
+        await inContainer("mv", [`/home/leveret/${ancestor}`, `/home/leveret/${[...parts.slice(0, depth - 1), "moved"].join("/")}`]);
+        expect((await inContainer("test", ["-d", `/home/leveret/${path}`])).code, ancestor).toBe(0);
+        expect((await write(`/home/leveret/${path}/node`)).code, ancestor).not.toBe(0);
+      }
+    }
   });
 
   it("stops the process inside the container when the launched process is killed", async () => {

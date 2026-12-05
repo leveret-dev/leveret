@@ -5,20 +5,25 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { startLeveretMcp, type LeveretMcp } from "../src/runner/mcp-server.js";
-import { CONTAINER_MCP_COMMAND, EGRESS_PROXY_ENV, EGRESS_PROXY_PORT, LEVERET_IMAGES, LEVERET_PACKAGE_DIR, PROXY_UID, resolveSandbox, startContainer, type Container } from "../src/runner/container.js";
+import { CONTAINER_MCP_COMMAND, EGRESS_PROXY_ENV, EGRESS_PROXY_PORT, LEVERET_IMAGE, LEVERET_PACKAGE_DIR, PROXY_UID, resolveSandbox, startContainer, type Container } from "../src/runner/container.js";
+import { latestClis } from "../src/runner/harness-install.js";
 import { prepareRun, type RunDir } from "../src/runner/run-dir.js";
 
-// Needs Docker or Podman, the Claude Code image (`npm run container:build claude`) and the built package (`npm run build`).
+// Needs Docker or Podman, the harness image (`npm run container:build`), Claude Code (`leveret-harness install claude`) and the built package (`npm run build`).
 function available(): { runtime?: "docker" | "podman"; skip?: string } {
   try {
     const choice = resolveSandbox({ runtime: process.env.LEVERET_CONTAINER_RUNTIME });
     if (choice.sandbox !== "container") return { skip: "no container runtime" };
     if (!existsSync(join(LEVERET_PACKAGE_DIR, "dist/runner/egress-proxy.js"))) return { skip: "Leveret is not built (npm run build)" };
-    if (spawnSync(choice.runtime, ["image", "inspect", LEVERET_IMAGES.claude], { stdio: "ignore" }).status !== 0) return { skip: `${LEVERET_IMAGES.claude} not built (npm run container:build claude)` };
+    if (spawnSync(choice.runtime, ["image", "inspect", LEVERET_IMAGE], { stdio: "ignore" }).status !== 0) return { skip: `${LEVERET_IMAGE} not built (npm run container:build)` };
     return { runtime: choice.runtime };
   } catch (error) { return { skip: String(error) }; }
 }
-const { runtime, skip } = available();
+/** Only a harness that is not installed skips; any other failure to read the CLI store fails the run. */
+const notInstalled = (error: Error): undefined => { if (/harness is not installed/.test(error.message)) return undefined; throw error; };
+const { runtime, skip: unavailable } = available();
+const cli = runtime ? (await latestClis(runtime, ["claude"]).catch(notInstalled))?.claude : undefined;
+const skip = unavailable ?? (cli ? undefined : "Claude Code not installed (leveret-harness install claude)");
 if (skip) console.warn(`web-off container integration tests skipped: ${skip}`);
 
 let run: RunDir;
@@ -49,14 +54,14 @@ const CONNECT = (target: string) => `
   socket.on("end", () => { console.log(JSON.stringify(data.split("\\r\\n")[0] || "closed")); process.exit(0); });
 `;
 
-describe.skipIf(!runtime)("a container without web access", () => {
+describe.skipIf(skip !== undefined)("a container without web access", () => {
   beforeAll(async () => {
     checkout = await mkdtemp(join(tmpdir(), "leveret-checkout-"));
     await chmod(checkout, 0o755);
     await writeFile(join(checkout, "README.md"), "hello\n");
     run = await prepareRun({ harness: "claude", checkout, sandbox: "container", web: "off" });
     // 169.254.169.254 is allowlisted here only to show that the proxy cannot reach it either.
-    container = await startContainer({ runtime: runtime!, harness: "claude", run, web: "off", allow: ["169.254.169.254:80"] });
+    container = await startContainer({ runtime: runtime!, harness: "claude", run, web: "off", allow: ["169.254.169.254:80"], cli: cli! });
     const ping = { name: "leveret_ping", description: "Returns pong.", inputSchema: { type: "object", properties: {} }, async execute() { return { content: [{ type: "text" as const, text: "pong" }], details: {} }; } };
     mcp = await startLeveretMcp({ tools: [ping], socketPath: run.socketPath, ...(container.owner ? { owner: container.owner } : {}) });
   }, 60_000);

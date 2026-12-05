@@ -20,7 +20,7 @@ export const CLAUDE_TOOLS = [...CLAUDE_READ_ONLY_TOOLS, "ToolSearch"];
  */
 function launcherSpawn(launcher: ProcessLauncher, stderr: (data: string) => void): Pick<Options, "pathToClaudeCodeExecutable" | "spawnClaudeCodeProcess"> {
   return {
-    // A bare name is resolved on the container's PATH, where the image installs the matching CLI.
+    // A bare name is resolved on the container's PATH: the stored CLI, mounted read-only.
     pathToClaudeCodeExecutable: "claude",
     spawnClaudeCodeProcess: ({ command, args, cwd, env }) => {
       const defined = Object.fromEntries(Object.entries(env).filter((entry): entry is [string, string] => entry[1] !== undefined));
@@ -69,6 +69,8 @@ export function claudeQueryOptions(o: HarnessOpenOptions, abortController: Abort
       HOME: o.home,
       CLAUDE_CONFIG_DIR: configDir,
       CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1",
+      // The version a review runs is the one it picked from the CLI store; updates go through leveret-harness.
+      DISABLE_AUTOUPDATER: "1",
       ENABLE_CLAUDEAI_MCP_SERVERS: "false",
     },
     abortController,

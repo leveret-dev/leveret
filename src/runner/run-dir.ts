@@ -1,8 +1,8 @@
 import { mkdir, mkdtemp, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import type { Harness } from "./harness.js";
-import { HARNESS_INSTRUCTIONS_FILE, HARNESS_SETTINGS_DIR, HARNESS_WRITABLE_HOME } from "./harness-env.js";
+import { HARNESS_HOME_INSTRUCTIONS, HARNESS_INSTRUCTIONS_FILE, HARNESS_SETTINGS_DIR } from "./harness-env.js";
 import { ANTIGRAVITY_TMPDIR } from "./harness-antigravity.js";
 
 /** The harness user's home inside the container: the per-run home, with the working directory `work/` beneath it. */
@@ -20,6 +20,11 @@ export interface RunDir {
   work: string;
   checkout: string;
   docs: Record<string, string>;
+  /**
+   * The home's instruction paths (`HARNESS_HOME_INSTRUCTIONS`, without a trailing `/`), each mounted read-only from
+   * `<dir>/pinned/<path>` in the container; empty with `--sandbox=none`.
+   */
+  pinned: string[];
   /** The directory holding the MCP socket, mounted read-only so the harness cannot replace the socket. */
   mcpDir: string;
   socketPath: string;
@@ -103,16 +108,27 @@ export async function prepareRun(options: PrepareRunOptions): Promise<RunDir> {
     await mkdir(home, { mode: 0o700 });
     await mkdir(join(home, HARNESS_SETTINGS_DIR[options.harness]), { mode: 0o700 });
     if (options.harness === "antigravity") await mkdir(join(home, ANTIGRAVITY_TMPDIR), { recursive: true, mode: 0o700 });
-    const writable = HARNESS_WRITABLE_HOME[options.harness];
-    for (const path of writable?.dirs ?? []) await mkdir(join(home, path), { mode: 0o700 });
-    for (const path of writable?.files ?? []) await writeFile(join(home, path), "", { mode: 0o600 });
     await mkdir(work);
     await mkdir(mcpDir, { mode: 0o700 });
     const standing = standingInstructions(Object.keys(docs), options.web);
     const instructions = HARNESS_INSTRUCTIONS_FILE[options.harness];
-    // Relative to the per-run home, where work/ is the run directory's own work/ (mounted beneath the home in the container).
-    if (instructions) await writeFile(instructions.startsWith("work/") ? join(work, instructions.slice(5)) : join(home, instructions), standing, { mode: 0o600 });
     const linked = options.sandbox === "none";
+    const pinned = linked ? [] : HARNESS_HOME_INSTRUCTIONS[options.harness].map((path) => path.replace(/\/$/, ""));
+    for (const path of HARNESS_HOME_INSTRUCTIONS[options.harness]) {
+      if (linked) continue;
+      // The mount point in the home, and Leveret's copy, readable by the harness user, that is mounted over it.
+      const directory = path.endsWith("/");
+      for (const root of [home, join(dir, "pinned")]) {
+        const at = join(root, path);
+        if (directory) await mkdir(at, { recursive: true });
+        else {
+          await mkdir(dirname(at), { recursive: true });
+          await writeFile(at, root === home || path !== instructions ? "" : standing, { mode: 0o644 });
+        }
+      }
+    }
+    // Relative to the per-run home, where work/ is the run directory's own work/ (mounted beneath the home in the container).
+    if (instructions && !pinned.includes(instructions)) await writeFile(instructions.startsWith("work/") ? join(work, instructions.slice(5)) : join(home, instructions), standing, { mode: 0o600 });
     // In the container these are mount points; read-only mounts cannot create them, so they exist up front.
     const place = (target: string, at: string) => linked ? symlink(target, at, "dir") : mkdir(at);
     if (!linked) await mkdir(join(home, "work"));
@@ -127,7 +143,7 @@ export async function prepareRun(options: PrepareRunOptions): Promise<RunDir> {
       ? { cwd: work, home, socketPath, readable: [work, checkout, ...Object.values(docs)] }
       : { cwd: `${CONTAINER_HOME}/work`, home: CONTAINER_HOME, socketPath: `${CONTAINER_MCP_DIR}/mcp.sock`, readable: [`${CONTAINER_HOME}/work`] };
     const turnPrompt = (prompt: string) => (instructions ? prompt : `${standing}\n${prompt}`);
-    return { dir, home, work, checkout, docs, mcpDir, socketPath, harness, turnPrompt, remove: () => rm(dir, { recursive: true, force: true }) };
+    return { dir, home, work, checkout, docs, pinned, mcpDir, socketPath, harness, turnPrompt, remove: () => rm(dir, { recursive: true, force: true }) };
   } catch (error) {
     await rm(dir, { recursive: true, force: true });
     throw error;

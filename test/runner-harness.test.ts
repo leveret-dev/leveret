@@ -489,6 +489,15 @@ setInterval(() => {}, 1000);`;
       expect(readFileSync(auth, "utf8")).toBe(withTokens({ access_token: jwt("acct-1") }));
     });
 
+    it("reads back only a regular login copy: a FIFO or a symlink the harness left there is ignored", async () => {
+      const elsewhere = join(scratch("leveret-login-elsewhere-"), "auth.json");
+      writeFileSync(elsewhere, codexLogin("new"));
+      const linked = await rotate(codexLogin("old"), ({ login }) => { rmSync(login!.copy); symlinkSync(elsewhere, login!.copy); });
+      expect(readFileSync(linked.auth, "utf8")).toBe(before);
+      const piped = await rotate(codexLogin("old"), ({ login }) => { rmSync(login!.copy); execFileSync("mkfifo", [login!.copy]); });
+      expect(readFileSync(piped.auth, "utf8")).toBe(before);
+    }, 10_000);
+
     it("writes the rotation in place when the rename fails, and only notices when that fails too", async () => {
       failing.rename = Object.assign(new Error("EBUSY: resource busy or locked"), { code: "EBUSY" });
       try {

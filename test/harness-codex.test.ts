@@ -67,7 +67,7 @@ describe("CodexHarness", () => {
     ]);
     expect(rec.stdin).toBe("review this");
     expect(rec.cwd).toBe(dir);
-    expect(rec.env).toEqual({ PATH: "/usr/bin:/bin", CODEX_API_KEY: "k", LEVERET_MCP_SOCKET: "/run/leveret/mcp.sock", LEVERET_MCP_TOKEN: "t", HOME: "/home/leveret", CODEX_HOME: "/home/leveret/.codex", CODEX_SQLITE_HOME: "/home/leveret/.codex/sqlite" });
+    expect(rec.env).toEqual({ PATH: "/usr/bin:/bin", CODEX_API_KEY: "k", LEVERET_MCP_SOCKET: "/run/leveret/mcp.sock", LEVERET_MCP_TOKEN: "t", HOME: "/home/leveret", CODEX_HOME: "/home/leveret/.codex" });
     expect(rec.argv.join(" ")).not.toContain('"t"');
   });
 

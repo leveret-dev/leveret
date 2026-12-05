@@ -342,7 +342,7 @@ reviewer to read code it cites through `leveret_read`.
 that harness in the review:
 
 ```
-<run>/home/             per-run HOME (container: /home/leveret; writable, but read-only for Codex)
+<run>/home/             per-run HOME (container: /home/leveret; writable)
   .claude/ | .codex/ | .grok/ | .gemini/   that harness's settings and a copy of its login only
     CLAUDE.md           standing instructions (Claude Code only)
 <run>/work/             harness working directory (container: /home/leveret/work, read-only)
@@ -352,12 +352,14 @@ that harness in the review:
 <run>/mcp/p<n>.sock     a phase attempt's MCP socket, mode 0600 (container: /run/leveret, read-only directory)
 ```
 
-Codex reads `AGENTS.md` and skills from `~/.codex` and `~/.agents`, and its shell runs
-in the same container for every turn, so one turn could leave instructions for the
-next. Its home is therefore mounted read-only, with only `auth.json` and
-`installation_id` writable and tmpfs scratch directories for its temporary files,
-shell snapshots and SQLite state (`CODEX_SQLITE_HOME`), none of which it loads as
-instructions.
+Every harness's home is writable, so it can keep its transcripts and state; the home
+is fresh for each review, and the CLI itself is mounted read-only. A review's phases
+share the home, so the instruction files each harness loads from it
+(`HARNESS_HOME_INSTRUCTIONS`: `~/.claude/CLAUDE.md` and `rules/`, `~/.codex/AGENTS.md`
+and `AGENTS.override.md`, `~/.grok/AGENTS.md` and `rules/`, Antigravity's
+`~/.gemini/GEMINI.md`, `AGENTS.md` and `config/GEMINI.md`) are mounted read-only from
+Leveret's copies: its standing instructions for Claude Code's `CLAUDE.md`, empty
+otherwise. No phase can leave instructions there for the next.
 
 All four harnesses discover instruction files from their working directory upward,
 so the checkout's own `AGENTS.md`, `.claude/`, `.agents/`, `.cursor/` and the like
@@ -379,9 +381,19 @@ flags and environment above, not yet on a run against a hostile checkout.
 
 **Sandbox.** By default each harness runs in a container of its own (Docker or
 Podman, `--container-runtime`, detected when not given; rootless Podman is preferred),
-from a per-harness image built by `npm run container:build` that pins the harness
-version (`leveret-claude`, `leveret-codex`, `leveret-grok`, `leveret-antigravity`).
-The image tag is part of the reviewer identity. A review starts each harness's
+from one image built by `npm run container:build` that contains no harness CLI. Only
+Codex's license allows redistributing its CLI, so no image carries one: `leveret-harness
+install` runs each vendor's official installer (latest version) in a container whose
+home is a per-harness volume and which mounts nothing else, so vendor code never reaches the CLI store; an
+offline container then copies the CLI's own files (binaries and unpacked runtime, an allowlist per harness; never
+settings, logins or caches), once per version, into a folder of the `leveret-harness-cli` volume. Updates run the
+CLI's own update command in that volume, on demand or hourly or daily (`LEVERET_<HARNESS>_AUTOUPDATE`). A review
+picks each harness's latest version at its start, and every container mounts that folder's paths read-only into the
+per-run home as volume subpaths, so no review copies a CLI, all its containers run one version, no two reviews
+share a home, and the harness cannot change its CLI or add a command to `PATH`. Every harness container, update
+containers included, has the hostname `leveret` and the store keeps nanosecond mtimes: Grok reuses its unpacked
+runtime only when both match. The image tag and each version's name and the SHA-256 of its files are part of the
+reviewer identity. A review starts each harness's
 container on first use, reuses it across that harness's phases and legs, and removes
 it at the end or on abort. The container runs with every capability dropped, a
 read-only root, and only the run directory, the checkout, the docs mounts and

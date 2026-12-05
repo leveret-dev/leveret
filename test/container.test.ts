@@ -4,15 +4,16 @@ import { lstat, mkdtemp, readdir, readFile, readlink, stat } from "node:fs/promi
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { CONTAINER_UID, containerIdentity, containerLimits, containerLauncher, effectiveLimits, EGRESS_PROXY_ENV, egressProxyArgs, execArgs, LEVERET_IMAGES, LEVERET_PACKAGE_DIR, netLockArgs, PROXY_UID, resolveSandbox, runArgs, shareWithContainer, startContainer, type ContainerLimits, type ContainerSpec } from "../src/runner/container.js";
+import { CONTAINER_UID, containerIdentity, containerLimits, containerLauncher, effectiveLimits, EGRESS_PROXY_ENV, egressProxyArgs, execArgs, LEVERET_IMAGE, LEVERET_PACKAGE_DIR, netLockArgs, PROXY_UID, resolveSandbox, runArgs, shareWithContainer, startContainer, type ContainerLimits, type ContainerSpec } from "../src/runner/container.js";
 import { HarnessPool } from "../src/runner/runner.js";
 import { ScriptedHarness } from "./scripted-harness.js";
-import { HARNESS_PROVIDER_HOSTS, HARNESS_SETTINGS_DIR, HARNESS_WRITABLE_HOME, harnessEnv } from "../src/runner/harness-env.js";
+import { HARNESS_CLI_PATHS, HARNESS_PROVIDER_HOSTS, HARNESS_SETTINGS_DIR, harnessEnv } from "../src/runner/harness-env.js";
 import { localLauncher } from "../src/runner/harness.js";
 import { ANTIGRAVITY_TMPDIR } from "../src/runner/harness-antigravity.js";
 import { prepareRun, standingInstructions, type RunDir } from "../src/runner/run-dir.js";
 
 const runs: RunDir[] = [];
+const SHA = "a".repeat(64);
 afterAll(async () => { for (const run of runs) await run.remove(); });
 
 describe("harnessEnv", () => {
@@ -87,8 +88,11 @@ describe("prepareRun", () => {
     const checkout = await mkdtemp(join(tmpdir(), "leveret-checkout-"));
     const run = await prepareRun({ harness: "claude", checkout, sandbox: "container" });
     runs.push(run);
-    expect(await readdir(join(run.home, ".claude"))).toEqual(["CLAUDE.md"]);
-    expect(await readFile(join(run.home, ".claude", "CLAUDE.md"), "utf8")).toBe(standingInstructions([]));
+    expect(await readdir(join(run.home, ".claude"))).toEqual(["CLAUDE.md", "rules"]);
+    // The home holds the mount points; the container mounts Leveret's copies over them read-only.
+    expect(run.pinned).toEqual([".claude/CLAUDE.md", ".claude/rules"]);
+    expect(await readFile(join(run.dir, "pinned", ".claude", "CLAUDE.md"), "utf8")).toBe(standingInstructions([]));
+    expect(await readdir(join(run.dir, "pinned", ".claude", "rules"))).toEqual([]);
     expect(await readdir(run.work)).toEqual(["project"]);
     expect(run.turnPrompt("PHASE")).toBe("PHASE");
   });
@@ -147,6 +151,7 @@ describe("resolveSandbox", () => {
 describe("container argv", () => {
   const run = {
     dir: "/tmp/leveret-run-1", home: "/tmp/leveret-run-1/home", work: "/tmp/leveret-run-1/work", checkout: "/src/repo", docs: { node: "/docs/node" },
+    pinned: [".claude/CLAUDE.md", ".claude/rules"],
     mcpDir: "/tmp/leveret-run-1/mcp", socketPath: "/tmp/leveret-run-1/mcp/mcp.sock",
     harness: { cwd: "/home/leveret/work", home: "/home/leveret", socketPath: "/run/leveret/mcp.sock", readable: ["/home/leveret/work"] },
     remove: async () => {},
@@ -158,11 +163,14 @@ describe("container argv", () => {
 
   it("runs the harness container without capabilities, read-only, with only the run's mounts", () => {
     expect(runArgs(spec)).toEqual([
-      "run", "-d", "--rm", "--init", "--pull", "never", "--name", "leveret-abc",
+      "run", "-d", "--rm", "--init", "--pull", "never", "--name", "leveret-abc", "--hostname", "leveret",
       "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--user", "1000:1000",
       "--read-only", "--tmpfs", "/tmp:size=1g", "--pids-limit", "1024",
       "--memory", "3g", "--memory-swap", "3g", "--cpus", "1.5",
       "-v", "/tmp/leveret-run-1/home:/home/leveret",
+      "-v", "/tmp/leveret-run-1/home/.claude:/home/leveret/.claude",
+      "-v", "/tmp/leveret-run-1/pinned/.claude/CLAUDE.md:/home/leveret/.claude/CLAUDE.md:ro",
+      "-v", "/tmp/leveret-run-1/pinned/.claude/rules:/home/leveret/.claude/rules:ro",
       "-v", "/tmp/leveret-run-1/work:/home/leveret/work:ro",
       "-v", "/src/repo:/home/leveret/work/project:ro",
       "-v", "/docs/node:/home/leveret/work/docs/node:ro",
@@ -173,18 +181,6 @@ describe("container argv", () => {
       "leveret-claude:1", "sleep", "infinity",
     ]);
     expect(runArgs({ ...spec, runtime: "podman", keepId: true })).toContain("keep-id");
-  });
-
-  it("mounts a read-only home with only the listed paths writable when the harness has them", () => {
-    const argv = runArgs({ ...spec, image: "leveret-codex:1", writable: HARNESS_WRITABLE_HOME.codex });
-    expect(argv).toContain("/tmp/leveret-run-1/home:/home/leveret:ro");
-    expect(argv.join(" ")).toContain([
-      "-v /tmp/leveret-run-1/home/.codex/auth.json:/home/leveret/.codex/auth.json",
-      "-v /tmp/leveret-run-1/home/.codex/installation_id:/home/leveret/.codex/installation_id",
-      "--tmpfs /home/leveret/.codex/tmp:mode=1777",
-      "--tmpfs /home/leveret/.codex/shell_snapshots:mode=1777",
-      "--tmpfs /home/leveret/.codex/sqlite:mode=1777",
-    ].join(" "));
   });
 
   it("bounds memory at 4g, and CPUs only by default, unless LEVERET_CONTAINER_MEMORY and LEVERET_CONTAINER_CPUS say otherwise", () => {
@@ -249,11 +245,26 @@ describe("container argv", () => {
     expect(clientEnv.PATH).toBe(process.env.PATH);
   });
 
-  it("builds one image per harness under the tag the runner starts", async () => {
+  it("builds one image, with no harness CLI in it, under the tag the runner starts", async () => {
     const script = await readFile(join(import.meta.dirname, "../container/build.sh"), "utf8");
-    for (const [harness, image] of Object.entries(LEVERET_IMAGES)) expect(script).toContain(`${harness}) tag=${image} ;;`);
+    expect(script).toContain(`build -t ${LEVERET_IMAGE} `);
     const dockerfile = await readFile(join(import.meta.dirname, "../container/Dockerfile"), "utf8");
-    for (const harness of Object.keys(LEVERET_IMAGES)) expect(dockerfile).toMatch(new RegExp(`^FROM base AS ${harness}$`, "m"));
+    expect(dockerfile).not.toMatch(/claude-code|@openai\/codex|x\.ai\/cli|antigravity-cli/);
+    expect(dockerfile).toMatch(/^ENV PATH=\/home\/leveret\/\.local\/bin:/m);
+  });
+
+  it("mounts the CLI's paths from its store folder read-only over the home, so the harness cannot replace them or put a command on PATH", () => {
+    const argv = runArgs({ ...spec, run: { ...run, pinned: [] }, cli: { name: "claude-2.1.337", paths: [".local/bin", ".local/share/claude"] } });
+    const home = argv.indexOf("/tmp/leveret-run-1/home:/home/leveret");
+    // Each ancestor is a mount point, which cannot be renamed to carry a CLI mount away.
+    expect(argv.slice(home + 1, home + 9)).toEqual([
+      "-v", "/tmp/leveret-run-1/home/.local:/home/leveret/.local",
+      "-v", "/tmp/leveret-run-1/home/.local/share:/home/leveret/.local/share",
+      "--mount", "type=volume,src=leveret-harness-cli,dst=/home/leveret/.local/bin,volume-subpath=claude-2.1.337/.local/bin,readonly",
+      "--mount", "type=volume,src=leveret-harness-cli,dst=/home/leveret/.local/share/claude,volume-subpath=claude-2.1.337/.local/share/claude,readonly",
+    ]);
+    // Podman names the option differently.
+    expect(runArgs({ ...spec, runtime: "podman", cli: { name: "claude-2.1.337", paths: [".local/bin"] } })).toContain("type=volume,src=leveret-harness-cli,dst=/home/leveret/.local/bin,subpath=claude-2.1.337/.local/bin,readonly");
   });
 
   it("marks the container launcher as contained and the local one as not", () => {
@@ -355,7 +366,8 @@ esac
     const run = await newRun();
     const container = await startContainer({ runtime: "docker", harness: "codex", run, packageDir: pkg });
     expect(container.owner).toEqual({ uid: CONTAINER_UID, gid: CONTAINER_UID });
-    for (const path of [run.home, join(run.home, ".codex", "auth.json"), join(run.work, "AGENTS.md"), run.mcpDir]) expect(statSync(path).uid, path).toBe(CONTAINER_UID);
+    // The pinned instruction files too, which a restrictive umask would otherwise leave readable by root alone.
+    for (const path of [run.home, join(run.home, ".codex"), join(run.work, "AGENTS.md"), run.mcpDir, join(run.dir, "pinned", ".codex", "AGENTS.md")]) expect(statSync(path).uid, path).toBe(CONTAINER_UID);
     const started = calls().find((line) => line.startsWith("run -d"))!;
     expect(started).toContain(`--user ${CONTAINER_UID}:${CONTAINER_UID}`);
     // node_modules is mounted at its real path.
@@ -378,10 +390,22 @@ esac
     expect(execFileSync("git", ["rev-parse", "--git-dir"], { cwd: clone, encoding: "utf8" }).trim()).toBe(".git");
   });
 
+  it("mounts the review's CLI read-only, with its mount points made in the home, and nothing without one", async () => {
+    const run = await newRun();
+    await (await startContainer({ runtime: "docker", harness: "codex", run, packageDir: pkg, cli: { name: "codex-0.174.0", sha256: SHA } })).stop();
+    const start = calls().find((line) => line.startsWith("run -d"))!;
+    expect(start).toContain("dst=/home/leveret/.local/bin,volume-subpath=codex-0.174.0/.local/bin,readonly");
+    expect(start).toContain("dst=/home/leveret/.codex/packages,volume-subpath=codex-0.174.0/.codex/packages,readonly");
+    for (const path of HARNESS_CLI_PATHS.codex) expect(statSync(join(run.home, path)).isDirectory()).toBe(true);
+    writeFileSync(log, "");
+    await (await startContainer({ runtime: "docker", harness: "codex", run: await newRun(), packageDir: pkg })).stop();
+    expect(calls().find((line) => line.startsWith("run -d"))).not.toContain("leveret-harness-cli");
+  });
+
   it("says to build a missing image, but reports any other runtime failure as it is", async () => {
     const run = await newRun();
-    process.env.FAKE_IMAGE_ERROR = "Error: No such image: leveret-codex:2";
-    await expect(startContainer({ runtime: "docker", harness: "codex", run, packageDir: pkg })).rejects.toThrow(/leveret-codex:2 not found: build it/);
+    process.env.FAKE_IMAGE_ERROR = "Error: No such image: leveret-harness:1";
+    await expect(startContainer({ runtime: "docker", harness: "codex", run, packageDir: pkg })).rejects.toThrow(/leveret-harness:1 not found: build it with `npm run container:build`/);
     process.env.FAKE_IMAGE_ERROR = "Cannot connect to the Docker daemon at unix:///var/run/docker.sock";
     await expect(startContainer({ runtime: "docker", harness: "codex", run, packageDir: pkg })).rejects.toThrow(/docker image failed: Cannot connect to the Docker daemon/);
   });
@@ -453,6 +477,16 @@ esac
     expect(calls().filter((line) => line.includes("egress-proxy"))).toHaveLength(1);
     expect(off.env).toMatchObject(EGRESS_PROXY_ENV);
     expect(on.env).not.toHaveProperty("HTTPS_PROXY");
+    await pool.close();
+  });
+
+  it.skipIf(!built)("gives every container of a harness the CLI version the review picked", async () => {
+    const checkout = await mkdtemp(join(tmpdir(), "leveret-checkout-"));
+    chmodSync(checkout, 0o755);
+    const clis = { claude: { name: "claude-2.1.337", sha256: SHA } };
+    const pool = new HarnessPool({ checkout, docs: {}, sandbox: { sandbox: "container", runtime: "docker" }, env: { PATH: "/bin" }, clis, factory: (id) => new ScriptedHarness(async () => {}, undefined, id) });
+    await Promise.all([pool.get("claude", "on"), pool.get("claude", "off")]);
+    expect(calls().filter((line) => line.startsWith("run -d") && line.includes("volume-subpath=claude-2.1.337/.local/bin,readonly"))).toHaveLength(2);
     await pool.close();
   });
 

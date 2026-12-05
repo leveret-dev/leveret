@@ -1,6 +1,6 @@
 #shellcheck shell=sh
 # container/build.sh: picks the container runtime as the runner does (podman, then docker,
-# LEVERET_CONTAINER_RUNTIME overriding), so the images land where the runner looks for them.
+# LEVERET_CONTAINER_RUNTIME overriding), so the image lands where the runner looks for it.
 
 Describe 'container/build.sh runtime'
   setup() {
@@ -15,27 +15,27 @@ Describe 'container/build.sh runtime'
   }
   cleanup() { rm -rf "$fake"; }
   # The default selection, whatever runtime the caller's environment names.
-  build_default() { (unset LEVERET_CONTAINER_RUNTIME; PATH=$1 /bin/sh container/build.sh codex); }
+  build_default() { (unset LEVERET_CONTAINER_RUNTIME; PATH=$1 /bin/sh container/build.sh); }
   BeforeEach 'setup'
   AfterEach 'cleanup'
 
   It 'prefers podman'
     When run build_default "$fake/both"
-    The output should start with 'podman build --target codex -t leveret-codex:2'
+    The output should start with 'podman build -t leveret-harness:1'
   End
 
   It 'falls back to docker'
     When run build_default "$fake/docker"
-    The output should start with 'docker build --target codex -t leveret-codex:2'
+    The output should start with 'docker build -t leveret-harness:1'
   End
 
   It 'honours LEVERET_CONTAINER_RUNTIME'
-    When run env PATH="$fake/both" LEVERET_CONTAINER_RUNTIME=docker /bin/sh container/build.sh codex
-    The output should start with 'docker build --target codex'
+    When run env PATH="$fake/both" LEVERET_CONTAINER_RUNTIME=docker /bin/sh container/build.sh
+    The output should start with 'docker build -t'
   End
 
   It 'refuses an unknown runtime'
-    When run env PATH="$fake/both" LEVERET_CONTAINER_RUNTIME=lxc /bin/sh container/build.sh codex
+    When run env PATH="$fake/both" LEVERET_CONTAINER_RUNTIME=lxc /bin/sh container/build.sh
     The status should equal 2
     The error should include 'docker or podman'
   End
