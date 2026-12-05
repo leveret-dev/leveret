@@ -10,7 +10,6 @@ export const REVIEW_CACHE_VERSION = 1 as const;
 export const CACHE_ARTIFACTS = [
   "change-manifest",
   "project-facts",
-  "graph-toolchain",
   "scan-result",
   "evidence-pack",
   "guidance-selection",
@@ -294,9 +293,9 @@ export async function incrementalDependencyBoundary(repo: string, priorHead: str
   let fallback: string | null = null;
   if (policy) fallback = `policy, guidance, rule, card, or knowledge input changed: ${policy}`;
   else if (unsafe) fallback = `unknown dependency boundary for changed path: ${unsafe}`;
-  else if (source) fallback = `source changed; deterministic caller/graph completeness is not proven: ${source}`;
+  else if (source) fallback = `source changed; deterministic caller completeness is not proven: ${source}`;
   const docsOrTestsOnly = changed.length > 0 && changed.every((path) => DOC_EXTENSIONS.has(extname(path).toLowerCase()) || TEST_PATH.test(path));
-  const reusable: CacheArtifact[] = !fallback && docsOrTestsOnly ? ["project-facts", "graph-toolchain"] : [];
+  const reusable: CacheArtifact[] = !fallback && docsOrTestsOnly ? ["project-facts"] : [];
   if (fallback) {
     for (const path of await trackedPaths(repo)) {
       const reasons = affected.get(path) ?? new Set<string>();

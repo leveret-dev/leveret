@@ -77,7 +77,7 @@ describe("host-owned review cache", () => {
     const docsHead = git(fixture.repo, "rev-parse", "HEAD");
     const docs = await incrementalDependencyBoundary(fixture.repo, sourceHead, docsHead);
     expect(docs).toMatchObject({ full_recompute: false, fallback_reason: null });
-    expect(docs.reusable_artifacts).toEqual(["project-facts", "graph-toolchain"]);
+    expect(docs.reusable_artifacts).toEqual(["project-facts"]);
 
     writeFileSync(join(fixture.repo, ".leveret.yml"), "review: { enabled: true }\n");
     git(fixture.repo, "add", ".leveret.yml");

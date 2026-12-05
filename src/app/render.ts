@@ -1,6 +1,5 @@
 import { renderResolutions } from "./incremental.js";
 import type { Finding, ScanResult } from "../findings.js";
-import type { GraphStatus } from "./graph.js";
 import type { PostWalkLeadAccounting } from "../runner/post-walk-leads.js";
 
 // Rendering the verify output + scan result into the published review: tier-grouped
@@ -63,7 +62,6 @@ const byTier = (a: ReportItem, b: ReportItem) => TIER_ORDER[a.tier] - TIER_ORDER
 export function renderWalkthrough(
   v: VerifyOutput,
   scan: ScanResult,
-  graph?: GraphStatus,
 ): string {
   const all = [...v.report].sort(byTier);
   const outOfDiff = all.filter((r) => r.scope === "out-of-diff");
@@ -113,17 +111,6 @@ export function renderWalkthrough(
     s.push(`| \`${f.file}\` | ${f.verdict}${f.note ? ` — ${f.note}` : ""} |`);
   }
 
-  if (graph) {
-    // The graph is leveret's own capability, generated per-checkout at the exact
-    // reviewed commit — its absence is a reviewer deficiency worth reporting, never
-    // a property of the reviewed repo.
-    s.push(
-      "",
-      graph.ok
-        ? "Code graph: live (structural blast radius queried, not greped)."
-        : `Code graph: unavailable — ${graph.detail ?? "unknown"}; blast radius fell back to ast_search/grep.`,
-    );
-  }
   const capabilities = v.run_configuration?.capabilities;
   const discoveryMode = v.run_configuration?.discovery?.mode;
   if (discoveryMode) s.push("", `Discovery: ${discoveryMode}.`);
