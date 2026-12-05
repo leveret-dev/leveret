@@ -170,11 +170,11 @@ handlers["session/new"] = (m) => reply(m.id, { sessionId: "s-1", configOptions: 
   { id: "thought_level", category: "thought_level", type: "select", currentValue: "low" },
 ] });`;
 
-  it("keeps Antigravity's telemetry off unless LEVERET_ANTIGRAVITY_TELEMETRY is on, and its default customizations on", () => {
+  it("leaves Antigravity's telemetry to it unless LEVERET_ANTIGRAVITY_TELEMETRY turns it off, and keeps its default customizations", () => {
     const args = (env: Record<string, string>) => antigravityFlavor.args({ ...open, env }, true);
-    expect(args({})).toContain("--disable-telemetry");
-    expect(args({ LEVERET_ANTIGRAVITY_TELEMETRY: "off" })).toContain("--disable-telemetry");
+    expect(args({})).not.toContain("--disable-telemetry");
     expect(args({ LEVERET_ANTIGRAVITY_TELEMETRY: "on" })).not.toContain("--disable-telemetry");
+    expect(args({ LEVERET_ANTIGRAVITY_TELEMETRY: "0" })).toContain("--disable-telemetry");
     expect(args({}).join(" ")).not.toContain("customizations");
   });
 
@@ -184,7 +184,7 @@ handlers["session/new"] = (m) => reply(m.id, { sessionId: "s-1", configOptions: 
     expect(await collect(session.runTurn("review this", never))).toEqual([{ type: "terminal", status: "completed", usage: ZERO }]);
     const rec = fake.record();
     expect(rec.argv).toEqual([
-      "acp", "--gemini-dir", "/home/leveret/.gemini", "--app-data-dir", "antigravity-acp", "--disable-telemetry", "--sandbox",
+      "acp", "--gemini-dir", "/home/leveret/.gemini", "--app-data-dir", "antigravity-acp", "--sandbox",
     ]);
     expect(rec.env).toEqual({
       PATH: "/usr/bin:/bin", GEMINI_API_KEY: "g", HOME: "/home/leveret", GEMINI_HOME: "/home/leveret/.gemini",

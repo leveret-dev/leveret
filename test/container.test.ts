@@ -22,11 +22,26 @@ describe("harnessEnv", () => {
     ANTHROPIC_API_KEY: "a", CLAUDE_CODE_OAUTH_TOKEN: "o", CODEX_API_KEY: "c", OPENAI_API_KEY: "x", XAI_API_KEY: "g", GEMINI_API_KEY: "m", AWS_SECRET_ACCESS_KEY: "s", LEVERET_ANTIGRAVITY_TELEMETRY: "on",
   };
 
-  it("passes only PATH, LANG, TZ and the harness's own login and setting variables", () => {
+  it("passes only PATH, LANG, TZ, the harness's own login variables and its telemetry setting", () => {
     expect(harnessEnv("claude", host)).toEqual({ PATH: "/usr/bin", LANG: "C.UTF-8", TZ: "UTC", ANTHROPIC_API_KEY: "a", CLAUDE_CODE_OAUTH_TOKEN: "o" });
     expect(harnessEnv("codex", host)).toEqual({ PATH: "/usr/bin", LANG: "C.UTF-8", TZ: "UTC", CODEX_API_KEY: "c", OPENAI_API_KEY: "x" });
     expect(harnessEnv("grok", host)).toEqual({ PATH: "/usr/bin", LANG: "C.UTF-8", TZ: "UTC", XAI_API_KEY: "g" });
     expect(harnessEnv("antigravity", host)).toEqual({ PATH: "/usr/bin", LANG: "C.UTF-8", TZ: "UTC", GEMINI_API_KEY: "m", LEVERET_ANTIGRAVITY_TELEMETRY: "on" });
+  });
+
+  it("leaves telemetry to the harness unless LEVERET_<HARNESS>_TELEMETRY forces it, and refuses any other value", () => {
+    const quiet = { DISABLE_TELEMETRY: "1", DISABLE_ERROR_REPORTING: "1" };
+    for (const off of ["off", "false", "0", "OFF"]) {
+      expect(harnessEnv("claude", { LEVERET_CLAUDE_TELEMETRY: off })).toEqual({ LEVERET_CLAUDE_TELEMETRY: off, ...quiet });
+      expect(harnessEnv("grok", { LEVERET_GROK_TELEMETRY: off })).toEqual({ LEVERET_GROK_TELEMETRY: off, ...quiet, GROK_TELEMETRY_ENABLED: "0", GROK_TELEMETRY_TRACE_UPLOAD: "0" });
+    }
+    for (const on of ["on", "true", "1"]) {
+      expect(harnessEnv("claude", { LEVERET_CLAUDE_TELEMETRY: on })).toEqual({ LEVERET_CLAUDE_TELEMETRY: on });
+      expect(harnessEnv("grok", { LEVERET_GROK_TELEMETRY: on })).toEqual({ LEVERET_GROK_TELEMETRY: on, GROK_TELEMETRY_ENABLED: "1" });
+    }
+    // Each harness reads only its own setting.
+    expect(harnessEnv("codex", { LEVERET_CLAUDE_TELEMETRY: "off" })).toEqual({});
+    expect(() => harnessEnv("claude", { LEVERET_CLAUDE_TELEMETRY: "yes" })).toThrow('LEVERET_CLAUDE_TELEMETRY must be on, off, true, false, 1 or 0, not "yes"');
   });
 
   it("never passes GITHUB_TOKEN, the host HOME or an unknown variable", () => {
