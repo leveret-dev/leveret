@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync } from "node:fs";
-import { chmod, chown, mkdir, mkdtemp, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
+import { constants, existsSync } from "node:fs";
+import { chmod, chown, mkdir, mkdtemp, open, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import { homedir, hostname, tmpdir } from "node:os";
 import { basename, dirname, join, posix, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
@@ -408,6 +408,17 @@ function withoutRotated(text: string): unknown {
   return login;
 }
 
+/** Reads the login copy the harness may have replaced: only a small regular file, never a link, FIFO or device. */
+async function readCopy(path: string): Promise<string | undefined> {
+  const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const info = await file.stat();
+    return info.isFile() && info.size <= 1 << 20 ? await file.readFile("utf8") : undefined;
+  } finally {
+    await file.close();
+  }
+}
+
 /**
  * Writes a rotated copy back to the host file when it still names the same account, changed nothing but the
  * rotated fields, and the host file is still the one copied (compare-and-swap). The write goes to a temporary
@@ -415,7 +426,7 @@ function withoutRotated(text: string): unknown {
  * fails, it overwrites the real path in place.
  */
 async function returnLogin(id: HarnessId, login: LoginCopy): Promise<void> {
-  const after = await readFile(login.copy, "utf8").catch(() => undefined);
+  const after = await readCopy(login.copy).catch(() => undefined);
   if (after === undefined || after === login.original) return;
   const account = loginAccount(id, login.original);
   const why = account === undefined ? "Leveret cannot tell which account it names"

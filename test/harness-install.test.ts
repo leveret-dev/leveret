@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { LEVERET_IMAGE, resolveSandbox } from "../src/runner/container.js";
 import { HARNESS_CLI_PATHS } from "../src/runner/harness-env.js";
-import { autoupdateSettings, HARNESS_INSTALL, latestClis, scheduleUpdates, STORE_SCRIPT, storeArgs, UPDATE_SCRIPT, updateArgs, updateHarness } from "../src/runner/harness-install.js";
+import { autoupdateSettings, HARNESS_INSTALL, LATEST_SCRIPT, latestClis, scheduleUpdates, STORE_SCRIPT, storeArgs, UPDATE_SCRIPT, updateArgs, updateHarness } from "../src/runner/harness-install.js";
 
 describe("harness install settings", () => {
   it("reads LEVERET_<HARNESS>_AUTOUPDATE as never by default, hourly or daily, and refuses anything else", () => {
@@ -164,6 +164,8 @@ describe.skipIf(!runtime)("the update and store scripts", () => {
     expect(inStore("cat /cli/fake.latest")).toBe("fake-1.0.0\n");
     const sha = inStore("cat /cli/fake-1.0.0/.leveret-sha256");
     expect(sha).toMatch(/^[0-9a-f]{64}\n$/);
+    // What latestClis reads back from the store.
+    expect(inStore(`sh -c '${LATEST_SCRIPT}' sh fake other`)).toBe(`fake fake-1.0.0 ${sha.trim()}\nother - -\n`);
     // An unchanged version is not copied again, so nothing running from it changes.
     inStore("echo kept > /cli/fake-1.0.0/sentinel");
     expect(update("1.0.0")).toBe("fake-1.0.0");

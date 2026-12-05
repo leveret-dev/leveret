@@ -122,11 +122,13 @@ export async function updateHarness(runtime: ContainerRuntime, harness: HarnessI
   return (await runtimeCall(runtime, storeArgs(harness))).trim();
 }
 
+/** Prints `<harness> <name> <sha256>` per harness argument, `-` for both when it is not in the store. */
+export const LATEST_SCRIPT = 'for h; do n=$(cat "/cli/$h.latest" 2>/dev/null) && s=$(cat "/cli/$n/.leveret-sha256" 2>/dev/null) || { n=- s=-; }; printf "%s %s %s\\n" "$h" "$n" "$s"; done';
+
 /** Each harness's latest stored version, read once at a review's start; a harness without one is not installed. */
 export async function latestClis(runtime: ContainerRuntime, harnesses: readonly HarnessId[]): Promise<Partial<Record<HarnessId, HarnessCli>>> {
   if (harnesses.length === 0) return {};
-  const script = 'for h; do n=$(cat "/cli/$h.latest" 2>/dev/null) && s=$(cat "/cli/$n/.leveret-sha256" 2>/dev/null) || { n=- s=-; }; printf "%s %s %s\\n" "$h" "$n" "$s"; done';
-  const out = await runtimeCall(runtime, ["run", "--rm", "--pull", "never", "--network", "none", "-v", `${CLI_VOLUME}:/cli:ro`, LEVERET_IMAGE, "sh", "-c", script, "sh", ...harnesses]);
+  const out = await runtimeCall(runtime, ["run", "--rm", "--pull", "never", "--network", "none", "-v", `${CLI_VOLUME}:/cli:ro`, LEVERET_IMAGE, "sh", "-c", LATEST_SCRIPT, "sh", ...harnesses]);
   const found: Partial<Record<HarnessId, HarnessCli>> = {};
   for (const line of out.trim().split("\n")) {
     const [harness, name, sha256] = line.split(" ") as [HarnessId, string, string];
