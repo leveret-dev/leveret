@@ -179,7 +179,6 @@ describe("rendering", () => {
     expect(md).toMatch(/dropped/i);
   });
 
-
   it("publishes runner capability degradation instead of hiding it in the raw artifact", () => {
     const output: VerifyOutput = {
       ...verifyOutput,
