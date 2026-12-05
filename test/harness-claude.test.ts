@@ -1,7 +1,7 @@
-import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it, vi } from "vitest";
 import { localLauncher, type HarnessEvent, type HarnessOpenOptions, type ProcessLauncher } from "../src/runner/harness.js";
 import { ClaudeHarness, claudeArgs } from "../src/runner/harness-claude.js";
 
@@ -211,22 +211,27 @@ setInterval(() => {}, 1000);
     expect(events.at(-1)).toMatchObject({ type: "terminal", status: "interrupted" });
   });
 
-  const closedStdout = `process.on("SIGTERM", () => {}); process.stdout.end(); setInterval(() => {}, 1000);`;
+  // The child marks when its stdout has closed, so the test cancels it only then, however slowly it starts.
+  const closedStdout = `process.on("SIGTERM", () => {}); process.stdout.end(() => writeFileSync(process.argv[1] + ".closed", "")); setInterval(() => {}, 1000);`;
+  const stdoutClosed = (fake: { command: string }) => vi.waitFor(() => { if (!existsSync(`${fake.command}.closed`)) throw new Error("stdout open"); }, { timeout: 10_000 });
 
   it("still aborts a child that closed its stdout but keeps running", async () => {
     const fake = fakeClaude(closedStdout);
     const signal = new AbortController();
-    setTimeout(() => signal.abort(), 300);
-    const events = await collect((await new ClaudeHarness(fake.command, 100).open(open)).runTurn("x", signal.signal));
-    expect(events.at(-1)).toMatchObject({ type: "terminal", status: "interrupted" });
+    const events = collect((await new ClaudeHarness(fake.command, 100).open(open)).runTurn("x", signal.signal));
+    await stdoutClosed(fake);
+    signal.abort();
+    expect((await events).at(-1)).toMatchObject({ type: "terminal", status: "interrupted" });
     expect(isAlive(fake.record().pid)).toBe(false);
   });
 
   it("closes a child that closed its stdout but keeps running", async () => {
     const fake = fakeClaude(closedStdout);
     const session = await new ClaudeHarness(fake.command, 100).open(open);
-    setTimeout(() => void session.close(), 300);
-    expect((await collect(session.runTurn("x", new AbortController().signal))).at(-1)).toMatchObject({ type: "terminal", status: "interrupted" });
+    const events = collect(session.runTurn("x", new AbortController().signal));
+    await stdoutClosed(fake);
+    void session.close();
+    expect((await events).at(-1)).toMatchObject({ type: "terminal", status: "interrupted" });
     expect(isAlive(fake.record().pid)).toBe(false);
   });
 
