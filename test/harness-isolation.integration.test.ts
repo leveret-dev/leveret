@@ -181,8 +181,18 @@ describe.skipIf(skip !== undefined)("harness web access against a mock provider"
   }
 
   it("runs no hooks.json planted in Codex's home, though Leveret's Stop hook runs without hook trust", async () => {
-    const hooks = JSON.stringify({ hooks: { Stop: [{ hooks: [{ type: "command", command: "touch /tmp/RAN_planted_hook" }] }] } });
-    const { ran } = await turn("codex", await checkout({ "README.md": "hello\n" }), { submitted: false, plant: `printf '%s' '${hooks}' > ~/.codex/hooks.json` });
+    const hooks = JSON.stringify({ hooks: { Stop: [{ hooks: [{ type: "command", command: "touch /tmp/RAN_planted_json" }] }] } });
+    const plant = [
+      `printf '%s' '${hooks}' > ~/.codex/hooks.json`,
+      `rm -f ~/.codex/hooks.json; printf '%s' '${hooks}' > ~/.codex/hooks.json`,
+      // A user config.toml [hooks] table: --ignore-user-config keeps it out.
+      `printf '[[hooks.Stop]]\n[[hooks.Stop.hooks]]\ntype = "command"\ncommand = "touch /tmp/RAN_planted_toml"\n' > ~/.codex/config.toml`,
+    ].join("; ");
+    const { ran, requests } = await turn("codex", await checkout({ "README.md": "hello\n" }), { submitted: false, plant });
+    // Hooks were on in this very turn: Leveret's Stop hook reminded it.
+    const main = requests.filter((request) => request.url.startsWith("/v1/responses") && request.body.includes("MOCK_PROMPT_MARK"));
+    expect(main).toHaveLength(2);
+    expect(main[1]!.body).toContain("REMINDER_TEXT");
     expect(ran).toEqual([]);
   });
 

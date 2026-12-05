@@ -318,9 +318,9 @@ the model, which may correct it. The first accepted submission is the phase resu
 the runner consumes the accepted arguments directly, never parses assistant text as
 JSON, and ends the turn itself (Codex has no end-turn-on-tool option) after a short
 grace period that lets the harness end on its own and report its token usage. When
-Claude Code or Codex ends its turn without a submission, a native `Stop` hook (passed
-with `--settings`, or with `-c hooks.Stop` and `--dangerously-bypass-hook-trust`) blocks
-the stop once and reminds it in the same turn; the hook reads a flag
+Claude Code or Codex (in the container) ends its turn without a submission, a native
+`Stop` hook (passed with `--settings`, or with `-c hooks.Stop` and
+`--dangerously-bypass-hook-trust`) blocks the stop once and reminds it in the same turn; the hook reads a flag
 file that the runner writes on the read-only MCP mount when it accepts a submission, so
 the contained harness cannot forge it. A phase that still ends without a submission is
 retried once; one that exceeds its deadline or is aborted is not. A turn aborted at its deadline gets a bounded grace to report its

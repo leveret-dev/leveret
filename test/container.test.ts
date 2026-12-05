@@ -97,6 +97,9 @@ describe("prepareRun", () => {
     const run = await prepareRun({ harness: "codex", checkout, web: "off" });
     runs.push(run);
     expect(await readFile(join(run.work, "AGENTS.md"), "utf8")).toBe(standingInstructions([], "off"));
+    // Codex runs Leveret's Stop hook without hook trust, so its hooks.json is Leveret's: an empty object, read-only.
+    expect(run.pinned).toContain(".codex/hooks.json");
+    expect(await readFile(join(run.dir, "pinned", ".codex", "hooks.json"), "utf8")).toBe("{}\n");
   });
 
   it("gives Claude Code the standing instructions as its user-level CLAUDE.md and nothing else in its config directory", async () => {

@@ -71,7 +71,7 @@ describe("CodexHarness", () => {
     expect(rec.argv.join(" ")).not.toContain('"t"');
   });
 
-  it("swaps --disable hooks for Leveret's own Stop hook, run without hook trust, only when a reminder is set", async () => {
+  it("swaps --disable hooks for Leveret's own Stop hook, run without hook trust, only in the container and when a reminder is set", async () => {
     const { codexArgs, codexEnv } = await import("../src/runner/harness-codex.js");
     const reminder = { flag: "/run/leveret/p1.sock.submitted", prompt: "call the submission tool" };
     const args = codexArgs({ ...open, reminder }, true);
@@ -82,6 +82,9 @@ describe("CodexHarness", () => {
     expect(hook).toBeLessThan(args.indexOf("-"));
     expect(codexEnv({ ...open, reminder })).toMatchObject({ LEVERET_SUBMITTED_FLAG: reminder.flag, LEVERET_STOP_REMINDER: JSON.stringify({ decision: "block", reason: reminder.prompt }) });
     expect(codexArgs(open, true).join(" ")).not.toContain("hook-trust");
+    // On the host nothing pins $CODEX_HOME/hooks.json, so hooks stay off.
+    expect(codexArgs({ ...open, reminder }, false).join(" ")).toContain("--disable hooks");
+    expect(codexArgs({ ...open, reminder }, false).join(" ")).not.toContain("hook-trust");
   });
 
   it("sends effort off as Codex's none", async () => {
