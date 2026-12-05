@@ -1016,12 +1016,6 @@ export async function runReview(options: ReviewOptions): Promise<void> {
     }
     const preparationDurationMs = Math.max(0, performance.now() - wallStartedAt);
 
-    const serenaManifest = env.LEVERET_SERENA_BUNDLE
-      ? join(env.LEVERET_SERENA_BUNDLE, "leveret-lsp-manifest.json")
-      : undefined;
-    const serenaBundleSha256 = serenaManifest && existsSync(serenaManifest)
-      ? createHash("sha256").update(await readFile(serenaManifest)).digest("hex")
-      : undefined;
     const indexProblem = startupIndexProblem({
       required: env.LEVERET_REQUIRE_INDEXES === "1",
       serenaTools: serena?.tools.length ?? 0,
@@ -1047,7 +1041,6 @@ export async function runReview(options: ReviewOptions): Promise<void> {
       memoryRepo: trusted.root,
       base: pinnedBase,
       evidence,
-      serenaBundleSha256,
     });
     // Antigravity has no switch for its web tools: without web access it would keep them, and they may run at the provider.
     const webless = active.find((agent) => web[agent].web === "off" && routing.routes[agent].harness === "antigravity");

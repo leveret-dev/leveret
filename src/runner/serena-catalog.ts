@@ -25,18 +25,16 @@ export interface SerenaServer {
   files: Record<string, string>;
   /** Toolchains `leveret-serena install` provides for it (`TOOLCHAINS`). */
   toolchains?: string[];
-  /** It builds, loads or evaluates checkout code (build scripts, Gemfiles, Package.swift, MSBuild): container only. */
-  runsProjectCode?: boolean;
   /** Staged only when asked for by id: it overlaps a default server's files, or needs something only the operator has. */
   optional?: boolean;
 }
 
 /** Where the volume is mounted, in the install container and the review's Serena container alike. */
 export const LSP_ROOT = "/lsp";
-const T = `${LSP_ROOT}/toolchains`;
+const TOOLCHAIN_ROOT = `${LSP_ROOT}/toolchains`;
 
 export interface Toolchain {
-  /** POSIX sh run as root in the install container, with `$ARCH` set to `x86_64` or `aarch64`; installs into `$T/<name>`. */
+  /** POSIX sh run as root in the install container, with `$ARCH` set to `x86_64` or `aarch64`; installs under `TOOLCHAIN_ROOT`. */
   install: string;
   /** Directories it adds to PATH. */
   path: string[];
@@ -54,37 +52,37 @@ export const TOOLCHAINS: Record<string, Toolchain> = {
 set -- $rel
 curl -fsSLo /tmp/go.tgz "https://go.dev/dl/$1"
 echo "$2  /tmp/go.tgz" | sha256sum -c -
-rm -rf ${T}/go && mkdir -p ${T}/go && tar -xzf /tmp/go.tgz -C ${T}/go --strip-components=1 && rm /tmp/go.tgz
-GOBIN=${T}/go/bin GOPATH=/tmp/gopath GOTOOLCHAIN=local ${T}/go/bin/go install golang.org/x/tools/gopls@latest`,
-    path: [`${T}/go/bin`],
-    env: { GOROOT: `${T}/go`, GOTOOLCHAIN: "local", GOPROXY: "off", CGO_ENABLED: "0" },
+rm -rf ${TOOLCHAIN_ROOT}/go && mkdir -p ${TOOLCHAIN_ROOT}/go && tar -xzf /tmp/go.tgz -C ${TOOLCHAIN_ROOT}/go --strip-components=1 && rm /tmp/go.tgz
+GOBIN=${TOOLCHAIN_ROOT}/go/bin GOPATH=/tmp/gopath GOTOOLCHAIN=local ${TOOLCHAIN_ROOT}/go/bin/go install golang.org/x/tools/gopls@latest`,
+    path: [`${TOOLCHAIN_ROOT}/go/bin`],
+    env: { GOROOT: `${TOOLCHAIN_ROOT}/go`, GOTOOLCHAIN: "local", GOPROXY: "off", CGO_ENABLED: "0" },
   },
   rust: {
-    install: `curl -fsSL https://sh.rustup.rs | RUSTUP_HOME=${T}/rustup CARGO_HOME=${T}/cargo sh -s -- -y --no-modify-path --profile minimal --component rust-analyzer,rust-src`,
-    path: [`${T}/cargo/bin`],
-    env: { RUSTUP_HOME: `${T}/rustup`, CARGO_HOME: `${T}/cargo`, CARGO_NET_OFFLINE: "true" },
+    install: `curl -fsSL https://sh.rustup.rs | RUSTUP_HOME=${TOOLCHAIN_ROOT}/rustup CARGO_HOME=${TOOLCHAIN_ROOT}/cargo sh -s -- -y --no-modify-path --profile minimal --component rust-analyzer,rust-src`,
+    path: [`${TOOLCHAIN_ROOT}/cargo/bin`],
+    env: { RUSTUP_HOME: `${TOOLCHAIN_ROOT}/rustup`, CARGO_HOME: `${TOOLCHAIN_ROOT}/cargo`, CARGO_NET_OFFLINE: "true" },
   },
   java: {
     install: `a=x64; [ "$ARCH" = aarch64 ] && a=aarch64
 curl -fsSLo /tmp/jdk.tgz "https://api.adoptium.net/v3/binary/latest/21/ga/linux/$a/jdk/hotspot/normal/eclipse"
-rm -rf ${T}/java && mkdir -p ${T}/java && tar -xzf /tmp/jdk.tgz -C ${T}/java --strip-components=1 && rm /tmp/jdk.tgz`,
-    path: [`${T}/java/bin`],
-    env: { JAVA_HOME: `${T}/java` },
+rm -rf ${TOOLCHAIN_ROOT}/java && mkdir -p ${TOOLCHAIN_ROOT}/java && tar -xzf /tmp/jdk.tgz -C ${TOOLCHAIN_ROOT}/java --strip-components=1 && rm /tmp/jdk.tgz`,
+    path: [`${TOOLCHAIN_ROOT}/java/bin`],
+    env: { JAVA_HOME: `${TOOLCHAIN_ROOT}/java` },
   },
   dotnet: {
-    install: `curl -fsSL https://dot.net/v1/dotnet-install.sh | DOTNET_CLI_TELEMETRY_OPTOUT=1 bash -s -- --channel 10.0 --install-dir ${T}/dotnet --no-path`,
-    path: [`${T}/dotnet`],
-    env: { DOTNET_ROOT: `${T}/dotnet`, DOTNET_CLI_TELEMETRY_OPTOUT: "1", DOTNET_SYSTEM_GLOBALIZATION_INVARIANT: "1", DOTNET_NOLOGO: "1" },
+    install: `curl -fsSL https://dot.net/v1/dotnet-install.sh | DOTNET_CLI_TELEMETRY_OPTOUT=1 bash -s -- --channel 10.0 --install-dir ${TOOLCHAIN_ROOT}/dotnet --no-path`,
+    path: [`${TOOLCHAIN_ROOT}/dotnet`],
+    env: { DOTNET_ROOT: `${TOOLCHAIN_ROOT}/dotnet`, DOTNET_CLI_TELEMETRY_OPTOUT: "1", DOTNET_SYSTEM_GLOBALIZATION_INVARIANT: "1", DOTNET_NOLOGO: "1" },
   },
   deno: {
-    install: `curl -fsSL https://deno.land/install.sh | DENO_INSTALL=${T}/deno sh -s -- -y --no-modify-path`,
-    path: [`${T}/deno/bin`],
+    install: `curl -fsSL https://deno.land/install.sh | DENO_INSTALL=${TOOLCHAIN_ROOT}/deno sh -s -- -y --no-modify-path`,
+    path: [`${TOOLCHAIN_ROOT}/deno/bin`],
     env: { DENO_NO_UPDATE_CHECK: "1" },
   },
   lean: {
-    install: `curl -fsSL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | ELAN_HOME=${T}/elan sh -s -- -y --no-modify-path --default-toolchain stable`,
-    path: [`${T}/elan/bin`],
-    env: { ELAN_HOME: `${T}/elan` },
+    install: `curl -fsSL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | ELAN_HOME=${TOOLCHAIN_ROOT}/elan sh -s -- -y --no-modify-path --default-toolchain stable`,
+    path: [`${TOOLCHAIN_ROOT}/elan/bin`],
+    env: { ELAN_HOME: `${TOOLCHAIN_ROOT}/elan` },
   },
 };
 
@@ -94,16 +92,24 @@ rm -rf ${T}/java && mkdir -p ${T}/java && tar -xzf /tmp/jdk.tgz -C ${T}/java --s
  * Serena's \`ls_path\` at the venv's entrypoint.
  */
 export const PYPI_SERVERS: Record<string, { package: string; entrypoint: string }> = {
-  python: { package: "pyright[nodejs]==1.1.403", entrypoint: "pyright-langserver" },
-  python_ty: { package: "ty==0.0.25", entrypoint: "ty" },
-  python_pyrefly: { package: "pyrefly==1.2.0", entrypoint: "pyrefly" },
-  python_basedpyright: { package: "basedpyright==1.39.9", entrypoint: "basedpyright-langserver" },
-  fortran: { package: "fortls==3.2.2", entrypoint: "fortls" },
-  julia_fatou: { package: "fatou==0.18.0", entrypoint: "fatou" },
+  // The nodejs extra bundles the Node.js pyright runs on, so nothing is fetched at first launch.
+  python: { package: "pyright[nodejs]", entrypoint: "pyright-langserver" },
+  python_ty: { package: "ty", entrypoint: "ty" },
+  python_pyrefly: { package: "pyrefly", entrypoint: "pyrefly" },
+  python_basedpyright: { package: "basedpyright", entrypoint: "basedpyright-langserver" },
+  fortran: { package: "fortls", entrypoint: "fortls" },
+  julia_fatou: { package: "fatou", entrypoint: "fatou" },
 };
 
 /** The venv entrypoint of a PyPI server on the volume. */
 export const pypiServerPath = (id: string): string => `${LSP_ROOT}/venvs/${id}/bin/${PYPI_SERVERS[id]!.entrypoint}`;
+
+/**
+ * Servers that start on an unsandboxed host (`--sandbox=none`): they read checkout files but never build, load or
+ * evaluate them. Any other server may run checkout code (build scripts, analyzer plugins, workspace config), so it
+ * starts only in Serena's container or on a host the operator vouches for as a sandbox (LEVERET_SANDBOXED=1).
+ */
+export const HOST_SERVERS = new Set(["typescript", "php", "bash", "yaml", "json", "html"]);
 
 /** The server's one-line description, so the operator sees what is downloaded before it is. */
 export function describeServer(server: SerenaServer): string {

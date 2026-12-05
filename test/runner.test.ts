@@ -23,6 +23,7 @@ import {
 import { assembleVerifierOutput, completeVerificationCoverage, mergeVerificationCoverage, normalizeVerifyOutput, verifySchemaGaps } from "../src/runner/verify-output.js";
 import {
   buildSerenaArgs,
+  connectSerena,
   createSerenaRuntimeHome,
   createSerenaShadowProject,
   prepareSerenaProject,
@@ -32,6 +33,7 @@ import {
 } from "../src/runner/serena.js";
 import { describeServer, selectServers } from "../src/runner/serena-catalog.js";
 import { SERENA_SERVERS } from "../src/runner/serena-servers.js";
+import { parseInstallOutput } from "../src/runner/serena-install.js";
 import { buildEvidenceTools } from "./evidence-tools.js";
 import { localLauncher, type ProcessLauncher } from "../src/runner/harness.js";
 import { buildLeveretTools } from "../src/runner/tools.js";
@@ -742,6 +744,11 @@ describe("Serena headless and offline staging", () => {
     expect(describeServer(SERENA_SERVERS.find((server) => server.id === "go")!)).toMatch(/^go: gopls \(toolchain installed by Leveret \(go\); license: BSD-3-Clause\)$/);
   });
 
+  it("reads the install script's verdict for each server and ignores its progress output", () => {
+    const out = "Resolved 3 packages\nSTAGED typescript\nUNAVAILABLE ruby ruby: not found on PATH\nUNAVAILABLE go\nSTAGED  \nSTAGED python\n";
+    expect(parseInstallOutput(out)).toEqual({ staged: ["typescript", "python"], unavailable: { ruby: "ruby: not found on PATH", go: "staging failed" } });
+  });
+
   it("refuses dynamic downloads without treating checkout .serena as runtime configuration", async () => {
     const { existsSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } = await import("node:fs");
     const { tmpdir } = await import("node:os");
@@ -803,8 +810,8 @@ describe("Serena headless and offline staging", () => {
     try {
       const shadow = await createSerenaShadowProject(repo);
       const manifest = { languages: ["php", "typescript", "rust"] };
-      // On a host not vouched for as a sandbox, rust-analyzer (which runs build scripts) stays off.
-      expect(await prepareSerenaProject(repo, join(shadow, ".serena"), manifest, { projectCode: false })).toEqual({ languages: ["php"], skipped: { rust: expect.stringContaining("runs checkout code") } });
+      // On a host not vouched for as a sandbox, only the HOST_SERVERS start: rust-analyzer runs build scripts.
+      expect(await prepareSerenaProject(repo, join(shadow, ".serena"), manifest, { projectCode: false })).toEqual({ languages: ["php"], seedFiles: { php: "plugin.inc" }, skipped: { rust: expect.stringContaining("unsandboxed host") } });
       expect(lstatSync(join(shadow, "plugin.inc")).isSymbolicLink()).toBe(true);
       expect(existsSync(join(repo, ".serena"))).toBe(false);
       const config = readFileSync(join(shadow, ".serena", "project.yml"), "utf8");
@@ -812,7 +819,7 @@ describe("Serena headless and offline staging", () => {
       expect(config).toContain('file_filter:');
       expect(config).toContain('  - .inc');
       expect(config).not.toContain("ls_path");
-      expect((await prepareSerenaProject(repo, join(shadow, ".serena"), manifest, { projectCode: true, lsPaths: { rust: "/lsp/ra" } })).languages).toEqual(["rust", "php"]);
+      expect((await prepareSerenaProject(repo, join(shadow, ".serena"), manifest, { projectCode: true, lsPaths: { rust: "/lsp/ra" } })).seedFiles).toEqual({ rust: "lib.rs", php: "plugin.inc" });
       expect(readFileSync(join(shadow, ".serena", "project.yml"), "utf8")).toContain("ls_path: /lsp/ra");
       rmSync(shadow, { recursive: true, force: true });
     } finally {
@@ -859,6 +866,46 @@ describe("Serena headless and offline staging", () => {
       expect(config).toContain("web_dashboard: false");
       expect(config).toMatch(/projects:\s*\[\]/);
     } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps the languages that index when another one fails at startup", async () => {
+    const root = mkdtempSync(join(tmpdir(), "leveret-serena-partial-"));
+    const repo = join(root, "repo");
+    const bundle = join(root, "bundle");
+    const fake = join(root, "serena-fake.mjs");
+    mkdirSync(repo);
+    mkdirSync(join(bundle, "language_servers", "static"), { recursive: true });
+    writeFileSync(join(bundle, "serena_config.yml"), "projects: []\n");
+    writeFileSync(join(bundle, "leveret-lsp-manifest.json"), JSON.stringify({ languages: ["typescript", "bash"] }));
+    writeFileSync(join(repo, "main.ts"), "export const a = 1;\n");
+    writeFileSync(join(repo, "run.sh"), "echo hi\n");
+    // A Serena whose bash server cannot index anything.
+    const sdk = join(process.cwd(), "node_modules/@modelcontextprotocol/sdk/dist/esm/server");
+    writeFileSync(fake, `#!/usr/bin/env node
+import { Server } from ${JSON.stringify(`${sdk}/index.js`)};
+import { StdioServerTransport } from ${JSON.stringify(`${sdk}/stdio.js`)};
+import { CallToolRequestSchema, ListToolsRequestSchema } from ${JSON.stringify(join(process.cwd(), "node_modules/@modelcontextprotocol/sdk/dist/esm/types.js"))};
+const server = new Server({ name: "fake-serena", version: "0" }, { capabilities: { tools: {} } });
+server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: [{ name: "get_symbols_overview", inputSchema: { type: "object" } }] }));
+server.setRequestHandler(CallToolRequestSchema, async ({ params }) => params.arguments.relative_path.endsWith(".sh")
+  ? { isError: true, content: [{ type: "text", text: "bash server crashed" }] }
+  : { content: [{ type: "text", text: "[]" }] });
+await server.connect(new StdioServerTransport());
+`);
+    chmodSync(fake, 0o755);
+    const previous = process.env.LEVERET_SERENA_BUNDLE;
+    process.env.LEVERET_SERENA_BUNDLE = bundle;
+    try {
+      const bridge = await connectSerena(repo, root, fake, 30_000);
+      expect(bridge.indexing).toEqual({ languages: ["typescript"], seedFiles: { typescript: "main.ts" }, skipped: { bash: expect.stringContaining("bash server crashed") } });
+      expect(bridge.tools.map((tool) => tool.name)).toEqual(["lsp_get_symbols_overview"]);
+      expect(bridge.manifestSha256).toMatch(/^[0-9a-f]{64}$/);
+      await bridge.close();
+    } finally {
+      if (previous === undefined) delete process.env.LEVERET_SERENA_BUNDLE;
+      else process.env.LEVERET_SERENA_BUNDLE = previous;
       rmSync(root, { recursive: true, force: true });
     }
   });

@@ -447,7 +447,8 @@ Serena runs in a per-review container with no network, reading a disposable
 symlink tree of the checkout and the read-only `leveret-serena` volume, and writes
 configuration/cache only under its own `/tmp`. Leveret creates a fresh
 `SERENA_HOME`, launches the symlink tree as the active project, and successfully queries one representative
-source file for every detected packaged language before exposing any model phase.
+source file for every detected packaged language before exposing any model phase; a language whose query fails
+is recorded as skipped and the rest stay available.
 Runtime LSP downloads are refused. Its dashboard, HTTP server, GUI, tray manager,
 and anonymous usage reporting are disabled. The runner records durable index
 identity, warmup seeds, and tool metrics.

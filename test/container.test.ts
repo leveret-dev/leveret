@@ -4,7 +4,7 @@ import { lstat, mkdtemp, readdir, readFile, readlink, stat } from "node:fs/promi
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { CONTAINER_UID, containerIdentity, containerLimits, containerLauncher, effectiveLimits, EGRESS_PROXY_ENV, egressProxyArgs, execArgs, LEVERET_IMAGE, LEVERET_PACKAGE_DIR, netLockArgs, PROXY_UID, resolveSandbox, runArgs, SERENA_VOLUME, shareWithContainer, startContainer, startSerenaContainer, type ContainerLimits, type ContainerSpec } from "../src/runner/container.js";
+import { CONTAINER_UID, containerIdentity, containerLimits, containerLauncher, effectiveLimits, EGRESS_PROXY_ENV, egressProxyArgs, execArgs, LEVERET_IMAGE, LEVERET_PACKAGE_DIR, netLockArgs, PROXY_UID, resolveSandbox, runArgs, SERENA_VOLUME, SERENA_SETUP, shareWithContainer, startContainer, startSerenaContainer, type ContainerLimits, type ContainerSpec } from "../src/runner/container.js";
 import { HarnessPool } from "../src/runner/runner.js";
 import { ScriptedHarness } from "./scripted-harness.js";
 import { HARNESS_CLI_PATHS, HARNESS_PROVIDER_HOSTS, HARNESS_SETTINGS_DIR, harnessEnv } from "../src/runner/harness-env.js";
@@ -335,6 +335,35 @@ esac
     return run;
   };
 
+  it("builds Serena's project from checkout files only, never the checkout's .serena, symlinks or skipped directories", async () => {
+    const root = mkdtempSync(join(tmpdir(), "leveret-serena-setup-"));
+    const at = (path: string) => join(root, path);
+    mkdirSync(at("checkout/.serena"), { recursive: true });
+    mkdirSync(at("checkout/src/build"), { recursive: true });
+    mkdirSync(at("checkout/-rf"), { recursive: true });
+    mkdirSync(at("config"));
+    mkdirSync(at("lsp/static/LuaLanguageServer/lua/bin"), { recursive: true });
+    writeFileSync(at("checkout/.serena/project.yml"), "hostile\n");
+    writeFileSync(at("checkout/src/main.go"), "package main\n");
+    writeFileSync(at("checkout/src/build/gen.go"), "package build\n");
+    writeFileSync(at("checkout/-rf/$(touch pwned).go"), "package x\n");
+    symlinkSync("/etc/passwd", at("checkout/src/passwd.go"));
+    writeFileSync(at("config/project.yml"), "leveret\n");
+    writeFileSync(at("config/serena_config.yml"), "projects: []\n");
+    writeFileSync(at("lsp/static/LuaLanguageServer/lua/bin/lua-language-server"), "binary\n");
+    const script = SERENA_SETUP.replaceAll("/leveret-checkout", at("checkout")).replaceAll("/tmp/leveret-project", at("project"))
+      .replaceAll("/tmp/home", at("home")).replaceAll("/config/", `${at("config")}/`).replaceAll("/lsp/home/language_servers", at("lsp"));
+    execFileSync("sh", ["-c", script], { cwd: root });
+    expect(readFileSync(at("project/.serena/project.yml"), "utf8")).toBe("leveret\n");
+    expect(await readlink(at("project/src/main.go"))).toBe(`${at("checkout")}/./src/main.go`);
+    expect(await readlink(at("project/-rf/$(touch pwned).go"))).toBe(`${at("checkout")}/./-rf/$(touch pwned).go`);
+    expect(existsSync(at("project/src/build"))).toBe(false);
+    expect(existsSync(at("project/src/passwd.go"))).toBe(false);
+    expect(existsSync(at("checkout/pwned")) || existsSync(at("pwned"))).toBe(false);
+    expect((await lstat(at("home/language_servers/static/LuaLanguageServer/lua/bin/lua-language-server"))).isSymbolicLink()).toBe(false);
+    expect((await lstat(at("home/language_servers/static/LuaLanguageServer/lua/bin"))).isDirectory()).toBe(true);
+  });
+
   it("starts Serena with no network or capabilities and only /tmp writable, the checkout, config and volume read-only", async () => {
     const checkout = await mkdtemp(join(tmpdir(), "leveret-checkout-"));
     const config = await mkdtemp(join(tmpdir(), "leveret-serena-config-"));
@@ -343,7 +372,7 @@ esac
     expect(started).toContain("--network none --cap-drop ALL --security-opt no-new-privileges");
     expect(started).toContain("--read-only --tmpfs /tmp:size=4g,exec");
     expect(started).toContain(`--mount type=volume,src=${SERENA_VOLUME},dst=/lsp,readonly`);
-    expect(started).toContain(`-v ${checkout}:/checkout:ro -v ${config}:/config:ro`);
+    expect(started).toContain(`-v ${checkout}:/leveret-checkout:ro -v ${config}:/config:ro`);
     await serena.exec(["true"]);
     expect(calls().at(-1)).toBe(`exec --user ${serena.user} ${serena.name} true`);
     await serena.stop();
