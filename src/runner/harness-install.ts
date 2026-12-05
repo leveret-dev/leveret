@@ -108,7 +108,9 @@ export function storeArgs(harness: HarnessId): string[] {
   return [
     "run", "--rm", "--pull", "never", "--network", "none",
     "-v", `${homeVolume(harness)}:${CONTAINER_HOME}:ro`, "-v", `${CLI_VOLUME}:/cli`, "-e", `HOME=${CONTAINER_HOME}`,
-    "-e", `LEVERET_HARNESS=${harness}`, LEVERET_IMAGE, "sh", "-c", STORE_SCRIPT, "sh", ...HARNESS_CLI_PATHS[harness],
+    // The image's PATH starts in the installer-written home: only the image's own programs may write the store.
+    "-e", "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", "-e", `LEVERET_HARNESS=${harness}`,
+    LEVERET_IMAGE, "/bin/sh", "-c", STORE_SCRIPT, "sh", ...HARNESS_CLI_PATHS[harness],
   ];
 }
 

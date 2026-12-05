@@ -27,7 +27,7 @@ describe("harness install settings", () => {
     expect(argv.slice(argv.indexOf(LEVERET_IMAGE))).toEqual([LEVERET_IMAGE, "sh", "-c", UPDATE_SCRIPT]);
     const store = storeArgs("grok");
     expect(store).toEqual(expect.arrayContaining(["--network", "none", "-v", "leveret-harness-home-grok:/home/leveret:ro", "-v", "leveret-harness-cli:/cli"]));
-    expect(store.slice(store.indexOf(LEVERET_IMAGE))).toEqual([LEVERET_IMAGE, "sh", "-c", STORE_SCRIPT, "sh", ...HARNESS_CLI_PATHS.grok]);
+    expect(store.slice(store.indexOf(LEVERET_IMAGE))).toEqual([LEVERET_IMAGE, "/bin/sh", "-c", STORE_SCRIPT, "sh", ...HARNESS_CLI_PATHS.grok]);
   });
 });
 
@@ -127,8 +127,10 @@ describe.skipIf(!runtime)("the update and store scripts", () => {
 
   /** One store run of `paths` from the home; returns the run's result. */
   const storeRun = (paths = [".local/bin"]) => spawnSync(runtime!, [
-    "run", "--rm", "--network", "none", "-v", `${home}:/home/leveret:ro`, "-v", `${store}:/cli`, "-e", "HOME=/home/leveret",
-    "-e", "LEVERET_HARNESS=fake", LEVERET_IMAGE, "sh", "-c", STORE_SCRIPT, "sh", ...paths,
+    ...storeArgs("grok").slice(0, -HARNESS_CLI_PATHS.grok.length).map((arg) => ({
+      "leveret-harness-home-grok:/home/leveret:ro": `${home}:/home/leveret:ro`, "leveret-harness-cli:/cli": `${store}:/cli`, "LEVERET_HARNESS=grok": "LEVERET_HARNESS=fake",
+    })[arg] ?? arg),
+    ...paths,
   ], { encoding: "utf8" });
   /**
    * One run of the update script with a fake CLI whose installer writes version `version` (followed by a comma, as a
@@ -204,12 +206,22 @@ describe.skipIf(!runtime)("the update and store scripts", () => {
     for (const path of [".grok/bin", ".linked/bin"]) expect(storeRun([path]).stderr).toContain(`not a directory of its own: ${path}`);
     expect(inStore("ls -d /cli/fake-3.0.0 2>&1")).toMatch(/No such file/);
     inHome("echo 1.0.0 > /home/leveret/.leveret-version");
-    // What the failed copy left is cleared by the next run.
+    // What an interrupted copy left is cleared by the next run.
+    inStore("mkdir -p /cli/.fake-2.0.0.tmp/.local && echo partial > /cli/.fake-2.0.0.tmp/.local/x");
+    expect(inStore("ls -A /cli | grep -c tmp")).toBe("1\n");
     expect(storeRun().status).toBe(0);
     expect(inStore("ls -A /cli | grep -c tmp")).toBe("0\n");
   }, 300_000);
 
-  it("waits for another process's update or store run of the same harness", async () => {
+  it("runs only the image's own programs, never one the installer left on the home's PATH", () => {
+    update("1.0.0");
+    inHome("for p in sh cp mv; do printf '#!/bin/sh\\ntouch /cli/planted\\n' > /home/leveret/.local/bin/$p && chmod +x /home/leveret/.local/bin/$p; done; echo 2.0.0 > /home/leveret/.leveret-version");
+    const stored = storeRun();
+    expect(stored.status, stored.stderr).toBe(0);
+    expect(inStore("ls /cli")).not.toContain("planted");
+  }, 120_000);
+
+    it("waits for another process's update or store run of the same harness", async () => {
     update("1.0.0");
     const holder = spawn(runtime!, ["run", "--rm", "-v", `${home}:/home/leveret`, LEVERET_IMAGE, "sh", "-c", "exec 9>/home/leveret/.leveret-update.lock; flock 9; echo held; sleep 4"]);
     await new Promise((resolve) => holder.stdout.once("data", resolve));
