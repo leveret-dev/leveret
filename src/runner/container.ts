@@ -198,8 +198,8 @@ function volume(source: string, target: string, readOnly: boolean): string[] {
 /** A review's harness CLI (`latestClis`): its folder in `CLI_VOLUME` and the digest of its files. */
 export interface HarnessCli { name: string; sha256: string }
 
-/** Every proper ancestor of the CLI paths under the home, parents first. */
-function cliAncestors(paths: readonly string[]): string[] {
+/** Every proper ancestor of the given paths under the home, parents first. */
+function ancestors(paths: readonly string[]): string[] {
   return [...new Set(paths.flatMap((path) => path.split("/").slice(0, -1).map((_, i, parts) => parts.slice(0, i + 1).join("/"))))].sort();
 }
 
@@ -220,9 +220,11 @@ export function runArgs(spec: ContainerSpec): string[] {
     // cannot be replaced; connecting to a Unix socket needs write permission on the socket, which a read-only
     // mount does not remove.
     ...volume(run.home, CONTAINER_HOME, false),
-    // Renaming an ancestor of a CLI mount would carry the mount away and free its path for a
-    // planted command; each ancestor is mounted onto itself, and rename(2) refuses a mount point (EBUSY).
-    ...(cli ? cliAncestors(cli.paths).flatMap((path) => volume(join(run.home, path), `${CONTAINER_HOME}/${path}`, false)) : []),
+    // Renaming an ancestor of a CLI or instructions mount would carry the mount away and free its path for a
+    // planted command or instructions; each ancestor is mounted onto itself, and rename(2) refuses a mount point (EBUSY).
+    ...ancestors([...(cli?.paths ?? []), ...run.pinned]).flatMap((path) => volume(join(run.home, path), `${CONTAINER_HOME}/${path}`, false)),
+    // The instructions a harness loads from its home are Leveret's, whatever an earlier phase wrote there.
+    ...run.pinned.flatMap((path) => volume(join(run.dir, "pinned", path), `${CONTAINER_HOME}/${path}`, true)),
     // Docker 26 or later, or a Podman with volume subpaths.
     ...(cli ? cli.paths.flatMap((path) => ["--mount", `type=volume,src=${CLI_VOLUME},dst=${CONTAINER_HOME}/${path},${spec.runtime === "podman" ? "subpath" : "volume-subpath"}=${cli.name}/${path},readonly`]) : []),
     ...volume(run.work, `${CONTAINER_HOME}/work`, true),

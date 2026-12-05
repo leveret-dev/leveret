@@ -76,6 +76,20 @@ export const HARNESS_INSTRUCTIONS_FILE: Partial<Record<Harness["id"], string>> =
   claude: ".claude/CLAUDE.md",
 };
 
+/**
+ * Where each harness loads instructions from its own home (measured by planting a file at each candidate path:
+ * Grok Build 2.0.13, Antigravity 1.5.25 with its default customizations on), relative to the per-run home; a trailing
+ * `/` names a directory of rule files. The home is writable and shared by a review's phases, so a turn could leave
+ * instructions here for the next phase; in the container each is mounted read-only from Leveret's own copy:
+ * the standing instructions for the harness's `HARNESS_INSTRUCTIONS_FILE`, an empty file or directory otherwise.
+ */
+export const HARNESS_HOME_INSTRUCTIONS: Record<Harness["id"], readonly string[]> = {
+  claude: [".claude/CLAUDE.md", ".claude/rules/"],
+  codex: [".codex/AGENTS.md", ".codex/AGENTS.override.md"],
+  grok: [".grok/AGENTS.md", ".grok/rules/"],
+  antigravity: [".gemini/GEMINI.md", ".gemini/AGENTS.md", ".gemini/config/GEMINI.md"],
+};
+
 const PASSED = ["PATH", "LANG", "TZ"];
 
 /**

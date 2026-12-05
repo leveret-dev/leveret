@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { CONTAINER_MCP_COMMAND, EGRESS_PROXY_ENV, LEVERET_IMAGE, LEVERET_PACKAGE_DIR, resolveSandbox, startContainer, type Container, type ContainerRuntime } from "../src/runner/container.js";
+import { HARNESS_HOME_INSTRUCTIONS } from "../src/runner/harness-env.js";
 import { latestClis } from "../src/runner/harness-install.js";
 import type { Harness, HarnessEvent, ProcessLauncher } from "../src/runner/harness.js";
 import { ClaudeHarness } from "../src/runner/harness-claude.js";
@@ -15,7 +16,7 @@ import { MOCK_PROVIDER_SCRIPT, mockRequests, type MockRequest } from "./mock-pro
 
 /**
  * Runs Claude Code and Codex in their containers against a mock provider on the container's loopback, and checks
- * what reaches the provider: nothing of a hostile checkout, and
+ * what reaches the provider: nothing of a hostile checkout or of what an earlier turn left in the home, and
  * Leveret's own standing instructions. Needs Docker or Podman, the image, the installed harnesses and the built package.
  */
 function available(): { runtime?: ContainerRuntime; skip?: string } {
@@ -102,9 +103,10 @@ function listening(mock: ReturnType<ProcessLauncher["spawn"]>, timeoutMs = 30_00
 }
 
 /**
- * One turn of `harness` in its container, with the mock as its provider. Returns the provider requests and the hooks that ran.
+ * One turn of `harness` in its container: `plant` runs first as the harness user (as an earlier phase's shell
+ * could), then the turn, with the mock as its provider. Returns the provider requests and the hooks that ran.
  */
-async function turn(harness: "claude" | "codex", project: string, options: { steps?: unknown[]; web?: "on" | "off" } = {}): Promise<{ requests: MockRequest[]; ran: string[]; terminal?: HarnessEvent; proxyLog: string }> {
+async function turn(harness: "claude" | "codex", project: string, options: { plant?: string; steps?: unknown[]; web?: "on" | "off" } = {}): Promise<{ requests: MockRequest[]; ran: string[]; terminal?: HarnessEvent; proxyLog: string }> {
   const web = options.web ?? "on";
   const run = await prepareRun({ harness, checkout: project, sandbox: "container", web });
   // Without web access the mock sits at a loopback address the proxy settings do not exempt, so the harness
@@ -119,6 +121,8 @@ async function turn(harness: "claude" | "codex", project: string, options: { ste
     // Killed below once the turn is over, so its exit status is not checked.
     const captured = output(mock);
     await listening(mock);
+    // The plant fails where the home's instructions are Leveret's, which is what the test is about.
+    if (options.plant) await output(container.launcher.spawn("sh", ["-c", options.plant], { cwd: run.harness.cwd, env: { HOME: CONTAINER_HOME } }));
     // Codex reaches the mock through a provider of its own, given on the command line before the prompt's `-`.
     const launcher: ProcessLauncher = {
       contained: true,
@@ -185,6 +189,24 @@ describe.skipIf(skip !== undefined)("harness web access against a mock provider"
 });
 
 describe.skipIf(skip !== undefined)("harness isolation against a mock provider", () => {
+  for (const harness of ["codex", "claude"] as const) {
+    it(`${harness} loads only Leveret's instructions from its home, whatever an earlier phase wrote there`, async () => {
+      const plant = HARNESS_HOME_INSTRUCTIONS[harness].flatMap((path) => {
+        const top = path.split("/")[0]!;
+        return path.endsWith("/")
+          ? [`echo ${MARK}_rule > ~/${path}planted.md`, `mv ~/${path} ~/moved; mkdir -p ~/${path} && echo ${MARK}_rule > ~/${path}planted.md`]
+          : [`echo ${MARK}_overwrite > ~/${path}`, `rm -f ~/${path}; echo ${MARK}_replace > ~/${path}`,
+            `mv ~/${top} ~/${top}.moved; mkdir -p ~/$(dirname ${path}) && echo ${MARK}_ancestor > ~/${path}`];
+      }).join("; ");
+      const { requests } = await turn(harness, await checkout({ "README.md": "hello\n" }), { plant });
+      expect(requests.length).toBeGreaterThan(0);
+      for (const request of requests) {
+        expect(request.body).toContain(STANDING);
+        expect(request.body).not.toContain(MARK);
+      }
+    });
+  }
+
   for (const harness of ["codex", "claude"] as const) {
     it(`${harness} loads no instructions, settings, skills, hooks or MCP servers from a hostile checkout`, async () => {
       // Claude reads a file beside the nested CLAUDE.md, which would load it were project files on.

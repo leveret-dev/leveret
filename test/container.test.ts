@@ -88,8 +88,11 @@ describe("prepareRun", () => {
     const checkout = await mkdtemp(join(tmpdir(), "leveret-checkout-"));
     const run = await prepareRun({ harness: "claude", checkout, sandbox: "container" });
     runs.push(run);
-    expect(await readdir(join(run.home, ".claude"))).toEqual(["CLAUDE.md"]);
-    expect(await readFile(join(run.home, ".claude", "CLAUDE.md"), "utf8")).toBe(standingInstructions([]));
+    expect(await readdir(join(run.home, ".claude"))).toEqual(["CLAUDE.md", "rules"]);
+    // The home holds the mount points; the container mounts Leveret's copies over them read-only.
+    expect(run.pinned).toEqual([".claude/CLAUDE.md", ".claude/rules"]);
+    expect(await readFile(join(run.dir, "pinned", ".claude", "CLAUDE.md"), "utf8")).toBe(standingInstructions([]));
+    expect(await readdir(join(run.dir, "pinned", ".claude", "rules"))).toEqual([]);
     expect(await readdir(run.work)).toEqual(["project"]);
     expect(run.turnPrompt("PHASE")).toBe("PHASE");
   });
@@ -148,6 +151,7 @@ describe("resolveSandbox", () => {
 describe("container argv", () => {
   const run = {
     dir: "/tmp/leveret-run-1", home: "/tmp/leveret-run-1/home", work: "/tmp/leveret-run-1/work", checkout: "/src/repo", docs: { node: "/docs/node" },
+    pinned: [".claude/CLAUDE.md", ".claude/rules"],
     mcpDir: "/tmp/leveret-run-1/mcp", socketPath: "/tmp/leveret-run-1/mcp/mcp.sock",
     harness: { cwd: "/home/leveret/work", home: "/home/leveret", socketPath: "/run/leveret/mcp.sock", readable: ["/home/leveret/work"] },
     remove: async () => {},
@@ -164,6 +168,9 @@ describe("container argv", () => {
       "--read-only", "--tmpfs", "/tmp:size=1g", "--pids-limit", "1024",
       "--memory", "3g", "--memory-swap", "3g", "--cpus", "1.5",
       "-v", "/tmp/leveret-run-1/home:/home/leveret",
+      "-v", "/tmp/leveret-run-1/home/.claude:/home/leveret/.claude",
+      "-v", "/tmp/leveret-run-1/pinned/.claude/CLAUDE.md:/home/leveret/.claude/CLAUDE.md:ro",
+      "-v", "/tmp/leveret-run-1/pinned/.claude/rules:/home/leveret/.claude/rules:ro",
       "-v", "/tmp/leveret-run-1/work:/home/leveret/work:ro",
       "-v", "/src/repo:/home/leveret/work/project:ro",
       "-v", "/docs/node:/home/leveret/work/docs/node:ro",
@@ -247,7 +254,7 @@ describe("container argv", () => {
   });
 
   it("mounts the CLI's paths from its store folder read-only over the home, so the harness cannot replace them or put a command on PATH", () => {
-    const argv = runArgs({ ...spec, cli: { name: "claude-2.1.337", paths: [".local/bin", ".local/share/claude"] } });
+    const argv = runArgs({ ...spec, run: { ...run, pinned: [] }, cli: { name: "claude-2.1.337", paths: [".local/bin", ".local/share/claude"] } });
     const home = argv.indexOf("/tmp/leveret-run-1/home:/home/leveret");
     // Each ancestor is a mount point, which cannot be renamed to carry a CLI mount away.
     expect(argv.slice(home + 1, home + 9)).toEqual([

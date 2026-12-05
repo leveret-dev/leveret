@@ -353,7 +353,13 @@ that harness in the review:
 ```
 
 Every harness's home is writable, so it can keep its transcripts and state; the home
-is fresh for each review, and the CLI itself is mounted read-only.
+is fresh for each review, and the CLI itself is mounted read-only. A review's phases
+share the home, so the instruction files each harness loads from it
+(`HARNESS_HOME_INSTRUCTIONS`: `~/.claude/CLAUDE.md` and `rules/`, `~/.codex/AGENTS.md`
+and `AGENTS.override.md`, `~/.grok/AGENTS.md` and `rules/`, Antigravity's
+`~/.gemini/GEMINI.md`, `AGENTS.md` and `config/GEMINI.md`) are mounted read-only from
+Leveret's copies: its standing instructions for Claude Code's `CLAUDE.md`, empty
+otherwise. No phase can leave instructions there for the next.
 
 All four harnesses discover instruction files from their working directory upward,
 so the checkout's own `AGENTS.md`, `.claude/`, `.agents/`, `.cursor/` and the like
