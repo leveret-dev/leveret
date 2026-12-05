@@ -462,11 +462,13 @@ servers that build or load checkout code (rust-analyzer's build scripts, Gradle 
 JDT LS, MSBuild, SwiftPM, Lake and others) therefore never run on the host. Inside,
 Serena opens a symlink tree of the checkout without its own `.serena`, with a
 fresh `SERENA_HOME`, and warms one symbol query per detected installed language
-before exposing any model phase.
+before exposing any model phase. A language that fails its warmup is skipped and
+recorded in the run's provenance; the others stay available.
 
 With `--sandbox=none`, Serena runs on the host from `LEVERET_SERENA_BUNDLE`, staged
 with `node dist/runner/prefetch-serena.js --bundle <dir>` using the host's own
-toolchains. Servers that run checkout code start there only when
+toolchains. Only servers that never build, load or evaluate checkout code
+(TypeScript, PHP, Bash, YAML, JSON and HTML) start there, unless
 `LEVERET_SANDBOXED=1` vouches for the host as a sandbox. Its dashboard, HTTP stats endpoint, GUI, tray process, and anonymous usage
 reporting are disabled. Metrics and seed-file/language readiness are captured
 durably by the runner.

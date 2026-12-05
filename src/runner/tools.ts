@@ -148,7 +148,6 @@ export interface LeveretToolsOptions {
   memoryRepo: string;
   base: string;
   evidence: ChangeEvidence;
-  serenaBundleSha256?: string;
 }
 
 export interface LeveretToolsBundle {
@@ -170,7 +169,8 @@ export interface LeveretToolsBundle {
     serena_indexed_languages?: string[];
     serena_seed_files?: Record<string, string>;
     serena_version?: string;
-    serena_bundle_sha256?: string;
+    serena_skipped_languages?: Record<string, string>;
+    serena_manifest_sha256?: string;
     tool_schema_sha256: string;
     tool_source_sha256: string;
     tool_inventory: string[];
@@ -442,8 +442,9 @@ export async function buildLeveretTools(options: LeveretToolsOptions): Promise<L
       ...(options.serena?.indexing ? {
         serena_indexed_languages: options.serena.indexing.languages,
         serena_seed_files: options.serena.indexing.seedFiles,
+        serena_skipped_languages: options.serena.indexing.skipped,
       } : {}),
-      ...(options.serenaBundleSha256 ? { serena_bundle_sha256: options.serenaBundleSha256 } : {}),
+      ...(options.serena?.manifestSha256 ? { serena_manifest_sha256: options.serena.manifestSha256 } : {}),
       tool_schema_sha256: toolSchemaSha256,
       tool_source_sha256: toolSourceSha256,
       tool_inventory: tools.map((tool) => tool.name).sort(),

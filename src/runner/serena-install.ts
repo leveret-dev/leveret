@@ -9,7 +9,9 @@ import { LEVERET_IMAGE, SERENA_VOLUME, resolveSandbox, runtimeCall, type Contain
 import { describeServer, LSP_ROOT, PYPI_SERVERS, SERENA_VERSION, selectServers, TOOLCHAINS, toolchainEnvironment } from "./serena-catalog.js";
 import { SERENA_SERVERS } from "./serena-servers.js";
 import { writeFixture } from "./prefetch-serena.js";
-import { connectSerenaContainer, parseSerenaManifest, serenaReviewConfig, uvEnvironment, type SerenaManifest } from "./serena.js";
+import { connectSerenaContainer, parseSerenaManifest, serenaReviewConfig, type SerenaManifest } from "./serena.js";
+
+const serverById = new Map(SERENA_SERVERS.map((server) => [server.id, server]));
 
 /**
  * Fills the Serena volume, as root, with network access: uv and the pinned Serena, the toolchains the servers need,
@@ -24,18 +26,20 @@ flock 9
 [ -x ${LSP_ROOT}/bin/uv ] || curl -fsSL https://astral.sh/uv/install.sh | env UV_INSTALL_DIR=${LSP_ROOT}/bin UV_NO_MODIFY_PATH=1 sh >&2
 [ -x ${LSP_ROOT}/serena/bin/python ] || ${LSP_ROOT}/bin/uv venv -q --managed-python --python 3.13 ${LSP_ROOT}/serena >&2
 ${LSP_ROOT}/bin/uv pip install -q --python ${LSP_ROOT}/serena/bin/python "serena-agent==$LEVERET_SERENA_VERSION" >&2
-for tc in $LEVERET_TOOLCHAINS; do
-  echo "installing toolchain $tc" >&2
-  eval "script=\\$LEVERET_TC_$tc"
-  ARCH=$ARCH sh -euc "$script" >&2 || echo "toolchain $tc failed; its servers stay unavailable" >&2
+for script in /fixtures/.toolchains/*.sh; do
+  [ -e "$script" ] || continue
+  echo "installing toolchain $(basename "$script" .sh)" >&2
+  ARCH=$ARCH sh -eu "$script" >&2 || echo "toolchain $(basename "$script" .sh) failed; its servers stay unavailable" >&2
 done
-export $LEVERET_ENV
+while read -r id spec; do
+  echo "installing $id ($spec) into its venv" >&2
+  if ${LSP_ROOT}/bin/uv venv -q --allow-existing --managed-python --python 3.13 "${LSP_ROOT}/venvs/$id" >&2 && ${LSP_ROOT}/bin/uv pip install -q --python "${LSP_ROOT}/venvs/$id/bin/python" "$spec" >&2; then echo "STAGED $id"; else echo "UNAVAILABLE $id pip install failed"; fi
+done < /fixtures/.pypi
+# Applied only now: GOPROXY=off and the like would stop the toolchains' own installers.
+set -a
+. /fixtures/.env
+set +a
 export SERENA_HOME=${LSP_ROOT}/home SERENA_USAGE_REPORTING=false HOME=/tmp/home
-for spec in $LEVERET_PYPI; do
-  id=\${spec%%|*}
-  echo "installing $id (\${spec#*|}) into its venv" >&2
-  if ${LSP_ROOT}/bin/uv venv -q --allow-existing --managed-python --python 3.13 "${LSP_ROOT}/venvs/$id" >&2 && ${LSP_ROOT}/bin/uv pip install -q --python "${LSP_ROOT}/venvs/$id/bin/python" "\${spec#*|}" >&2; then echo "STAGED $id"; else echo "UNAVAILABLE $id pip install failed"; fi
-done
 for id; do
   echo "staging $id" >&2
   rm -rf "/tmp/fx/$id" && cp -r "/fixtures/$id" "/tmp/fx/$id"
@@ -46,8 +50,45 @@ for id; do
   fi
 done
 cp /fixtures/serena_config.yml ${LSP_ROOT}/home/serena_config.yml
+mkdir -p ${LSP_ROOT}/leveret && cp /fixtures/.sitecustomize.py ${LSP_ROOT}/leveret/sitecustomize.py
 chmod -R a+rX ${LSP_ROOT}
 `;
+
+/**
+ * Loaded into Serena in review containers. Serena chmods each cached server binary at every launch; on the read-only
+ * volume that fails although the mode is already right, so that one case is let through.
+ */
+export const SERENA_SITECUSTOMIZE = `import errno, os, stat
+
+_chmod = os.chmod
+
+
+def _chmod_read_only(path, mode, *args, **kwargs):
+    try:
+        return _chmod(path, mode, *args, **kwargs)
+    except OSError as error:
+        if error.errno != errno.EROFS or stat.S_IMODE(os.stat(path).st_mode) & mode != mode:
+            raise
+
+
+os.chmod = _chmod_read_only
+`;
+
+/** uv keeps the Python that Serena and the PyPI servers' venvs run on inside the volume. */
+const UV_ENV = { UV_CACHE_DIR: `${LSP_ROOT}/home/uv-cache`, UV_PYTHON_INSTALL_DIR: `${LSP_ROOT}/home/uv-python` };
+
+/** The install script's verdicts: staged ids, and unavailable ones with their reason. */
+export function parseInstallOutput(out: string): { staged: string[]; unavailable: Record<string, string> } {
+  const staged: string[] = [];
+  const unavailable: Record<string, string> = {};
+  for (const line of out.split("\n")) {
+    const match = /^(STAGED|UNAVAILABLE) (\S+) ?(.*)$/.exec(line);
+    if (!match) continue;
+    if (match[1] === "STAGED") staged.push(match[2]!);
+    else unavailable[match[2]!] = match[3] || "staging failed";
+  }
+  return { staged, unavailable };
+}
 
 /** Runs a container with stderr shown live, returning its stdout. */
 function runLive(runtime: ContainerRuntime, args: string[]): Promise<string> {
@@ -75,29 +116,26 @@ export async function installSerena(runtime: ContainerRuntime, requested: readon
     const fixtures = join(work, "fixtures");
     for (const server of servers) await writeFixture(fixtures, server);
     await writeFile(join(fixtures, "serena_config.yml"), stringify(serenaReviewConfig()));
-    const { PATH, ...runtimeEnv } = toolchainEnvironment();
-    const uv = uvEnvironment(`${LSP_ROOT}/home`);
-    const env: Record<string, string> = { ...runtimeEnv, ...uv, PATH: PATH! };
+    await writeFile(join(fixtures, ".sitecustomize.py"), SERENA_SITECUSTOMIZE);
+    await mkdir(join(fixtures, ".toolchains"));
+    for (const name of toolchains) await writeFile(join(fixtures, ".toolchains", `${name}.sh`), `${TOOLCHAINS[name]!.install}\n`);
+    await writeFile(join(fixtures, ".pypi"), pypi.map((server) => `${server.id} ${PYPI_SERVERS[server.id]!.package}==${server.version}\n`).join(""));
+    await writeFile(join(fixtures, ".env"), Object.entries({ ...toolchainEnvironment(), ...UV_ENV }).map(([key, value]) => `${key}='${value}'\n`).join(""));
     const out = await runLive(runtime, [
       "run", "--rm", "--pull", "never", "-v", `${SERENA_VOLUME}:${LSP_ROOT}`, "-v", `${fixtures}:/fixtures:ro`,
-      "-e", `LEVERET_SERENA_VERSION=${SERENA_VERSION}`, "-e", `LEVERET_TOOLCHAINS=${toolchains.join(" ")}`,
-      ...toolchains.flatMap((name) => ["-e", `LEVERET_TC_${name}=${TOOLCHAINS[name]!.install}`]),
-      // Applied after the toolchains are installed: GOPROXY=off and the like would stop their own installers.
-      "-e", `LEVERET_ENV=${Object.entries(env).map(([key, value]) => `${key}=${value}`).join(" ")}`,
-      ...Object.entries(uv).flatMap(([key, value]) => ["-e", `${key}=${value}`]),
-      "-e", `LEVERET_PYPI=${pypi.map((server) => `${server.id}|${PYPI_SERVERS[server.id]!.package}`).join(" ")}`,
+      "-e", `LEVERET_SERENA_VERSION=${SERENA_VERSION}`, ...Object.entries(UV_ENV).flatMap(([key, value]) => ["-e", `${key}=${value}`]),
       LEVERET_IMAGE, "sh", "-c", INSTALL_SCRIPT, "sh", ...servers.filter((server) => !PYPI_SERVERS[server.id]).map((server) => server.id),
     ]);
-    const manifest: Required<SerenaManifest> = { serena_version: SERENA_VERSION, languages: [], servers: {}, unavailable: {} };
-    const staged: string[] = [];
-    for (const line of out.trim().split("\n")) {
-      const [verdict, id, ...reason] = line.split(" ");
-      if (verdict === "STAGED" && id) staged.push(id);
-      else if (verdict === "UNAVAILABLE" && id) manifest.unavailable[id] = reason.join(" ") || "staging failed";
-    }
+    const { staged, unavailable } = parseInstallOutput(out);
+    const manifest: Required<SerenaManifest> = { serena_version: SERENA_VERSION, languages: [], servers: {}, unavailable };
+    // Servers verified by an earlier install are checked again too: this one may have reinstalled their toolchain.
+    const previous = await runtimeCall(runtime, ["run", "--rm", "--pull", "never", "--network", "none", "--mount", `type=volume,src=${SERENA_VOLUME},dst=${LSP_ROOT},readonly`, LEVERET_IMAGE,
+      "sh", "-c", `cat ${LSP_ROOT}/home/leveret-lsp-manifest.json 2>/dev/null || echo '{"languages":[]}'`]).then(parseSerenaManifest);
+    const retried = new Set(servers.map((server) => server.id));
+    const toVerify = [...staged, ...previous.languages.filter((id) => !retried.has(id) && serverById.has(id))];
     // The same path a review takes: its own container, no network, the volume read-only.
-    for (const id of staged) {
-      const server = servers.find((entry) => entry.id === id)!;
+    for (const id of toVerify) {
+      const server = serverById.get(id)!;
       const runtimeRoot = join(work, "verify", id);
       await mkdir(runtimeRoot, { recursive: true });
       const project = await writeFixture(join(work, "projects"), server);
@@ -114,14 +152,6 @@ export async function installSerena(runtime: ContainerRuntime, requested: readon
       }
     }
     for (const [id, reason] of Object.entries(manifest.unavailable)) log(`unavailable ${id}: ${reason}`);
-    // Servers verified by an earlier install and not retried now stay.
-    const previous = await runtimeCall(runtime, ["run", "--rm", "--pull", "never", "--network", "none", "--mount", `type=volume,src=${SERENA_VOLUME},dst=${LSP_ROOT},readonly`, LEVERET_IMAGE,
-      "sh", "-c", `cat ${LSP_ROOT}/home/leveret-lsp-manifest.json 2>/dev/null || echo '{"languages":[]}'`]).then(parseSerenaManifest);
-    const retried = new Set(servers.map((server) => server.id));
-    for (const id of previous.languages.filter((id) => !retried.has(id))) {
-      manifest.languages.push(id);
-      manifest.servers[id] = previous.servers?.[id] ?? id;
-    }
     const order = SERENA_SERVERS.map((server) => server.id);
     manifest.languages.sort((a, b) => order.indexOf(a) - order.indexOf(b));
     const out2 = join(work, "out");
