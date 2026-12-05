@@ -268,6 +268,7 @@ node dist/app/server.js
 | `--sandbox` | `LEVERET_SANDBOX` | `container` (`none` runs the harness on the host) |
 | `--container-runtime` | `LEVERET_CONTAINER_RUNTIME` | detected: `podman`, then `docker` |
 | none | `LEVERET_CLAUDE_AUTOUPDATE`, `LEVERET_CODEX_AUTOUPDATE`, `LEVERET_GROK_AUTOUPDATE`, `LEVERET_ANTIGRAVITY_AUTOUPDATE` | `never`; `hourly` or `daily` makes the App server run `leveret-harness install <harness>` on that interval (any other value refuses to start) |
+| none | `LEVERET_ANTIGRAVITY_TELEMETRY` | `off`; `on` lets Antigravity send its telemetry to Google under the account's own setting (Leveret otherwise passes `--disable-telemetry`) |
 | none | `LEVERET_CONTAINER_MEMORY` | `4g` per harness container, in the runtime's notation, with no swap beyond it; the phases and concurrent legs that share a container share it |
 | none | `LEVERET_CONTAINER_CPUS` | `2`, or the container runtime's CPU count when lower, per harness container; unbounded under rootless Docker or Podman, whose `cpu` cgroup controller is not delegated by default (setting it there needs that controller delegated to the user) |
 | `--discovery-mode` | `LEVERET_DISCOVERY_MODE` | `single` |

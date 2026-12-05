@@ -20,8 +20,8 @@ export const antigravityFlavor: AcpFlavor = {
     "--gemini-dir", join(o.home, HARNESS_SETTINGS_DIR.antigravity),
     // The CLI joins this beneath --gemini-dir.
     "--app-data-dir", ANTIGRAVITY_APP_DIR,
-    "--disable-telemetry",
-    "--include-default-customizations=false",
+    // Telemetry goes to Google under the account's own setting; the operator opts in with LEVERET_ANTIGRAVITY_TELEMETRY=on.
+    ...(o.env.LEVERET_ANTIGRAVITY_TELEMETRY === "on" ? [] : ["--disable-telemetry"]),
     ...(contained ? [] : ["--sandbox"]),
   ],
   env: (o) => ({

@@ -19,14 +19,14 @@ afterAll(async () => { for (const run of runs) await run.remove(); });
 describe("harnessEnv", () => {
   const host = {
     PATH: "/usr/bin", HOME: "/root", LANG: "C.UTF-8", TZ: "UTC", GITHUB_TOKEN: "ghs_secret", LEVERET_TEST_SENTINEL: "leak",
-    ANTHROPIC_API_KEY: "a", CLAUDE_CODE_OAUTH_TOKEN: "o", CODEX_API_KEY: "c", OPENAI_API_KEY: "x", XAI_API_KEY: "g", GEMINI_API_KEY: "m", AWS_SECRET_ACCESS_KEY: "s",
+    ANTHROPIC_API_KEY: "a", CLAUDE_CODE_OAUTH_TOKEN: "o", CODEX_API_KEY: "c", OPENAI_API_KEY: "x", XAI_API_KEY: "g", GEMINI_API_KEY: "m", AWS_SECRET_ACCESS_KEY: "s", LEVERET_ANTIGRAVITY_TELEMETRY: "on",
   };
 
-  it("passes only PATH, LANG, TZ and the harness's own login variables", () => {
+  it("passes only PATH, LANG, TZ and the harness's own login and setting variables", () => {
     expect(harnessEnv("claude", host)).toEqual({ PATH: "/usr/bin", LANG: "C.UTF-8", TZ: "UTC", ANTHROPIC_API_KEY: "a", CLAUDE_CODE_OAUTH_TOKEN: "o" });
     expect(harnessEnv("codex", host)).toEqual({ PATH: "/usr/bin", LANG: "C.UTF-8", TZ: "UTC", CODEX_API_KEY: "c", OPENAI_API_KEY: "x" });
     expect(harnessEnv("grok", host)).toEqual({ PATH: "/usr/bin", LANG: "C.UTF-8", TZ: "UTC", XAI_API_KEY: "g" });
-    expect(harnessEnv("antigravity", host)).toEqual({ PATH: "/usr/bin", LANG: "C.UTF-8", TZ: "UTC", GEMINI_API_KEY: "m" });
+    expect(harnessEnv("antigravity", host)).toEqual({ PATH: "/usr/bin", LANG: "C.UTF-8", TZ: "UTC", GEMINI_API_KEY: "m", LEVERET_ANTIGRAVITY_TELEMETRY: "on" });
   });
 
   it("never passes GITHUB_TOKEN, the host HOME or an unknown variable", () => {

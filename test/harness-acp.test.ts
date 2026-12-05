@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { localLauncher, type HarnessEvent, type HarnessOpenOptions, type ProcessLauncher } from "../src/runner/harness.js";
 import { permissionOutcome } from "../src/runner/harness-acp.js";
-import { AntigravityHarness } from "../src/runner/harness-antigravity.js";
+import { AntigravityHarness, antigravityFlavor } from "../src/runner/harness-antigravity.js";
 import { GrokHarness } from "../src/runner/harness-grok.js";
 
 const dir = mkdtempSync(join(tmpdir(), "leveret-acp-test-"));
@@ -170,13 +170,21 @@ handlers["session/new"] = (m) => reply(m.id, { sessionId: "s-1", configOptions: 
   { id: "thought_level", category: "thought_level", type: "select", currentValue: "low" },
 ] });`;
 
+  it("keeps Antigravity's telemetry off unless LEVERET_ANTIGRAVITY_TELEMETRY is on, and its default customizations on", () => {
+    const args = (env: Record<string, string>) => antigravityFlavor.args({ ...open, env }, true);
+    expect(args({})).toContain("--disable-telemetry");
+    expect(args({ LEVERET_ANTIGRAVITY_TELEMETRY: "off" })).toContain("--disable-telemetry");
+    expect(args({ LEVERET_ANTIGRAVITY_TELEMETRY: "on" })).not.toContain("--disable-telemetry");
+    expect(args({}).join(" ")).not.toContain("customizations");
+  });
+
   it("starts agy acp with its profile in the per-run home, leaves its system prompt alone even when it offers an append, and sets model and effort", async () => {
     const fake = fakeAgent(capabilities);
     const session = await new AntigravityHarness(fake.command).open({ ...open, env: { ...open.env, GEMINI_API_KEY: "g" } });
     expect(await collect(session.runTurn("review this", never))).toEqual([{ type: "terminal", status: "completed", usage: ZERO }]);
     const rec = fake.record();
     expect(rec.argv).toEqual([
-      "acp", "--gemini-dir", "/home/leveret/.gemini", "--app-data-dir", "antigravity-acp", "--disable-telemetry", "--include-default-customizations=false", "--sandbox",
+      "acp", "--gemini-dir", "/home/leveret/.gemini", "--app-data-dir", "antigravity-acp", "--disable-telemetry", "--sandbox",
     ]);
     expect(rec.env).toEqual({
       PATH: "/usr/bin:/bin", GEMINI_API_KEY: "g", HOME: "/home/leveret", GEMINI_HOME: "/home/leveret/.gemini",

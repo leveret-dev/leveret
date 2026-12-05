@@ -24,6 +24,11 @@ export const HARNESS_LOGIN_VARS: Record<Harness["id"], readonly string[]> = {
   antigravity: ["GEMINI_API_KEY"],
 };
 
+/** Leveret's own per-harness settings that its adapter reads from the harness environment. */
+const HARNESS_SETTING_VARS: Partial<Record<Harness["id"], readonly string[]>> = {
+  antigravity: ["LEVERET_ANTIGRAVITY_TELEMETRY"],
+};
+
 /**
  * The hosts a harness without web access may reach, through the egress proxy, port 443: its model provider's
  * API and the endpoints its login refreshes against. Checked against each pinned CLI's binary; unverified
@@ -93,14 +98,14 @@ export const HARNESS_HOME_INSTRUCTIONS: Record<Harness["id"], readonly string[]>
 const PASSED = ["PATH", "LANG", "TZ"];
 
 /**
- * The environment allowlist of a harness process, built from the host environment: `PATH`, `LANG`, `TZ`
- * and the harness's login variables, when set. Nothing else passes (on CI, `GITHUB_TOKEN` and other
+ * The environment allowlist of a harness process, built from the host environment: `PATH`, `LANG`, `TZ`,
+ * the harness's login variables and Leveret's settings for it, when set. Nothing else passes (on CI, `GITHUB_TOKEN` and other
  * secrets stay out). The adapters add `HOME` and the harness's home variables from the per-run home and
  * Leveret's MCP variables from `HarnessOpenOptions.mcp`; inside the container `PATH` is the image's own.
  */
 export function harnessEnv(harness: Harness["id"], host: NodeJS.ProcessEnv = process.env): Record<string, string> {
   const env: Record<string, string> = {};
-  for (const name of [...PASSED, ...HARNESS_LOGIN_VARS[harness]]) {
+  for (const name of [...PASSED, ...HARNESS_LOGIN_VARS[harness], ...(HARNESS_SETTING_VARS[harness] ?? [])]) {
     const value = host[name];
     if (value) env[name] = value;
   }
