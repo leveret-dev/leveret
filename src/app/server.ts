@@ -36,7 +36,8 @@ import { preBodyReject, readCappedBody, routeEvent, verifySignature, type Job } 
 import { relayChallengeAllowed, relayConfigFromEnv, verifyRelayDelivery } from "./relay.js";
 import { executableIdentity, run, runStreaming, safeChildEnvironment, type RunOpts } from "../exec.js";
 import { writeWorkItem } from "../work-item.js";
-import { DEFAULT_HARNESS, DEFAULT_MODELS } from "../runner/harness-env.js";
+import { DEFAULT_HARNESS, DEFAULT_MODELS, harnessTelemetry } from "../runner/harness-env.js";
+import { HARNESS_IDS } from "../runner/harness.js";
 import { resolveSandbox, shareWithContainer } from "../runner/container.js";
 import { autoupdateSettings, scheduleUpdates } from "../runner/harness-install.js";
 import {
@@ -856,6 +857,8 @@ export async function main(): Promise<void> {
   });
   // Harness updates on LEVERET_<HARNESS>_AUTOUPDATE (hourly or daily); a bad value refuses to start.
   const autoupdate = autoupdateSettings(process.env);
+  // A bad LEVERET_<HARNESS>_TELEMETRY refuses to start, not at the first review.
+  for (const harness of HARNESS_IDS) harnessTelemetry(harness, process.env);
   if (Object.values(autoupdate).some((setting) => setting !== "never")) {
     const sandbox = resolveSandbox({ sandbox: process.env.LEVERET_SANDBOX === "none" ? "none" : undefined, runtime: process.env.LEVERET_CONTAINER_RUNTIME });
     if (sandbox.sandbox === "container") {

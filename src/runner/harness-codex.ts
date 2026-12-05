@@ -1,5 +1,5 @@
 import { join } from "node:path";
-import { HARNESS_SETTINGS_DIR } from "./harness-env.js";
+import { HARNESS_SETTINGS_DIR, harnessTelemetry } from "./harness-env.js";
 import { createInterface } from "node:readline";
 import { appendTail, exitMessage, graceKill, localLauncher, ZERO_USAGE, type Harness, type HarnessEvent, type HarnessOpenOptions, type HarnessSession, type ProcessLauncher, type Usage } from "./harness.js";
 
@@ -26,6 +26,7 @@ export function codexArgs(o: HarnessOpenOptions, contained = false): string[] {
     // With `approval_policy = "never"`, a tool that asks for approval is refused, so Leveret's tools are pre-approved.
     'default_tools_approval_mode = "approve"',
   ];
+  const telemetry = harnessTelemetry("codex", o.env);
   return [
     "exec", "--json", "--ephemeral", "--skip-git-repo-check", "--ignore-user-config", "--ignore-rules",
     "-C", o.cwd,
@@ -46,6 +47,8 @@ export function codexArgs(o: HarnessOpenOptions, contained = false): string[] {
     ...(o.web === "off" ? ["-c", 'web_search="disabled"'] : []),
     "--disable", "hooks", "--disable", "plugins", "--disable", "apps", "--disable", "memories",
     "-c", `mcp_servers.leveret={ ${mcp.join(", ")} }`,
+    // Unset leaves analytics to Codex's own default.
+    ...(telemetry === undefined ? [] : ["-c", `analytics.enabled=${telemetry}`]),
     "-",
   ];
 }

@@ -25,6 +25,29 @@ export const HARNESS_LOGIN_VARS: Record<Harness["id"], readonly string[]> = {
 };
 
 /**
+ * `LEVERET_<HARNESS>_TELEMETRY`: unset leaves telemetry to the harness's own default; on, true or 1 forces it on,
+ * off, false or 0 forces it off (any case). Any other value is refused.
+ */
+export function harnessTelemetry(harness: Harness["id"], env: NodeJS.ProcessEnv): boolean | undefined {
+  const name = `LEVERET_${harness.toUpperCase()}_TELEMETRY`;
+  const value = env[name];
+  if (!value) return undefined;
+  const v = value.toLowerCase();
+  if (["on", "true", "1"].includes(v)) return true;
+  if (["off", "false", "0"].includes(v)) return false;
+  throw new Error(`${name} must be on, off, true, false, 1 or 0, not ${JSON.stringify(value)}`);
+}
+
+/** The variables that force each harness's telemetry, where it reads them; Codex and Antigravity take flags instead. */
+const TELEMETRY_ENV: Partial<Record<Harness["id"], { on: Record<string, string>; off: Record<string, string> }>> = {
+  claude: { on: {}, off: { DISABLE_TELEMETRY: "1", DISABLE_ERROR_REPORTING: "1" } },
+  grok: {
+    on: { GROK_TELEMETRY_ENABLED: "1" },
+    off: { DISABLE_TELEMETRY: "1", DISABLE_ERROR_REPORTING: "1", GROK_TELEMETRY_ENABLED: "0", GROK_TELEMETRY_TRACE_UPLOAD: "0" },
+  },
+};
+
+/**
  * The hosts a harness without web access may reach, through the egress proxy, port 443: its model provider's
  * API and the endpoints its login refreshes against. Checked against each pinned CLI's binary; unverified
  * against live traffic for Grok Build and Antigravity (docs/app.md lists what was checked).
@@ -93,16 +116,18 @@ export const HARNESS_HOME_INSTRUCTIONS: Record<Harness["id"], readonly string[]>
 const PASSED = ["PATH", "LANG", "TZ"];
 
 /**
- * The environment allowlist of a harness process, built from the host environment: `PATH`, `LANG`, `TZ`
- * and the harness's login variables, when set. Nothing else passes (on CI, `GITHUB_TOKEN` and other
+ * The environment allowlist of a harness process, built from the host environment: `PATH`, `LANG`, `TZ`,
+ * the harness's login variables and its `LEVERET_<HARNESS>_TELEMETRY`, when set, plus the variables that setting forces. Nothing else passes (on CI, `GITHUB_TOKEN` and other
  * secrets stay out). The adapters add `HOME` and the harness's home variables from the per-run home and
  * Leveret's MCP variables from `HarnessOpenOptions.mcp`; inside the container `PATH` is the image's own.
  */
 export function harnessEnv(harness: Harness["id"], host: NodeJS.ProcessEnv = process.env): Record<string, string> {
   const env: Record<string, string> = {};
-  for (const name of [...PASSED, ...HARNESS_LOGIN_VARS[harness]]) {
+  const telemetry = harnessTelemetry(harness, host);
+  for (const name of [...PASSED, ...HARNESS_LOGIN_VARS[harness], `LEVERET_${harness.toUpperCase()}_TELEMETRY`]) {
     const value = host[name];
     if (value) env[name] = value;
   }
+  if (telemetry !== undefined) Object.assign(env, TELEMETRY_ENV[harness]?.[telemetry ? "on" : "off"]);
   return env;
 }

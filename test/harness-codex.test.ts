@@ -229,4 +229,14 @@ describe("Codex with web access off", () => {
     expect(at).toBeLessThan(off.indexOf("-"));
     expect(codexArgs(open, true).join(" ")).not.toContain("web_search");
   });
+
+  it("leaves Codex's analytics to Codex unless LEVERET_CODEX_TELEMETRY forces them", async () => {
+    const { codexArgs } = await import("../src/runner/harness-codex.js");
+    const forced = (value?: string) => codexArgs({ ...open, env: { ...open.env, ...(value ? { LEVERET_CODEX_TELEMETRY: value } : {}) } }, true);
+    expect(forced().join(" ")).not.toContain("analytics");
+    const off = forced("false");
+    expect(off[off.indexOf("analytics.enabled=false") - 1]).toBe("-c");
+    expect(off.indexOf("analytics.enabled=false")).toBeLessThan(off.indexOf("-"));
+    expect(forced("on")).toContain("analytics.enabled=true");
+  });
 });

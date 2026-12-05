@@ -1,5 +1,5 @@
 import { join } from "node:path";
-import { HARNESS_SETTINGS_DIR } from "./harness-env.js";
+import { HARNESS_SETTINGS_DIR, harnessTelemetry } from "./harness-env.js";
 import { AcpHarness, type AcpFlavor } from "./harness-acp.js";
 import { localLauncher, type ProcessLauncher } from "./harness.js";
 
@@ -20,8 +20,8 @@ export const antigravityFlavor: AcpFlavor = {
     "--gemini-dir", join(o.home, HARNESS_SETTINGS_DIR.antigravity),
     // The CLI joins this beneath --gemini-dir.
     "--app-data-dir", ANTIGRAVITY_APP_DIR,
-    "--disable-telemetry",
-    "--include-default-customizations=false",
+    // The CLI has no switch to force telemetry on, so only LEVERET_ANTIGRAVITY_TELEMETRY=off changes its default.
+    ...(harnessTelemetry("antigravity", o.env) === false ? ["--disable-telemetry"] : []),
     ...(contained ? [] : ["--sandbox"]),
   ],
   env: (o) => ({

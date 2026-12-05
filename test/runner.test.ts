@@ -94,6 +94,8 @@ describe("runner configuration and tools", () => {
     });
     expect(runtimeConfig({}, { LEVERET_CONTAINER_MEMORY: "2g", LEVERET_CONTAINER_CPUS: "1" }).limits).toEqual({ memory: "2g", cpus: "1" });
     expect(() => runtimeConfig({}, { LEVERET_CONTAINER_MEMORY: "0" })).toThrow(/LEVERET_CONTAINER_MEMORY/);
+    // A bad telemetry setting for any harness refuses before a run directory or container exists.
+    expect(() => runtimeConfig({}, { LEVERET_GROK_TELEMETRY: "maybe" })).toThrow(/LEVERET_GROK_TELEMETRY must be/);
     expect(runtimeConfig({}, { LEVERET_SANDBOX: "none", LEVERET_CONTAINER_MEMORY: "0" }).limits).toEqual({ memory: "4g" });
     expect(runtimeConfig(cliParams(["--harness", "claude", "--effort=low", "--max-time", "20m", "--sandbox=none", "--container-runtime", "podman"]), {
       LEVERET_RUNNER_HARNESS: "codex",
