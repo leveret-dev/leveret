@@ -115,7 +115,7 @@ async function turn(harness: "claude" | "codex", project: string, options: { pla
   try {
     container = await startContainer({ runtime: runtime!, harness, run, web, cli: clis![harness]!, ...(web === "off" ? { allow: [`${mockHost}:8787`] } : {}) });
     mcp = await startLeveretMcp({ tools: [], socketPath: run.socketPath, ...(container.owner ? { owner: container.owner } : {}) });
-    const mock = container.launcher.spawn("node", ["-e", MOCK_PROVIDER_SCRIPT], { cwd: "/", env: { MOCK_STEPS: JSON.stringify(options.steps ?? []), MOCK_HOST: mockHost } });
+    const mock = container.launcher.spawn("node", ["-e", MOCK_PROVIDER_SCRIPT], { cwd: "/", env: { MOCK_STEPS: JSON.stringify(options.steps ?? []), MOCK_HOST: mockHost, ...(options.submitted === undefined ? {} : { MOCK_RESPONSES: "1" }) } });
     // Killed below once the turn is over, so its exit status is not checked.
     const captured = output(mock);
     await listening(mock);
@@ -168,13 +168,22 @@ function offersWeb(harness: "claude" | "codex", body: string): boolean {
 }
 
 describe.skipIf(skip !== undefined)("harness web access against a mock provider", () => {
-  it("claude's Stop hook sees the runner's submitted flag through the read-only MCP mount", async () => {
-    const main = (requests: MockRequest[]) => requests.filter((request) => request.url.startsWith("/v1/messages") && request.body.includes("MOCK_PROMPT_MARK"));
-    const reminded = main((await turn("claude", await checkout({ "README.md": "hello\n" }), { submitted: false })).requests);
-    expect(reminded).toHaveLength(2);
-    expect(reminded[1]!.body).toContain("REMINDER_TEXT call the submission tool");
-    const submitted = main((await turn("claude", await checkout({ "README.md": "hello\n" }), { submitted: true })).requests);
-    expect(submitted).toHaveLength(1);
+  for (const harness of ["claude", "codex"] as const) {
+    it(`${harness}'s Stop hook reminds once, and sees the runner's submitted flag through the read-only MCP mount`, async () => {
+      const main = (requests: MockRequest[]) => requests.filter((request) => request.url.startsWith(harness === "claude" ? "/v1/messages" : "/v1/responses") && request.body.includes("MOCK_PROMPT_MARK"));
+      const reminded = main((await turn(harness, await checkout({ "README.md": "hello\n" }), { submitted: false })).requests);
+      expect(reminded).toHaveLength(2);
+      expect(reminded[0]!.body).not.toContain("REMINDER_TEXT");
+      expect(reminded[1]!.body).toContain("REMINDER_TEXT call the submission tool");
+      const submitted = main((await turn(harness, await checkout({ "README.md": "hello\n" }), { submitted: true })).requests);
+      expect(submitted).toHaveLength(1);
+    });
+  }
+
+  it("runs no hooks.json planted in Codex's home, though Leveret's Stop hook runs without hook trust", async () => {
+    const hooks = JSON.stringify({ hooks: { Stop: [{ hooks: [{ type: "command", command: "touch /tmp/RAN_planted_hook" }] }] } });
+    const { ran } = await turn("codex", await checkout({ "README.md": "hello\n" }), { submitted: false, plant: `printf '%s' '${hooks}' > ~/.codex/hooks.json` });
+    expect(ran).toEqual([]);
   });
 
   for (const harness of ["claude", "codex"] as const) {

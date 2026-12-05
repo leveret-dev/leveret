@@ -1,16 +1,9 @@
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { HARNESS_SETTINGS_DIR } from "./harness-env.js";
-import { appendTail, exitMessage, graceKill, isRateLimitError, localLauncher, type Harness, type HarnessEvent, type HarnessOpenOptions, type HarnessSession, type ProcessLauncher, type Usage } from "./harness.js";
+import { appendTail, exitMessage, graceKill, isRateLimitError, localLauncher, STOP_HOOK, stopHookEnv, type Harness, type HarnessEvent, type HarnessOpenOptions, type HarnessSession, type ProcessLauncher, type Usage } from "./harness.js";
 
 const CLAUDE_WEB_TOOLS = ["WebFetch", "WebSearch"];
-
-/**
- * The Stop hook of `HarnessOpenOptions.reminder`: it blocks the stop, once (`stop_hook_active` is set on the stop
- * that follows a block), while the runner has not written the submitted flag. POSIX sh; it reads the flag path
- * and the hook's JSON output from the claude process environment, so nothing needs quoting.
- */
-export const CLAUDE_STOP_HOOK = `input=$(cat); [ -e "$LEVERET_SUBMITTED_FLAG" ] && exit 0; case $input in *'"stop_hook_active":true'*|*'"stop_hook_active": true'*) exit 0;; esac; printf '%s' "$LEVERET_STOP_REMINDER"`;
 
 /**
  * The `claude -p` arguments of one turn; the prompt follows on stdin. Claude Code's own system prompt stays as
@@ -43,7 +36,7 @@ export function claudeArgs(o: HarnessOpenOptions): string[] {
     "--permission-mode", "bypassPermissions",
     `--disallowedTools=${disallowed.join(",")}`,
     // `--settings` applies whatever the setting sources; the user source has no settings.json of ours.
-    ...(o.reminder ? [`--settings=${JSON.stringify({ hooks: { Stop: [{ hooks: [{ type: "command", command: CLAUDE_STOP_HOOK }] }] } })}`] : []),
+    ...(o.reminder ? [`--settings=${JSON.stringify({ hooks: { Stop: [{ hooks: [{ type: "command", command: STOP_HOOK }] }] } })}`] : []),
   ];
 }
 
@@ -62,10 +55,7 @@ export function claudeEnv(o: HarnessOpenOptions): Record<string, string> {
     IS_SANDBOX: "1",
     // As the Agent SDK set it: the CLI's runtime sends no crash reports.
     BUN_ENABLE_CRASH_REPORTING: "0",
-    ...(o.reminder ? {
-      LEVERET_SUBMITTED_FLAG: o.reminder.flag,
-      LEVERET_STOP_REMINDER: JSON.stringify({ decision: "block", reason: o.reminder.prompt }),
-    } : {}),
+    ...stopHookEnv(o),
   };
 }
 

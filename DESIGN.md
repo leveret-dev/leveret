@@ -318,8 +318,9 @@ the model, which may correct it. The first accepted submission is the phase resu
 the runner consumes the accepted arguments directly, never parses assistant text as
 JSON, and ends the turn itself (Codex has no end-turn-on-tool option) after a short
 grace period that lets the harness end on its own and report its token usage. When
-Claude Code ends its turn without a submission, a native `Stop` hook (passed with
-`--settings`) blocks the stop once and reminds it in the same turn; the hook reads a flag
+Claude Code or Codex ends its turn without a submission, a native `Stop` hook (passed
+with `--settings`, or with `-c hooks.Stop` and `--dangerously-bypass-hook-trust`) blocks
+the stop once and reminds it in the same turn; the hook reads a flag
 file that the runner writes on the read-only MCP mount when it accepts a submission, so
 the contained harness cannot forge it. A phase that still ends without a submission is
 retried once; one that exceeds its deadline or is aborted is not. A turn aborted at its deadline gets a bounded grace to report its
@@ -356,11 +357,12 @@ that harness in the review:
 Every harness's home is writable, so it can keep its transcripts and state; the home
 is fresh for each review, and the CLI itself is mounted read-only. A review's phases
 share the home, so the instruction files each harness loads from it
-(`HARNESS_HOME_INSTRUCTIONS`: `~/.claude/CLAUDE.md` and `rules/`, `~/.codex/AGENTS.md`
-and `AGENTS.override.md`, `~/.grok/AGENTS.md` and `rules/`, Antigravity's
+(`HARNESS_HOME_INSTRUCTIONS`: `~/.claude/CLAUDE.md` and `rules/`, `~/.codex/AGENTS.md`,
+`AGENTS.override.md` and `hooks.json`, `~/.grok/AGENTS.md` and `rules/`, Antigravity's
 `~/.gemini/GEMINI.md`, `AGENTS.md` and `config/GEMINI.md`) are mounted read-only from
 Leveret's copies: its standing instructions for Claude Code's `CLAUDE.md`, empty
-otherwise. No phase can leave instructions there for the next.
+otherwise. No phase can leave instructions there for the next, nor a Codex hook, which
+Codex runs without hook trust when Leveret gives it its Stop hook.
 
 All four harnesses discover instruction files from their working directory upward,
 so the checkout's own `AGENTS.md`, `.claude/`, `.agents/`, `.cursor/` and the like

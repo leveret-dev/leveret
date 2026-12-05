@@ -2,7 +2,7 @@ import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
-import { localLauncher, type HarnessEvent, type HarnessOpenOptions, type ProcessLauncher } from "../src/runner/harness.js";
+import { localLauncher, STOP_HOOK, type HarnessEvent, type HarnessOpenOptions, type ProcessLauncher } from "../src/runner/harness.js";
 import { CodexHarness } from "../src/runner/harness-codex.js";
 
 const dir = mkdtempSync(join(tmpdir(), "leveret-codex-test-"));
@@ -69,6 +69,19 @@ describe("CodexHarness", () => {
     expect(rec.cwd).toBe(dir);
     expect(rec.env).toEqual({ PATH: "/usr/bin:/bin", CODEX_API_KEY: "k", LEVERET_MCP_SOCKET: "/run/leveret/mcp.sock", LEVERET_MCP_TOKEN: "t", HOME: "/home/leveret", CODEX_HOME: "/home/leveret/.codex" });
     expect(rec.argv.join(" ")).not.toContain('"t"');
+  });
+
+  it("swaps --disable hooks for Leveret's own Stop hook, run without hook trust, only when a reminder is set", async () => {
+    const { codexArgs, codexEnv } = await import("../src/runner/harness-codex.js");
+    const reminder = { flag: "/run/leveret/p1.sock.submitted", prompt: "call the submission tool" };
+    const args = codexArgs({ ...open, reminder }, true);
+    expect(args.join(" ")).not.toContain("--disable hooks");
+    expect(args).toContain("--dangerously-bypass-hook-trust");
+    const hook = args.indexOf(`hooks.Stop=[{ hooks = [{ type = "command", command = ${JSON.stringify(STOP_HOOK)} }] }]`);
+    expect(args[hook - 1]).toBe("-c");
+    expect(hook).toBeLessThan(args.indexOf("-"));
+    expect(codexEnv({ ...open, reminder })).toMatchObject({ LEVERET_SUBMITTED_FLAG: reminder.flag, LEVERET_STOP_REMINDER: JSON.stringify({ decision: "block", reason: reminder.prompt }) });
+    expect(codexArgs(open, true).join(" ")).not.toContain("hook-trust");
   });
 
   it("sends effort off as Codex's none", async () => {

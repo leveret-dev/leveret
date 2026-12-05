@@ -1,7 +1,7 @@
 import { join } from "node:path";
 import { HARNESS_SETTINGS_DIR, harnessTelemetry } from "./harness-env.js";
 import { createInterface } from "node:readline";
-import { appendTail, exitMessage, graceKill, isRateLimitError, localLauncher, toml, ZERO_USAGE, type Harness, type HarnessEvent, type HarnessOpenOptions, type HarnessSession, type ProcessLauncher, type Usage } from "./harness.js";
+import { appendTail, exitMessage, graceKill, isRateLimitError, localLauncher, STOP_HOOK, stopHookEnv, toml, ZERO_USAGE, type Harness, type HarnessEvent, type HarnessOpenOptions, type HarnessSession, type ProcessLauncher, type Usage } from "./harness.js";
 
 
 /**
@@ -43,7 +43,12 @@ export function codexArgs(o: HarnessOpenOptions): string[] {
     "-c", "skills.bundled.enabled=false",
     // Codex 0.173 takes disabled, cached, indexed or live; disabled offers the model no web_search tool.
     ...(o.web === "off" ? ["-c", 'web_search="disabled"'] : []),
-    "--disable", "hooks", "--disable", "plugins", "--disable", "apps", "--disable", "memories",
+    // Hooks stay off unless Leveret gives its own Stop hook. Trust is bypassed for that hook only: the project
+    // layers stay untrusted (project_root_markers above), and in the container $CODEX_HOME/hooks.json is pinned empty.
+    ...(o.reminder
+      ? ["--dangerously-bypass-hook-trust", "-c", `hooks.Stop=[{ hooks = [{ type = "command", command = ${toml(STOP_HOOK)} }] }]`]
+      : ["--disable", "hooks"]),
+    "--disable", "plugins", "--disable", "apps", "--disable", "memories",
     "-c", `mcp_servers.leveret={ ${mcp.join(", ")} }`,
     // Unset leaves analytics to Codex's own default.
     ...(telemetry === undefined ? [] : ["-c", `analytics.enabled=${telemetry}`]),
@@ -54,7 +59,7 @@ export function codexArgs(o: HarnessOpenOptions): string[] {
 /** The child environment: exactly the caller's allowlist, the MCP server's variables and the per-run home; `process.env` is not inherited. */
 export function codexEnv(o: HarnessOpenOptions): Record<string, string> {
   const codexHome = join(o.home, HARNESS_SETTINGS_DIR.codex);
-  return { ...o.env, ...o.mcp.env, HOME: o.home, CODEX_HOME: codexHome };
+  return { ...o.env, ...o.mcp.env, HOME: o.home, CODEX_HOME: codexHome, ...stopHookEnv(o) };
 }
 
 interface CodexUsage {
