@@ -7,7 +7,7 @@ import { afterAll, describe, expect, it, vi } from "vitest";
 import { Type } from "typebox";
 import { auditConfig, createAuditRun } from "../src/audit.js";
 import { SPECIALIZED_LEG_DEFINITIONS } from "../src/runner/discovery-legs.js";
-import { HarnessPool, loginFile, main, runPhase, type HarnessId, runReview, usageSummary, type HarnessRuntime, type PhaseUsage, type RunPhaseOptions, type ToolMetric } from "../src/runner/runner.js";
+import { HarnessPool, loginFile, main, runPhase, SUBMISSION_REMINDER, type HarnessId, runReview, usageSummary, type HarnessRuntime, type PhaseUsage, type RunPhaseOptions, type ToolMetric } from "../src/runner/runner.js";
 import type { Container } from "../src/runner/container.js";
 import type { Harness } from "../src/runner/harness.js";
 import { grokConfig } from "../src/runner/harness-grok.js";
@@ -89,13 +89,16 @@ describe("runPhase through a harness", () => {
     const replies: Array<{ isError: boolean; text: string }> = [];
     let listed: string[] = [];
     const prompts: string[] = [];
+    const flagged: boolean[] = [];
     const harness = new ScriptedHarness(async (turn) => {
       prompts.push(turn.prompt);
       listed = await turn.listTools();
       turn.native("Read");
       replies.push(await turn.call("leveret_echo", { text: "hi" }));
       replies.push(await turn.call("leveret_submit_phase", { ids: ["R1"] }));
+      flagged.push(existsSync(turn.options.reminder!.flag));
       replies.push(await turn.call("leveret_submit_phase", { ids: ["R1", "R2"] }));
+      flagged.push(existsSync(turn.options.reminder!.flag));
       replies.push(await turn.call("leveret_submit_phase", { ids: ["R2", "R1"] }));
       turn.message("done");
     });
@@ -119,6 +122,9 @@ describe("runPhase through a harness", () => {
     // A short socket name: a Unix socket path must fit in about 100 bytes.
     const socket = opened.mcp.env.LEVERET_MCP_SOCKET!;
     expect(socket).toMatch(new RegExp(`^${runtime.run.mcpDir}/p\\d+\\.sock$`));
+    // The Stop hook's flag appears only once a submission is accepted.
+    expect(opened.reminder).toEqual({ flag: `${socket}.submitted`, prompt: SUBMISSION_REMINDER });
+    expect(flagged).toEqual([false, true]);
 
     expect(options.metrics).toHaveLength(1);
     expect(options.metrics[0]).toMatchObject({ phase: "review", toolName: "leveret_echo", isError: false, outcome: "success", server: "leveret" });

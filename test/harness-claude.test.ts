@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it, vi } from "vitest";
 import { localLauncher, type HarnessEvent, type HarnessOpenOptions, type ProcessLauncher } from "../src/runner/harness.js";
-import { ClaudeHarness, claudeArgs } from "../src/runner/harness-claude.js";
+import { CLAUDE_STOP_HOOK, ClaudeHarness, claudeArgs } from "../src/runner/harness-claude.js";
 
 const dir = mkdtempSync(join(tmpdir(), "leveret-claude-test-"));
 process.env.LEVERET_TEST_SENTINEL = "leak";
@@ -86,6 +86,17 @@ describe("ClaudeHarness", () => {
       BUN_ENABLE_CRASH_REPORTING: "0",
     });
     expect(rec.argv.join(" ")).not.toContain('"t"');
+  });
+
+  it("adds the Stop hook of a reminder through --settings, with its flag and output in the environment", async () => {
+    expect(claudeArgs(open).join(" ")).not.toContain("--settings");
+    const fake = fakeClaude(emit(success));
+    const reminder = { flag: "/run/leveret/p1.sock.submitted", prompt: "call the submission tool" };
+    const session = await new ClaudeHarness(fake.command).open({ ...open, reminder });
+    await collect(session.runTurn("review this", new AbortController().signal));
+    const rec = fake.record();
+    expect(rec.argv.at(-1)).toBe(`--settings=${JSON.stringify({ hooks: { Stop: [{ hooks: [{ type: "command", command: CLAUDE_STOP_HOOK }] }] } })}`);
+    expect(rec.env).toMatchObject({ LEVERET_SUBMITTED_FLAG: reminder.flag, LEVERET_STOP_REMINDER: JSON.stringify({ decision: "block", reason: reminder.prompt }) });
   });
 
   it("leaves effort unset when none is given", () => {

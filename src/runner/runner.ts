@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { createHash, randomUUID } from "node:crypto";
-import { constants, existsSync } from "node:fs";
+import { constants, existsSync, writeFileSync } from "node:fs";
 import { chmod, chown, mkdir, mkdtemp, open, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import { homedir, hostname, tmpdir } from "node:os";
 import { basename, dirname, join, posix, resolve } from "node:path";
@@ -585,6 +585,9 @@ export class HarnessPool {
   }
 }
 
+/** What a turn that ends without a submission is told, once, in the same turn (`HarnessOpenOptions.reminder`). */
+export const SUBMISSION_REMINDER = `You ended your turn without calling \`${PHASE_SUBMISSION_TOOL}\`. Call it now with your result; produce nothing else.`;
+
 /** How long a harness may keep its turn after an accepted submission before Leveret ends it (it reports usage only when the turn ends). */
 export const SUBMIT_GRACE_MS = 30_000;
 /** How long a turn aborted at its phase deadline may take to report its terminal event, and with it its usage. */
@@ -690,6 +693,7 @@ export async function runPhase(options: RunPhaseOptions): Promise<unknown> {
     let graceTimer: ReturnType<typeof setTimeout> | undefined;
     // Short: the run directory is under TMPDIR, and a socket path must fit in about 100 bytes.
     const socket = `p${++socketCount}.sock`;
+    const flag = `${socket}.submitted`;
     const mcp = await startLeveretMcp({
       tools: options.tools.map((tool) => measuredTool(tool, options, attempt)),
       submission: options.submission,
@@ -698,6 +702,8 @@ export async function runPhase(options: RunPhaseOptions): Promise<unknown> {
         if (failed) throw new Error(`${PHASE_SUBMISSION_TOOL} came too late: this phase attempt already failed`);
         submitted = true;
         phaseResult = value;
+        // Read by the harness's Stop hook through the read-only MCP mount, so the harness cannot forge it.
+        writeFileSync(join(runtime.run.mcpDir, flag), "");
         graceTimer = setTimeout(() => turn.abort(new Error("phase result submitted")), options.submitGraceMs ?? SUBMIT_GRACE_MS);
       },
       socketPath: join(runtime.run.mcpDir, socket),
@@ -741,6 +747,7 @@ export async function runPhase(options: RunPhaseOptions): Promise<unknown> {
         },
         env: runtime.env,
         web: runtime.web,
+        reminder: { flag: posix.join(posix.dirname(runtime.run.harness.socketPath), flag), prompt: SUBMISSION_REMINDER },
       });
       consumed = (async () => {
         const opened = await opening;
@@ -1127,6 +1134,8 @@ export async function runReview(options: ReviewOptions): Promise<void> {
         system_prompt_version: PHASE_INSTRUCTIONS_VERSION,
         discovery_contract: runtime.discoveryMode === "specialized/v1" ? SPECIALIZED_DISCOVERY : "single",
         verifier_role: "targeted-verifier",
+        // The model sees it when it stops without a result.
+        submission_reminder_sha256: sha256(SUBMISSION_REMINDER),
         phase_deadline_ms: runtime.deadlineMs,
         sandbox: sandbox.sandbox,
         harness_image: sandbox.sandbox === "container" ? LEVERET_IMAGE : null,

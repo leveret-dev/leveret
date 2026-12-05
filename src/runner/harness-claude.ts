@@ -25,6 +25,13 @@ function readRules(o: HarnessOpenOptions, contained: boolean): string[] {
 }
 
 /**
+ * The Stop hook of `HarnessOpenOptions.reminder`: it blocks the stop, once (`stop_hook_active` is set on the stop
+ * that follows a block), while the runner has not written the submitted flag. POSIX sh; it reads the flag path
+ * and the hook's JSON output from the claude process environment, so nothing needs quoting.
+ */
+export const CLAUDE_STOP_HOOK = `input=$(cat); [ -e "$LEVERET_SUBMITTED_FLAG" ] && exit 0; case $input in *'"stop_hook_active":true'*|*'"stop_hook_active": true'*) exit 0;; esac; printf '%s' "$LEVERET_STOP_REMINDER"`;
+
+/**
  * The `claude -p` arguments of one turn; the prompt follows on stdin. Claude Code's own system prompt stays as
  * it is: Leveret's instructions open the turn prompt. Never `--bare`: it skips hooks and ignores
  * `CLAUDE_CODE_OAUTH_TOKEN`. The list flags take `=`, so a variadic option never swallows the next argument.
@@ -50,6 +57,8 @@ export function claudeArgs(o: HarnessOpenOptions, contained = false): string[] {
     // every path; a path-scoped deny rule wins over it (and applies to Grep and Glob as well). /proc holds
     // every process's environment and open files, and /dev/fd links to the reading process's open files.
     `--disallowedTools=${[`Read(/${configDir}/**)`, "Read(//proc/**)", "Read(//dev/fd/**)"].join(",")}`,
+    // `--settings` applies whatever the setting sources; the user source has no settings.json of ours.
+    ...(o.reminder ? [`--settings=${JSON.stringify({ hooks: { Stop: [{ hooks: [{ type: "command", command: CLAUDE_STOP_HOOK }] }] } })}`] : []),
   ];
 }
 
@@ -66,6 +75,10 @@ export function claudeEnv(o: HarnessOpenOptions): Record<string, string> {
     ENABLE_CLAUDEAI_MCP_SERVERS: "false",
     // As the Agent SDK set it: the CLI's runtime sends no crash reports.
     BUN_ENABLE_CRASH_REPORTING: "0",
+    ...(o.reminder ? {
+      LEVERET_SUBMITTED_FLAG: o.reminder.flag,
+      LEVERET_STOP_REMINDER: JSON.stringify({ decision: "block", reason: o.reminder.prompt }),
+    } : {}),
   };
 }
 
