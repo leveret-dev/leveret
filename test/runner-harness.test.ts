@@ -135,6 +135,18 @@ describe("runPhase through a harness", () => {
     expect(existsSync(socket)).toBe(false);
   });
 
+  it("accepts a submission whose Stop-hook flag cannot be written: the flag only spares a reminder", async () => {
+    let reply: { isError: boolean; text: string } | undefined;
+    const harness = new ScriptedHarness(async (turn) => {
+      // A directory where the flag goes makes the write fail (EISDIR); root ignores permissions.
+      mkdirSync(turn.options.reminder!.flag);
+      reply = await turn.call("leveret_submit_phase", { ids: ["R1", "R2"] });
+      turn.message("done");
+    });
+    await expect(runPhase(phaseOptions(await scriptedRuntime(harness)))).resolves.toEqual({ ids: ["R1", "R2"] });
+    expect(reply).toEqual({ isError: false, text: "Phase result accepted." });
+  });
+
   it("ends a turn that keeps going after its submission was accepted", async () => {
     let stopped = false;
     const harness = new ScriptedHarness(async (turn) => {

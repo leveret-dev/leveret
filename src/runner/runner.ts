@@ -694,6 +694,7 @@ export async function runPhase(options: RunPhaseOptions): Promise<unknown> {
     // Short: the run directory is under TMPDIR, and a socket path must fit in about 100 bytes.
     const socket = `p${++socketCount}.sock`;
     const flag = `${socket}.submitted`;
+    const harnessMcpDir = posix.dirname(runtime.run.harness.socketPath);
     const mcp = await startLeveretMcp({
       tools: options.tools.map((tool) => measuredTool(tool, options, attempt)),
       submission: options.submission,
@@ -702,9 +703,11 @@ export async function runPhase(options: RunPhaseOptions): Promise<unknown> {
         if (failed) throw new Error(`${PHASE_SUBMISSION_TOOL} came too late: this phase attempt already failed`);
         submitted = true;
         phaseResult = value;
-        // Read by the harness's Stop hook through the read-only MCP mount, so the harness cannot forge it.
-        writeFileSync(join(runtime.run.mcpDir, flag), "");
         graceTimer = setTimeout(() => turn.abort(new Error("phase result submitted")), options.submitGraceMs ?? SUBMIT_GRACE_MS);
+        // Tells the harness's Stop hook not to remind; written before the tool reply, so the next stop sees it. In
+        // the container the MCP mount is read-only, so the harness cannot write it. Best effort: without it, the
+        // model only gets one needless reminder.
+        try { writeFileSync(join(runtime.run.mcpDir, flag), ""); } catch { /* see above */ }
       },
       socketPath: join(runtime.run.mcpDir, socket),
       ...(runtime.container?.owner ? { owner: runtime.container.owner } : {}),
@@ -743,11 +746,11 @@ export async function runPhase(options: RunPhaseOptions): Promise<unknown> {
         effort: route.effort,
         mcp: {
           ...runtime.mcpCommand,
-          env: { LEVERET_MCP_SOCKET: posix.join(posix.dirname(runtime.run.harness.socketPath), socket), LEVERET_MCP_TOKEN: mcp.token },
+          env: { LEVERET_MCP_SOCKET: posix.join(harnessMcpDir, socket), LEVERET_MCP_TOKEN: mcp.token },
         },
         env: runtime.env,
         web: runtime.web,
-        reminder: { flag: posix.join(posix.dirname(runtime.run.harness.socketPath), flag), prompt: SUBMISSION_REMINDER },
+        reminder: { flag: posix.join(harnessMcpDir, flag), prompt: SUBMISSION_REMINDER },
       });
       consumed = (async () => {
         const opened = await opening;
