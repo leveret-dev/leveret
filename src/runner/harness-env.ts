@@ -40,7 +40,7 @@ export const HARNESS_PROVIDER_HOSTS: Record<Harness["id"], readonly string[]> = 
   antigravity: ["daily-cloudcode-pa.googleapis.com", "cloudcode-pa.googleapis.com", "generativelanguage.googleapis.com", "oauth2.googleapis.com"],
 };
 
-/** Each harness's settings and login directory in the per-run home (CLAUDE_CONFIG_DIR, CODEX_HOME, GROK_HOME, --gemini-dir). */
+/** Each harness's settings and login directory in the per-run home (CLAUDE_CONFIG_DIR, CODEX_HOME, GROK_HOME, Antigravity's ~/.gemini). */
 export const HARNESS_SETTINGS_DIR: Record<Harness["id"], string> = {
   claude: ".claude",
   codex: ".codex",
@@ -67,9 +67,8 @@ export const HARNESS_CLI_PATHS: Record<Harness["id"], readonly string[]> = {
  * under the name it reads natively, relative to the per-run home; `prepareRun` writes it. Codex reads
  * `AGENTS.md` from its working directory `work/`. Claude Code reads the user-level `CLAUDE.md` in its config
  * directory (`settingSources: ["user"]`); the `project` source would also load nested CLAUDE.md files from
- * project/, so it stays off. A harness that loads no such file under Leveret's isolation settings gets the
- * standing text at the start of each turn prompt (`RunDir.turnPrompt`): Grok Build (AGENTS.md only in a
- * trusted folder) and Antigravity.
+ * project/, so it stays off. The other harnesses get the standing text at the start of each turn prompt
+ * (`RunDir.turnPrompt`): Grok Build (AGENTS.md only in a trusted folder) and Antigravity.
  */
 export const HARNESS_INSTRUCTIONS_FILE: Partial<Record<Harness["id"], string>> = {
   codex: "work/AGENTS.md",

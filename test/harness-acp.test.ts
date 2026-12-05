@@ -4,7 +4,6 @@ import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { localLauncher, type HarnessEvent, type HarnessOpenOptions, type ProcessLauncher } from "../src/runner/harness.js";
 import { permissionOutcome } from "../src/runner/harness-acp.js";
-import { AntigravityHarness } from "../src/runner/harness-antigravity.js";
 import { GrokHarness } from "../src/runner/harness-grok.js";
 
 const dir = mkdtempSync(join(tmpdir(), "leveret-acp-test-"));
@@ -158,104 +157,6 @@ handlers["session/prompt"] = (m) => {
       { type: "tool", name: "execute", status: "completed" },
       { type: "message", text: "Done." },
       { type: "terminal", status: "completed", usage: { input: 300, cachedInput: 600, cacheWrite: 100, output: 50, reasoning: 20 } },
-    ]);
-    await session.close();
-  });
-});
-
-describe("AntigravityHarness", () => {
-  const capabilities = `handlers.initialize = (m) => reply(m.id, { protocolVersion: 1, agentCapabilities: { _meta: { antigravity: { systemPrompt: { append: true } } } } });
-handlers["session/new"] = (m) => reply(m.id, { sessionId: "s-1", configOptions: [
-  { id: "model", category: "model", type: "select", currentValue: "gemini-a" },
-  { id: "thought_level", category: "thought_level", type: "select", currentValue: "low" },
-] });`;
-
-  it("starts agy acp with its profile in the per-run home, leaves its system prompt alone even when it offers an append, and sets model and effort", async () => {
-    const fake = fakeAgent(capabilities);
-    const session = await new AntigravityHarness(fake.command).open({ ...open, env: { ...open.env, GEMINI_API_KEY: "g" } });
-    expect(await collect(session.runTurn("review this", never))).toEqual([{ type: "terminal", status: "completed", usage: ZERO }]);
-    const rec = fake.record();
-    expect(rec.argv).toEqual([
-      "acp", "--gemini-dir", "/home/leveret/.gemini", "--app-data-dir", "antigravity-acp", "--disable-telemetry", "--include-default-customizations=false", "--sandbox",
-    ]);
-    expect(rec.env).toEqual({
-      PATH: "/usr/bin:/bin", GEMINI_API_KEY: "g", HOME: "/home/leveret", GEMINI_HOME: "/home/leveret/.gemini",
-      TMPDIR: "/home/leveret/.gemini/antigravity-acp/tmp", AGY_ACP_FORCE_FILE_STORAGE: "1", SSH_CONNECTION: "127.0.0.1 0 127.0.0.1 0",
-      AGY_CLI_DISABLE_AUTO_UPDATE: "1", BROWSER: "true",
-    });
-    expect(methods(rec)).toEqual(["initialize", "authenticate", "session/new", "session/set_config_option", "session/set_config_option", "session/prompt"]);
-    expect(sent(rec, "authenticate")).toEqual([{ methodId: "gemini-api-key" }]);
-    expect(sent(rec, "session/new")).toEqual([{ cwd: dir, mcpServers }]);
-    expect(sent(rec, "session/set_config_option")).toEqual([
-      { sessionId: "s-1", configId: "model", value: "m-1" },
-      { sessionId: "s-1", configId: "thought_level", value: "high" },
-    ]);
-    expect(sent(rec, "session/prompt")).toEqual([{ sessionId: "s-1", prompt: [{ type: "text", text: "review this" }] }]);
-    expect(rec.argv.join(" ")).not.toContain(TOKEN);
-    await session.close();
-  });
-
-  it("sets the effort against the options the model change returns, not the session's first snapshot", async () => {
-    const fake = fakeAgent(`handlers["session/new"] = (m) => reply(m.id, { sessionId: "s-1", configOptions: [
-  { id: "model", category: "model", type: "select", currentValue: "gemini-a" },
-  { id: "thought_level", category: "thought_level", type: "select", currentValue: "high" },
-] });
-handlers["session/set_config_option"] = (m) => reply(m.id, { configOptions: m.params.configId === "model" ? [
-  { id: "model", category: "model", type: "select", currentValue: m.params.value },
-  { id: "thought_level", category: "thought_level", type: "select", currentValue: "low" },
-] : [] });`);
-    const session = await new AntigravityHarness(fake.command).open(open);
-    try {
-      await collect(session.runTurn("x", never));
-      expect(sent(fake.record(), "session/set_config_option")).toEqual([
-        { sessionId: "s-1", configId: "model", value: "m-1" },
-        { sessionId: "s-1", configId: "thought_level", value: "high" },
-      ]);
-    } finally {
-      await session.close();
-    }
-  });
-
-  it("uses the stored Google login without an API key, drops --sandbox in the container", async () => {
-    const fake = fakeAgent("");
-    const launcher: ProcessLauncher = { contained: true, spawn: localLauncher.spawn };
-    const session = await new AntigravityHarness(fake.command, 5_000, launcher).open({ ...open, effort: undefined });
-    await collect(session.runTurn("x", never));
-    const rec = fake.record();
-    expect(rec.argv).not.toContain("--sandbox");
-    expect(sent(rec, "authenticate")).toEqual([{ methodId: "oauth-personal" }]);
-    expect(sent(rec, "session/set_config_option")).toEqual([{ sessionId: "s-1", configId: "model", value: "m-1" }]);
-    expect(sent(rec, "session/prompt")[0].prompt).toEqual([{ type: "text", text: "x" }]);
-    await session.close();
-  });
-
-  it("reports a model error that Antigravity sends as a message before end_turn as failed", async () => {
-    const text = "\n⚠ agent executor error: generating and executing: Error 400, Message: API key not valid.\n";
-    const fake = fakeAgent(`handlers["session/prompt"] = (m) => { notify({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: ${JSON.stringify(text)} } }); reply(m.id, { stopReason: "end_turn" }); };`);
-    const session = await new AntigravityHarness(fake.command).open(open);
-    expect(await collect(session.runTurn("x", never))).toEqual([
-      { type: "message", text },
-      { type: "terminal", status: "failed", error: "generating and executing: Error 400, Message: API key not valid.", usage: ZERO },
-    ]);
-    await session.close();
-  });
-
-  it("does not take a review that quotes the diagnostic for a failed turn", async () => {
-    const text = "The log shows:\n⚠ agent executor error: generating and executing: Error 400, Message: API key not valid.\n";
-    const fake = fakeAgent(`handlers["session/prompt"] = (m) => { notify({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: ${JSON.stringify(text)} } }); reply(m.id, { stopReason: "end_turn" }); };`);
-    const session = await new AntigravityHarness(fake.command).open(open);
-    try {
-      expect(await collect(session.runTurn("x", never))).toEqual([{ type: "message", text }, { type: "terminal", status: "completed", usage: ZERO }]);
-    } finally {
-      await session.close();
-    }
-  });
-
-  it("reads usage from the prompt response, where inputTokens excludes the cached tokens", async () => {
-    const fake = fakeAgent(`handlers["session/prompt"] = (m) => reply(m.id, { stopReason: "end_turn", usage: { totalTokens: 1200, inputTokens: 400, cachedReadTokens: 600, outputTokens: 200, thoughtTokens: 150 } });`);
-    const session = await new AntigravityHarness(fake.command).open(open);
-    expect(await collect(session.runTurn("x", never))).toEqual([
-      { type: "terminal", status: "completed", usage: { input: 400, cachedInput: 600, cacheWrite: 0, output: 200, reasoning: 150 } },
     ]);
     await session.close();
   });
@@ -443,7 +344,7 @@ handlers["session/cancel"] = () => reply(pending, { stopReason: "cancelled" });`
   });
 
   it("reports a failed login, a refused stop reason and a missing binary as failed", async () => {
-    const turn = async (harness: AntigravityHarness | GrokHarness) => {
+    const turn = async (harness: GrokHarness) => {
       const session = await harness.open(open);
       try {
         return await collect(session.runTurn("x", never));
@@ -452,7 +353,7 @@ handlers["session/cancel"] = () => reply(pending, { stopReason: "cancelled" });`
       }
     };
     const auth = fakeAgent(`handlers.authenticate = (m) => fail(m.id, "Authentication required");`);
-    expect(await turn(new AntigravityHarness(auth.command))).toEqual([
+    expect(await turn(new GrokHarness(auth.command))).toEqual([
       { type: "terminal", status: "failed", error: "authenticate: Authentication required", usage: ZERO },
     ]);
     expect(methods(auth.record())).toEqual(["initialize", "authenticate"]);

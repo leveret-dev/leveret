@@ -45,7 +45,6 @@ export const grokFlavor: AcpFlavor = {
   }),
   // Without an API key, the login `grok login` cached in GROK_HOME.
   authMethod: (env) => (env.XAI_API_KEY ? "xai.api_key" : "cached_token"),
-  configModel: false,
   inputIncludesCache: true,
 };
 

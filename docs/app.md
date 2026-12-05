@@ -402,7 +402,7 @@ private copy of the host's subscription login file in its per-run home:
 | --- | --- | --- |
 | Codex | `$CODEX_HOME/auth.json` (default `~/.codex/auth.json`) | `LEVERET_CODEX_AUTH` |
 | Grok Build | `$GROK_HOME/auth.json` (default `~/.grok/auth.json`) | `LEVERET_GROK_AUTH` |
-| Antigravity | `~/.gemini/antigravity-acp/acp_token.json` | `LEVERET_ANTIGRAVITY_AUTH` |
+| Antigravity | `~/.gemini/antigravity-cli/antigravity-oauth-token` | `LEVERET_ANTIGRAVITY_AUTH` |
 
 The harness rotates its tokens in that copy. After the review, a changed Codex copy is
 written back to the host file only when it still names the same account; Grok Build

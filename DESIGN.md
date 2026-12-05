@@ -286,7 +286,8 @@ model. The same ruling as the code graph applies — **the harness is part of th
 reviewer**. The standardized client is `leveret-runner`, which drives the vendors'
 own agent harnesses instead of a general-purpose one: Claude Code (through
 `@anthropic-ai/claude-agent-sdk`), Codex (`codex exec --json`), Grok Build
-(`grok agent stdio`, ACP) and Antigravity (`agy acp`, ACP). The lens experiments in
+(`grok agent stdio`, ACP) and Antigravity (`agy` print mode, `--output-format stream-json`, one
+process per turn). The lens experiments in
 `docs/research/review-lenses/` all ran in official harnesses, and that is the setup
 Leveret ships. The harness owns the model call, the agent loop and its native read,
 search and shell tools; Leveret owns the phase instructions, its own tools, the
@@ -377,7 +378,19 @@ their containers (`test/harness-isolation.integration.test.ts`): a checkout carr
 `.mcp.json`, `.codex/config.toml`, `.agents/skills` and `.cursor/hooks.json` puts none
 of them in a request and runs no hook, while Leveret's standing instructions arrive.
 For Grok Build and Antigravity the same test is open: their isolation rests on the
-flags and environment above, not yet on a run against a hostile checkout.
+flags and environment above. For Antigravity, a live run against a checkout carrying
+`AGENTS.md`, `GEMINI.md`, `.agents/` rules, hooks, `mcp_config.json` and
+`settings.json` loaded none of them, but no automated test covers it yet.
+
+Antigravity's print mode cannot ask for approval: an action that needs it is refused
+and ends the turn. Leveret passes per-run settings (`--settings`) that deny file
+writes, commands and the browser outright (the call fails and the turn goes on),
+allow Leveret's MCP tools, reads under the readable roots and, with web access,
+`read_url`, and pin the default mode (`agentMode` empty), in which any other read is
+refused. Antigravity resolves symlinks before it checks a path. Its TMPDIR, whose
+files its tools may read without asking, is a directory in the per-run home. Print
+mode has no switch for telemetry or for Antigravity's built-in skills and plugins,
+which the ACP agent could turn off.
 
 **Sandbox.** By default each harness runs in a container of its own (Docker or
 Podman, `--container-runtime`, detected when not given; rootless Podman is preferred),
@@ -422,7 +435,7 @@ outer sandbox. Bubblewrap is not used.
 **Logins.** API keys pass through the environment allowlist (`ANTHROPIC_API_KEY` or
 `CLAUDE_CODE_OAUTH_TOKEN`, `CODEX_API_KEY`, `XAI_API_KEY`, `GEMINI_API_KEY`).
 Subscription logins are files: Codex `$CODEX_HOME/auth.json`, Grok
-`~/.grok/auth.json`, and the Antigravity profile's `acp_token.json`, each overridable
+`~/.grok/auth.json`, and Antigravity's `~/.gemini/antigravity-cli/antigravity-oauth-token`, each overridable
 with `LEVERET_CODEX_AUTH`, `LEVERET_GROK_AUTH` and `LEVERET_ANTIGRAVITY_AUTH`, and
 skipped when any of the harness's login variables is set. The harness gets a private
 copy (mode 0600) in its per-run home, never the host file, which a shell in the

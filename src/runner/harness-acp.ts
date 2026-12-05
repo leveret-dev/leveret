@@ -23,19 +23,15 @@ const record = (value: unknown): Json => (value && typeof value === "object" ? v
 
 /** What differs between ACP agents: how to start them and log in. The agent's own system prompt is left as it is. */
 export interface AcpFlavor {
-  id: Extract<Harness["id"], "grok" | "antigravity">;
+  id: Extract<Harness["id"], "grok">;
   /** The agent's argv; `contained` is true inside the review's container. */
   args(o: HarnessOpenOptions, contained: boolean): string[];
   /** The agent's whole environment, built from the caller's allowlist and the per-run home. */
   env(o: HarnessOpenOptions): Record<string, string>;
   /** The `authenticate` method id for this environment. */
   authMethod(env: Record<string, string>): string;
-  /** Model and effort go through `session/set_config_option` (otherwise the argv carries them). */
-  configModel: boolean;
   /** The agent's `inputTokens` includes the cache read and write tokens. */
   inputIncludesCache: boolean;
-  /** The error an agent message reports for a turn the agent still ends with `end_turn`. */
-  turnError?(message: string): string | undefined;
 }
 
 interface AcpUsage {
@@ -50,7 +46,7 @@ interface AcpUsage {
 
 /**
  * ACP's (unstable) `PromptResponse.usage` and Grok's `turn_completed` usage, mapped to `Usage`, whose
- * `input` excludes both cache counts. Grok counts the cached tokens in `inputTokens`; Antigravity does not.
+ * `input` excludes both cache counts. Grok counts the cached tokens in `inputTokens`.
  */
 export function acpUsage(u: AcpUsage, inputIncludesCache: boolean): Usage {
   const cachedInput = u.cachedReadTokens ?? 0;
@@ -65,10 +61,9 @@ export function acpUsage(u: AcpUsage, inputIncludesCache: boolean): Usage {
   };
 }
 
-/** `server.tool` for an MCP call (Antigravity's `ServerName`/`ToolName`, Grok's `use_tool` `server__tool`), else the ACP tool kind. */
+/** `server.tool` for an MCP call (Grok's `use_tool` `server__tool`), else the ACP tool kind. */
 export function acpToolName(toolCall: Json): string {
   const input = record(toolCall.rawInput);
-  if (typeof input.ServerName === "string" && typeof input.ToolName === "string") return `${input.ServerName}.${input.ToolName}`;
   if (typeof input.tool_name === "string" && input.tool_name.indexOf("__") > 0) return input.tool_name.replace("__", ".");
   return typeof toolCall.kind === "string" ? toolCall.kind : "other";
 }
@@ -180,14 +175,13 @@ interface Turn {
   push(event: HarnessEvent): void;
   sessionId: string;
   text: string;
-  error?: string;
   /** Tool names by call id: updates often leave out the kind and input. */
   started: Map<string, string>;
   usage?: Usage;
 }
 
 /**
- * Drives an agent that speaks the Agent Client Protocol over stdio (Grok Build, Antigravity): one agent
+ * Drives an agent that speaks the Agent Client Protocol over stdio (Grok Build): one agent
  * process and one ACP session per harness session, started on the first turn, so a failed start ends
  * that turn as `failed` like any other failure.
  */
@@ -217,7 +211,6 @@ export class AcpHarness implements Harness {
 
     const flushText = (current: Turn) => {
       if (!current.text) return;
-      current.error ??= flavor.turnError?.(current.text);
       current.push({ type: "message", text: current.text });
       current.text = "";
     };
@@ -285,19 +278,7 @@ export class AcpHarness implements Harness {
         // The values (the bearer token) travel on the agent's stdin, never on an argv.
         mcpServers: [{ name: ACP_MCP_SERVER, command: options.mcp.command, args: options.mcp.args, env: Object.entries(options.mcp.env).map(([name, value]) => ({ name, value })) }],
       });
-      const sessionId = String(created.sessionId);
-      if (flavor.configModel) {
-        const listed = (result: Json) => (Array.isArray(result.configOptions) ? result.configOptions : []).map(record);
-        const configOptions = new Map(listed(created).map((o) => [o.id, o]));
-        const set = async (option: Json | undefined, value: string) => {
-          if (!option || option.currentValue === value) return;
-          // The response lists the options as they now stand: a model change may reset the effort.
-          for (const o of listed(await connection.request("session/set_config_option", { sessionId, configId: option.id, value }))) configOptions.set(o.id, o);
-        };
-        await set(configOptions.get("model") ?? { id: "model" }, options.model);
-        if (options.effort) await set([...configOptions.values()].find((o) => o.category === "thought_level"), options.effort);
-      }
-      return { sessionId };
+      return { sessionId: String(created.sessionId) };
     };
 
     const runTurn = async (prompt: string, signal: AbortSignal, push: (event: HarnessEvent) => void) => {
@@ -343,10 +324,10 @@ export class AcpHarness implements Harness {
       const usage = current.usage ?? responseUsage ?? { ...ZERO_USAGE };
       if (cancelled || stopReason === "cancelled") {
         push({ type: "terminal", status: "interrupted", usage });
-      } else if (!error && !current.error && stopReason === "end_turn") {
+      } else if (!error && stopReason === "end_turn") {
         push({ type: "terminal", status: "completed", usage });
       } else {
-        const message = error?.message ?? current.error ?? `the agent stopped with ${String(stopReason)}`;
+        const message = error?.message ?? `the agent stopped with ${String(stopReason)}`;
         push({ type: "terminal", status: "failed", error: [message, stderr.trim()].filter(Boolean).join("\n"), usage });
       }
     };

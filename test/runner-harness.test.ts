@@ -327,6 +327,16 @@ describe("harness pool and logins", () => {
     await expect(pool.get("codex")).rejects.toThrow(/closed/);
   });
 
+  it("gives Antigravity Leveret's MCP server in its per-run mcp_config.json, and no other harness one", async () => {
+    const pool = new HarnessPool({ checkout: scratch("leveret-pool-checkout-"), docs: {}, sandbox: { sandbox: "none" }, env: { PATH: "/bin" }, factory: (id) => new ScriptedHarness(async () => {}, undefined, id) });
+    pools.push(pool);
+    const [agy, codex] = await Promise.all([pool.get("antigravity"), pool.get("codex")]);
+    const config = join(agy.run.home, ".gemini", "config", "mcp_config.json");
+    expect(JSON.parse(readFileSync(config, "utf8"))).toEqual({ mcpServers: { leveret: { ...agy.mcpCommand, timeoutSeconds: 3600 } } });
+    expect(statSync(config).mode & 0o777).toBe(0o600);
+    expect(existsSync(join(codex.run.home, ".gemini"))).toBe(false);
+  });
+
   it("keeps one runtime per harness and web policy: a review with mixed policies runs that harness twice", async () => {
     const pool = new HarnessPool({ checkout: scratch("leveret-pool-checkout-"), docs: {}, sandbox: { sandbox: "none" }, env: { PATH: "/bin" }, factory: (id) => new ScriptedHarness(async () => {}, undefined, id) });
     pools.push(pool);
@@ -534,9 +544,9 @@ setInterval(() => {}, 1000);`;
     expect(() => loginFile("codex", { LEVERET_CODEX_AUTH: join(home, "missing.json") }, home)).toThrow(/LEVERET_CODEX_AUTH names a missing file/);
     expect(loginFile("grok", {}, home)).toBeUndefined();
     expect(loginFile("claude", {}, home)).toBeUndefined();
-    mkdirSync(join(home, ".gemini", "antigravity-acp"), { recursive: true });
-    writeFileSync(join(home, ".gemini", "antigravity-acp", "acp_token.json"), "{}\n");
-    expect(loginFile("antigravity", {}, home)).toEqual({ source: join(home, ".gemini", "antigravity-acp", "acp_token.json"), target: ".gemini/antigravity-acp/acp_token.json" });
+    mkdirSync(join(home, ".gemini", "antigravity-cli"), { recursive: true });
+    writeFileSync(join(home, ".gemini", "antigravity-cli", "antigravity-oauth-token"), "{}\n");
+    expect(loginFile("antigravity", {}, home)).toEqual({ source: join(home, ".gemini", "antigravity-cli", "antigravity-oauth-token"), target: ".gemini/antigravity-cli/antigravity-oauth-token" });
     expect(loginFile("antigravity", { GEMINI_API_KEY: "k" }, home)).toBeUndefined();
   });
 });

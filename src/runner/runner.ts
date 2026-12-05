@@ -73,7 +73,7 @@ import { checkEffort, DEFAULT_HARNESS, DEFAULT_MODELS, HARNESS_LOGIN_VARS, HARNE
 import { ClaudeHarness } from "./harness-claude.js";
 import { CodexHarness } from "./harness-codex.js";
 import { GrokHarness } from "./harness-grok.js";
-import { AntigravityHarness, ANTIGRAVITY_APP_DIR } from "./harness-antigravity.js";
+import { ANTIGRAVITY_LOGIN, ANTIGRAVITY_MCP_CONFIG, antigravityMcpConfig, AntigravityHarness } from "./harness-antigravity.js";
 import { CONTAINER_MCP_COMMAND, containerLimits, DEFAULT_CONTAINER_LIMITS, effectiveLimits, EGRESS_PROXY_ENV, type ContainerLimits, type HarnessCli, LEVERET_IMAGE, onPath, onSignal, resolveSandbox, startContainer, type Container, type SandboxChoice } from "./container.js";
 import { latestClis } from "./harness-install.js";
 import { prepareRun, type RunDir, type Sandbox } from "./run-dir.js";
@@ -348,11 +348,7 @@ interface LoginFileSpec {
 export const LOGIN_FILES: Partial<Record<HarnessId, LoginFileSpec>> = {
   codex: { override: "LEVERET_CODEX_AUTH", fallback: (env, home) => join(env.CODEX_HOME ?? join(home, ".codex"), "auth.json"), target: join(HARNESS_SETTINGS_DIR.codex, "auth.json") },
   grok: { override: "LEVERET_GROK_AUTH", fallback: (env, home) => join(env.GROK_HOME ?? join(home, ".grok"), "auth.json"), target: join(HARNESS_SETTINGS_DIR.grok, "auth.json") },
-  antigravity: {
-    override: "LEVERET_ANTIGRAVITY_AUTH",
-    fallback: (_env, home) => join(home, ".gemini", ANTIGRAVITY_APP_DIR, "acp_token.json"),
-    target: join(HARNESS_SETTINGS_DIR.antigravity, ANTIGRAVITY_APP_DIR, "acp_token.json"),
-  },
+  antigravity: { override: "LEVERET_ANTIGRAVITY_AUTH", fallback: (_env, home) => join(home, ANTIGRAVITY_LOGIN), target: ANTIGRAVITY_LOGIN },
 };
 
 export function loginFile(harness: HarnessId, env: Record<string, string | undefined>, home = homedir()): LoginFile | undefined {
@@ -541,6 +537,12 @@ export class HarnessPool {
         await chmod(copy, 0o600);
         login = { source: found.source, copy, original };
       }
+      const mcpCommand = options.sandbox.sandbox === "container" ? CONTAINER_MCP_COMMAND : hostMcpCommand();
+      if (id === "antigravity") {
+        const config = join(run.home, ANTIGRAVITY_MCP_CONFIG);
+        await mkdir(dirname(config), { recursive: true, mode: 0o700 });
+        await writeFile(config, antigravityMcpConfig(mcpCommand), { mode: 0o600 });
+      }
       if (options.sandbox.sandbox === "container") container = await startContainer({ runtime: options.sandbox.runtime, harness: id, run, web, limits: options.limits, cli: options.clis?.[id] });
       return {
         id,
@@ -549,7 +551,7 @@ export class HarnessPool {
         ...(container ? { container } : {}),
         ...(login ? { login } : {}),
         harness: (options.factory ?? createHarness)(id, container?.launcher),
-        mcpCommand: container ? CONTAINER_MCP_COMMAND : hostMcpCommand(),
+        mcpCommand,
         env: { ...harnessEnv(id, env), ...(container?.egress ? EGRESS_PROXY_ENV : {}) },
       };
     } catch (error) {
