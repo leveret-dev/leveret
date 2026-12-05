@@ -109,7 +109,7 @@ describe("runner configuration and tools", () => {
     expect(() => runtimeConfig({ harness: "pi" }, {})).toThrow(/--harness must be one of/);
     expect(() => runtimeConfig({ harness: "antigravity" }, {})).toThrow(/no default model/);
     expect(() => runtimeConfig({ effort: "extreme" }, {})).toThrow(/--effort/);
-    // Each harness takes its own effort levels; Grok and Antigravity check theirs themselves.
+    // Each harness takes its own effort levels; Grok checks its own, and Antigravity takes it in the model name.
     expect(() => runtimeConfig({ harness: "codex", effort: "max" }, {})).toThrow(/codex takes effort off, minimal, low, medium, high or xhigh, not max/);
     expect(() => runtimeConfig({ harness: "claude", effort: "minimal" }, {})).toThrow(/claude takes effort low, medium, high, xhigh or max, not minimal/);
     expect(() => runtimeConfig({ harness: "claude", effort: "off" }, {})).toThrow(/claude takes effort/);

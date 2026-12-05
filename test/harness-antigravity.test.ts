@@ -63,30 +63,28 @@ describe("AntigravityHarness", () => {
         allowNonWorkspaceAccess: false,
         permissions: {
           allow: ["mcp(leveret/*)", `read_file(${dir})`, "read_url(*)"],
-          deny: ["write_file(*)", "command(*)", "execute_url(*)"],
+          deny: ["write_file(*)", "command(*)", "unsandboxed(*)", "execute_url(*)"],
         },
+        modelProvider: "gemini",
       }),
       "--input-format", "stream-json", "--output-format", "stream-json", "--disable-slash-commands",
-      "--model", "gemini-test", "--effort", "high",
+      "--model", "gemini-test",
     ]);
     expect(JSON.parse(rec.stdin)).toEqual({ event: "user", message: { content: "review this" } });
     expect(rec.stdin.endsWith("\n")).toBe(true);
     expect(rec.cwd).toBe(dir);
     expect(rec.env).toEqual({
       PATH: "/usr/bin:/bin", GEMINI_API_KEY: "g", LEVERET_MCP_SOCKET: "/run/leveret/mcp.sock", LEVERET_MCP_TOKEN: "t",
-      HOME: "/home/leveret", TMPDIR: "/home/leveret/.gemini/tmp", AGY_CLI_DISABLE_AUTO_UPDATE: "1", BROWSER: "true",
+      HOME: "/home/leveret", TMPDIR: "/home/leveret/.gemini/tmp", AGY_CLI_DISABLE_AUTO_UPDATE: "1", AGY_CLI_FORCE_FILE_TOKEN_STORAGE: "1", BROWSER: "true",
     });
     expect(rec.argv.join(" ")).not.toContain('"t"');
   });
 
-  it("lets its file tools read every readable root, leaves the effort unset when none is given, and refuses web reads without web access", () => {
-    const argv = antigravityArgs({ ...open, effort: undefined, web: "off", readable: [dir, "/src/repo"] });
-    expect(argv).not.toContain("--effort");
-    const settings = JSON.parse(argv[argv.indexOf("--settings") + 1]) as { permissions: { allow: string[]; deny: string[] } };
-    expect(settings.permissions).toEqual({
-      allow: ["mcp(leveret/*)", `read_file(${dir})`, "read_file(/src/repo)"],
-      deny: ["write_file(*)", "command(*)", "execute_url(*)", "read_url(*)"],
-    });
+  it("lets its file tools read every readable root, and uses the stored Google login without an API key", () => {
+    const argv = antigravityArgs({ ...open, env: { PATH: "/usr/bin:/bin" }, readable: [dir, "/src/repo"] });
+    const settings = JSON.parse(argv[argv.indexOf("--settings") + 1]) as { permissions: { allow: string[] }; modelProvider?: string };
+    expect(settings.permissions.allow).toEqual(["mcp(leveret/*)", `read_file(${dir})`, "read_file(/src/repo)", "read_url(*)"]);
+    expect(settings).not.toHaveProperty("modelProvider");
   });
 
   it("names Leveret's MCP server for agy's mcp_config.json without its variables, which agy passes on from its own environment", () => {
@@ -174,6 +172,14 @@ setInterval(() => {}, 1000);
     }
     expect(events).toEqual([{ type: "tool", name: "read_file", status: "started" }, { type: "terminal", status: "interrupted", usage: ZERO }]);
     expect(isAlive(fake.record().pid)).toBe(false);
+  });
+
+  it("ends a turn whose signal was aborted before it started as interrupted, killing agy at once", async () => {
+    const fake = fakeAgy(hang);
+    const signal = new AbortController();
+    signal.abort();
+    expect(await collect((await new AntigravityHarness(fake.command, 100).open(open)).runTurn("x", signal.signal)))
+      .toEqual([{ type: "terminal", status: "interrupted", usage: ZERO }]);
   });
 
   it("interrupts a running turn on close, and kills the child when the consumer stops iterating early", async () => {

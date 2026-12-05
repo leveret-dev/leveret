@@ -28,25 +28,31 @@ export function antigravityMcpConfig(mcp: { command: string; args: string[] }): 
  * Print mode cannot ask: an action that needs approval ends the turn (`denied_actions`), while a deny rule
  * refuses the call and the turn goes on. So writes, commands and the browser are denied outright, Leveret's
  * tools and the readable roots are allowed, and reads anywhere else (symlinks resolved) are left to ask, which
- * refuses them. `agentMode` "" keeps auto mode, which reads outside the workspace, off. The settings apply to
- * this run only and outrank the per-run home's settings.json; deny rules win over any allow rule there.
+ * refuses them. `read_file(<dir>)` covers the files below it. `agentMode` "" keeps auto mode, which reads
+ * outside the workspace, off. The settings apply to this run only and outrank the per-run home's settings.json;
+ * deny rules win over any allow rule there. Business accounts check commands that leave Antigravity's terminal
+ * sandbox as `unsandboxed`, so that is denied too.
+ *
+ * Web access is always on: the runner refuses an Antigravity route without it, since `search_web` has no switch.
+ * The effort is not passed: Antigravity's model names carry it (`gemini-4-carbon-low`), and `--effort` with
+ * such a name is an error.
  */
 export function antigravityArgs(o: HarnessOpenOptions): string[] {
-  const web = o.web !== "off";
   const settings = {
     agentMode: "",
     toolPermission: "request-review",
     allowNonWorkspaceAccess: false,
     permissions: {
-      allow: ["mcp(leveret/*)", ...(o.readable ?? [o.cwd]).map((path) => `read_file(${path})`), ...(web ? ["read_url(*)"] : [])],
-      deny: ["write_file(*)", "command(*)", "execute_url(*)", ...(web ? [] : ["read_url(*)"])],
+      allow: ["mcp(leveret/*)", ...(o.readable ?? [o.cwd]).map((path) => `read_file(${path})`), "read_url(*)"],
+      deny: ["write_file(*)", "command(*)", "unsandboxed(*)", "execute_url(*)"],
     },
+    // Print mode ignores GEMINI_API_KEY unless the Gemini API is the model provider.
+    ...(o.env.GEMINI_API_KEY ? { modelProvider: "gemini" } : {}),
   };
   return [
     "--settings", JSON.stringify(settings),
     "--input-format", "stream-json", "--output-format", "stream-json", "--disable-slash-commands",
     "--model", o.model,
-    ...(o.effort ? ["--effort", o.effort] : []),
   ];
 }
 
@@ -58,6 +64,8 @@ export function antigravityEnv(o: HarnessOpenOptions): Record<string, string> {
     HOME: o.home,
     TMPDIR: join(o.home, ANTIGRAVITY_TMPDIR),
     AGY_CLI_DISABLE_AUTO_UPDATE: "1",
+    // Keep the login in the per-run copy, never in an OS keyring the host offers.
+    AGY_CLI_FORCE_FILE_TOKEN_STORAGE: "1",
     // Never open a browser for a sign-in; without a stored login the run fails and the turn reports it.
     BROWSER: "true",
   };

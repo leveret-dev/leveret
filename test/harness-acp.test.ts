@@ -240,7 +240,7 @@ describe("permissionOutcome", () => {
 
   it("refuses searches and reads that reach outside the readable paths, under any path field or through a symlink", () => {
     expect(answer({ kind: "search", rawInput: { path: "/home/leveret/.grok" } })).toBe("no");
-    expect(answer({ kind: "read", rawInput: { AbsolutePath: "/home/leveret/.gemini/antigravity-acp/acp_token.json" } })).toBe("no");
+    expect(answer({ kind: "read", rawInput: { AbsolutePath: "/home/leveret/.config/agent/login.json" } })).toBe("no");
     expect(answer({ kind: "read", rawInput: { paths: [join(work, "src", "a.ts"), "/home/leveret/.codex/auth.json"] } })).toBe("no");
     expect(answer({ kind: "read", locations: [{ path: join(work, "link.json") }] })).toBe("no");
   });

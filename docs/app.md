@@ -263,7 +263,7 @@ node dist/app/server.js
 | --- | --- | --- |
 | `--harness` | `LEVERET_RUNNER_HARNESS` | `codex` (`claude`, `codex`, `grok`, `antigravity`) |
 | `--model` | `LEVERET_RUNNER_MODEL` | `gpt-5.6-sol` for Codex, `opus` for Claude Code; required for Grok Build and Antigravity |
-| `--effort` | `LEVERET_RUNNER_EFFORT` | `high` (Codex: `off`, `minimal` to `xhigh`; Claude Code: `low` to `max`) |
+| `--effort` | `LEVERET_RUNNER_EFFORT` | `high` (Codex: `off`, `minimal` to `xhigh`; Claude Code: `low` to `max`; Antigravity ignores it: its model names carry the effort, such as `gemini-4-carbon-low`) |
 | `--max-time` | `LEVERET_RUNNER_MAX_TIME` | `30m` per phase |
 | `--sandbox` | `LEVERET_SANDBOX` | `container` (`none` runs the harness on the host) |
 | `--container-runtime` | `LEVERET_CONTAINER_RUNTIME` | detected: `podman`, then `docker` |

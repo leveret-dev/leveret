@@ -299,7 +299,7 @@ routing (`leveret.model-routing/v2`) names a harness, model and effort per disco
 leg and for the verifier, so one review can mix harnesses. The caller chooses harness,
 model, effort and per-phase deadline; no raw harness passthrough exists. The effort is
 checked against the harness at startup: Codex takes `minimal` through `xhigh` (`off` is
-sent as its `none`), Claude Code `low` through `max`.
+sent as its `none`), Claude Code `low` through `max`. Antigravity's model names carry the effort (`gemini-4-carbon-low`), so it gets none.
 
 **Instructions.** Every harness keeps its own system prompt: Claude Code runs with its
 `claude_code` preset, Codex gets neither `developer_instructions` nor a model
@@ -384,11 +384,12 @@ flags and environment above. For Antigravity, a live run against a checkout carr
 
 Antigravity's print mode cannot ask for approval: an action that needs it is refused
 and ends the turn. Leveret passes per-run settings (`--settings`) that deny file
-writes, commands and the browser outright (the call fails and the turn goes on),
-allow Leveret's MCP tools, reads under the readable roots and, with web access,
-`read_url`, and pin the default mode (`agentMode` empty), in which any other read is
+writes, commands (`command` and `unsandboxed`) and the browser outright (the call fails and the turn goes on),
+allow Leveret's MCP tools, reads under the readable roots and `read_url`, and pin the default mode (`agentMode` empty), in which any other read is
 refused. Antigravity resolves symlinks before it checks a path. Its TMPDIR, whose
-files its tools may read without asking, is a directory in the per-run home. Print
+files its tools may read without asking, is a directory in the per-run home. An API key
+needs `modelProvider: "gemini"`, and `AGY_CLI_FORCE_FILE_TOKEN_STORAGE` keeps a
+subscription login in the per-run copy even where the host offers an OS keyring. Print
 mode has no switch for telemetry or for Antigravity's built-in skills and plugins,
 which the ACP agent could turn off.
 
