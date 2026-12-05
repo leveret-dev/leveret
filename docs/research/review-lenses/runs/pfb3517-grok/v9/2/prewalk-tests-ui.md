@@ -1,0 +1,40 @@
+> Pre-walk by a quick scout. Not complete, possibly wrong, and no limit on where the reviewer looks.
+
+- `tests/dns_proxy/conftest.py` (`module_dir`, `booted`, `ss_booted`, `gp_booted`, `fwd_booted`, `certificate`): fixtures almost every proxy test sees; what they plant on disk and what they restore.
+- `tests/dns_proxy/frontend_helpers.py` (`FakeUnbound`, `FakeProxyUpstream`, `running_proxy`, `udp_exchange`): stand-ins for Unbound and the upstream socket; compare returns, closes, and order with the real process.
+- `tests/dns_proxy/frontend_constants.py`: paths, ports, and block addresses the helpers and tests share.
+- `tests/dns_proxy/dot_helpers.py`: TLS client setup the DoT tests depend on and do not create themselves.
+- `tests/dns_proxy/hang_guard.py` (`WATCHDOG`): alarm that fails a hung test; used from hostile and connection-limit tests.
+- `src/usr/local/pkg/pfblockerng/dns_proxy/pfb_dns_proxy.py` (`parse_args` ~671, serve/listen/forward): behaviours the suite claims to pin; CLI defaults, bind skip, caps, shutdown.
+- `src/usr/local/pkg/pfblockerng/dns_proxy/unbound_shim.py`: stand-in for Unbound's pythonmod; `test_unbound_shim.py` is the contract, the real module is the other end.
+- `src/usr/local/pkg/pfblockerng/pfb_unbound.py`: module the proxy boots unchanged; what the shim must match (callbacks, qstate, reply layout, cache).
+- `src/usr/local/pkg/pfblockerng/dns_proxy/dnswire.py`: codec `test_dnswire.py` and the hostile packet tests drive.
+- `src/usr/local/pkg/pfblockerng/dns_proxy/proxyv2.py`: header the forward tests assert; `test_proxyv2.py` is only the encoder.
+- `src/usr/local/pkg/pfblockerng/dns_proxy/pfsense_dot.py`: resolver XML, cert chain, temp key files; `test_dot.py` claims cleanup on success and failed load.
+- `src/usr/local/pkg/pfblockerng/dns_proxy/pfb_upstream_observer.py`: process that runs inside Unbound's chroot; socket name must match the proxy (`test_upstream_observer.py`, `test_integration_unbound.py`).
+- `tests/dns_proxy/test_frontend_e2e.py`: block, forward, CNAME, opcode, FORMERR, SERVFAIL, logging, UDP/TCP, shutdown.
+- `tests/dns_proxy/test_hostile.py`: pointer chains, record caps, UDP in-flight drop, descriptor exhaustion, stalled TCP reader, reply id matching.
+- `tests/dns_proxy/test_safesearch.py`: chase, baked address, restart, PROXY header on the chase query.
+- `tests/dns_proxy/test_no_module.py`: `--no-module` path, real process SIGTERM, observer socket absent.
+- `tests/dns_proxy/test_connection_limits.py`: TCP/DoT caps, idle and handshake timeouts; default constants asserted without a clock fixture.
+- `tests/dns_proxy/test_listen_errors.py`: bind failure skip, exit 1 when nothing binds, DoT setup failure leaving plain DNS up.
+- `tests/dns_proxy/test_privilege_drop.py` (`NEEDS_ROOT` ~34): real-process drop tests skip unless euid is 0; order of bind, drop, module boot.
+- `tests/dns_proxy/test_dot.py`: DoT serve, TLS 1.2/1.3, encrypted key refused, temp files removed.
+- `tests/dns_proxy/test_integration_unbound.py` (`_docker` ~140, `RunningUnbound`): real Unbound in Docker; missing Docker is a failure, not a skip; containers must be removed on every path.
+- `tests/dns_proxy/test_unbound_clause_shape.py`: imports `_docker` from the integration file; clause text pinned to the PHP move; socket tables inside the container.
+- `pyproject.toml` (`addopts` ~112, `testpaths`): default run is `tests/` with `-n auto` and smoke ignored, so these tests share the machine and xdist workers.
+- `tests/conftest.py`: session fixtures the dns_proxy tree inherits and does not define.
+- `.github/workflows/test.yml`: whether CI has Docker and root, which decides if integration and privilege tests ever run.
+- `src/usr/local/www/pfblockerng/pfblockerng_dnsbl.php` (`pfb_dns_proxy` checkbox ~2872–2893, POST ~910, reload of `pfb_dns_proxy_saved` ~1032, `$pconfig` ~76): the screen an operator uses; help text is the published contract for ports 5353/5354, TLS, and HA.
+- `src/usr/local/pkg/pfblockerng/pfblockerng.inc` (`pfb_dns_proxy_service` ~4027, `pfb_dns_proxy_resolver` ~12353, `file_notice` ~12280 and ~12367): argv the rc script actually starts, notices the UI shows, snapshot save/restore.
+- `src/usr/local/pkg/pfblockerng.xml` (`<service>` `pfb_dns_proxy` ~49–54): Status > Services row; status is `isvalidpid` of the child pid file.
+- `src/usr/local/pkg/pfblockerng/pfblockerng_extra.inc` (`dnsbl/pfb_dns_proxy` ~1407, `pfb_dns_proxy_saved` ~1417): default, read/write adapters, sync `local` (not copied to the secondary).
+- `src/usr/local/www/wizards/pfblockerng_wizard.inc` (~181): wizard path that turns the proxy off.
+- `src/usr/local/pkg/pfblockerng/pfblockerng_apply.inc` (~3258, ~3480) and `pfblockerng_install.inc` (~780): apply and install/remove, the other actions that start or stop the service.
+- `tests/smoke/ui/test_render_smoke.py` (`test_dnsbl_dns_proxy_option_renders_below_group_policy` ~1994): checkbox order and help needles.
+- `tests/smoke/ui/test_functional.py` (`dnsbl_dns_proxy` ~261) and `test_toggle_registry_default_render.py` (~328): toggle write path and default render.
+- `tests/smoke/test_smoke_dns_proxy.py`: live operator toggle, pid files, daemon title, ports, `pfb_dns_proxy_saved` cleared on off.
+- `tests/php/DnsProxyAclTest.php`, `tests/php/DnsProxyApplyStartTest.php`, `tests/php/WwwGroupAGatewayTest.php` (~376): PHP side of the same toggle, ACL, and section save the page posts.
+- `tests/php/PfbWidgetOracleTest.php` (~389): widget/status oracle with `pfb_dns_proxy.pid`.
+- `tests/shell/pfblockerng_dnsbl_cache_spec.sh` (~53): chroot copy of the observer, the file Unbound actually loads.
+- `tests/test_dnsbl_chroot_teardown_contract.py` (~102): package tree must ship `dns_proxy/pfb_upstream_observer.py`.
