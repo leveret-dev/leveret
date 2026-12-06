@@ -44,7 +44,8 @@ export function codexArgs(o: HarnessOpenOptions): string[] {
     "-c", "skills.bundled.enabled=false",
     // Codex 0.173 takes disabled, cached, indexed or live; disabled offers the model no web_search tool.
     ...(o.web === "off" ? ["-c", 'web_search="disabled"'] : []),
-    // Hooks run only with a reminder: then Codex runs the Stop hook of Leveret's pinned user config (`codexUserConfig`).
+    // Hooks run only with a reminder: then Codex runs the Stop hook of Leveret's pinned user config (`codexUserConfig`),
+    // and any hooks the operator's login has managed for it (enterprise-managed hooks need no trust entry).
     ...(o.reminder ? [] : ["--disable", "hooks"]),
     "--disable", "plugins", "--disable", "apps", "--disable", "memories",
     "-c", `mcp_servers.leveret={ ${mcp.join(", ")} }`,

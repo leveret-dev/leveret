@@ -86,6 +86,8 @@ describe("CodexHarness", () => {
     const { codexUserConfig } = await import("../src/runner/harness-codex.js");
     const { hooksJson, configToml } = codexUserConfig("/home/leveret/.codex");
     expect(JSON.parse(hooksJson)).toEqual({ hooks: { Stop: [{ hooks: [{ type: "command", command: STOP_HOOK, timeout: 30 }] }] } });
+    // Checked against Codex 0.174's own hooks/list ("trustStatus":"trusted"); update both when STOP_HOOK changes.
+    expect(configToml).toContain('trusted_hash = "sha256:660cb7872da729aaa9de0d9342d68cd5329820be400e13a21ae9ab34d2f1224b"');
     expect(configToml).toMatch(/^\[hooks\.state\."\/home\/leveret\/\.codex\/hooks\.json:stop:0:0"\]\ntrusted_hash = "sha256:[0-9a-f]{64}"\n$/);
   });
 

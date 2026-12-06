@@ -70,7 +70,7 @@ describe("prepareRun", () => {
     expect(run).toMatchObject({ home: join(run.dir, "home"), work: join(run.dir, "work"), checkout, docs: { node: docs }, socketPath: join(run.dir, "mcp", "mcp.sock") });
     // Only this harness's settings and pinned directories, outside work/; work/ holds the instructions and the mount points.
     expect((await readdir(run.home)).sort()).toEqual([".agents", ".codex", "work"]);
-    expect(run.pinned).toEqual([".codex/AGENTS.md", ".codex/AGENTS.override.md", ".codex/hooks.json", ".codex/config.toml", ".codex/skills", ".codex/agents", ".agents/skills"]);
+    expect(run.pinned).toEqual([".codex/AGENTS.md", ".codex/AGENTS.override.md", ".codex/hooks.json", ".codex/config.toml", ".codex/environments.toml", ".codex/skills", ".codex/agents", ".agents/skills"]);
     expect((await readdir(run.work)).sort()).toEqual(["AGENTS.md", "docs", "project"]);
     expect(await readFile(join(run.work, "AGENTS.md"), "utf8")).toBe(standingInstructions(["node"]));
     // The standing instructions are in the file, so the turn prompt goes alone.
