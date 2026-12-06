@@ -1,7 +1,7 @@
 import { join } from "node:path";
 import { HARNESS_SETTINGS_DIR, harnessTelemetry } from "./harness-env.js";
 import { createInterface } from "node:readline";
-import { appendTail, exitMessage, graceKill, localLauncher, toml, ZERO_USAGE, type Harness, type HarnessEvent, type HarnessOpenOptions, type HarnessSession, type ProcessLauncher, type Usage } from "./harness.js";
+import { appendTail, exitMessage, graceKill, isRateLimitError, localLauncher, toml, ZERO_USAGE, type Harness, type HarnessEvent, type HarnessOpenOptions, type HarnessSession, type ProcessLauncher, type Usage } from "./harness.js";
 
 
 /**
@@ -158,7 +158,9 @@ export class CodexHarness implements Harness {
         }
 
         const turnUsage = usage ?? { ...ZERO_USAGE };
-        if (stopped) {
+        const providerError = errors.join("\n");
+        const rateLimited = providerError ? isRateLimitError(providerError) : isRateLimitError(stderr);
+        if (stopped && !rateLimited) {
           yield { type: "terminal", status: "interrupted", usage: turnUsage };
           return;
         }
@@ -169,7 +171,7 @@ export class CodexHarness implements Harness {
           return;
         }
         const error = [...(errors.length ? errors : ["Codex ended without turn.completed"]), stderr.trim()].filter(Boolean).join("\n");
-        yield { type: "terminal", status: "failed", error, usage: turnUsage };
+        yield { type: "terminal", status: "failed", error, ...(rateLimited ? { rateLimited: true } : {}), usage: turnUsage };
       },
       async close() {
         for (const kill of running) kill();

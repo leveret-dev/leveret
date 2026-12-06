@@ -21,3 +21,6 @@ area and every scout gets the narrow brief.
 2. **Merge, per run.** One reviewer joins the five reports of a run into one list of distinct findings.
 
 No probe or rules stage is part of v9: it tests discovery only.
+
+**API rate limits and quota failures:** as in v8, if any scout, area reviewer, or merger hits an API rate limit
+or quota error, that step **failed** — do not proceed degraded or score a degraded run as complete.

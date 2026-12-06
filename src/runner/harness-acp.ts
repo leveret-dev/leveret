@@ -2,7 +2,7 @@ import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import { realpathSync } from "node:fs";
 import { posix } from "node:path";
 import { createInterface } from "node:readline";
-import { appendTail, exitMessage, graceKill, localLauncher, ZERO_USAGE, type Harness, type HarnessEvent, type HarnessOpenOptions, type HarnessSession, type ProcessLauncher, type Usage } from "./harness.js";
+import { appendTail, exitMessage, graceKill, isRateLimitError, localLauncher, ZERO_USAGE, type Harness, type HarnessEvent, type HarnessOpenOptions, type HarnessSession, type ProcessLauncher, type Usage } from "./harness.js";
 
 /** The name Leveret's MCP server gets in `session/new`; tool calls on it are pre-approved. */
 export const ACP_MCP_SERVER = "leveret";
@@ -323,13 +323,18 @@ export class AcpHarness implements Harness {
       }
       flushText(current);
       const usage = responseUsage ?? { ...ZERO_USAGE };
-      if (cancelled || stopReason === "cancelled") {
+      const providerError = [current.error, error?.message].filter(Boolean).join("\n");
+      // Structured turnError is authoritative; transport/exit errors still fall back to stderr.
+      const rateLimited = current.error
+        ? isRateLimitError(current.error)
+        : isRateLimitError(error?.message) || isRateLimitError(stderr);
+      if ((cancelled || stopReason === "cancelled") && !rateLimited) {
         push({ type: "terminal", status: "interrupted", usage });
       } else if (!error && !current.error && stopReason === "end_turn") {
         push({ type: "terminal", status: "completed", usage });
       } else {
-        const message = error?.message ?? current.error ?? `the agent stopped with ${String(stopReason)}`;
-        push({ type: "terminal", status: "failed", error: [message, stderr.trim()].filter(Boolean).join("\n"), usage });
+        const fullError = [providerError || `the agent stopped with ${String(stopReason)}`, stderr.trim()].filter(Boolean).join("\n");
+        push({ type: "terminal", status: "failed", error: fullError, ...(rateLimited ? { rateLimited: true } : {}), usage });
       }
     };
 

@@ -46,7 +46,12 @@ export function graceKill(child: ChildProcessWithoutNullStreams, graceMs: number
 export type HarnessEvent =
   | { type: "tool"; name: string; status: "started" | "completed" | "failed" }
   | { type: "message"; text: string }
-  | { type: "terminal"; status: "completed" | "interrupted" | "failed"; error?: string; usage: Usage };
+  | { type: "terminal"; status: "completed" | "interrupted" | "failed"; error?: string; rateLimited?: boolean; usage: Usage };
+
+const RATE_LIMIT_RE = /(?:\b(?:rate[-_ ]?limit(?:ed|ing|[_ ]?(?:exceeded|error|hit|reached|rejected))|too[-_ ]?many[-_ ]?requests|quota[-_ ]?exceeded|insufficient[-_ ]?quota|exceeded (?:your |the )?(?:current )?quota|resource[-_ ]?exhausted|usage limit|hit your (?:usage )?limit|http(?:\/\d(?:\.\d)?)?\s*429|status(?:\s*code)?\s*[:=]?\s*429|error\s*[:=]?\s*429)\b|"(?:status|statusCode|code)"\s*:\s*429\b)/i;
+
+/** Whether a harness error message indicates an API rate limit or quota exhaustion. */
+export const isRateLimitError = (error?: string): boolean => Boolean(error && RATE_LIMIT_RE.test(error));
 
 export interface HarnessOpenOptions {
   /** The harness working directory. */

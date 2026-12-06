@@ -1,7 +1,7 @@
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { HARNESS_SETTINGS_DIR } from "./harness-env.js";
-import { appendTail, exitMessage, graceKill, localLauncher, type Harness, type HarnessEvent, type HarnessOpenOptions, type HarnessSession, type ProcessLauncher, type Usage } from "./harness.js";
+import { appendTail, exitMessage, graceKill, isRateLimitError, localLauncher, type Harness, type HarnessEvent, type HarnessOpenOptions, type HarnessSession, type ProcessLauncher, type Usage } from "./harness.js";
 
 const CLAUDE_WEB_TOOLS = ["WebFetch", "WebSearch"];
 
@@ -81,7 +81,7 @@ interface ApiUsage {
 interface ModelUsage { inputTokens: number; cacheReadInputTokens: number; cacheCreationInputTokens: number; outputTokens: number; thinkingTokens?: number }
 
 /** The stream-json `result` event, the last line of a `claude -p` run. */
-interface ResultMessage { type: "result"; subtype: string; is_error: boolean; result?: string; errors?: string[]; usage?: ApiUsage; modelUsage?: Record<string, ModelUsage> }
+interface ResultMessage { type: "result"; subtype: string; is_error: boolean; api_error_status?: number | null; result?: string; errors?: string[]; usage?: ApiUsage; modelUsage?: Record<string, ModelUsage> }
 
 function apiUsage(usage: ApiUsage): Usage {
   return {
@@ -111,18 +111,26 @@ export function claudeResultUsage(result: ResultMessage): Usage {
   }), { ...ZERO });
 }
 
-function resultEvent(result: ResultMessage, aborted: boolean): HarnessEvent {
+function resultEvent(result: ResultMessage, aborted: boolean, rateLimitRejected?: string): HarnessEvent {
   const usage = claudeResultUsage(result);
+  const resultError = result.subtype === "success"
+    ? (result.is_error ? result.result || "error" : undefined)
+    : [result.subtype, ...(result.errors ?? [])].filter(Boolean).join(": ");
+  const rateLimited = Boolean(rateLimitRejected) || result.api_error_status === 429 || isRateLimitError(resultError);
+  if (rateLimited) {
+    const error = [rateLimitRejected, resultError].filter(Boolean).join("\n") || "Claude API rate limit exceeded";
+    return { type: "terminal", status: "failed", error, rateLimited: true, usage };
+  }
   if (result.subtype === "success" && !result.is_error) return { type: "terminal", status: "completed", usage };
   if (aborted) return { type: "terminal", status: "interrupted", usage };
-  const error = result.subtype === "success" ? result.result ?? "error" : [result.subtype, ...(result.errors ?? [])].join(": ");
-  return { type: "terminal", status: "failed", error, usage };
+  return { type: "terminal", status: "failed", error: resultError || "error", usage };
 }
 
 interface Block { type: string; id?: string; name?: string; text?: string; tool_use_id?: string; is_error?: boolean }
 type StreamMessage =
   | { type: "assistant"; message?: { id: string; content?: Block[]; usage?: ApiUsage } }
   | { type: "user"; message?: { content?: string | Block[] } }
+  | { type: "rate_limit_event"; rate_limit_info?: { status?: string; rateLimitType?: string; resetsAt?: number } }
   | ResultMessage
   | { type: "system" };
 
@@ -158,6 +166,7 @@ export class ClaudeHarness implements Harness {
         // Per API call, keyed by message id: streamed assistant messages repeat it once per content block.
         const callUsage = new Map<string, Usage>();
         let result: ResultMessage | undefined;
+        let rateLimitRejected: string | undefined;
         let drained = false;
         let exit: Awaited<typeof exited>;
         try {
@@ -182,6 +191,9 @@ export class ClaudeHarness implements Harness {
                 const name = toolNames.get(block.tool_use_id);
                 if (name) yield { type: "tool", name, status: block.is_error ? "failed" : "completed" };
               }
+            } else if (message.type === "rate_limit_event" && message.rate_limit_info?.status === "rejected") {
+              const kind = message.rate_limit_info.rateLimitType;
+              rateLimitRejected ??= `Claude API rate limit rejected${kind ? ` (${kind})` : ""}`;
             } else if (message.type === "result") {
               result = message;
             }
@@ -197,17 +209,25 @@ export class ClaudeHarness implements Harness {
         }
 
         if (result) {
-          yield resultEvent(result, stopped);
+          yield resultEvent(result, stopped, rateLimitRejected);
           return;
         }
         // No result arrives on abort or crash, so usage falls back to the API calls seen so far.
         const usage = [...callUsage.values()].reduce(addUsage, { ...ZERO });
+        const stderrRateLimited = isRateLimitError(stderr);
+        if (rateLimitRejected || stderrRateLimited) {
+          const failure = exit.error?.message ?? (exit.code !== 0 ? exitMessage("claude", exit.code, exit.signal) : undefined);
+          const error = [rateLimitRejected, failure, stderr.trim()].filter(Boolean).join("\n");
+          yield { type: "terminal", status: "failed", error, rateLimited: true, usage };
+          return;
+        }
         if (stopped) {
           yield { type: "terminal", status: "interrupted", usage };
           return;
         }
         const failure = exit.error?.message ?? (exit.code !== 0 ? exitMessage("claude", exit.code, exit.signal) : "Claude Code ended without a result");
-        yield { type: "terminal", status: "failed", error: [failure, stderr.trim()].filter(Boolean).join("\n"), usage };
+        const error = [failure, stderr.trim()].filter(Boolean).join("\n");
+        yield { type: "terminal", status: "failed", error, usage };
       },
       async close() {
         for (const kill of running) kill();
