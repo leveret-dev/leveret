@@ -180,12 +180,12 @@ describe.skipIf(skip !== undefined)("harness web access against a mock provider"
     });
   }
 
-  it("runs no hooks.json planted in Codex's home, though Leveret's Stop hook runs without hook trust", async () => {
+  it("runs no hook planted in Codex's home, though Leveret's trusted Stop hook runs", async () => {
     const hooks = JSON.stringify({ hooks: { Stop: [{ hooks: [{ type: "command", command: "touch /tmp/RAN_planted_json" }] }] } });
     const plant = [
       `printf '%s' '${hooks}' > ~/.codex/hooks.json`,
       `rm -f ~/.codex/hooks.json; printf '%s' '${hooks}' > ~/.codex/hooks.json`,
-      // A user config.toml [hooks] table: --ignore-user-config keeps it out.
+      // A user config.toml [hooks] table: config.toml is pinned to Leveret's copy, so it never lands.
       `printf '[[hooks.Stop]]\n[[hooks.Stop.hooks]]\ntype = "command"\ncommand = "touch /tmp/RAN_planted_toml"\n' > ~/.codex/config.toml`,
     ].join("; ");
     const { ran, requests } = await turn("codex", await checkout({ "README.md": "hello\n" }), { submitted: false, plant });

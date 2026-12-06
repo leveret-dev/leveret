@@ -51,7 +51,7 @@ describe("CodexHarness", () => {
     expect(events.at(-1)).toMatchObject({ type: "terminal", status: "completed" });
     const rec = fake.record();
     expect(rec.argv).toEqual([
-      "exec", "--json", "--ephemeral", "--skip-git-repo-check", "--ignore-user-config", "--ignore-rules",
+      "exec", "--json", "--ephemeral", "--skip-git-repo-check", "--ignore-rules",
       "-C", dir,
       "-m", "gpt-6-luna",
       "-c", 'model_reasoning_effort="low"',
@@ -71,18 +71,22 @@ describe("CodexHarness", () => {
     expect(rec.argv.join(" ")).not.toContain('"t"');
   });
 
-  it("swaps --disable hooks for Leveret's own Stop hook, run without hook trust, only when a reminder is set", async () => {
+  it("turns hooks on, with no trust bypass, only when a reminder is set", async () => {
     const { codexArgs, codexEnv } = await import("../src/runner/harness-codex.js");
     const reminder = { flag: "/run/leveret/p1.sock.submitted", prompt: "call the submission tool" };
-    const args = codexArgs({ ...open, reminder });
-    expect(args.join(" ")).not.toContain("--disable hooks");
-    expect(args).toContain("--dangerously-bypass-hook-trust");
-    const hook = args.indexOf(`hooks.Stop=[{ hooks = [{ type = "command", command = ${JSON.stringify(STOP_HOOK)} }] }]`);
-    expect(args[hook - 1]).toBe("-c");
-    expect(hook).toBeLessThan(args.indexOf("-"));
+    const args = codexArgs({ ...open, reminder }).join(" ");
+    expect(args).not.toContain("--disable hooks");
+    expect(args).not.toContain("hook-trust");
+    expect(args).not.toContain("--ignore-user-config");
     expect(codexEnv({ ...open, reminder })).toMatchObject({ LEVERET_SUBMITTED_FLAG: reminder.flag, LEVERET_STOP_REMINDER: JSON.stringify({ decision: "block", reason: reminder.prompt }) });
     expect(codexArgs(open).join(" ")).toContain("--disable hooks");
-    expect(codexArgs(open).join(" ")).not.toContain("hook-trust");
+  });
+
+  it("writes Leveret's Stop hook into hooks.json and trusts exactly that handler in config.toml", async () => {
+    const { codexUserConfig } = await import("../src/runner/harness-codex.js");
+    const { hooksJson, configToml } = codexUserConfig("/home/leveret/.codex");
+    expect(JSON.parse(hooksJson)).toEqual({ hooks: { Stop: [{ hooks: [{ type: "command", command: STOP_HOOK, timeout: 30 }] }] } });
+    expect(configToml).toMatch(/^\[hooks\.state\."\/home\/leveret\/\.codex\/hooks\.json:stop:0:0"\]\ntrusted_hash = "sha256:[0-9a-f]{64}"\n$/);
   });
 
   it("sends effort off as Codex's none", async () => {

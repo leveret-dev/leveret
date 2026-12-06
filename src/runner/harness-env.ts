@@ -108,8 +108,8 @@ export const HARNESS_INSTRUCTIONS_FILE: Partial<Record<Harness["id"], string>> =
  */
 export const HARNESS_HOME_INSTRUCTIONS: Record<Harness["id"], readonly string[]> = {
   claude: [".claude/CLAUDE.md", ".claude/settings.json", ".claude/rules/", ".claude/agents/", ".claude/skills/", ".claude/commands/"],
-  // hooks.json too: with Leveret's Stop hook, Codex runs it without hook trust.
-  codex: [".codex/AGENTS.md", ".codex/AGENTS.override.md", ".codex/hooks.json", ".codex/skills/", ".codex/agents/", ".agents/skills/"],
+  // hooks.json and config.toml hold Leveret's Stop hook and its trust entry (runner); Codex loads both as its user config.
+  codex: [".codex/AGENTS.md", ".codex/AGENTS.override.md", ".codex/hooks.json", ".codex/config.toml", ".codex/skills/", ".codex/agents/", ".agents/skills/"],
   grok: [".grok/AGENTS.md", ".grok/config.toml", ".grok/rules/", ".grok/agents/", ".grok/skills/", ".grok/hooks/"],
   antigravity: [".gemini/GEMINI.md", ".gemini/AGENTS.md", ".gemini/settings.json", ".gemini/config/"],
 };
