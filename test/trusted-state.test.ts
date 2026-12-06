@@ -1,3 +1,4 @@
+import { engineTmp } from "./engine-tmp.js";
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -28,7 +29,7 @@ afterEach(() => {
 
 describe("trusted review state", () => {
   it("uses base policy and memory and cannot execute a checkout-defined engine", async () => {
-    const repo = mkdtempSync(join(tmpdir(), "leveret-trusted-test-"));
+    const repo = engineTmp(join(tmpdir(), "leveret-trusted-test-"));
     repos.push(repo);
     git(repo, ["init", "-b", "main"]);
     writeFileSync(join(repo, ".leveret.yml"), 'review:\n  enabled: true\nengines:\n  semgrep:\n    rules: ["rules/trusted.yml"]\n  ast-grep:\n    rules: ["sgconfig.yml"]\n');
@@ -77,7 +78,7 @@ describe("trusted review state", () => {
   });
 
   it("overlays hash-pinned host memory outside the reviewed repository", async () => {
-    const root = mkdtempSync(join(tmpdir(), "leveret-trusted-overlay-test-"));
+    const root = engineTmp(join(tmpdir(), "leveret-trusted-overlay-test-"));
     repos.push(root);
     const repo = join(root, "repo");
     mkdirSync(repo);
@@ -102,7 +103,7 @@ describe("trusted review state", () => {
   });
 
   it("rejects host memory whose content does not match its pinned hash", async () => {
-    const root = mkdtempSync(join(tmpdir(), "leveret-trusted-overlay-hash-test-"));
+    const root = engineTmp(join(tmpdir(), "leveret-trusted-overlay-hash-test-"));
     repos.push(root);
     const repo = join(root, "repo");
     mkdirSync(repo);
@@ -121,7 +122,7 @@ describe("trusted review state", () => {
   });
 
   it("rejects host memory stored inside the reviewed repository", async () => {
-    const repo = mkdtempSync(join(tmpdir(), "leveret-trusted-overlay-inside-test-"));
+    const repo = engineTmp(join(tmpdir(), "leveret-trusted-overlay-inside-test-"));
     repos.push(repo);
     git(repo, ["init", "-b", "main"]);
     writeFileSync(join(repo, ".leveret.yml"), "");

@@ -41,9 +41,10 @@ Log in once with the harness's own command on the host (for example `codex login
 or set its API key in the server's environment. See [Logins](#logins) for what the
 runner reads; headless reviews never launch a login UI.
 
-Install Serena and its language servers into the `leveret-serena` volume. This is
-the only step that downloads; every review mounts the volume read-only, so no review
-downloads a server again:
+Install the scan engines, Serena and its language servers into the `leveret-tools`
+volume. This is the only step that downloads (besides govulncheck's module fetches,
+which go only to the Go proxy); every review mounts the volume read-only, so no
+review downloads an engine or server again:
 
 ```sh
 leveret-serena install            # every default server
@@ -58,6 +59,10 @@ host under your own rights; Leveret never ships them. The install uses Serena
 2.1.0, and the official installers of the toolchains some servers need: Go with
 gopls, rustup with rust-analyzer, a Temurin JDK 21, .NET 10, Deno and Lean (elan).
 Servers that Serena runs from PyPI get a venv of their own on the volume.
+Every scan engine is installed at the version `src/engines/catalog.ts` pins, with
+semgrep's registry rule packs and osv-scanner's vulnerability databases; run the
+install again to refresh those. The install fails when any engine does not run
+offline from the volume afterwards.
 
 Each server is then proven to work the way a review runs it: in a container with no
 network and the volume read-only, it must index a small fixture project. Only
@@ -456,7 +461,7 @@ therefore cannot teach future reviews through prompt injection.
 
 Each review runs Serena in a container of its own: no network, no capabilities, a
 read-only root, and the checkout, Leveret's generated project config and the
-`leveret-serena` volume mounted read-only; only `/tmp` is writable. Language
+`leveret-tools` volume mounted read-only; only `/tmp` is writable. Language
 servers that build or load checkout code (rust-analyzer's build scripts, Gradle in
 JDT LS, MSBuild, SwiftPM, Lake and others) therefore never run on the host. Inside,
 Serena opens a symlink tree of the checkout without its own `.serena`, with a

@@ -1,3 +1,4 @@
+import { engineTmp } from "./engine-tmp.js";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -12,7 +13,7 @@ import { scan } from "../src/scan.js";
 // never participate in mechanical fingerprint matching.
 
 function pyRepo(): string {
-  const repo = mkdtempSync(join(tmpdir(), "lev-learn-"));
+  const repo = engineTmp(join(tmpdir(), "lev-learn-"));
   execFileSync("git", ["init", "-qb", "main"], { cwd: repo });
   writeFileSync(join(repo, "app.py"), "print(foo)\n");
   return repo;

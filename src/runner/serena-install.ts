@@ -6,8 +6,9 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { stringify } from "yaml";
 import { isEntryPoint } from "../path.js";
-import { LEVERET_IMAGE, SERENA_VOLUME, resolveSandbox, runtimeCall, type ContainerRuntime } from "./container.js";
-import { describeServer, LSP_ROOT, PYPI_SERVERS, SERENA_VERSION, selectServers, TOOLCHAINS, toolchainEnvironment, type SerenaServer } from "./serena-catalog.js";
+import { ENGINE_CHECK_SCRIPT, ENGINE_ENVIRONMENT, ENGINE_TOOLS, engineInstallScript } from "../engines/catalog.js";
+import { containerIdentity, LEVERET_IMAGE, TOOLS_VOLUME, resolveSandbox, runtimeCall, type ContainerRuntime } from "./container.js";
+import { describeServer, LSP_ROOT, TOOLS_MANIFEST, PYPI_SERVERS, SERENA_VERSION, selectServers, TOOLCHAINS, toolchainEnvironment, type SerenaServer } from "./serena-catalog.js";
 import { SERENA_SERVERS } from "./serena-servers.js";
 import { connectSerenaContainer, parseSerenaManifest, serenaReviewConfig, type SerenaManifest } from "./serena.js";
 
@@ -36,8 +37,8 @@ export async function writeFixture(root: string, server: SerenaServer): Promise<
 }
 
 /**
- * Fills the Serena volume, as root, with network access: uv and the pinned Serena, the toolchains the servers need,
- * then each server, staged by indexing its fixture project (/fixtures/<id>). Prints `STAGED <id>` or
+ * Fills the tools volume, as root, with network access: uv and the pinned Serena, the toolchains the servers need,
+ * the scan engines (src/engines/catalog.ts), then each server, staged by indexing its fixture project (/fixtures/<id>). Prints `STAGED <id>` or
  * `UNAVAILABLE <id> <reason>` per server on stdout; progress goes to stderr. One install at a time (`flock`).
  */
 export const INSTALL_SCRIPT = `set -eu
@@ -57,6 +58,8 @@ while read -r id spec; do
   echo "installing $id ($spec) into its venv" >&2
   if ${LSP_ROOT}/bin/uv venv -q --allow-existing --managed-python --python 3.13 "${LSP_ROOT}/venvs/$id" >&2 && ${LSP_ROOT}/bin/uv pip install -q --python "${LSP_ROOT}/venvs/$id/bin/python" "$spec" >&2; then echo "STAGED $id"; else echo "UNAVAILABLE $id pip install failed"; fi
 done < /fixtures/.pypi
+echo "installing scan engines" >&2
+ARCH=$ARCH sh -u /fixtures/.engines.sh || echo "scan engines install failed" >&2
 # Applied only now: GOPROXY=off and the like would stop the toolchains' own installers.
 set -a
 . /fixtures/.env
@@ -132,7 +135,7 @@ const alive = (pid: number): boolean => {
  * one transaction, or two installs would each publish a manifest without the other's servers. A lock whose owner
  * process is gone is reported, not taken over: two installs taking it over at once would both hold it.
  */
-export async function installLock(path = join(tmpdir(), `${SERENA_VOLUME}.install.lock`), log = (line: string) => console.error(line)): Promise<() => Promise<void>> {
+export async function installLock(path = join(tmpdir(), `${TOOLS_VOLUME}.install.lock`), log = (line: string) => console.error(line)): Promise<() => Promise<void>> {
   for (let waiting = false; ; await new Promise((resolve) => setTimeout(resolve, 500))) {
     try {
       await writeFile(path, String(process.pid), { flag: "wx" });
@@ -149,14 +152,15 @@ export async function installLock(path = join(tmpdir(), `${SERENA_VOLUME}.instal
 }
 
 /**
- * Installs Serena and the language servers into the `leveret-serena` volume, then proves each one indexes its
+ * Installs Serena and the language servers into the `leveret-tools` volume, then proves each one indexes its
  * fixture in a review's own container (no network, volume read-only). Only servers that pass are written to the
  * manifest reviews read; the others are listed with their reason.
  */
 export async function installSerena(runtime: ContainerRuntime, requested: readonly string[] = [], log = (line: string) => console.error(line)): Promise<SerenaManifest> {
   const servers = selectServers(SERENA_SERVERS, requested);
   for (const server of servers) log(`will stage ${describeServer(server)}`);
-  const toolchains = [...new Set(servers.flatMap((server) => server.toolchains ?? []))];
+  // Go always: govulncheck is built and run with it.
+  const toolchains = [...new Set(["go", ...servers.flatMap((server) => server.toolchains ?? [])])];
   const pypi = servers.filter((server) => PYPI_SERVERS[server.id]);
   const release = await installLock(undefined, log);
   const work = await mkdtemp(join(tmpdir(), "leveret-serena-install-"));
@@ -167,18 +171,19 @@ export async function installSerena(runtime: ContainerRuntime, requested: readon
     await writeFile(join(fixtures, ".sitecustomize.py"), SERENA_SITECUSTOMIZE);
     await mkdir(join(fixtures, ".toolchains"));
     for (const name of toolchains) await writeFile(join(fixtures, ".toolchains", `${name}.sh`), `${TOOLCHAINS[name]!.install}\n`);
+    await writeFile(join(fixtures, ".engines.sh"), `${engineInstallScript()}\n`);
     await writeFile(join(fixtures, ".pypi"), pypi.map((server) => `${server.id} ${PYPI_SERVERS[server.id]!.package}==${server.version}\n`).join(""));
     await writeFile(join(fixtures, ".env"), Object.entries(toolchainEnvironment()).map(([key, value]) => `${key}='${value}'\n`).join(""));
     const out = await runLive(runtime, [
-      "run", "--rm", "--pull", "never", "-v", `${SERENA_VOLUME}:${LSP_ROOT}`, "-v", `${fixtures}:/fixtures:ro`,
+      "run", "--rm", "--pull", "never", "-v", `${TOOLS_VOLUME}:${LSP_ROOT}`, "-v", `${fixtures}:/fixtures:ro`,
       "-e", `LEVERET_SERENA_VERSION=${SERENA_VERSION}`, ...Object.entries(UV_ENV).flatMap(([key, value]) => ["-e", `${key}=${value}`]),
       LEVERET_IMAGE, "sh", "-c", INSTALL_SCRIPT, "sh", ...servers.filter((server) => !PYPI_SERVERS[server.id]).map((server) => server.id),
     ]);
     const { staged, unavailable } = parseInstallOutput(out);
-    const manifest: Required<SerenaManifest> = { serena_version: SERENA_VERSION, languages: [], servers: {}, unavailable };
+    const manifest: Required<SerenaManifest> = { serena_version: SERENA_VERSION, languages: [], servers: {}, unavailable, engines: {} };
     // Servers verified by an earlier install are checked again too: this one may have reinstalled their toolchain.
-    const previous = await runtimeCall(runtime, ["run", "--rm", "--pull", "never", "--network", "none", "--mount", `type=volume,src=${SERENA_VOLUME},dst=${LSP_ROOT},readonly`, LEVERET_IMAGE,
-      "sh", "-c", `cat ${LSP_ROOT}/home/leveret-lsp-manifest.json 2>/dev/null || echo '{"languages":[]}'`]).then(parseSerenaManifest);
+    const previous = await runtimeCall(runtime, ["run", "--rm", "--pull", "never", "--network", "none", "--mount", `type=volume,src=${TOOLS_VOLUME},dst=${LSP_ROOT},readonly`, LEVERET_IMAGE,
+      "sh", "-c", `cat ${TOOLS_MANIFEST} 2>/dev/null || echo '{"languages":[]}'`]).then(parseSerenaManifest);
     // The same path a review takes: its own container, no network, the volume read-only.
     for (const id of serversToVerify(staged, previous.languages)) {
       const server = serverById.get(id)!;
@@ -199,16 +204,30 @@ export async function installSerena(runtime: ContainerRuntime, requested: readon
         manifest.unavailable[id] = `offline check failed: ${String(error).slice(0, 400)}`;
       }
     }
+    const generatedAt = new Date().toISOString();
+    // Each engine must run offline, as a review's user, from the read-only volume.
+    const identity = await containerIdentity(runtime);
+    const checked = await runtimeCall(runtime, ["run", "--rm", "--pull", "never", "--network", "none", "--user", identity.user, ...(identity.keepId ? ["--userns", "keep-id"] : []),
+      "--read-only", "--tmpfs", "/tmp:exec", "--mount", `type=volume,src=${TOOLS_VOLUME},dst=${LSP_ROOT},readonly`,
+      ...Object.entries(ENGINE_ENVIRONMENT).flatMap(([key, value]) => ["-e", `${key}=${value}`]), LEVERET_IMAGE, "sh", "-c", ENGINE_CHECK_SCRIPT]).catch(() => "");
+    for (const tool of ENGINE_TOOLS) {
+      // An engine with prefetched data names when it was fetched: its identity, and so the App's scan cache, moves with a refresh.
+      if (checked.split("\n").includes(tool.bin)) manifest.engines[tool.bin] = tool.data ? `${tool.version} (data ${generatedAt})` : tool.version;
+      else log(`scan engine ${tool.bin} ${tool.version} did not run offline`);
+    }
     for (const [id, reason] of Object.entries(manifest.unavailable)) log(`unavailable ${id}: ${reason}`);
     const order = SERENA_SERVERS.map((server) => server.id);
     manifest.languages.sort((a, b) => order.indexOf(a) - order.indexOf(b));
     const manifestDir = join(work, "out");
     await mkdir(manifestDir);
-    await writeFile(join(manifestDir, "manifest.json"), `${JSON.stringify({ ...manifest, generated_at: new Date().toISOString() }, null, 2)}\n`);
-    await runtimeCall(runtime, ["run", "--rm", "--pull", "never", "--network", "none", "-v", `${SERENA_VOLUME}:${LSP_ROOT}`, "-v", `${manifestDir}:/out:ro`, LEVERET_IMAGE,
-      "sh", "-c", `cp /out/manifest.json ${LSP_ROOT}/home/.manifest.tmp && chmod a+r ${LSP_ROOT}/home/.manifest.tmp && mv ${LSP_ROOT}/home/.manifest.tmp ${LSP_ROOT}/home/leveret-lsp-manifest.json`]);
+    await writeFile(join(manifestDir, "manifest.json"), `${JSON.stringify({ ...manifest, generated_at: generatedAt }, null, 2)}\n`);
+    await runtimeCall(runtime, ["run", "--rm", "--pull", "never", "--network", "none", "-v", `${TOOLS_VOLUME}:${LSP_ROOT}`, "-v", `${manifestDir}:/out:ro`, LEVERET_IMAGE,
+      "sh", "-c", `cp /out/manifest.json ${LSP_ROOT}/home/.manifest.tmp && chmod a+r ${LSP_ROOT}/home/.manifest.tmp && mv ${LSP_ROOT}/home/.manifest.tmp ${TOOLS_MANIFEST}`]);
     // The manifest is written regardless.
     const failed = lostServers(requested, previous.languages, manifest.languages);
+    // A refresh that failed kept the previous data: the volume still works, but the install did not do what it was asked.
+    failed.push(...out.split("\n").filter((line) => line.startsWith("STALE ")).map((line) => `${line.slice(6)} (its refresh failed; the previous copy is kept)`));
+    failed.push(...ENGINE_TOOLS.filter((tool) => !manifest.engines[tool.bin]).map((tool) => `scan engine ${tool.bin}`));
     if (failed.length) throw new Error(`could not install or keep ${failed.join(", ")}`);
     return manifest;
   } finally {
@@ -223,7 +242,7 @@ async function main(argv: string[]): Promise<void> {
   const [command, ...ids] = argv;
   if (command !== "install") throw new Error(USAGE);
   const manifest = await installSerena(resolveSandbox({ runtime: process.env.LEVERET_CONTAINER_RUNTIME }), ids);
-  process.stdout.write(`installed: ${manifest.languages.join(", ") || "none"}\n`);
+  process.stdout.write(`installed: ${manifest.languages.join(", ") || "none"}\nscan engines: ${Object.entries(manifest.engines ?? {}).map(([bin, version]) => `${bin} ${version}`).join(", ")}\n`);
 }
 
 if (isEntryPoint(import.meta.url)) {

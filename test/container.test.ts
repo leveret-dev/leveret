@@ -4,7 +4,7 @@ import { lstat, mkdtemp, readdir, readFile, readlink, stat } from "node:fs/promi
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { CONTAINER_UID, containerIdentity, containerLimits, containerLauncher, effectiveLimits, EGRESS_PROXY_ENV, egressProxyArgs, execArgs, LEVERET_IMAGE, LEVERET_PACKAGE_DIR, netLockArgs, PROXY_UID, resolveSandbox, runArgs, SERENA_VOLUME, SERENA_SETUP, shareWithContainer, startContainer, startSerenaContainer, type ContainerLimits, type ContainerSpec } from "../src/runner/container.js";
+import { CONTAINER_UID, containerIdentity, containerLimits, containerLauncher, effectiveLimits, EGRESS_PROXY_ENV, egressProxyArgs, execArgs, LEVERET_IMAGE, LEVERET_PACKAGE_DIR, netLockArgs, PROXY_UID, resolveSandbox, runArgs, TOOLS_VOLUME, SERENA_SETUP, shareWithContainer, startContainer, startSerenaContainer, type ContainerLimits, type ContainerSpec } from "../src/runner/container.js";
 import { HarnessPool } from "../src/runner/runner.js";
 import { ScriptedHarness } from "./scripted-harness.js";
 import { HARNESS_CLI_PATHS, HARNESS_PROVIDER_HOSTS, HARNESS_SETTINGS_DIR, harnessEnv } from "../src/runner/harness-env.js";
@@ -388,7 +388,7 @@ esac
     const started = calls().find((call) => call.startsWith("run -d"))!;
     expect(started).toContain("--network none --cap-drop ALL --security-opt no-new-privileges");
     expect(started).toContain("--read-only --tmpfs /tmp:size=4g,exec");
-    expect(started).toContain(`--mount type=volume,src=${SERENA_VOLUME},dst=/lsp,readonly`);
+    expect(started).toContain(`--mount type=volume,src=${TOOLS_VOLUME},dst=/lsp,readonly`);
     expect(started).toContain(`-v ${checkout}:/leveret-checkout:ro -v ${config}:/config:ro`);
     await serena.exec(["true"]);
     expect(calls().at(-1)).toBe(`exec --user ${serena.user} ${serena.name} true`);
@@ -480,8 +480,8 @@ esac
 
   it("says to build a missing image, but reports any other runtime failure as it is", async () => {
     const run = await newRun();
-    process.env.FAKE_IMAGE_ERROR = "Error: No such image: leveret-harness:2";
-    await expect(startContainer({ runtime: "docker", harness: "codex", run, packageDir: pkg })).rejects.toThrow(/leveret-harness:2 not found: build it with `npm run container:build`/);
+    process.env.FAKE_IMAGE_ERROR = "Error: No such image: leveret-harness:3";
+    await expect(startContainer({ runtime: "docker", harness: "codex", run, packageDir: pkg })).rejects.toThrow(/leveret-harness:3 not found: build it with `npm run container:build`/);
     process.env.FAKE_IMAGE_ERROR = "Cannot connect to the Docker daemon at unix:///var/run/docker.sock";
     await expect(startContainer({ runtime: "docker", harness: "codex", run, packageDir: pkg })).rejects.toThrow(/docker image failed: Cannot connect to the Docker daemon/);
   });

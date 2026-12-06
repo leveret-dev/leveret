@@ -13,6 +13,7 @@ import { loadProfile } from "../profile.js";
 import { scan } from "../scan.js";
 import type { Finding, ScanResult } from "../findings.js";
 import { ENGINES } from "../engines/registry.js";
+import { engineIdentity, engineVersions } from "../engines/sandbox.js";
 import { projectFacts, type ProjectFacts } from "../project-facts.js";
 import { appAccess, fetchReviewThreads, makeApp, postComment, postReview, replyInThread, resolveThread, tokenAccess, updateComment, type GitHubAccess } from "./github.js";
 import { parsePriorThreads, resolvedReply, type PriorFinding } from "./incremental.js";
@@ -33,7 +34,7 @@ import { formatLine, makeLogger } from "./log.js";
 import { materializeTrustedReviewState, type TrustedReviewState } from "../trusted-state.js";
 import { preBodyReject, readCappedBody, routeEvent, verifySignature, type Job } from "./webhook.js";
 import { relayChallengeAllowed, relayConfigFromEnv, verifyRelayDelivery } from "./relay.js";
-import { executableIdentity, run, runStreaming, safeChildEnvironment, type RunOpts } from "../exec.js";
+import { run, runStreaming, safeChildEnvironment, type RunOpts } from "../exec.js";
 import { writeWorkItem } from "../work-item.js";
 import { DEFAULT_HARNESS, DEFAULT_MODELS, harnessTelemetry } from "../runner/harness-env.js";
 import { HARNESS_IDS } from "../runner/harness.js";
@@ -253,16 +254,17 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
       });
       const profileSha256 = createHash("sha256").update(stableJson(profile)).digest("hex");
       const manifestSha256 = createHash("sha256").update(stableJson(evidence.manifest)).digest("hex");
-      const engineIdentity = JSON.parse(stableJson(await Promise.all(ENGINES.map(async (engine) => ({
+      const versions = await engineVersions();
+      const engineIdentities = JSON.parse(stableJson(ENGINES.map((engine) => ({
         id: engine.id,
         bin: engine.bin,
-        executable: await executableIdentity(engine.bin, work),
-      })))));
+        executable: engineIdentity(engine.bin, versions),
+      }))));
       const scanKey = cache.key("scan-result", base, job.headSha, {
         manifest_sha256: manifestSha256,
         profile_sha256: profileSha256,
         trusted_base: base,
-        engines: engineIdentity,
+        engines: engineIdentities,
         allow_custom_engines: false,
       }, boundary);
       const cachedScan = await cache.get<unknown>(scanKey);
@@ -303,7 +305,7 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
         project_key: cache.keyDigest(factsKey),
         profile_sha256: profileSha256,
         trusted_base: base,
-        engines: engineIdentity,
+        engines: engineIdentities,
       }, boundary);
       const cachedPack = await cache.get<EvidencePack>(evidenceKey);
       await audit?.record("repository", "cache_decision", cachedPack.decision);

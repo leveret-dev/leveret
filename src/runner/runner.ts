@@ -906,7 +906,7 @@ export async function runReview(options: ReviewOptions): Promise<void> {
   // Serena connects only now, right before the cleanup below owns it: no earlier startup failure can leave it running.
   let serena: Awaited<ReturnType<typeof connectSerenaContainer>> | undefined;
   let lspError: string | undefined;
-  // Serena and its servers run in their own container, from the leveret-serena volume.
+  // Serena and its servers run in their own container, from the leveret-tools volume.
   try {
     serena = await (options.container?.serena ?? connectSerenaContainer)(repo, runtimeDir, containerRuntime, { limits: runtime.limits });
   } catch (error) {
@@ -943,6 +943,7 @@ export async function runReview(options: ReviewOptions): Promise<void> {
               profilePath: trusted.profilePath,
               rulesRoot: trusted.root,
               memoryRepo: trusted.root,
+              runtime: containerRuntime,
             }),
           ]);
           const pack = await createEvidencePack({
@@ -954,6 +955,7 @@ export async function runReview(options: ReviewOptions): Promise<void> {
             project: facts,
             scan: scanResult,
             engines: ENGINES,
+            runtime: containerRuntime,
           });
           return writeEvidencePack(repo, join(runtimeDir, "evidence-pack.v1.json"), pack);
         })();
@@ -1028,6 +1030,7 @@ export async function runReview(options: ReviewOptions): Promise<void> {
       memoryRepo: trusted.root,
       base: pinnedBase,
       evidence,
+      runtime: containerRuntime,
     });
     // Antigravity has no switch for its web tools: without web access it would keep them, and they may run at the provider.
     const webless = active.find((agent) => web[agent].web === "off" && routing.routes[agent].harness === "antigravity");

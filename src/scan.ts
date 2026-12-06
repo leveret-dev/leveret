@@ -3,8 +3,11 @@ import { basename, dirname, join, matchesGlob, resolve } from "node:path";
 import { buildChangeManifest, validateChangeManifestCheckout, type ChangeManifest } from "./change-evidence.js";
 import { parseSarif } from "./sarif.js";
 import { baseFindingKeys, consumeKey, findingKey } from "./delta.js";
-import { ENGINES, goModuleRoot, which, type Engine, type ScanContext } from "./engines/registry.js";
-import { run } from "./exec.js";
+import { ENGINES, goModuleRoot, type Engine, type ScanContext } from "./engines/registry.js";
+import { engineSandbox, type EngineSandbox } from "./engines/sandbox.js";
+import { pathIsInside } from "./path.js";
+import type { ContainerRuntime } from "./runner/container.js";
+import { run, which } from "./exec.js";
 import type { EngineReport, Finding, ScanResult } from "./findings.js";
 import { applyMemory } from "./memory.js";
 import { filterFindings, loadProfile, scopeFiles, type Profile } from "./profile.js";
@@ -66,8 +69,14 @@ async function runEngines(
   wanted: Engine[],
   headRepo: string,
   reports?: EngineReport[],
+  runtime?: ContainerRuntime,
 ): Promise<Finding[]> {
   const findings: Finding[] = [];
+  // Opened once per tree, on first use: a scan whose built-in engines all deselect starts no container.
+  let sandbox: Promise<EngineSandbox | { missing: string }> | undefined;
+  // The rules root whole: an ast-grep config names rule directories beside it. A rule outside it brings its own directory.
+  const ruleDirs = wanted.flatMap((engine) => profile.engines[engine.id]?.rules?.map((r) => dirname(resolve(headRepo, r))) ?? []).filter((dir) => !pathIsInside(headRepo, dir));
+  const openSandbox = () => sandbox ??= engineSandbox([ctx.repo, headRepo, ...ruleDirs], runtime);
   await Promise.all(
     wanted.map(async (engine) => {
       const startedAt = Date.now();
@@ -82,8 +91,15 @@ async function runEngines(
         reports?.push({ engine: engine.id, status: "not-applicable", selectedFiles: [], durationMs: Date.now() - startedAt });
         return;
       }
-      // custom engines may name a repo-local script rather than a PATH binary
-      if (!(await which(engine.bin)) && !existsSync(join(ctx.repo, engine.bin))) {
+      if (ENGINES.includes(engine)) {
+        // Built-in engines run only from the tools volume, in the sandbox: never from the host's PATH.
+        const opened = await openSandbox();
+        const missing = (detail: string) => reports?.push({ engine: engine.id, status: "missing", detail, selectedFiles: selected, durationMs: Date.now() - startedAt });
+        if ("missing" in opened) return void missing(opened.missing);
+        if (!opened.engines[engine.bin]) return void missing(`${engine.bin} is not on the tools volume: run \`leveret-serena install\``);
+        ectx.sandbox = opened;
+      } else if (!(await which(engine.bin)) && !existsSync(join(ctx.repo, engine.bin))) {
+        // custom engines may name a repo-local script rather than a PATH binary
         reports?.push({ engine: engine.id, status: "missing", detail: `${engine.bin} not on PATH`, selectedFiles: selected, durationMs: Date.now() - startedAt });
         return;
       }
@@ -138,6 +154,8 @@ export async function scan(opts: {
   allowCustomEngines?: boolean;
   /** with a base: drop findings already present at the base tree (default true) */
   delta?: boolean;
+  /** The container runtime the engines run under (default: `LEVERET_CONTAINER_RUNTIME`, else podman, else docker). */
+  runtime?: ContainerRuntime;
 }): Promise<ScanResult> {
   let manifest = opts.manifest;
   let base = opts.base;
@@ -179,6 +197,7 @@ export async function scan(opts: {
     wanted,
     opts.rulesRoot ?? opts.repo,
     reports,
+    opts.runtime,
   );
 
   // osv-scanner reports a Go advisory at go.mod:1 whether or not the code calls it. When
@@ -218,6 +237,7 @@ export async function scan(opts: {
         wanted,
         opts.rulesRoot ?? opts.repo,
         baseReports,
+        opts.runtime,
       ),
     );
     baseErrors = baseScan.errors;

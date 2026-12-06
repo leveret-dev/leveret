@@ -1,3 +1,4 @@
+import { engineTmp } from "./engine-tmp.js";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -22,7 +23,7 @@ const git = (args: string[]) =>
   });
 
 beforeAll(() => {
-  repo = mkdtempSync(join(tmpdir(), "leveret-delta-"));
+  repo = engineTmp(join(tmpdir(), "leveret-delta-"));
   execFileSync("git", ["init", "-b", "main"], { cwd: repo });
   // base: one ruff F821 already present
   writeFileSync(join(repo, "app.py"), "print(old_undefined)\n");

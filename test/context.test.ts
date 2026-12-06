@@ -1,3 +1,4 @@
+import { engineTmp } from "./engine-tmp.js";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -21,7 +22,7 @@ const git = (args: string[]) =>
   });
 
 beforeAll(() => {
-  repo = mkdtempSync(join(tmpdir(), "leveret-ctx-"));
+  repo = engineTmp(join(tmpdir(), "leveret-ctx-"));
   execFileSync("git", ["init", "-b", "main"], { cwd: repo });
   writeFileSync(join(repo, "m.py"), "def f(a):\n    if a:\n        return 1\n    return 2\n");
   git(["add", "."]);

@@ -1,3 +1,4 @@
+import type { ContainerRuntime } from "./container.js";
 import { Type, type Static, type TSchema } from "typebox";
 import { createHash } from "node:crypto";
 import { isAbsolute, posix, relative, resolve } from "node:path";
@@ -148,6 +149,8 @@ export interface LeveretToolsOptions {
   memoryRepo: string;
   base: string;
   evidence: ChangeEvidence;
+  /** The runtime `leveret_scan`'s engines run under. */
+  runtime?: ContainerRuntime;
 }
 
 export interface LeveretToolsBundle {
@@ -266,6 +269,7 @@ export async function buildLeveretTools(options: LeveretToolsOptions): Promise<L
           rulesRoot: options.rulesRoot,
           memoryRepo: options.memoryRepo,
           allowCustomEngines: false,
+          runtime: options.runtime,
         }));
       },
     }),
@@ -297,7 +301,7 @@ export async function buildLeveretTools(options: LeveretToolsOptions): Promise<L
       inputSchema: Type.Object({ files: Type.Array(Type.String()) }),
       async execute(params) {
         const files = await Promise.all(params.files.map(async (file) => relative(repo, await jailedPath(repo, file))));
-        return json(await context({ repo, files }));
+        return json(await context({ repo, files, runtime: options.runtime }));
       },
     }),
     tool({
@@ -312,7 +316,7 @@ export async function buildLeveretTools(options: LeveretToolsOptions): Promise<L
         const paths = params.paths
           ? await Promise.all(params.paths.map(async (path) => relative(repo, await jailedPath(repo, path))))
           : undefined;
-        return json(await astSearch({ repo, pattern: params.pattern, lang: params.lang, paths }));
+        return json(await astSearch({ repo, pattern: params.pattern, lang: params.lang, paths, runtime: options.runtime }));
       },
     }),
     tool({
