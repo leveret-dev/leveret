@@ -104,13 +104,6 @@ export const PYPI_SERVERS: Record<string, { package: string; entrypoint: string 
 /** The venv entrypoint of a PyPI server on the volume. */
 export const pypiServerPath = (id: string): string => `${LSP_ROOT}/venvs/${id}/bin/${PYPI_SERVERS[id]!.entrypoint}`;
 
-/**
- * Servers that start on an unsandboxed host (`--sandbox=none`): they read checkout files but never build, load or
- * evaluate them. Any other server may run checkout code (build scripts, analyzer plugins, workspace config), so it
- * starts only in Serena's container or on a host the operator vouches for as a sandbox (LEVERET_SANDBOXED=1).
- */
-export const HOST_SERVERS = new Set(["typescript", "php", "bash", "yaml", "json", "html"]);
-
 /** The server's one-line description, so the operator sees what is downloaded before it is. */
 export function describeServer(server: SerenaServer): string {
   const how = {

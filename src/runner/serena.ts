@@ -3,14 +3,12 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import type { LeveretTool } from "./tools.js";
 import type { TSchema } from "typebox";
-import { existsSync, realpathSync } from "node:fs";
-import { chmod, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { basename, extname, isAbsolute, join, relative, sep } from "node:path";
+import { existsSync } from "node:fs";
+import { chmod, mkdir, readdir, writeFile } from "node:fs/promises";
+import { basename, extname, join, relative } from "node:path";
 import { parse, stringify } from "yaml";
-import { safeChildEnvironment } from "../exec.js";
 import { SERENA_SERVERS } from "./serena-servers.js";
-import { HOST_SERVERS, LSP_ROOT, PYPI_SERVERS, pypiServerPath, toolchainEnvironment } from "./serena-catalog.js";
+import { LSP_ROOT, PYPI_SERVERS, pypiServerPath, toolchainEnvironment } from "./serena-catalog.js";
 import { SERENA_SETUP, startSerenaContainer, type ContainerLimits, type ContainerRuntime } from "./container.js";
 
 export interface SerenaManifest {
@@ -47,14 +45,6 @@ export function buildSerenaArgs(repo: string): string[] {
   ];
 }
 
-export function safeToolEnvironment(runtimeHome: string, source: NodeJS.ProcessEnv = process.env): Record<string, string> {
-  return Object.fromEntries(Object.entries({
-    ...safeChildEnvironment(source),
-    ...OFFLINE_ENVIRONMENT,
-    SERENA_HOME: runtimeHome,
-  }).filter((entry): entry is [string, string] => entry[1] !== undefined));
-}
-
 /** A review never downloads: package managers offline and proxies pointing nowhere. */
 export const OFFLINE_ENVIRONMENT: Readonly<Record<string, string>> = {
   SERENA_USAGE_REPORTING: "false",
@@ -71,36 +61,6 @@ export const OFFLINE_ENVIRONMENT: Readonly<Record<string, string>> = {
 /** `env` without its unset entries. */
 export function definedEntries(env: NodeJS.ProcessEnv): Record<string, string> {
   return Object.fromEntries(Object.entries(env).filter((entry): entry is [string, string] => entry[1] !== undefined));
-}
-
-export function prefetchEnvironment(bundle: string, source: NodeJS.ProcessEnv = process.env): Record<string, string> {
-  const env: Record<string, string> = Object.fromEntries(
-    Object.entries({
-      ...safeChildEnvironment(source),
-      SERENA_HOME: bundle,
-      SERENA_USAGE_REPORTING: "false",
-    }).filter((entry): entry is [string, string] => entry[1] !== undefined),
-  );
-  for (const key of ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "UV_INDEX_URL", "PIP_INDEX_URL", "npm_config_registry"]) {
-    if (source[key] !== undefined) env[key] = source[key]!;
-  }
-  return env;
-}
-
-export function serenaBundleProblem(repo: string, env: NodeJS.ProcessEnv = process.env): string | null {
-  const bundle = env.LEVERET_SERENA_BUNDLE;
-  if (!bundle) return "LEVERET_SERENA_BUNDLE is unset; no packaged LSP bundle is available";
-  if (!existsSync(join(bundle, "leveret-lsp-manifest.json"))) {
-    return `no staged Leveret LSP manifest in ${bundle}`;
-  }
-  if (!existsSync(join(bundle, "language_servers", "static"))) {
-    return `no staged Serena language_servers/static directory in ${bundle}`;
-  }
-  const rel = relative(realpathSync(repo), realpathSync(bundle));
-  if (rel === "" || (!rel.startsWith(`..${sep}`) && rel !== ".." && !isAbsolute(rel))) {
-    return "LEVERET_SERENA_BUNDLE resolves inside the reviewed checkout";
-  }
-  return null;
 }
 
 const SKIP_DIRS = new Set([".git", ".serena", "node_modules", "vendor", "dist", "build", "target", ".venv"]);
@@ -150,30 +110,6 @@ async function detectedLanguages(repo: string, staged: Set<string>): Promise<Rec
   return found;
 }
 
-export async function createSerenaShadowProject(repo: string): Promise<string> {
-  const shadow = await mkdtemp(join(tmpdir(), "leveret-serena-project-"));
-  try {
-    const stack = [{ source: repo, target: shadow }];
-    while (stack.length) {
-      const { source, target } = stack.pop()!;
-      for (const entry of await readdir(source, { withFileTypes: true })) {
-        if (entry.isDirectory()) {
-          if (SKIP_DIRS.has(entry.name)) continue;
-          const targetDir = join(target, entry.name);
-          await mkdir(targetDir);
-          stack.push({ source: join(source, entry.name), target: targetDir });
-        } else if (entry.isFile()) {
-          await symlink(join(source, entry.name), join(target, entry.name));
-        }
-      }
-    }
-    return shadow;
-  } catch (error) {
-    await rm(shadow, { recursive: true, force: true });
-    throw error;
-  }
-}
-
 export interface SerenaProject {
   /** The staged languages present in the checkout, which Serena starts. */
   languages: string[];
@@ -183,19 +119,9 @@ export interface SerenaProject {
   skipped: Record<string, string>;
 }
 
-/**
- * Writes the read-only project.yml for the staged languages present in the checkout into `configDir`. Most servers
- * can build, load or evaluate checkout code (build scripts, analyzer plugins, workspace config), so on an unsandboxed
- * host only the HOST_SERVERS start; every server starts in Serena's container or on a host vouched for as a sandbox.
- */
-export async function prepareSerenaProject(repo: string, configDir: string, manifest: SerenaManifest, options: { projectCode: boolean; lsPaths?: Record<string, string> }): Promise<SerenaProject> {
-  const skipped: Record<string, string> = {};
+/** Writes the read-only project.yml for the staged languages present in the checkout into `configDir`. */
+export async function prepareSerenaProject(repo: string, configDir: string, manifest: SerenaManifest, lsPaths: Record<string, string> = {}): Promise<SerenaProject> {
   const seedFiles = await detectedLanguages(repo, new Set(manifest.languages));
-  for (const language of Object.keys(seedFiles)) {
-    if (options.projectCode || HOST_SERVERS.has(language)) continue;
-    skipped[language] = "not cleared to run on an unsandboxed host: review in a container, or set LEVERET_SANDBOXED=1 if this host is itself a sandbox";
-    delete seedFiles[language];
-  }
   const languages = Object.keys(seedFiles);
   await mkdir(configDir, { recursive: true });
   await writeFile(
@@ -208,14 +134,14 @@ export async function prepareSerenaProject(repo: string, configDir: string, mani
       read_only: true,
       ls_specific_settings: Object.fromEntries(languages.flatMap((language) => {
         const settings = {
-          ...(options.lsPaths?.[language] ? { ls_path: options.lsPaths[language] } : {}),
+          ...(lsPaths[language] ? { ls_path: lsPaths[language] } : {}),
           ...(language === "php" ? { file_filter: [".inc"] } : {}),
         };
         return Object.keys(settings).length ? [[language, settings]] : [];
       })),
     }),
   );
-  return { languages, seedFiles, skipped };
+  return { languages, seedFiles, skipped: {} };
 }
 
 /** Serena's global config for a review: no dashboard, GUI or usage reporting, and no registered projects. */
@@ -231,18 +157,6 @@ export function serenaReviewConfig(staged: Record<string, unknown> = {}): Record
     trusted_project_path_patterns: ["**"],
     projects: [],
   };
-}
-
-export async function createSerenaRuntimeHome(bundle: string, runtimeRoot: string): Promise<string> {
-  const runtimeHome = join(runtimeRoot, "serena-home");
-  await mkdir(runtimeHome);
-  const stagedConfigPath = join(bundle, "serena_config.yml");
-  const stagedConfig = existsSync(stagedConfigPath)
-    ? (parse(await readFile(stagedConfigPath, "utf8")) as Record<string, unknown>)
-    : {};
-  await symlink(join(bundle, "language_servers"), join(runtimeHome, "language_servers"), "dir");
-  await writeFile(join(runtimeHome, "serena_config.yml"), stringify(serenaReviewConfig(stagedConfig)));
-  return runtimeHome;
 }
 
 const READ_ONLY_TOOLS = new Set([
@@ -284,7 +198,8 @@ interface SerenaLaunch {
 }
 
 /** Starts Serena over stdio, indexes one seed file per language, and exposes its read-only tools. */
-async function openSerena(repo: string, project: SerenaProject, launch: SerenaLaunch, cleanup: () => Promise<void>, timeoutMs: number): Promise<SerenaBridge> {
+/** Exported for tests. */
+export async function openSerena(repo: string, project: SerenaProject, launch: SerenaLaunch, cleanup: () => Promise<void>, timeoutMs: number): Promise<SerenaBridge> {
   const { languages } = project;
   if (languages.length === 0) {
     return { tools: [], close: cleanup, indexing: { languages: [], seedFiles: {}, skipped: project.skipped } };
@@ -372,29 +287,6 @@ async function openSerena(repo: string, project: SerenaProject, launch: SerenaLa
   }
 }
 
-/** Serena on the host, from `LEVERET_SERENA_BUNDLE` (`--sandbox=none`). */
-export async function connectSerena(repo: string, runtimeRoot: string, command = "serena", timeoutMs = 120_000, options = { projectCode: false }): Promise<SerenaBridge> {
-  const bundleProblem = serenaBundleProblem(repo);
-  if (bundleProblem) throw new Error(bundleProblem);
-  const bundle = process.env.LEVERET_SERENA_BUNDLE!;
-  const shadow = await createSerenaShadowProject(repo);
-  let runtimeHome: string | undefined;
-  const cleanup = async () => {
-    await rm(shadow, { recursive: true, force: true });
-    if (runtimeHome) await rm(runtimeHome, { recursive: true, force: true });
-  };
-  try {
-    const manifestText = await readFile(join(bundle, "leveret-lsp-manifest.json"), "utf8");
-    const project = await prepareSerenaProject(repo, join(shadow, ".serena"), parseSerenaManifest(manifestText), options);
-    if (project.languages.length) runtimeHome = await createSerenaRuntimeHome(bundle, runtimeRoot);
-    const bridge = await openSerena(repo, project, { command, args: buildSerenaArgs(shadow), cwd: shadow, env: safeToolEnvironment(runtimeHome ?? shadow), projectPaths: [shadow] }, cleanup, timeoutMs);
-    return { ...bridge, manifestSha256: sha256(manifestText) };
-  } catch (error) {
-    await cleanup();
-    throw error;
-  }
-}
-
 const sha256 = (text: string): string => createHash("sha256").update(text).digest("hex");
 
 /** The Serena container's environment: the volume's toolchains, offline, with its home and caches under /tmp. */
@@ -414,7 +306,7 @@ export async function connectSerenaContainer(repo: string, runtimeRoot: string, 
     });
     const manifest = parseSerenaManifest(manifestText);
     const lsPaths = Object.fromEntries(Object.keys(PYPI_SERVERS).map((id) => [id, pypiServerPath(id)]));
-    const project = await prepareSerenaProject(repo, configDir, manifest, { projectCode: true, lsPaths });
+    const project = await prepareSerenaProject(repo, configDir, manifest, lsPaths);
     const staged = await container.exec(["cat", `${LSP_ROOT}/home/serena_config.yml`]).catch(() => "");
     await writeFile(join(configDir, "serena_config.yml"), stringify(serenaReviewConfig((parse(staged) ?? {}) as Record<string, unknown>)));
     if (project.languages.length === 0) {

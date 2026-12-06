@@ -12,7 +12,6 @@ import { changeManifestSha256, createEvidencePack, loadEvidencePack, writeEviden
 import { loadInspectJavaConfig, openInspectJava, type InspectJavaBridge } from "../inspect-java.js";
 import { createGuidanceResult, loadGuidanceResult, writeGuidanceResult, type GuidanceResult } from "../semantic-checks.js";
 import { loadContract } from "../prompts.js";
-import { which } from "../exec.js";
 import { projectFacts } from "../project-facts.js";
 import { loadProfile } from "../profile.js";
 import { scan } from "../scan.js";
@@ -30,7 +29,7 @@ import {
   type ToolResult,
 } from "./tools.js";
 import { startLeveretMcp } from "./mcp-server.js";
-import { connectSerena, connectSerenaContainer, serenaBundleProblem } from "./serena.js";
+import { connectSerenaContainer } from "./serena.js";
 import { materializeTrustedReviewState, type TrustedReviewState } from "../trusted-state.js";
 import { assembleVerifierOutput, completeVerificationCoverage, mergeVerificationCoverage, parseReviewOutput, reviewSubmissionSchema, verifierModelOutputSchema, verifySchemaGaps, type ReviewOutput } from "./verify-output.js";
 import {
@@ -869,7 +868,7 @@ export interface ReviewOptions {
   /** Replaces the harness adapters (tests). */
   factory?: HarnessFactory;
   /** Replaces container runtime calls (tests). */
-  container?: { runtime?: ContainerRuntime; start?: typeof startContainer; clis?: typeof latestClis; limits?: typeof effectiveLimits };
+  container?: { runtime?: ContainerRuntime; start?: typeof startContainer; clis?: typeof latestClis; limits?: typeof effectiveLimits; serena?: typeof connectSerenaContainer };
   write?: (text: string) => void;
 }
 
@@ -902,31 +901,13 @@ export async function runReview(options: ReviewOptions): Promise<void> {
     : undefined;
   const trusted: TrustedReviewState = await materializeTrustedReviewState(repo, pinnedBase, trustedMemory);
   // Serena connects only now, right before the cleanup below owns it: no earlier startup failure can leave it running.
-  let serena: Awaited<ReturnType<typeof connectSerena>> | undefined;
+  let serena: Awaited<ReturnType<typeof connectSerenaContainer>> | undefined;
   let lspError: string | undefined;
-  if (sandbox.sandbox === "container") {
-    // Serena and its servers run in their own container, from the leveret-serena volume.
-    try {
-      serena = await connectSerenaContainer(repo, runtimeDir, sandbox.runtime, { limits: runtime.limits });
-    } catch (error) {
-      lspError = String(error).slice(0, 500);
-    }
-  } else {
-    const serenaCommand = env.LEVERET_SERENA_BIN ?? "serena";
-    const serenaExists = serenaCommand.includes("/") ? existsSync(serenaCommand) : await which(serenaCommand);
-    const bundleProblem = serenaBundleProblem(repo, env);
-    if (bundleProblem) {
-      lspError = bundleProblem;
-    } else if (serenaExists) {
-      try {
-        // On the host, servers that run checkout code start only when the operator vouches for the host as a sandbox.
-        serena = await connectSerena(repo, runtimeDir, serenaCommand, undefined, { projectCode: env.LEVERET_SANDBOXED === "1" });
-      } catch (error) {
-        lspError = String(error).slice(0, 500);
-      }
-    } else {
-      lspError = `${serenaCommand} not found`;
-    }
+  // Serena and its servers run in their own container, from the leveret-serena volume.
+  try {
+    serena = await (options.container?.serena ?? connectSerenaContainer)(repo, runtimeDir, containerRuntime, { limits: runtime.limits });
+  } catch (error) {
+    lspError = String(error).slice(0, 500);
   }
 
   let bundle: LeveretToolsBundle | undefined;

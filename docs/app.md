@@ -99,7 +99,6 @@ cloudflared tunnel --url http://127.0.0.1:8090
 ```sh
 LEVERET_PUBLIC_URL=https://YOUR-PUBLIC-URL \
 LEVERET_RUNNER="node $PWD/dist/runner/runner.js" \
-LEVERET_SERENA_BUNDLE=/opt/leveret/serena-bundle \
 node dist/app/server.js
 ```
 
@@ -146,7 +145,6 @@ LEVERET_SERVES='your-owner/*' \
 LEVERET_RELAY_SIGNING_KEYS='{"sig-2026-08-23":{"crv":"Ed25519","x":"0O-SD4D0p7MSoKL3njPV4rvkJXDM9DAKC7sKPXlwGnc","kty":"OKP"}}' \
 LEVERET_RELAY_BOT_LOGIN='leveret[bot]' \
 LEVERET_RUNNER="node $PWD/dist/runner/runner.js" \
-LEVERET_SERENA_BUNDLE=/opt/leveret/serena-bundle \
 node dist/app/server.js
 ```
 
@@ -257,7 +255,6 @@ LEVERET_APP_ID=12345 \
 LEVERET_PRIVATE_KEY_PATH=/path/to/app.pem \
 LEVERET_WEBHOOK_SECRET=... \
 LEVERET_RUNNER="node $PWD/dist/runner/runner.js" \
-LEVERET_SERENA_BUNDLE=/opt/leveret/serena-bundle \
 node dist/app/server.js
 ```
 
@@ -465,11 +462,7 @@ fresh `SERENA_HOME`, and warms one symbol query per detected installed language
 before exposing any model phase. A language that fails its warmup is skipped and
 recorded in the run's provenance; the others stay available.
 
-With `--sandbox=none`, Serena runs on the host from `LEVERET_SERENA_BUNDLE`, staged
-with `node dist/runner/prefetch-serena.js --bundle <dir>` using the host's own
-toolchains. Only servers that never build, load or evaluate checkout code
-(TypeScript, PHP, Bash, YAML, JSON and HTML) start there, unless
-`LEVERET_SANDBOXED=1` vouches for the host as a sandbox. Its dashboard, HTTP stats endpoint, GUI, tray process, and anonymous usage
+Serena's dashboard, HTTP stats endpoint, GUI, tray process, and anonymous usage
 reporting are disabled. Metrics and seed-file/language readiness are captured
 durably by the runner.
 

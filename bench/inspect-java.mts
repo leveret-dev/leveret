@@ -12,7 +12,8 @@ import { InspectJavaError, loadInspectJavaConfig, openInspectJava, type InspectJ
 import { referenceReplySchema, type ReferencePage } from "../src/inspect-java-contract.js";
 import { pathIsInside } from "../src/path.js";
 import { runStreaming } from "../src/exec.js";
-import { connectSerena, serenaBundleProblem } from "../src/runner/serena.js";
+import { resolveSandbox } from "../src/runner/container.js";
+import { connectSerenaContainer } from "../src/runner/serena.js";
 
 const corpusRevision = "620f4ff4b4b0934e6dc46465fe5c92fd7e1fb997";
 const corpusCandidates = [
@@ -234,23 +235,20 @@ async function fixtureCases(fixed: Fixture, config: InspectJavaConfig, output: s
 }
 
 async function fixedComparisons(repo: string, output: string): Promise<Record<string, unknown>> {
-  const problem = serenaBundleProblem(repo);
-  let serena: Record<string, unknown> = { availability: "unavailable", reason: problem ?? "Java LSP not available" };
-  if (!problem) {
+  let serena: Record<string, unknown>;
+  try {
+    const runtime = join(output, "fixture-serena-runtime");
+    await mkdir(runtime);
+    const connection = await connectSerenaContainer(repo, runtime, resolveSandbox({ runtime: process.env.LEVERET_CONTAINER_RUNTIME }));
     try {
-      const runtime = join(output, "fixture-serena-runtime");
-      await mkdir(runtime);
-      const connection = await connectSerena(repo, runtime);
-      try {
-        const tool = connection.tools.find((entry) => entry.name === "lsp_find_referencing_symbols");
-        if (!tool) throw new Error("Serena has no reference tool");
-        const result = await tool.execute("fixture-serena", { name_path: "Pricing/price", relative_path: targetPath },
-          undefined, undefined, {} as never);
-        serena = { availability: "available", basis: "language-server-candidate", version: connection.version,
-          result: result.content };
-      } finally { await connection.close(); }
-    } catch (error) { serena = { availability: "unavailable", reason: String(error).slice(0, 300) }; }
-  }
+      const tool = connection.tools.find((entry) => entry.name === "lsp_find_referencing_symbols");
+      if (!tool) throw new Error("Serena has no reference tool");
+      const result = await tool.execute("fixture-serena", { name_path: "Pricing/price", relative_path: targetPath },
+        undefined, undefined, {} as never);
+      serena = { availability: "available", basis: "language-server-candidate", version: connection.version,
+        result: result.content };
+    } finally { await connection.close(); }
+  } catch (error) { serena = { availability: "unavailable", reason: String(error).slice(0, 300) }; }
   return { serena };
 }
 
@@ -359,28 +357,25 @@ async function evaluateCorpus(repo: string, cache: string, output: string, templ
       rows.push({ selector: item, inspect, inspect_query_ms: inspectMs });
     }
   } finally { await bridge.close(); }
-  const serenaProblem = serenaBundleProblem(repo);
-  let serena: Record<string, unknown> = { availability: "unavailable", reason: serenaProblem ?? "no staged Java LSP bundle" };
-  if (!serenaProblem) {
+  let serena: Record<string, unknown>;
+  try {
+    const runtime = join(output, "serena-runtime");
+    await mkdir(runtime);
+    const connection = await connectSerenaContainer(repo, runtime, resolveSandbox({ runtime: process.env.LEVERET_CONTAINER_RUNTIME }));
     try {
-      const runtime = join(output, "serena-runtime");
-      await mkdir(runtime);
-      const connection = await connectSerena(repo, runtime);
-      try {
-        const tool = connection.tools.find((entry) => entry.name === "lsp_find_referencing_symbols");
-        if (!tool) throw new Error("Serena has no reference tool");
-        const candidates = [];
-        for (const item of selected) {
-          try {
-            const reply = await tool.execute(`serena-${item.nameOffset}`, { name_path: `${item.owner}/${item.name}`, relative_path: item.path },
-              undefined, undefined, {} as never);
-            candidates.push({ selector: item.nameOffset, basis: "language-server-candidate", result: reply.content });
-          } catch (error) { candidates.push({ selector: item.nameOffset, error: String(error) }); }
-        }
-        serena = { availability: "available", version: connection.version, languages: connection.indexing?.languages, candidates };
-      } finally { await connection.close(); }
-    } catch (error) { serena = { availability: "unavailable", reason: String(error).slice(0, 300) }; }
-  }
+      const tool = connection.tools.find((entry) => entry.name === "lsp_find_referencing_symbols");
+      if (!tool) throw new Error("Serena has no reference tool");
+      const candidates = [];
+      for (const item of selected) {
+        try {
+          const reply = await tool.execute(`serena-${item.nameOffset}`, { name_path: `${item.owner}/${item.name}`, relative_path: item.path },
+            undefined, undefined, {} as never);
+          candidates.push({ selector: item.nameOffset, basis: "language-server-candidate", result: reply.content });
+        } catch (error) { candidates.push({ selector: item.nameOffset, error: String(error) }); }
+      }
+      serena = { availability: "available", version: connection.version, languages: connection.indexing?.languages, candidates };
+    } finally { await connection.close(); }
+  } catch (error) { serena = { availability: "unavailable", reason: String(error).slice(0, 300) }; }
   return { revision: corpusRevision, java_level: javaLevel, frozen_selectors: selected.length,
     enumerated_methods: enumerated, analysis_id: bridge.summaries.head.analysisId,
     coverage: bridge.summaries.head.coverage, analysis_ms: analysisMs,
