@@ -1,9 +1,10 @@
+import { execFileSync } from "node:child_process";
 import { chmodSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it, vi } from "vitest";
 import { localLauncher, type HarnessEvent, type HarnessOpenOptions, type ProcessLauncher } from "../src/runner/harness.js";
-import { ClaudeHarness, claudeArgs } from "../src/runner/harness-claude.js";
+import { CLAUDE_STOP_HOOK, ClaudeHarness, claudeArgs } from "../src/runner/harness-claude.js";
 
 const dir = mkdtempSync(join(tmpdir(), "leveret-claude-test-"));
 process.env.LEVERET_TEST_SENTINEL = "leak";
@@ -86,6 +87,29 @@ describe("ClaudeHarness", () => {
       BUN_ENABLE_CRASH_REPORTING: "0",
     });
     expect(rec.argv.join(" ")).not.toContain('"t"');
+  });
+
+  it("adds the Stop hook of a reminder through --settings, with its flag and output in the environment", async () => {
+    expect(claudeArgs(open).join(" ")).not.toContain("--settings");
+    const fake = fakeClaude(emit(success));
+    const reminder = { flag: "/run/leveret/p1.sock.submitted", prompt: "call the submission tool" };
+    const session = await new ClaudeHarness(fake.command).open({ ...open, reminder });
+    await collect(session.runTurn("review this", new AbortController().signal));
+    const rec = fake.record();
+    expect(rec.argv.at(-1)).toBe(`--settings=${JSON.stringify({ hooks: { Stop: [{ hooks: [{ type: "command", command: CLAUDE_STOP_HOOK }] }] } })}`);
+    expect(rec.env).toMatchObject({ LEVERET_SUBMITTED_FLAG: reminder.flag, LEVERET_STOP_REMINDER: JSON.stringify({ decision: "block", reason: reminder.prompt }) });
+  });
+
+  it("blocks a stop with the reminder only while the flag is missing and no Stop hook is already active", () => {
+    const flag = join(dir, "hook.submitted");
+    const reminder = JSON.stringify({ decision: "block", reason: "call it" });
+    // Claude Code 2.1.337's Stop-hook input, compact JSON; `stop_hook_active` is true on the stop after a block.
+    const input = (active: boolean) => JSON.stringify({ hook_event_name: "Stop", stop_hook_active: active, last_assistant_message: '"stop_hook_active":true' });
+    const hook = (active: boolean) => execFileSync("sh", ["-c", CLAUDE_STOP_HOOK], { input: input(active), env: { PATH: process.env.PATH, LEVERET_SUBMITTED_FLAG: flag, LEVERET_STOP_REMINDER: reminder }, encoding: "utf8" });
+    expect(hook(false)).toBe(reminder);
+    expect(hook(true)).toBe("");
+    writeFileSync(flag, "");
+    expect(hook(false)).toBe("");
   });
 
   it("leaves effort unset when none is given", () => {

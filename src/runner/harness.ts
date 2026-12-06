@@ -63,6 +63,11 @@ export interface HarnessOpenOptions {
   env: Record<string, string>;
   /** `off` turns the harness's own web tools off (default `on`); the container's egress proxy blocks the rest. */
   web?: "on" | "off";
+  /**
+   * When the model ends its turn while `flag` (a path the harness sees) does not exist, the harness continues
+   * the same turn once with `prompt`. Claude Code only so far.
+   */
+  reminder?: { flag: string; prompt: string };
 }
 
 export interface HarnessSession {

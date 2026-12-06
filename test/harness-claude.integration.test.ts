@@ -65,4 +65,47 @@ describe.skipIf(!installed)("Claude Code with --sandbox=none", () => {
     expect(body).not.toContain("OUTSIDE_CONTENT");
     expect(body).not.toContain("found.glob");
   });
+
+  it("continues a turn that stops without the submitted flag once, with the reminder, and leaves one with the flag alone", async () => {
+    const checkout = await mkdtemp(join(tmpdir(), "leveret-claude-checkout-"));
+    cleanup.push(checkout);
+    const reminderRun = await prepareRun({ harness: "claude", checkout, sandbox: "none" });
+    cleanup.push(reminderRun.dir);
+    const flag = join(reminderRun.mcpDir, "p1.sock.submitted");
+    const turn = async () => {
+      const mock = spawn(process.execPath, ["-e", MOCK_PROVIDER_SCRIPT], { env: { MOCK_PORT: "0" }, stdio: ["ignore", "pipe", "pipe"] });
+      let captured = "";
+      mock.stdout.setEncoding("utf8").on("data", (data: string) => { captured += data; });
+      const port = await new Promise<string>((resolve) => mock.stderr.setEncoding("utf8").once("data", (data: string) => resolve(data.trim().split(" ")[1]!)));
+      try {
+        const session = await new ClaudeHarness().open({
+          cwd: reminderRun.harness.cwd,
+          home: reminderRun.harness.home,
+          readable: reminderRun.harness.readable,
+          model: "claude-sonnet-4-5",
+          mcp: { command: "false", args: [], env: {} },
+          env: { PATH: process.env.PATH!, ANTHROPIC_API_KEY: "sk-dummy", ANTHROPIC_BASE_URL: `http://127.0.0.1:${port}`, CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1" },
+          reminder: { flag, prompt: "REMINDER_TEXT call the submission tool" },
+        });
+        const events: HarnessEvent[] = [];
+        for await (const event of session.runTurn("MOCK_PROMPT_MARK review", AbortSignal.timeout(90_000))) events.push(event);
+        await session.close();
+        expect(events.at(-1)).toMatchObject({ type: "terminal", status: "completed" });
+      } finally {
+        mock.kill();
+      }
+      return mockRequests(captured).filter((request) => request.url.startsWith("/v1/messages") && request.body.includes("MOCK_PROMPT_MARK"));
+    };
+
+    // No flag: the first stop is blocked with the reminder, and the stop after it (stop_hook_active) is not.
+    const reminded = await turn();
+    expect(reminded).toHaveLength(2);
+    expect(reminded[0]!.body).not.toContain("REMINDER_TEXT");
+    expect(reminded[1]!.body).toContain("REMINDER_TEXT call the submission tool");
+
+    await writeFile(flag, "");
+    const submitted = await turn();
+    expect(submitted).toHaveLength(1);
+    expect(submitted[0]!.body).not.toContain("REMINDER_TEXT");
+  });
 });
