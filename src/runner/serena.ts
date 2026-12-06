@@ -193,6 +193,21 @@ interface SerenaLaunch {
   projectPaths: string[];
 }
 
+/** Serena could start none of its languages; `languages` names those whose server failed to start, per Serena. */
+export class SerenaStartError extends Error {
+  constructor(message: string, readonly languages: string[]) {
+    super(message);
+  }
+}
+
+/** The ids Serena names in `Failed to start N language server(s):` (one `<id>: <error>` line each), among `languages`. */
+function failedToStart(text: string, languages: readonly string[]): string[] {
+  const at = text.indexOf("Failed to start ");
+  if (at < 0) return [];
+  const named = new Set(text.slice(at).split("\n").map((line) => /^(\w+): /.exec(line)?.[1]));
+  return languages.filter((language) => named.has(language));
+}
+
 /** Starts Serena over stdio, indexes one seed file per language, and exposes its read-only tools (exported for tests). */
 export async function openSerena(repo: string, project: SerenaProject, launch: SerenaLaunch, cleanup: () => Promise<void>, timeoutMs: number): Promise<SerenaBridge> {
   const { languages } = project;
@@ -222,6 +237,7 @@ export async function openSerena(repo: string, project: SerenaProject, launch: S
     const { seedFiles } = project;
     const skipped: Record<string, string> = {};
     const indexedLanguages: string[] = [];
+    const notStarted = new Set<string>();
     for (const language of languages) {
       const relativePath = seedFiles[language]!;
       const left = deadline - Date.now();
@@ -235,11 +251,13 @@ export async function openSerena(repo: string, project: SerenaProject, launch: S
         { timeout: left, maxTotalTimeout: left },
       ).catch((error: unknown) => ({ isError: true, content: [{ type: "text", text: String(error) }] }));
       // Never the server's text: it can quote checkout source, and skip reasons reach the run's result.
-      if (result.isError === true) skipped[language] = `failed to index ${relativePath}`;
-      else indexedLanguages.push(language);
+      if (result.isError === true) {
+        skipped[language] = `failed to index ${relativePath}`;
+        for (const id of failedToStart(textContent(result), languages)) notStarted.add(id);
+      } else indexedLanguages.push(language);
     }
     if (indexedLanguages.length === 0) {
-      throw new Error(`Serena indexed none of its languages: ${languages.map((language) => `${language}: ${skipped[language]}`).join("; ")}`);
+      throw new SerenaStartError(`Serena indexed none of its languages: ${languages.map((language) => `${language}: ${skipped[language]}`).join("; ")}`, [...notStarted]);
     }
     const tools: LeveretTool[] = listed.tools
       .filter((tool) => READ_ONLY_TOOLS.has(tool.name))
@@ -306,22 +324,37 @@ export async function connectSerenaContainer(repo: string, runtimeRoot: string, 
       throw new Error(`the Serena volume has Serena ${manifest.serena_version}, Leveret expects ${SERENA_VERSION}: run \`leveret-serena install\``);
     }
     const lsPaths = Object.fromEntries(Object.keys(PYPI_SERVERS).map((id) => [id, pypiServerPath(id)]));
-    const project = await prepareSerenaProject(repo, configDir, manifest, lsPaths);
     const staged = await container.exec(["cat", `${LSP_ROOT}/home/serena_config.yml`]).catch(() => "");
     await writeFile(join(configDir, "serena_config.yml"), stringify(serenaReviewConfig((parse(staged) ?? {}) as Record<string, unknown>)));
-    if (project.languages.length === 0) {
-      await container.stop();
-      return { tools: [], close: async () => {}, indexing: { languages: [], seedFiles: {}, skipped: {} }, manifestSha256 };
+    // Serena starts every configured server at once and none if one fails: such languages are dropped and the rest retried.
+    const notStarted: Record<string, string> = {};
+    const deadline = Date.now() + (options.timeoutMs ?? 300_000);
+    for (let attempt = 0; ; attempt++) {
+      const project = await prepareSerenaProject(repo, configDir, { languages: manifest.languages.filter((id) => !(id in notStarted)) }, lsPaths);
+      if (project.languages.length === 0) {
+        await container.stop();
+        return { tools: [], close: async () => {}, indexing: { languages: [], seedFiles: {}, skipped: notStarted }, manifestSha256 };
+      }
+      // The container user reads them through the other-permission bits, whatever the runner's umask.
+      await chmod(configDir, 0o755);
+      for (const file of ["project.yml", "serena_config.yml"]) await chmod(join(configDir, file), 0o644);
+      await container.exec(attempt === 0 ? ["sh", "-c", SERENA_SETUP] : ["cp", "/config/project.yml", `${SERENA_PROJECT}/.serena/project.yml`]);
+      const env = serenaContainerEnvironment();
+      const args = ["exec", "-i", "--user", container.user, ...Object.entries(env).flatMap(([key, value]) => ["-e", `${key}=${value}`]), container.name,
+        `${LSP_ROOT}/serena/bin/serena`, ...buildSerenaArgs(SERENA_PROJECT)];
+      try {
+        const bridge = await openSerena(repo, project, { command: runtime, args, env: definedEntries(process.env), projectPaths: [SERENA_PROJECT, "/leveret-checkout"] }, async () => {}, Math.max(1, deadline - Date.now()));
+        return {
+          ...bridge,
+          indexing: { ...bridge.indexing!, skipped: { ...notStarted, ...bridge.indexing!.skipped } },
+          close: async () => { await bridge.close(); await container.stop(); },
+          manifestSha256,
+        };
+      } catch (error) {
+        if (!(error instanceof SerenaStartError) || error.languages.length === 0) throw error;
+        for (const language of error.languages) notStarted[language] = "its language server failed to start";
+      }
     }
-    // The container user reads them through the other-permission bits, whatever the runner's umask.
-    await chmod(configDir, 0o755);
-    for (const file of ["project.yml", "serena_config.yml"]) await chmod(join(configDir, file), 0o644);
-    await container.exec(["sh", "-c", SERENA_SETUP]);
-    const env = serenaContainerEnvironment();
-    const args = ["exec", "-i", "--user", container.user, ...Object.entries(env).flatMap(([key, value]) => ["-e", `${key}=${value}`]), container.name,
-      `${LSP_ROOT}/serena/bin/serena`, ...buildSerenaArgs(SERENA_PROJECT)];
-    const bridge = await openSerena(repo, project, { command: runtime, args, env: definedEntries(process.env), projectPaths: [SERENA_PROJECT, "/leveret-checkout"] }, container.stop, options.timeoutMs ?? 300_000);
-    return { ...bridge, manifestSha256 };
   } catch (error) {
     await container.stop();
     throw error;

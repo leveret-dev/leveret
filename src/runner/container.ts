@@ -496,13 +496,14 @@ export const SERENA_PROJECT = "/tmp/leveret-project/leveret-checkout";
  * without the checkout's own .serena (never configuration), its symlinks, or the directories `sourceFiles` skips,
  * plus Leveret's project.yml; and a fresh Serena home whose language servers are the volume's. Their directories are a
  * symlink tree in tmpfs, since some servers write next to their own files (JDTLS workspaces, lua-language-server logs).
- * One find pass: `cp -s --parents` creates each link's directories itself, whatever the batch order.
+ * One find pass: `cp -s --parents` creates each link's directories itself, whatever the batch order, and writable
+ * whatever the checkout's modes (`--no-preserve=mode`).
  */
 export const SERENA_SETUP = `set -eu
 mkdir -p ${SERENA_PROJECT}/.serena /tmp/home
 find /leveret-checkout \\( -name .git -o -name .serena \\) -prune \\
   -o -type d \\( -name node_modules -o -name vendor -o -name dist -o -name build -o -name target -o -name .venv \\) -prune \\
-  -o -type f -exec cp -s --parents -t /tmp/leveret-project {} +
+  -o -type f -exec cp -s --parents --no-preserve=mode -t /tmp/leveret-project {} +
 cp /config/project.yml ${SERENA_PROJECT}/.serena/project.yml
 cp /config/serena_config.yml /tmp/home/serena_config.yml
 cp -rs /lsp/home/language_servers /tmp/home/language_servers

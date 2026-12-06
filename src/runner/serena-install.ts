@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
+import { promisify } from "node:util";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -29,6 +30,8 @@ export async function writeFixture(root: string, server: SerenaServer): Promise<
     await mkdir(dirname(join(project, path)), { recursive: true });
     await writeFile(join(project, path), content);
   }
+  // The verification container's user reads it through the other-permission bits, whatever the installer's umask.
+  await promisify(execFile)("chmod", ["-R", "a+rX", project]);
   return project;
 }
 

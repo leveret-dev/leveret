@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { lstat, mkdtemp, readdir, readFile, readlink, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -321,7 +321,9 @@ esac
     return run;
   };
 
-  it("builds Serena's project from checkout files only, never the checkout's .serena, symlinks or skipped directories", async () => {
+  // SERENA_SETUP runs in the image's GNU coreutils; BSD cp has no --parents.
+  const gnuCp = spawnSync("cp", ["--version"]).status === 0;
+  it.skipIf(!gnuCp)("builds Serena's project from checkout files only, never the checkout's .serena, symlinks or skipped directories", async () => {
     const root = mkdtempSync(join(tmpdir(), "leveret-serena-setup-"));
     const at = (path: string) => join(root, path);
     mkdirSync(at("checkout/.serena"), { recursive: true });
@@ -335,6 +337,11 @@ esac
     writeFileSync(at("checkout/-rf/$(touch pwned).go"), "package x\n");
     symlinkSync("/etc/passwd", at("checkout/src/passwd.go"));
     writeFileSync(at("checkout/build"), "#!/bin/sh\n");
+    // A read-only checkout directory with two files: the project's copy of it must stay writable for the second link.
+    mkdirSync(at("checkout/ro"));
+    writeFileSync(at("checkout/ro/a.go"), "package ro\n");
+    writeFileSync(at("checkout/ro/b.go"), "package ro\n");
+    chmodSync(at("checkout/ro"), 0o555);
     // Over find's batch size in path bytes: every directory must exist before its links, whatever the batching.
     const padding = "d".repeat(60);
     for (let i = 0; i < 3000; i++) {
@@ -356,6 +363,8 @@ esac
     expect(existsSync(project("src/build"))).toBe(false);
     expect(existsSync(project("src/passwd.go"))).toBe(false);
     expect(existsSync(project("build"))).toBe(true);
+    expect(existsSync(project("ro/b.go"))).toBe(true);
+    expect((await stat(project("ro"))).mode & 0o200).toBe(0o200);
     for (const i of [0, 1499, 2999]) expect(await readlink(project(`many/${padding}${i}/f.go`))).toBe(`${at("checkout")}/many/${padding}${i}/f.go`);
     expect(existsSync(at("checkout/pwned")) || existsSync(at("pwned"))).toBe(false);
     // Directories are real (writable in tmpfs), files link to the volume, and the lua binary is a copy.

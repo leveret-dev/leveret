@@ -23,6 +23,7 @@ import { assembleVerifierOutput, completeVerificationCoverage, mergeVerification
 import {
   buildSerenaArgs,
   openSerena,
+  SerenaStartError,
   prepareSerenaProject,
 } from "../src/runner/serena.js";
 import { describeServer, selectServers } from "../src/runner/serena-catalog.js";
@@ -704,6 +705,7 @@ describe("Serena headless and offline staging", () => {
     expect(defaults).not.toContain("gdscript");
     // No toolchain for it in the image or the volume: tried only when named.
     expect(defaults).not.toContain("ruby");
+    expect(defaults).not.toContain("r");
     expect(selectServers(SERENA_SERVERS, ["python_ty"]).map((server) => server.id)).toEqual(["python_ty"]);
     expect(() => selectServers(SERENA_SERVERS, ["nope"])).toThrow(/unknown Serena language server: nope/);
     for (const server of SERENA_SERVERS) expect(Object.keys(server.files).length, server.id).toBeGreaterThan(0);
@@ -838,6 +840,35 @@ await server.connect(new StdioServerTransport());
       const result = await bridge.tools[0]!.execute({ relative_path: "main.ts" }, { signal: undefined } as never);
       expect(result.content).toEqual([{ type: "text", text: join(repo, "main.ts") }]);
       await bridge.close();
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("names the languages whose server failed to start when Serena could start none", async () => {
+    const root = mkdtempSync(join(tmpdir(), "leveret-serena-partial-"));
+    const repo = join(root, "repo");
+    const fake = join(root, "serena-fake.mjs");
+    mkdirSync(repo);
+    writeFileSync(join(repo, "main.ts"), "export const a = 1;\n");
+    writeFileSync(join(repo, "run.sh"), "echo hi\n");
+    // A Serena whose bash server cannot index anything.
+    const sdk = join(process.cwd(), "node_modules/@modelcontextprotocol/sdk/dist/esm/server");
+    writeFileSync(fake, `#!/usr/bin/env node
+import { Server } from ${JSON.stringify(`${sdk}/index.js`)};
+import { StdioServerTransport } from ${JSON.stringify(`${sdk}/stdio.js`)};
+import { CallToolRequestSchema, ListToolsRequestSchema } from ${JSON.stringify(join(process.cwd(), "node_modules/@modelcontextprotocol/sdk/dist/esm/types.js"))};
+const server = new Server({ name: "fake-serena", version: "0" }, { capabilities: { tools: {} } });
+server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: [{ name: "get_symbols_overview", inputSchema: { type: "object" } }] }));
+server.setRequestHandler(CallToolRequestSchema, async () => ({ isError: true, content: [{ type: "text", text: "The language server manager is not initialized.\\nFailed to start 1 language server(s):\\nbash: exited with 1" }] }));
+await server.connect(new StdioServerTransport());
+`);
+    chmodSync(fake, 0o755);
+    try {
+      const project = await prepareSerenaProject(repo, join(root, "config"), { languages: ["typescript", "bash"] });
+      const error = await openSerena(repo, project, { command: fake, args: [], env: { PATH: process.env.PATH! }, projectPaths: [] }, async () => {}, 30_000).catch((caught: unknown) => caught);
+      expect(error).toBeInstanceOf(SerenaStartError);
+      expect((error as SerenaStartError).languages).toEqual(["bash"]);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
