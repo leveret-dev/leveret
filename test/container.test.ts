@@ -67,8 +67,9 @@ describe("prepareRun", () => {
     expect((await stat(run.home)).mode & 0o777).toBe(0o700);
     expect((await stat(run.mcpDir)).mode & 0o777).toBe(0o700);
     expect(run).toMatchObject({ home: join(run.dir, "home"), work: join(run.dir, "work"), checkout, docs: { node: docs }, socketPath: join(run.dir, "mcp", "mcp.sock") });
-    // Only this harness's settings directory, outside work/; work/ holds the instructions and the mount points.
-    expect((await readdir(run.home)).sort()).toEqual([".codex", "work"]);
+    // Only this harness's settings and pinned directories, outside work/; work/ holds the instructions and the mount points.
+    expect((await readdir(run.home)).sort()).toEqual([".agents", ".codex", "work"]);
+    expect(run.pinned).toEqual([".codex/AGENTS.md", ".codex/AGENTS.override.md", ".codex/skills", ".codex/agents", ".agents/skills"]);
     expect((await readdir(run.work)).sort()).toEqual(["AGENTS.md", "docs", "project"]);
     expect(await readFile(join(run.work, "AGENTS.md"), "utf8")).toBe(standingInstructions(["node"]));
     // The standing instructions are in the file, so the turn prompt goes alone.
@@ -120,6 +121,8 @@ describe("prepareRun", () => {
       expect(await readdir(run.home)).toEqual([HARNESS_SETTINGS_DIR[harness], "work"]);
       expect(await readdir(run.work)).toEqual(["project"]);
       expect(run.turnPrompt("PHASE")).toBe(`${standingInstructions([])}\nPHASE`);
+      if (harness === "grok") expect(run.pinned).toEqual([".grok/AGENTS.md", ".grok/config.toml", ".grok/rules", ".grok/agents", ".grok/skills", ".grok/hooks"]);
+      if (harness === "antigravity") expect(run.pinned).toEqual([".gemini/GEMINI.md", ".gemini/AGENTS.md", ".gemini/settings.json", ".gemini/config"]);
     }
     // Antigravity unpacks its runtime into TMPDIR, which must exist before it starts.
     const run = runs.at(-1)!;
@@ -143,9 +146,9 @@ describe("resolveSandbox", () => {
   });
 
   it("prefers podman, falls back to docker and honours --container-runtime", () => {
-    expect(resolveSandbox({}, has("docker", "podman"))).toEqual({ sandbox: "container", runtime: "podman" });
-    expect(resolveSandbox({}, has("docker"))).toEqual({ sandbox: "container", runtime: "docker" });
-    expect(resolveSandbox({ runtime: "docker" }, has("docker", "podman"))).toEqual({ sandbox: "container", runtime: "docker" });
+    expect(resolveSandbox({}, has("docker", "podman"))).toBe("podman");
+    expect(resolveSandbox({}, has("docker"))).toBe("docker");
+    expect(resolveSandbox({ runtime: "docker" }, has("docker", "podman"))).toBe("docker");
     expect(() => resolveSandbox({ runtime: "podman" }, has("docker"))).toThrow(/podman is not on PATH/);
     expect(() => resolveSandbox({ runtime: "lxc" }, has("lxc"))).toThrow(/docker or podman/);
   });

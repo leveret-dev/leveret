@@ -149,7 +149,7 @@ function parseDocs(values: readonly string[], cwd: string): Record<string, strin
 /** `cwd` is where relative paths on the command line resolve: the launch directory. */
 export function runtimeConfig(params: RunnerParams, env: Record<string, string | undefined>, cwd = process.cwd()): RuntimeConfig {
   if (env.LEVERET_RUNNER_PROVIDER) throw new Error("LEVERET_RUNNER_PROVIDER was removed: the harness implies the provider; set LEVERET_RUNNER_HARNESS to claude, codex, grok or antigravity");
-  if (env.LEVERET_SANDBOX !== undefined) throw new Error("LEVERET_SANDBOX was removed: Leveret always runs harnesses in a container");
+  if (env.LEVERET_SANDBOX) throw new Error("LEVERET_SANDBOX was removed: Leveret always runs harnesses in a container");
   const maxTime = params.maxTime ?? env.LEVERET_RUNNER_MAX_TIME ?? "30m";
   const deadlineMs = parseDuration(maxTime);
   if (deadlineMs === null) throw new Error(`invalid max time: ${maxTime}`);
@@ -466,7 +466,7 @@ export interface HarnessRuntime {
   web: Web;
 }
 
-export type HarnessFactory = (id: HarnessId, launcher: ProcessLauncher | undefined) => Harness;
+export type HarnessFactory = (id: HarnessId, launcher: ProcessLauncher) => Harness;
 
 export const createHarness: HarnessFactory = (id, launcher) => {
   switch (id) {
@@ -563,7 +563,7 @@ export class HarnessPool {
     this.closed = true;
     this.unhookSignals?.();
     const runtimes = (await Promise.allSettled(this.started.values())).flatMap((result) => result.status === "fulfilled" ? [result.value] : []);
-    await Promise.allSettled(runtimes.map((runtime) => runtime.container?.stop()));
+    await Promise.allSettled(runtimes.map((runtime) => runtime.container.stop()));
     // One at a time: mixed web policies give a harness two copies of one login, and each write-back checks that
     // the host file is still the one copied, so the second copy never overwrites the first one's rotation.
     for (const { id, login, run } of runtimes) {
@@ -621,7 +621,7 @@ function measuredTool(tool: LeveretTool, options: RunPhaseOptions, attempt: numb
       let failure: unknown;
       try {
         const { container } = options.runtime;
-        result = await tool.execute(params, container ? { ...ctx, container: { launcher: container.launcher, checkout: posix.join(options.runtime.run.harness.cwd, "project") } } : ctx);
+        result = await tool.execute(params, { ...ctx, container: { launcher: container.launcher, checkout: posix.join(options.runtime.run.harness.cwd, "project") } });
         return result;
       } catch (error) {
         failure = error;
@@ -701,7 +701,7 @@ export async function runPhase(options: RunPhaseOptions): Promise<unknown> {
         try { writeFileSync(join(runtime.run.mcpDir, flag), ""); } catch { /* see above */ }
       },
       socketPath: join(runtime.run.mcpDir, socket),
-      ...(runtime.container?.owner ? { owner: runtime.container.owner } : {}),
+      ...(runtime.container.owner ? { owner: runtime.container.owner } : {}),
     });
     const events: HarnessEvent[] = [];
     let assistantText = "";
@@ -880,9 +880,7 @@ export async function runReview(options: ReviewOptions): Promise<void> {
     { harness: runtime.harness, model: runtime.model, effort: runtime.effort },
   );
   if (runtime.discoveryMode === "single" && routing.config.mode === "routed") throw new Error("per-phase model routing requires specialized/v1 discovery");
-  const sandbox = options.container?.runtime
-    ? { sandbox: "container" as const, runtime: options.container.runtime }
-    : resolveSandbox({ runtime: runtime.containerRuntime }, (name) => onPath(name, env.PATH));
+  const containerRuntime = options.container?.runtime ?? resolveSandbox({ runtime: runtime.containerRuntime }, (name) => onPath(name, env.PATH));
 
   const evidencePath = env.LEVERET_CHANGE_MANIFEST ?? join(runtimeDir, "change-evidence.v1.json");
   const evidence = await ensureChangeEvidence(repo, base, evidencePath);
@@ -1043,15 +1041,15 @@ export async function runReview(options: ReviewOptions): Promise<void> {
     if (webless) throw new Error(`${webless} runs on Antigravity, whose web tools cannot be turned off: give it web access or route it to another harness`);
     const harnesses = [...new Set(Object.values(routing.routes).map((route) => route.harness))].sort();
     // Picked once: an update during the review stores a newer version, which this review never mixes in.
-    const clis = await (options.container?.clis ?? latestClis)(sandbox.runtime, [...new Set(active.map((agent) => routing.routes[agent].harness))].sort());
+    const clis = await (options.container?.clis ?? latestClis)(containerRuntime, [...new Set(active.map((agent) => routing.routes[agent].harness))].sort());
     // What a container without web access may reach, per harness that runs one.
     const egressAllowlist = webOff
       ? Object.fromEntries([...new Set(active.filter((agent) => web[agent].web === "off").map((agent) => routing.routes[agent].harness))].sort().map((harness) => [harness, HARNESS_PROVIDER_HOSTS[harness]]))
       : undefined;
     // Resolved once, so the record shows the default CPUs the containers get. An unreachable daemon fails the
     // first container start instead, and records only the configured limits.
-    const limits = await (options.container?.limits ?? effectiveLimits)(sandbox.runtime, runtime.limits).catch(() => runtime.limits);
-    const sandboxIdentity = { level: "container", runtime: sandbox.runtime, image: LEVERET_IMAGE, harnesses: clis, limits, ...(egressAllowlist ? { egress_allowlist: egressAllowlist } : {}) };
+    const limits = await (options.container?.limits ?? effectiveLimits)(containerRuntime, runtime.limits).catch(() => runtime.limits);
+    const sandboxIdentity = { level: "container", runtime: containerRuntime, image: LEVERET_IMAGE, harnesses: clis, limits, ...(egressAllowlist ? { egress_allowlist: egressAllowlist } : {}) };
     const docNames = Object.keys(runtime.docs).sort();
     await audit?.writeCapabilities({
       provider_visibility: Object.fromEntries(harnesses.map((harness) => [harness, {
@@ -1150,7 +1148,7 @@ export async function runReview(options: ReviewOptions): Promise<void> {
       }, null, 2));
       return;
     }
-    pool = new HarnessPool({ checkout: repo, docs: runtime.docs, runtime: sandbox.runtime, env, factory: options.factory, startContainer: options.container?.start, limits, clis });
+    pool = new HarnessPool({ checkout: repo, docs: runtime.docs, runtime: containerRuntime, env, factory: options.factory, startContainer: options.container?.start, limits, clis });
     /** Runs a phase as `agent`: on its route, in the runtime of its route's harness and its web policy. */
     const phaseRun = async (phase: string, agent: RoutedPhase, extra: Omit<RunPhaseOptions, "phase" | "route" | "runtime" | "metrics" | "usage" | "harnessTools" | "deadlineMs" | "audit">) => runPhase({
       phase,

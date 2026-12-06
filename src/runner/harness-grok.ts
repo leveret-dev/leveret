@@ -30,9 +30,8 @@ export function grokConfig(mcp: { command: string; args: string[] }): string {
 /**
  * Deny rules for every MCP tool whose `server__tool` name does not start with `leveret__`: one per prefix of it
  * that ends in a different character. The login's account connectors (such as `user-GitHub-xai`) and Grok's
- * internal namespaces (`cursor`, `builtin`) appear beside Leveret's server; under `dontAsk`, a call to one that
- * no rule covers ends the whole headless run without a result, while a denied call fails alone. `MCPTool(*)`
- * would deny Leveret's tools too, since a deny wins over an allow.
+ * internal namespaces (`cursor`, `builtin`) appear beside Leveret's server; under `--always-approve`, `--deny`
+ * rules still refuse those connectors while allowing Leveret's server. `MCPTool(*)` would deny Leveret's tools too.
  */
 const mcpDenyRules = (prefix = `${MCP_SERVER}__`): string[] =>
   [...prefix].map((char, i) => `MCPTool(${prefix.slice(0, i)}[!${char}]*)`);

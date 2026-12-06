@@ -41,21 +41,19 @@ export function onPath(name: string, path = process.env.PATH): boolean {
   });
 }
 
-export type SandboxChoice = { sandbox: "container"; runtime: ContainerRuntime };
-
 /**
  * Picks the container runtime: `--container-runtime` or the first of podman (rootless needs no root-equivalent
  * daemon socket) and docker on PATH.
  */
-export function resolveSandbox(options: { runtime?: string }, has: (name: string) => boolean = (name) => onPath(name)): SandboxChoice {
+export function resolveSandbox(options: { runtime?: string }, has: (name: string) => boolean = (name) => onPath(name)): ContainerRuntime {
   if (options.runtime !== undefined) {
     if (!RUNTIMES.includes(options.runtime as ContainerRuntime)) throw new Error(`--container-runtime must be docker or podman, not ${options.runtime}`);
     if (!has(options.runtime)) throw new Error(`--container-runtime ${options.runtime}: ${options.runtime} is not on PATH`);
-    return { sandbox: "container", runtime: options.runtime as ContainerRuntime };
+    return options.runtime as ContainerRuntime;
   }
   const runtime = RUNTIMES.find((name) => has(name));
   if (!runtime) throw new Error("No container runtime found: install Docker or Podman");
-  return { sandbox: "container", runtime };
+  return runtime;
 }
 
 /** The uid and gid the harness runs as when the runner runs as root: never root inside the container. */

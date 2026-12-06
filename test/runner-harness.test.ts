@@ -30,6 +30,7 @@ const roots: string[] = [];
 const pools: HarnessPool[] = [];
 afterAll(async () => {
   await Promise.all(pools.map((pool) => pool.close()));
+  mcpDirs.length = 0;
   for (const root of roots) rmSync(root, { recursive: true, force: true });
 });
 

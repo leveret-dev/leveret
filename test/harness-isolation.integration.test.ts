@@ -22,9 +22,7 @@ import { MOCK_PROVIDER_SCRIPT, mockRequests, type MockRequest } from "./mock-pro
 function available(): { runtime?: ContainerRuntime; skip?: string } {
   let runtime: ContainerRuntime;
   try {
-    const choice = resolveSandbox({ runtime: process.env.LEVERET_CONTAINER_RUNTIME });
-    if (choice.sandbox !== "container") return { skip: "no container runtime" };
-    runtime = choice.runtime;
+    runtime = resolveSandbox({ runtime: process.env.LEVERET_CONTAINER_RUNTIME });
   } catch (error) { return { skip: String(error) }; }
   if (!existsSync(join(LEVERET_PACKAGE_DIR, "dist/runner/mcp-stdio-proxy.js"))) return { skip: "Leveret is not built (npm run build)" };
   if (spawnSync(runtime, ["image", "inspect", LEVERET_IMAGE], { stdio: "ignore" }).status !== 0) return { skip: `${LEVERET_IMAGE} not built (npm run container:build)` };

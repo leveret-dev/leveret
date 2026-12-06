@@ -15,9 +15,7 @@ import { prepareRun, type RunDir } from "../src/runner/run-dir.js";
 function available(): { runtime?: string; skip?: string } {
   let runtime: string;
   try {
-    const choice = resolveSandbox({ runtime: process.env.LEVERET_CONTAINER_RUNTIME });
-    if (choice.sandbox !== "container") return { skip: "no container runtime" };
-    runtime = choice.runtime;
+    runtime = resolveSandbox({ runtime: process.env.LEVERET_CONTAINER_RUNTIME });
   } catch (error) { return { skip: String(error) }; }
   if (!existsSync(join(LEVERET_PACKAGE_DIR, "dist/runner/mcp-stdio-proxy.js"))) return { skip: "Leveret is not built (npm run build)" };
   return { runtime };
@@ -60,7 +58,7 @@ describe.skipIf(built.length === 0).each(built.length ? built : (["claude"] as c
     const checkout = await mkdtemp(join(tmpdir(), "leveret-checkout-"));
     await chmod(checkout, 0o755);
     await writeFile(join(checkout, "README.md"), "hello\n");
-    run = await prepareRun({ harness, checkout, sandbox: "container" });
+    run = await prepareRun({ harness, checkout });
     const ping = { name: "leveret_ping", description: "Returns pong.", inputSchema: { type: "object", properties: {} }, async execute() { return { content: [{ type: "text" as const, text: "pong" }], details: {} }; } };
     mcp = await startLeveretMcp({ tools: [ping], socketPath: run.socketPath });
     container = await startContainer({ runtime: runtime as "docker" | "podman", harness, run, cli: clis[harness] });

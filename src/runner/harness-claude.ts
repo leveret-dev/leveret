@@ -19,7 +19,8 @@ export const CLAUDE_STOP_HOOK = `input=$(cat); [ -e "$LEVERET_SUBMITTED_FLAG" ] 
  *
  * Inside the review container, its read-only mounts, dropped capabilities and network lock are the sandbox:
  * Claude keeps its full native built-in toolset (no `--tools` whitelist), while `--disallowedTools` blocks
- * web tools when web access is off and confines file-read built-ins away from the login dir, `/proc` and `/dev/fd`.
+ * web tools when web access is off and confines `Read` built-ins away from the login dir, `/proc` and `/dev/fd`
+ * (these rules govern file-read built-ins, not shell commands).
  */
 export function claudeArgs(o: HarnessOpenOptions): string[] {
   const configDir = join(o.home, HARNESS_SETTINGS_DIR.claude);

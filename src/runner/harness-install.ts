@@ -187,9 +187,8 @@ async function main(argv: string[]): Promise<void> {
   if (command !== "install") throw new Error(USAGE);
   const unknown = names.find((name) => !(HARNESS_IDS as readonly string[]).includes(name));
   if (unknown) throw new Error(`unknown harness: ${unknown}\n${USAGE}`);
-  const sandbox = resolveSandbox({ runtime: process.env.LEVERET_CONTAINER_RUNTIME });
-  if (sandbox.sandbox !== "container") throw new Error("leveret-harness needs Docker or Podman");
-  for (const harness of names.length ? (names as HarnessId[]) : HARNESS_IDS) process.stdout.write(`${harness}: ${await updateHarness(sandbox.runtime, harness)}\n`);
+  const runtime = resolveSandbox({ runtime: process.env.LEVERET_CONTAINER_RUNTIME });
+  for (const harness of names.length ? (names as HarnessId[]) : HARNESS_IDS) process.stdout.write(`${harness}: ${await updateHarness(runtime, harness)}\n`);
 }
 
 if (isEntryPoint(import.meta.url)) {

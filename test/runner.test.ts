@@ -119,6 +119,8 @@ describe("runner configuration and tools", () => {
     expect(runtimeConfig({ effort: "max" }, { LEVERET_MODEL_ROUTING: "/etc/leveret/claude-only.json" }).effort).toBe("max");
     expect(() => cliParams(["--sandbox", "none"])).toThrow(/--sandbox was removed/);
     expect(() => runtimeConfig({}, { LEVERET_SANDBOX: "none" })).toThrow(/LEVERET_SANDBOX was removed/);
+    // An empty forwarded CI env var is ignored, matching LEVERET_RUNNER_PROVIDER.
+    expect(runtimeConfig({}, { LEVERET_SANDBOX: "" }).harness).toBe("codex");
     expect(() => runtimeConfig({ maxTime: "soon" }, {})).toThrow(/max time/);
     expect(() => runtimeConfig(cliParams(["--docs", "node"]), {})).toThrow(/name=path/);
     expect(() => runtimeConfig(cliParams(["--docs", "a=/x", "--docs", "a=/y"]), {})).toThrow(/twice/);
