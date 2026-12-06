@@ -3,26 +3,7 @@ import { createInterface } from "node:readline";
 import { HARNESS_SETTINGS_DIR } from "./harness-env.js";
 import { appendTail, exitMessage, graceKill, localLauncher, type Harness, type HarnessEvent, type HarnessOpenOptions, type HarnessSession, type ProcessLauncher, type Usage } from "./harness.js";
 
-/** Read-only built-ins the reviewer may use; lenses look things up online, so the web tools stay unless web access is off. */
-const CLAUDE_FILE_TOOLS = ["Read", "Grep", "Glob"];
 const CLAUDE_WEB_TOOLS = ["WebFetch", "WebSearch"];
-export const CLAUDE_READ_ONLY_TOOLS = [...CLAUDE_FILE_TOOLS, ...CLAUDE_WEB_TOOLS];
-/**
- * The only built-ins in the model's context: the read-only ones, and ToolSearch, behind which Claude Code may
- * defer MCP tools. Every other built-in (writes, shell, subagents, skills, scheduling) never loads.
- */
-export const CLAUDE_TOOLS = [...CLAUDE_READ_ONLY_TOOLS, "ToolSearch"];
-
-/**
- * The allow rules of the read-only built-ins. In the container, its mounts confine them. On the host
- * (`--sandbox=none`) the file tools are confined by path, so under `dontAsk` every other host path is denied;
- * a `Read` rule also covers Grep and Glob, and `//` marks an absolute path.
- */
-function readRules(o: HarnessOpenOptions, contained: boolean): string[] {
-  const web = o.web === "off" ? [] : CLAUDE_WEB_TOOLS;
-  if (contained) return [...CLAUDE_FILE_TOOLS, ...web];
-  return [...(o.readable ?? [o.cwd]).flatMap((path) => [`Read(/${path})`, `Read(/${path}/**)`]), ...web];
-}
 
 /**
  * The Stop hook of `HarnessOpenOptions.reminder`: it blocks the stop, once (`stop_hook_active` is set on the stop
@@ -35,28 +16,32 @@ export const CLAUDE_STOP_HOOK = `input=$(cat); [ -e "$LEVERET_SUBMITTED_FLAG" ] 
  * The `claude -p` arguments of one turn; the prompt follows on stdin. Claude Code's own system prompt stays as
  * it is: Leveret's instructions open the turn prompt. Never `--bare`: it skips hooks and ignores
  * `CLAUDE_CODE_OAUTH_TOKEN`. The list flags take `=`, so a variadic option never swallows the next argument.
+ *
+ * Inside the review container, its read-only mounts, dropped capabilities and network lock are the sandbox:
+ * Claude keeps its full native built-in toolset (no `--tools` whitelist), while `--disallowedTools` blocks
+ * web tools when web access is off and confines `Read` built-ins away from the login dir, `/proc` and `/dev/fd`
+ * (these rules govern file-read built-ins, not shell commands).
  */
-export function claudeArgs(o: HarnessOpenOptions, contained = false): string[] {
+export function claudeArgs(o: HarnessOpenOptions): string[] {
   const configDir = join(o.home, HARNESS_SETTINGS_DIR.claude);
   // No `env`: the server inherits its variables (the bearer token) from the claude process, never from argv, which `ps` shows.
   const mcp = { mcpServers: { leveret: { type: "stdio", command: o.mcp.command, args: o.mcp.args } } };
+  const disallowed = [
+    ...(o.web === "off" ? CLAUDE_WEB_TOOLS : []),
+    `Read(/${configDir}/**)`, "Read(//proc/**)", "Read(//dev/fd/**)",
+  ];
   return [
     "-p", "--output-format", "stream-json", "--verbose",
     "--model", o.model,
     ...(o.effort ? ["--effort", o.effort] : []),
     // Only the user source, whose directory is the per-run CLAUDE_CONFIG_DIR: it loads Leveret's standing
-    // CLAUDE.md there and nothing else of ours (no settings.json, hooks, skills, agents or commands).
+    // CLAUDE.md there and nothing else of ours (settings.json, rules, agents, skills and commands are pinned read-only in the container).
     "--setting-sources", "user",
     "--strict-mcp-config",
     `--mcp-config=${JSON.stringify(mcp)}`,
     "--no-session-persistence",
-    "--permission-mode", "dontAsk",
-    `--tools=${(o.web === "off" ? CLAUDE_TOOLS.filter((tool) => !CLAUDE_WEB_TOOLS.includes(tool)) : CLAUDE_TOOLS).join(",")}`,
-    `--allowedTools=${[...readRules(o, contained), "mcp__leveret__*"].join(",")}`,
-    // The login sits outside the working directory, but in the container the `Read` allow rule above covers
-    // every path; a path-scoped deny rule wins over it (and applies to Grep and Glob as well). /proc holds
-    // every process's environment and open files, and /dev/fd links to the reading process's open files.
-    `--disallowedTools=${[`Read(/${configDir}/**)`, "Read(//proc/**)", "Read(//dev/fd/**)"].join(",")}`,
+    "--permission-mode", "bypassPermissions",
+    `--disallowedTools=${disallowed.join(",")}`,
     // `--settings` applies whatever the setting sources; the user source has no settings.json of ours.
     ...(o.reminder ? [`--settings=${JSON.stringify({ hooks: { Stop: [{ hooks: [{ type: "command", command: CLAUDE_STOP_HOOK }] }] } })}`] : []),
   ];
@@ -73,6 +58,8 @@ export function claudeEnv(o: HarnessOpenOptions): Record<string, string> {
     // The version a review runs is the one it picked from the CLI store; updates go through leveret-harness.
     DISABLE_AUTOUPDATER: "1",
     ENABLE_CLAUDEAI_MCP_SERVERS: "false",
+    // Rootless Docker runs the container as uid 0; Claude Code requires IS_SANDBOX=1 to allow bypassPermissions there.
+    IS_SANDBOX: "1",
     // As the Agent SDK set it: the CLI's runtime sends no crash reports.
     BUN_ENABLE_CRASH_REPORTING: "0",
     ...(o.reminder ? {
@@ -141,7 +128,6 @@ type StreamMessage =
 
 export class ClaudeHarness implements Harness {
   readonly id = "claude" as const;
-  /** Without a launcher, `claude` from the host's PATH runs on the host (`--sandbox=none`). */
   constructor(private readonly command = "claude", private readonly killGraceMs = 5_000, private readonly launcher: ProcessLauncher = localLauncher) {}
 
   async open(options: HarnessOpenOptions): Promise<HarnessSession> {
@@ -149,7 +135,7 @@ export class ClaudeHarness implements Harness {
     const running = new Set<() => void>();
     return {
       async *runTurn(prompt: string, signal: AbortSignal): AsyncIterable<HarnessEvent> {
-        const child = launcher.spawn(command, claudeArgs(options, launcher.contained), { cwd: options.cwd, env: claudeEnv(options) });
+        const child = launcher.spawn(command, claudeArgs(options), { cwd: options.cwd, env: claudeEnv(options) });
         let stderr = "";
         child.stderr.setEncoding("utf8").on("data", (data: string) => { stderr = appendTail(stderr, data); });
         const exited = new Promise<{ code: number | null; signal: NodeJS.Signals | null; error?: Error }>((resolve) => {

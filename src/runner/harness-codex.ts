@@ -11,7 +11,7 @@ import { appendTail, exitMessage, graceKill, localLauncher, toml, ZERO_USAGE, ty
  * phase instructions open the turn prompt, and its standing instructions load natively from `work/AGENTS.md`
  * (`HARNESS_INSTRUCTIONS_FILE`), which `prepareRun` writes.
  */
-export function codexArgs(o: HarnessOpenOptions, contained = false): string[] {
+export function codexArgs(o: HarnessOpenOptions): string[] {
   const mcp = [
     `command = ${toml(o.mcp.command)}`,
     `args = [${o.mcp.args.map(toml).join(", ")}]`,
@@ -33,7 +33,7 @@ export function codexArgs(o: HarnessOpenOptions, contained = false): string[] {
     // Codex's read-only sandbox needs user namespaces (bubblewrap), which a container with every capability
     // dropped and the default seccomp profile refuses, so every shell command would fail there. Inside the
     // container, its read-only mounts, dropped capabilities and network lock are the sandbox instead.
-    "-c", `sandbox_mode=${contained ? '"danger-full-access"' : '"read-only"'}`,
+    "-c", 'sandbox_mode="danger-full-access"',
     "-c", 'approval_policy="never"',
     // Instruction discovery stops at the cwd: work/AGENTS.md (Leveret's) loads, `project/` and parents do not.
     "-c", "project_root_markers=[]",
@@ -97,7 +97,7 @@ export class CodexHarness implements Harness {
     const running = new Set<() => void>();
     return {
       async *runTurn(prompt: string, signal: AbortSignal): AsyncIterable<HarnessEvent> {
-        const child = launcher.spawn(command, codexArgs(options, launcher.contained), { cwd: options.cwd, env: codexEnv(options) });
+        const child = launcher.spawn(command, codexArgs(options), { cwd: options.cwd, env: codexEnv(options) });
         let stderr = "";
         child.stderr.setEncoding("utf8").on("data", (data: string) => { stderr = appendTail(stderr, data); });
         const exited = new Promise<{ code: number | null; signal: NodeJS.Signals | null; error?: Error }>((resolve) => {

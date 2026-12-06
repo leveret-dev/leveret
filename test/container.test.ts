@@ -1,14 +1,13 @@
 import { execFileSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
-import { lstat, mkdtemp, readdir, readFile, readlink, stat } from "node:fs/promises";
+import { lstat, mkdtemp, readdir, readFile, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { CONTAINER_UID, containerIdentity, containerLimits, containerLauncher, effectiveLimits, EGRESS_PROXY_ENV, egressProxyArgs, execArgs, LEVERET_IMAGE, LEVERET_PACKAGE_DIR, netLockArgs, PROXY_UID, resolveSandbox, runArgs, shareWithContainer, startContainer, type ContainerLimits, type ContainerSpec } from "../src/runner/container.js";
+import { CONTAINER_UID, containerIdentity, containerLimits, effectiveLimits, EGRESS_PROXY_ENV, egressProxyArgs, execArgs, LEVERET_IMAGE, LEVERET_PACKAGE_DIR, netLockArgs, PROXY_UID, resolveSandbox, runArgs, shareWithContainer, startContainer, type ContainerLimits, type ContainerSpec } from "../src/runner/container.js";
 import { HarnessPool } from "../src/runner/runner.js";
 import { ScriptedHarness } from "./scripted-harness.js";
 import { HARNESS_CLI_PATHS, HARNESS_PROVIDER_HOSTS, HARNESS_SETTINGS_DIR, harnessEnv } from "../src/runner/harness-env.js";
-import { localLauncher } from "../src/runner/harness.js";
 import { ANTIGRAVITY_TMPDIR } from "../src/runner/harness-antigravity.js";
 import { prepareRun, standingInstructions, type RunDir } from "../src/runner/run-dir.js";
 
@@ -62,21 +61,22 @@ describe("prepareRun", () => {
   it("creates a private run directory: a home with the harness's settings directory, and a sister work/ with mount points", async () => {
     const checkout = await mkdtemp(join(tmpdir(), "leveret-checkout-"));
     const docs = await mkdtemp(join(tmpdir(), "leveret-docs-"));
-    const run = await prepareRun({ harness: "codex", checkout, docs: { node: docs }, sandbox: "container" });
+    const run = await prepareRun({ harness: "codex", checkout, docs: { node: docs } });
     runs.push(run);
     expect((await stat(run.dir)).mode & 0o777).toBe(0o700);
     expect((await stat(run.home)).mode & 0o777).toBe(0o700);
     expect((await stat(run.mcpDir)).mode & 0o777).toBe(0o700);
     expect(run).toMatchObject({ home: join(run.dir, "home"), work: join(run.dir, "work"), checkout, docs: { node: docs }, socketPath: join(run.dir, "mcp", "mcp.sock") });
-    // Only this harness's settings directory, outside work/; work/ holds the instructions and the mount points.
-    expect((await readdir(run.home)).sort()).toEqual([".codex", "work"]);
+    // Only this harness's settings and pinned directories, outside work/; work/ holds the instructions and the mount points.
+    expect((await readdir(run.home)).sort()).toEqual([".agents", ".codex", "work"]);
+    expect(run.pinned).toEqual([".codex/AGENTS.md", ".codex/AGENTS.override.md", ".codex/skills", ".codex/agents", ".agents/skills"]);
     expect((await readdir(run.work)).sort()).toEqual(["AGENTS.md", "docs", "project"]);
     expect(await readFile(join(run.work, "AGENTS.md"), "utf8")).toBe(standingInstructions(["node"]));
     // The standing instructions are in the file, so the turn prompt goes alone.
     expect(run.turnPrompt("PHASE")).toBe("PHASE");
     expect((await lstat(join(run.work, "project"))).isDirectory()).toBe(true);
     expect((await lstat(join(run.work, "docs", "node"))).isDirectory()).toBe(true);
-    expect(run.harness).toEqual({ cwd: "/home/leveret/work", home: "/home/leveret", socketPath: "/run/leveret/mcp.sock", readable: ["/home/leveret/work"] });
+    expect(run.harness).toEqual({ cwd: "/home/leveret/work", home: "/home/leveret", socketPath: "/run/leveret/mcp.sock" });
   });
 
   it("generates short standing instructions that name the docs mounts", () => {
@@ -94,19 +94,20 @@ describe("prepareRun", () => {
     expect(text).toMatch(/Web access is off/);
     expect(text).not.toContain("Prefer it over the web");
     const checkout = await mkdtemp(join(tmpdir(), "leveret-checkout-"));
-    const run = await prepareRun({ harness: "codex", checkout, sandbox: "container", web: "off" });
+    const run = await prepareRun({ harness: "codex", checkout, web: "off" });
     runs.push(run);
     expect(await readFile(join(run.work, "AGENTS.md"), "utf8")).toBe(standingInstructions([], "off"));
   });
 
   it("gives Claude Code the standing instructions as its user-level CLAUDE.md and nothing else in its config directory", async () => {
     const checkout = await mkdtemp(join(tmpdir(), "leveret-checkout-"));
-    const run = await prepareRun({ harness: "claude", checkout, sandbox: "container" });
+    const run = await prepareRun({ harness: "claude", checkout });
     runs.push(run);
-    expect(await readdir(join(run.home, ".claude"))).toEqual(["CLAUDE.md", "rules"]);
+    expect((await readdir(join(run.home, ".claude"))).sort()).toEqual(["CLAUDE.md", "agents", "commands", "rules", "settings.json", "skills"]);
     // The home holds the mount points; the container mounts Leveret's copies over them read-only.
-    expect(run.pinned).toEqual([".claude/CLAUDE.md", ".claude/rules"]);
+    expect(run.pinned).toEqual([".claude/CLAUDE.md", ".claude/settings.json", ".claude/rules", ".claude/agents", ".claude/skills", ".claude/commands"]);
     expect(await readFile(join(run.dir, "pinned", ".claude", "CLAUDE.md"), "utf8")).toBe(standingInstructions([]));
+    expect(await readFile(join(run.dir, "pinned", ".claude", "settings.json"), "utf8")).toBe("{}\n");
     expect(await readdir(join(run.dir, "pinned", ".claude", "rules"))).toEqual([]);
     expect(await readdir(run.work)).toEqual(["project"]);
     expect(run.turnPrompt("PHASE")).toBe("PHASE");
@@ -115,49 +116,39 @@ describe("prepareRun", () => {
   it("writes no instructions file for a harness that loads none, and opens its turn prompts with the standing text", async () => {
     const checkout = await mkdtemp(join(tmpdir(), "leveret-checkout-"));
     for (const harness of ["grok", "antigravity"] as const) {
-      const run = await prepareRun({ harness, checkout, sandbox: "container" });
+      const run = await prepareRun({ harness, checkout });
       runs.push(run);
       expect(await readdir(run.home)).toEqual([HARNESS_SETTINGS_DIR[harness], "work"]);
       expect(await readdir(run.work)).toEqual(["project"]);
       expect(run.turnPrompt("PHASE")).toBe(`${standingInstructions([])}\nPHASE`);
+      if (harness === "grok") expect(run.pinned).toEqual([".grok/AGENTS.md", ".grok/config.toml", ".grok/rules", ".grok/agents", ".grok/skills", ".grok/hooks"]);
+      if (harness === "antigravity") expect(run.pinned).toEqual([".gemini/GEMINI.md", ".gemini/AGENTS.md", ".gemini/settings.json", ".gemini/config"]);
     }
     // Antigravity unpacks its runtime into TMPDIR, which must exist before it starts.
     const run = runs.at(-1)!;
     expect((await stat(join(run.home, ANTIGRAVITY_TMPDIR))).isDirectory()).toBe(true);
   });
 
-  it("links project/ and docs to the host paths with --sandbox=none, work/ a sister of home/", async () => {
-    const checkout = await mkdtemp(join(tmpdir(), "leveret-checkout-"));
-    const docs = await mkdtemp(join(tmpdir(), "leveret-docs-"));
-    const run = await prepareRun({ harness: "grok", checkout, docs: { node: docs }, sandbox: "none" });
-    runs.push(run);
-    expect(await readlink(join(run.work, "project"))).toBe(checkout);
-    expect(await readlink(join(run.work, "docs", "node"))).toBe(docs);
-    expect(await readdir(run.home)).toEqual([".grok"]);
-    expect(run.harness).toEqual({ cwd: join(run.dir, "work"), home: join(run.dir, "home"), socketPath: run.socketPath, readable: [join(run.dir, "work"), checkout, docs] });
-  });
-
   it("rejects a docs name that would leave docs/ and a checkout that is not a directory", async () => {
     const checkout = await mkdtemp(join(tmpdir(), "leveret-checkout-"));
     for (const name of ["..", ".", "a/b", "../x", ""]) {
-      await expect(prepareRun({ harness: "claude", checkout, docs: { [name]: checkout }, sandbox: "container" })).rejects.toThrow(/invalid docs name/);
+      await expect(prepareRun({ harness: "claude", checkout, docs: { [name]: checkout } })).rejects.toThrow(/invalid docs name/);
     }
-    await expect(prepareRun({ harness: "claude", checkout: join(checkout, "missing"), sandbox: "container" })).rejects.toThrow(/not a directory/);
+    await expect(prepareRun({ harness: "claude", checkout: join(checkout, "missing") })).rejects.toThrow(/not a directory/);
   });
 });
 
 describe("resolveSandbox", () => {
   const has = (...names: string[]) => (name: string) => names.includes(name);
 
-  it("runs without a container only with --sandbox=none", () => {
-    expect(resolveSandbox({ sandbox: "none" }, has())).toEqual({ sandbox: "none" });
-    expect(() => resolveSandbox({}, has())).toThrow(/No container runtime found.*--sandbox=none/);
+  it("requires a container runtime", () => {
+    expect(() => resolveSandbox({}, has())).toThrow(/No container runtime found: install Docker or Podman/);
   });
 
   it("prefers podman, falls back to docker and honours --container-runtime", () => {
-    expect(resolveSandbox({}, has("docker", "podman"))).toEqual({ sandbox: "container", runtime: "podman" });
-    expect(resolveSandbox({}, has("docker"))).toEqual({ sandbox: "container", runtime: "docker" });
-    expect(resolveSandbox({ runtime: "docker" }, has("docker", "podman"))).toEqual({ sandbox: "container", runtime: "docker" });
+    expect(resolveSandbox({}, has("docker", "podman"))).toBe("podman");
+    expect(resolveSandbox({}, has("docker"))).toBe("docker");
+    expect(resolveSandbox({ runtime: "docker" }, has("docker", "podman"))).toBe("docker");
     expect(() => resolveSandbox({ runtime: "podman" }, has("docker"))).toThrow(/podman is not on PATH/);
     expect(() => resolveSandbox({ runtime: "lxc" }, has("lxc"))).toThrow(/docker or podman/);
   });
@@ -168,7 +159,7 @@ describe("container argv", () => {
     dir: "/tmp/leveret-run-1", home: "/tmp/leveret-run-1/home", work: "/tmp/leveret-run-1/work", checkout: "/src/repo", docs: { node: "/docs/node" },
     pinned: [".claude/CLAUDE.md", ".claude/rules"],
     mcpDir: "/tmp/leveret-run-1/mcp", socketPath: "/tmp/leveret-run-1/mcp/mcp.sock",
-    harness: { cwd: "/home/leveret/work", home: "/home/leveret", socketPath: "/run/leveret/mcp.sock", readable: ["/home/leveret/work"] },
+    harness: { cwd: "/home/leveret/work", home: "/home/leveret", socketPath: "/run/leveret/mcp.sock" },
     remove: async () => {},
   };
   const spec: ContainerSpec = {
@@ -281,11 +272,6 @@ describe("container argv", () => {
     // Podman names the option differently.
     expect(runArgs({ ...spec, runtime: "podman", cli: { name: "claude-2.1.337", paths: [".local/bin"] } })).toContain("type=volume,src=leveret-harness-cli,dst=/home/leveret/.local/bin,subpath=claude-2.1.337/.local/bin,readonly");
   });
-
-  it("marks the container launcher as contained and the local one as not", () => {
-    expect(containerLauncher(spec).contained).toBe(true);
-    expect(localLauncher.contained).toBe(false);
-  });
 });
 
 /**
@@ -330,7 +316,7 @@ esac
   const newRun = async (harness: "codex" | "claude" = "codex") => {
     const checkout = await mkdtemp(join(tmpdir(), "leveret-checkout-"));
     chmodSync(checkout, 0o755);
-    const run = await prepareRun({ harness, checkout, sandbox: "container" });
+    const run = await prepareRun({ harness, checkout });
     runs.push(run);
     return run;
   };
@@ -485,9 +471,9 @@ esac
   it.skipIf(!built)("starts a second container for a harness's agents without web access, and points only their harness at the proxy", async () => {
     const checkout = await mkdtemp(join(tmpdir(), "leveret-checkout-"));
     chmodSync(checkout, 0o755);
-    const pool = new HarnessPool({ checkout, docs: {}, sandbox: { sandbox: "container", runtime: "docker" }, env: { PATH: "/bin" }, factory: (id) => new ScriptedHarness(async () => {}, undefined, id) });
+    const pool = new HarnessPool({ checkout, docs: {}, runtime: "docker", env: { PATH: "/bin" }, factory: (id) => new ScriptedHarness(async () => {}, undefined, id) });
     const [on, off] = await Promise.all([pool.get("claude", "on"), pool.get("claude", "off")]);
-    expect(off.container!.name).not.toBe(on.container!.name);
+    expect(off.container.name).not.toBe(on.container.name);
     expect(calls().filter((line) => line.startsWith("run -d") && !line.includes("egress-proxy"))).toHaveLength(2);
     expect(calls().filter((line) => line.includes("egress-proxy"))).toHaveLength(1);
     expect(off.env).toMatchObject(EGRESS_PROXY_ENV);
@@ -499,7 +485,7 @@ esac
     const checkout = await mkdtemp(join(tmpdir(), "leveret-checkout-"));
     chmodSync(checkout, 0o755);
     const clis = { claude: { name: "claude-2.1.337", sha256: SHA } };
-    const pool = new HarnessPool({ checkout, docs: {}, sandbox: { sandbox: "container", runtime: "docker" }, env: { PATH: "/bin" }, clis, factory: (id) => new ScriptedHarness(async () => {}, undefined, id) });
+    const pool = new HarnessPool({ checkout, docs: {}, runtime: "docker", env: { PATH: "/bin" }, clis, factory: (id) => new ScriptedHarness(async () => {}, undefined, id) });
     await Promise.all([pool.get("claude", "on"), pool.get("claude", "off")]);
     expect(calls().filter((line) => line.startsWith("run -d") && line.includes("volume-subpath=claude-2.1.337/.local/bin,readonly"))).toHaveLength(2);
     await pool.close();
@@ -508,15 +494,15 @@ esac
   it.skipIf(!built)("stops the container on close, and when the harness fails to start after it", async () => {
     const checkout = await mkdtemp(join(tmpdir(), "leveret-checkout-"));
     chmodSync(checkout, 0o755);
-    const pool = new HarnessPool({ checkout, docs: {}, sandbox: { sandbox: "container", runtime: "docker" }, env: { PATH: "/bin" }, factory: (id) => new ScriptedHarness(async () => {}, undefined, id) });
+    const pool = new HarnessPool({ checkout, docs: {}, runtime: "docker", env: { PATH: "/bin" }, factory: (id) => new ScriptedHarness(async () => {}, undefined, id) });
     const runtime = await pool.get("codex");
-    const name = runtime.container!.name;
+    const name = runtime.container.name;
     await pool.close();
     expect(calls()).toContain(`rm -f ${name}`);
     expect(existsSync(runtime.run.dir)).toBe(false);
 
     writeFileSync(log, "");
-    const failing = new HarnessPool({ checkout, docs: {}, sandbox: { sandbox: "container", runtime: "docker" }, env: { PATH: "/bin" }, factory: () => { throw new Error("no adapter"); } });
+    const failing = new HarnessPool({ checkout, docs: {}, runtime: "docker", env: { PATH: "/bin" }, factory: () => { throw new Error("no adapter"); } });
     await expect(failing.get("codex")).rejects.toThrow(/no adapter/);
     const started = calls().find((line) => line.startsWith("run -d"))!;
     expect(calls()).toContain(`rm -f ${/--name (\S+)/.exec(started)![1]}`);

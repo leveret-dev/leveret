@@ -53,8 +53,6 @@ export interface HarnessOpenOptions {
   cwd: string;
   /** The per-run home holding only this harness's login. */
   home: string;
-  /** What the harness's own file tools may read on the host with `--sandbox=none`: work/, the checkout and the docs (default: `cwd`). */
-  readable?: string[];
   model: string;
   effort?: string;
   /** How to start `leveret-mcp-stdio` as the harness's stdio MCP server. */
@@ -89,14 +87,11 @@ export interface LaunchOptions {
   env: Record<string, string>;
 }
 
-/** Starts a harness process, on the host or inside the review's container (see `containerLauncher`). */
+/** Starts a harness process inside the review's container (see `containerLauncher`), or locally in unit tests. */
 export interface ProcessLauncher {
-  /** True when processes run inside the review's container, whose mounts and dropped capabilities are the sandbox. */
-  readonly contained: boolean;
   spawn(command: string, args: string[], options: LaunchOptions): ChildProcessWithoutNullStreams;
 }
 
 export const localLauncher: ProcessLauncher = {
-  contained: false,
   spawn: (command, args, { cwd, env }) => spawn(command, args, { cwd, env, stdio: ["pipe", "pipe", "pipe"] }),
 };

@@ -107,10 +107,10 @@ export const HARNESS_INSTRUCTIONS_FILE: Partial<Record<Harness["id"], string>> =
  * the standing instructions for the harness's `HARNESS_INSTRUCTIONS_FILE`, an empty file or directory otherwise.
  */
 export const HARNESS_HOME_INSTRUCTIONS: Record<Harness["id"], readonly string[]> = {
-  claude: [".claude/CLAUDE.md", ".claude/rules/"],
-  codex: [".codex/AGENTS.md", ".codex/AGENTS.override.md"],
-  grok: [".grok/AGENTS.md", ".grok/rules/"],
-  antigravity: [".gemini/GEMINI.md", ".gemini/AGENTS.md", ".gemini/config/GEMINI.md"],
+  claude: [".claude/CLAUDE.md", ".claude/settings.json", ".claude/rules/", ".claude/agents/", ".claude/skills/", ".claude/commands/"],
+  codex: [".codex/AGENTS.md", ".codex/AGENTS.override.md", ".codex/skills/", ".codex/agents/", ".agents/skills/"],
+  grok: [".grok/AGENTS.md", ".grok/config.toml", ".grok/rules/", ".grok/agents/", ".grok/skills/", ".grok/hooks/"],
+  antigravity: [".gemini/GEMINI.md", ".gemini/AGENTS.md", ".gemini/settings.json", ".gemini/config/"],
 };
 
 const PASSED = ["PATH", "LANG", "TZ"];

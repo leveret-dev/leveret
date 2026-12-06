@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import type { Harness, ProcessLauncher } from "./harness.js";
 import { HARNESS_CLI_PATHS, HARNESS_PROVIDER_HOSTS } from "./harness-env.js";
-import { CONTAINER_HOME, CONTAINER_MCP_DIR, type RunDir, type Sandbox } from "./run-dir.js";
+import { CONTAINER_HOME, CONTAINER_MCP_DIR, type RunDir } from "./run-dir.js";
 
 export type ContainerRuntime = "docker" | "podman";
 const RUNTIMES: readonly ContainerRuntime[] = ["podman", "docker"];
@@ -41,22 +41,19 @@ export function onPath(name: string, path = process.env.PATH): boolean {
   });
 }
 
-export type SandboxChoice = { sandbox: "none" } | { sandbox: "container"; runtime: ContainerRuntime };
-
 /**
- * Picks the sandbox: `--sandbox=none` runs the harness on the host; otherwise a container runtime is required,
- * `--container-runtime` or the first of podman (rootless needs no root-equivalent daemon socket) and docker on PATH.
+ * Picks the container runtime: `--container-runtime` or the first of podman (rootless needs no root-equivalent
+ * daemon socket) and docker on PATH.
  */
-export function resolveSandbox(options: { sandbox?: Sandbox; runtime?: string }, has: (name: string) => boolean = (name) => onPath(name)): SandboxChoice {
-  if (options.sandbox === "none") return { sandbox: "none" };
+export function resolveSandbox(options: { runtime?: string }, has: (name: string) => boolean = (name) => onPath(name)): ContainerRuntime {
   if (options.runtime !== undefined) {
     if (!RUNTIMES.includes(options.runtime as ContainerRuntime)) throw new Error(`--container-runtime must be docker or podman, not ${options.runtime}`);
     if (!has(options.runtime)) throw new Error(`--container-runtime ${options.runtime}: ${options.runtime} is not on PATH`);
-    return { sandbox: "container", runtime: options.runtime as ContainerRuntime };
+    return options.runtime as ContainerRuntime;
   }
   const runtime = RUNTIMES.find((name) => has(name));
-  if (!runtime) throw new Error("No container runtime found: install Docker or Podman, or pass --sandbox=none to run the harness unsandboxed on this host");
-  return { sandbox: "container", runtime };
+  if (!runtime) throw new Error("No container runtime found: install Docker or Podman");
+  return runtime;
 }
 
 /** The uid and gid the harness runs as when the runner runs as root: never root inside the container. */
@@ -306,7 +303,6 @@ export function execArgs(
 /** Starts processes inside the container. */
 export function containerLauncher(spec: Pick<ContainerSpec, "runtime" | "name" | "user">): ProcessLauncher {
   return {
-    contained: true,
     spawn(command, args, options) {
       const pidFile = `/tmp/leveret-${randomBytes(6).toString("hex")}.pid`;
       const { argv, env } = execArgs(spec, command, args, options, pidFile);

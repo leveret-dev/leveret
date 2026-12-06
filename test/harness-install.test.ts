@@ -111,9 +111,8 @@ describe("scheduleUpdates", () => {
 // The update script itself, in the real image, with a fake installer: needs Docker or Podman and the image.
 function runtimeWithImage(): "docker" | "podman" | undefined {
   try {
-    const choice = resolveSandbox({ runtime: process.env.LEVERET_CONTAINER_RUNTIME });
-    if (choice.sandbox !== "container") return undefined;
-    return spawnSync(choice.runtime, ["image", "inspect", LEVERET_IMAGE], { stdio: "ignore" }).status === 0 ? choice.runtime : undefined;
+    const runtime = resolveSandbox({ runtime: process.env.LEVERET_CONTAINER_RUNTIME });
+    return spawnSync(runtime, ["image", "inspect", LEVERET_IMAGE], { stdio: "ignore" }).status === 0 ? runtime : undefined;
   } catch { return undefined; }
 }
 const runtime = runtimeWithImage();

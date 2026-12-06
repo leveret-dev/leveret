@@ -5,9 +5,6 @@ import { appendTail, exitMessage, graceKill, localLauncher, toml, ZERO_USAGE, ty
 
 /** The name of Leveret's MCP server in Grok's config; its tools are `leveret__<tool>`. */
 const MCP_SERVER = "leveret";
-/** Grok Build's read-only built-ins. Every other built-in (shell, edits, subagents, scheduling) is left out. */
-const GROK_FILE_TOOLS = ["read_file", "list_dir", "grep"];
-const GROK_WEB_TOOLS = ["web_search", "web_fetch"];
 
 /** Grok Build's scanners for Cursor and Claude Code project files (skills, rules, agents, MCP servers, hooks), all turned off. */
 const COMPAT_OFF = Object.fromEntries(
@@ -33,9 +30,8 @@ export function grokConfig(mcp: { command: string; args: string[] }): string {
 /**
  * Deny rules for every MCP tool whose `server__tool` name does not start with `leveret__`: one per prefix of it
  * that ends in a different character. The login's account connectors (such as `user-GitHub-xai`) and Grok's
- * internal namespaces (`cursor`, `builtin`) appear beside Leveret's server; under `dontAsk`, a call to one that
- * no rule covers ends the whole headless run without a result, while a denied call fails alone. `MCPTool(*)`
- * would deny Leveret's tools too, since a deny wins over an allow.
+ * internal namespaces (`cursor`, `builtin`) appear beside Leveret's server; under `--always-approve`, `--deny`
+ * rules still refuse those connectors while allowing Leveret's server. `MCPTool(*)` would deny Leveret's tools too.
  */
 const mcpDenyRules = (prefix = `${MCP_SERVER}__`): string[] =>
   [...prefix].map((char, i) => `MCPTool(${prefix.slice(0, i)}[!${char}]*)`);
@@ -43,29 +39,20 @@ const mcpDenyRules = (prefix = `${MCP_SERVER}__`): string[] =>
 /**
  * The `grok -p` arguments of one turn; the prompt follows on stdin.
  *
- * The permission rules do what Leveret's ACP permission handler did, except for read confinement. `--tools`
- * offers only the read-only built-ins, and the deny rules refuse the shell and edits even if a Grok release
- * renames a tool. Under `dontAsk` Grok still runs its read-only built-ins (reads, searches, `web_search`)
- * without any allow rule; the allow rules add only Leveret's MCP tools and web fetches. Grok's reads have no
- * path allowlist, only deny rules: its login and settings in the per-run home, /proc (every process's
- * environment, the MCP token included) and /dev/fd. In the container its mounts are the read boundary; on
- * the host (`--sandbox=none`, only with LEVERET_SANDBOXED=1) Grok reads anything else the host user can.
- * Grok's own read-only sandbox needs bubblewrap, which the container refuses, so it runs on the host only.
+ * Inside the review container, its read-only mounts (including `.grok/config.toml` and instruction directories),
+ * dropped capabilities and network lock are the sandbox: Grok keeps its full native built-in toolset (no
+ * `--tools` whitelist) under `--always-approve`, while `--deny` rules still refuse non-Leveret MCP connectors
+ * and confine file-read built-ins away from `$GROK_HOME`, `/proc` and `/dev/fd`.
  * Grok loads the working directory's AGENTS.md only for a trusted folder, and no `--trust` is passed, so the
  * runner puts Leveret's standing instructions at the start of the turn prompt instead (`RunDir.turnPrompt`).
  */
-export function grokArgs(o: HarnessOpenOptions, contained: boolean): string[] {
+export function grokArgs(o: HarnessOpenOptions): string[] {
   const web = o.web !== "off";
   return [
-    ...(contained ? [] : ["--sandbox", "read-only"]),
-    "--no-subagents", "--no-memory", "--no-plan",
+    "--no-memory", "--no-plan",
     // Grok Build 2.0.13: "Disable web search and web fetch tools".
     ...(web ? [] : ["--disable-web-search"]),
-    "--permission-mode", "dontAsk",
-    "--tools", [...GROK_FILE_TOOLS, ...(web ? GROK_WEB_TOOLS : [])].join(","),
-    "--allow", `MCPTool(${MCP_SERVER}__*)`,
-    ...(web ? ["--allow", "WebFetch"] : []),
-    "--deny", "Bash", "--deny", "Edit",
+    "--always-approve",
     ...mcpDenyRules().flatMap((rule) => ["--deny", rule]),
     "--deny", `Read(${posix.join(o.home, HARNESS_SETTINGS_DIR.grok)}/**)`, "--deny", "Read(/proc/**)", "--deny", "Read(/dev/fd/**)",
     "-m", o.model,
@@ -82,9 +69,7 @@ export function grokEnv(o: HarnessOpenOptions): Record<string, string> {
     HOME: o.home,
     GROK_HOME: posix.join(o.home, HARNESS_SETTINGS_DIR.grok),
     GROK_DISABLE_AUTOUPDATER: "1",
-    GROK_SUBAGENTS: "0",
     GROK_MEMORY: "0",
-    GROK_WRITE_FILE: "0",
     // Lenses look things up online, as with Claude's WebFetch; Grok turns web fetch off by default.
     GROK_WEB_FETCH: o.web === "off" ? "0" : "1",
     ...COMPAT_OFF,
@@ -144,7 +129,7 @@ export class GrokHarness implements Harness {
     const running = new Set<() => void>();
     return {
       async *runTurn(prompt: string, signal: AbortSignal): AsyncIterable<HarnessEvent> {
-        const child = launcher.spawn(command, grokArgs(options, launcher.contained), { cwd: options.cwd, env: grokEnv(options) });
+        const child = launcher.spawn(command, grokArgs(options), { cwd: options.cwd, env: grokEnv(options) });
         let stderr = "";
         child.stderr.setEncoding("utf8").on("data", (data: string) => { stderr = appendTail(stderr, data); });
         const exited = new Promise<{ code: number | null; signal: NodeJS.Signals | null; error?: Error }>((resolve) => {

@@ -11,18 +11,17 @@ export const ANTIGRAVITY_TMPDIR = join(HARNESS_SETTINGS_DIR.antigravity, ANTIGRA
 /**
  * `agy acp`, as T3 Code starts it, with its profile in the per-run home. Its runtime unpacks into TMPDIR,
  * so TMPDIR is a directory in that profile (on the host's disk, not the container's /tmp tmpfs).
- * `--sandbox` (terminal restrictions) is for the host; inside the container the container is the sandbox.
+ * The review container itself is the sandbox.
  */
 export const antigravityFlavor: AcpFlavor = {
   id: "antigravity",
-  args: (o, contained) => [
+  args: (o) => [
     "acp",
     "--gemini-dir", join(o.home, HARNESS_SETTINGS_DIR.antigravity),
     // The CLI joins this beneath --gemini-dir.
     "--app-data-dir", ANTIGRAVITY_APP_DIR,
     // The CLI has no switch to force telemetry on, so only LEVERET_ANTIGRAVITY_TELEMETRY=off changes its default.
     ...(harnessTelemetry("antigravity", o.env) === false ? ["--disable-telemetry"] : []),
-    ...(contained ? [] : ["--sandbox"]),
   ],
   env: (o) => ({
     ...o.env,

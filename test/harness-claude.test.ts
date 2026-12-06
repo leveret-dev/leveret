@@ -50,7 +50,7 @@ const emit = (...events: unknown[]) => events.map((event) => `out(${JSON.stringi
 describe("ClaudeHarness", () => {
   it("runs claude -p with the isolation flags, the MCP server, the prompt on stdin and only the given environment", async () => {
     const fake = fakeClaude(emit(success));
-    const session = await new ClaudeHarness(fake.command).open({ ...open, readable: ["/run/work", "/src/repo"] });
+    const session = await new ClaudeHarness(fake.command).open(open);
     const events = await collect(session.runTurn("review this", new AbortController().signal));
     expect(events.at(-1)).toMatchObject({ type: "terminal", status: "completed" });
     const rec = fake.record();
@@ -64,10 +64,7 @@ describe("ClaudeHarness", () => {
       // The server inherits its variables (the bearer token) from the claude process, never from argv, which `ps` shows.
       `--mcp-config=${JSON.stringify({ mcpServers: { leveret: { type: "stdio", command: "/usr/bin/node", args: ["/opt/leveret/mcp-stdio.js"] } } })}`,
       "--no-session-persistence",
-      "--permission-mode", "dontAsk",
-      // Exactly these built-ins load; on the host the file tools may read only work/, the checkout and the docs.
-      "--tools=Read,Grep,Glob,WebFetch,WebSearch,ToolSearch",
-      "--allowedTools=Read(//run/work),Read(//run/work/**),Read(//src/repo),Read(//src/repo/**),WebFetch,WebSearch,mcp__leveret__*",
+      "--permission-mode", "bypassPermissions",
       // The login directory and /proc (the processes' environments) are denied by path: `//` marks an absolute path.
       "--disallowedTools=Read(//home/leveret/.claude/**),Read(//proc/**),Read(//dev/fd/**)",
     ]);
@@ -84,6 +81,7 @@ describe("ClaudeHarness", () => {
       CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1",
       DISABLE_AUTOUPDATER: "1",
       ENABLE_CLAUDEAI_MCP_SERVERS: "false",
+      IS_SANDBOX: "1",
       BUN_ENABLE_CRASH_REPORTING: "0",
     });
     expect(rec.argv.join(" ")).not.toContain('"t"');
@@ -281,28 +279,24 @@ setInterval(() => {}, 1000);
     expect(isAlive(pid)).toBe(false);
   });
 
-  it("starts claude through the launcher, where the container's mounts confine the file tools", async () => {
+  it("starts claude through the launcher", async () => {
     const fake = fakeClaude(emit(success));
     const calls: Array<{ command: string; cwd: string }> = [];
     const launcher: ProcessLauncher = {
-      contained: true,
       spawn: (command, args, options) => { calls.push({ command, cwd: options.cwd }); return localLauncher.spawn(command, args, options); },
     };
     const events = await collect((await new ClaudeHarness(fake.command, 5_000, launcher).open(open)).runTurn("x", new AbortController().signal));
     expect(events.at(-1)).toMatchObject({ type: "terminal", status: "completed" });
     expect(calls).toEqual([{ command: fake.command, cwd: dir }]);
     const argv = fake.record().argv;
-    expect(argv).toContain("--allowedTools=Read,Grep,Glob,WebFetch,WebSearch,mcp__leveret__*");
+    expect(argv).toContain("bypassPermissions");
     expect(argv).toContain("--disallowedTools=Read(//home/leveret/.claude/**),Read(//proc/**),Read(//dev/fd/**)");
   });
 });
 
 describe("Claude Code with web access off", () => {
-  it("loads and allows neither WebFetch nor WebSearch, in the container or on the host", () => {
-    for (const contained of [true, false]) {
-      const args = claudeArgs({ ...open, web: "off" }, contained);
-      expect(args).toContain("--tools=Read,Grep,Glob,ToolSearch");
-      expect(args.find((arg) => arg.startsWith("--allowedTools="))).not.toMatch(/Web/);
-    }
+  it("disallows WebFetch and WebSearch while keeping the Read denies", () => {
+    const args = claudeArgs({ ...open, web: "off" });
+    expect(args).toContain("--disallowedTools=WebFetch,WebSearch,Read(//home/leveret/.claude/**),Read(//proc/**),Read(//dev/fd/**)");
   });
 });

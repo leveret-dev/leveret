@@ -91,7 +91,7 @@ handlers["session/new"] = (m) => reply(m.id, { sessionId: "s-1", configOptions: 
 ] });`;
 
   it("leaves Antigravity's telemetry to it unless LEVERET_ANTIGRAVITY_TELEMETRY turns it off, and keeps its default customizations", () => {
-    const args = (env: Record<string, string>) => antigravityFlavor.args({ ...open, env }, true);
+    const args = (env: Record<string, string>) => antigravityFlavor.args({ ...open, env });
     expect(args({})).not.toContain("--disable-telemetry");
     expect(args({ LEVERET_ANTIGRAVITY_TELEMETRY: "on" })).not.toContain("--disable-telemetry");
     expect(args({ LEVERET_ANTIGRAVITY_TELEMETRY: "0" })).toContain("--disable-telemetry");
@@ -104,7 +104,7 @@ handlers["session/new"] = (m) => reply(m.id, { sessionId: "s-1", configOptions: 
     expect(await collect(session.runTurn("review this", never))).toEqual([{ type: "terminal", status: "completed", usage: ZERO }]);
     const rec = fake.record();
     expect(rec.argv).toEqual([
-      "acp", "--gemini-dir", "/home/leveret/.gemini", "--app-data-dir", "antigravity-acp", "--sandbox",
+      "acp", "--gemini-dir", "/home/leveret/.gemini", "--app-data-dir", "antigravity-acp",
     ]);
     expect(rec.env).toEqual({
       PATH: "/usr/bin:/bin", GEMINI_API_KEY: "g", HOME: "/home/leveret", GEMINI_HOME: "/home/leveret/.gemini",
@@ -144,9 +144,9 @@ handlers["session/set_config_option"] = (m) => reply(m.id, { configOptions: m.pa
     }
   });
 
-  it("uses the stored Google login without an API key, drops --sandbox in the container", async () => {
+  it("uses the stored Google login without an API key", async () => {
     const fake = fakeAgent("");
-    const launcher: ProcessLauncher = { contained: true, spawn: localLauncher.spawn };
+    const launcher: ProcessLauncher = { spawn: localLauncher.spawn };
     const session = await new AntigravityHarness(fake.command, 5_000, launcher).open({ ...open, effort: undefined });
     await collect(session.runTurn("x", never));
     const rec = fake.record();
@@ -190,7 +190,7 @@ handlers["session/set_config_option"] = (m) => reply(m.id, { configOptions: m.pa
 });
 
 describe("AcpHarness permissions", () => {
-  it("allows Leveret's tools and read-only kinds once, and rejects anything that writes or executes", async () => {
+  it("allows Leveret's tools, execute, and read-only kinds once, and rejects writes", async () => {
     const fake = fakeAgent(`
 const options = [
   { optionId: "yes-always", name: "Always", kind: "allow_always" },
@@ -207,26 +207,26 @@ const calls = [
   { toolCallId: "6", kind: "read" },
   { toolCallId: "7", kind: "search" },
   { toolCallId: "8", kind: "fetch" },
-  { toolCallId: "9", kind: "execute", rawInput: { ServerName: "leveret", ToolName: "leveret_scan" } },
+  { toolCallId: "9", kind: "edit", rawInput: { ServerName: "leveret", ToolName: "leveret_scan" } },
   { toolCallId: "10", kind: "other", rawInput: { ServerName: "leveret", ToolName: "leveret_submit_phase" } },
   { toolCallId: "11", kind: "other", rawInput: { ServerName: "evil", ToolName: "leveret_scan" } },
   { toolCallId: "13", kind: "read", locations: [{ path: "/home/leveret/.grok/auth.json" }] },
   { toolCallId: "14", kind: "read", locations: [{ path: ${JSON.stringify(join(dir, "sub", "..", "a.txt"))} }] },
   { toolCallId: "15", kind: "read", rawInput: { path: "../../etc/passwd" } },
-  { toolCallId: "16", kind: "read", locations: [{ path: "/src/repo/a.txt" }] },
   { toolCallId: "17", title: "Run leveret_scan", rawInput: { ServerName: "leveret", ToolName: "leveret_scan" } },
 ];
 handlers["session/prompt"] = async (m) => {
   for (const toolCall of calls) await ask("session/request_permission", { sessionId: "s-1", toolCall, options });
-  await ask("session/request_permission", { sessionId: "s-1", toolCall: { toolCallId: "12", kind: "execute" }, options: [{ optionId: "ok", kind: "allow_once" }] });
+  await ask("session/request_permission", { sessionId: "s-1", toolCall: { toolCallId: "12", kind: "edit" }, options: [{ optionId: "ok", kind: "allow_once" }] });
   await ask("fs/write_text_file", { sessionId: "s-1", path: "/x", content: "y" });
   reply(m.id, { stopReason: "end_turn" });
 };`);
-    const session = await new AntigravityHarness(fake.command).open({ ...open, readable: [dir, "/src/repo"] });
+    const session = await new AntigravityHarness(fake.command).open(open);
     expect((await collect(session.runTurn("x", never))).at(-1)).toMatchObject({ status: "completed" });
     const answers = fake.record().messages.filter((m) => m.id !== undefined && m.id > 1000);
     expect(answers.map((m) => m.result?.outcome ?? (m as { error?: unknown }).error)).toEqual([
-      { outcome: "selected", optionId: "no" },
+      // Execute is allowed once inside the container; writes stay rejected.
+      { outcome: "selected", optionId: "yes" },
       { outcome: "selected", optionId: "no" },
       { outcome: "selected", optionId: "no" },
       { outcome: "selected", optionId: "no" },
@@ -235,15 +235,14 @@ handlers["session/prompt"] = async (m) => {
       { outcome: "selected", optionId: "no" },
       { outcome: "selected", optionId: "no" },
       { outcome: "selected", optionId: "yes" },
-      // A Leveret name does not make a kind that executes acceptable.
+      // A Leveret name does not make a kind that writes acceptable.
       { outcome: "selected", optionId: "no" },
       { outcome: "selected", optionId: "yes" },
       { outcome: "selected", optionId: "no" },
-      // Reads outside the readable paths (the agent's own login under the home) are refused.
+      // Reads outside cwd (the agent's own login under the home) are refused.
       { outcome: "selected", optionId: "no" },
       { outcome: "selected", optionId: "yes" },
       { outcome: "selected", optionId: "no" },
-      { outcome: "selected", optionId: "yes" },
       // ACP's default kind is "other", that of MCP tool calls.
       { outcome: "selected", optionId: "yes" },
       // No reject option offered: the request is cancelled rather than approved.

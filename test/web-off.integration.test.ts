@@ -12,11 +12,10 @@ import { prepareRun, type RunDir } from "../src/runner/run-dir.js";
 // Needs Docker or Podman, the harness image (`npm run container:build`), Claude Code (`leveret-harness install claude`) and the built package (`npm run build`).
 function available(): { runtime?: "docker" | "podman"; skip?: string } {
   try {
-    const choice = resolveSandbox({ runtime: process.env.LEVERET_CONTAINER_RUNTIME });
-    if (choice.sandbox !== "container") return { skip: "no container runtime" };
+    const runtime = resolveSandbox({ runtime: process.env.LEVERET_CONTAINER_RUNTIME });
     if (!existsSync(join(LEVERET_PACKAGE_DIR, "dist/runner/egress-proxy.js"))) return { skip: "Leveret is not built (npm run build)" };
-    if (spawnSync(choice.runtime, ["image", "inspect", LEVERET_IMAGE], { stdio: "ignore" }).status !== 0) return { skip: `${LEVERET_IMAGE} not built (npm run container:build)` };
-    return { runtime: choice.runtime };
+    if (spawnSync(runtime, ["image", "inspect", LEVERET_IMAGE], { stdio: "ignore" }).status !== 0) return { skip: `${LEVERET_IMAGE} not built (npm run container:build)` };
+    return { runtime };
   } catch (error) { return { skip: String(error) }; }
 }
 /** Only a harness that is not installed skips; any other failure to read the CLI store fails the run. */
@@ -59,7 +58,7 @@ describe.skipIf(skip !== undefined)("a container without web access", () => {
     checkout = await mkdtemp(join(tmpdir(), "leveret-checkout-"));
     await chmod(checkout, 0o755);
     await writeFile(join(checkout, "README.md"), "hello\n");
-    run = await prepareRun({ harness: "claude", checkout, sandbox: "container", web: "off" });
+    run = await prepareRun({ harness: "claude", checkout, web: "off" });
     // 169.254.169.254 is allowlisted here only to show that the proxy cannot reach it either.
     container = await startContainer({ runtime: runtime!, harness: "claude", run, web: "off", allow: ["169.254.169.254:80"], cli: cli! });
     const ping = { name: "leveret_ping", description: "Returns pong.", inputSchema: { type: "object", properties: {} }, async execute() { return { content: [{ type: "text" as const, text: "pong" }], details: {} }; } };
