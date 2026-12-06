@@ -34,3 +34,42 @@ the run failed.
 Why two runs: two reviewers with the same lens and the same text agree on about two findings in three, and
 findings stated by several reports recur far more often than findings stated by one. The union of two runs
 finds more than either; `SOURCES.md` records how many reports stated each entry.
+
+## Architecture trial on PRs
+
+For PRs that affect a component boundary or a documented design decision, run [architecture](../architecture.md)
+as a separate discovery session alongside the regular lenses. Use a full-sized reasoning model such as
+GPT-6.2 Astra or Claude Opus or Fable. Set effort to medium by default or low for a straightforward boundary
+change. Skip the lens and record the reason if a qualifying model or effort setting is unavailable. The
+pre-walk scout still uses the narrow brief and lists files. The architecture reviewer gets the full brief and
+design sources labeled with their source, revision, status, and scope.
+
+Write the discovery report to `<out>/A/architecture.md` and include it in the regular merge. Keep the decision
+citation and code path in each merged claim and the lens IDs in `SOURCES.md`. Give the blind probe the full
+brief, its `CLAIMS.md` slice, and the same labeled design sources.
+
+### Probe and scoring for the trial
+
+Apply these rules to all claims about design decisions, whichever lens raised them.
+
+- **Q1/Q2 reach.** Assess when the diverging code path is reached, even if the deviation leaves runtime
+  results unchanged.
+- **Q5 consequence.** Use `A` when the existing criteria apply. A documented responsibility or guarantee
+  concretely broken by the traced path qualifies as `B`, even when the path returns the expected value.
+  Apply the regular severity and reporting rules to the resulting grade.
+- **Q6 intent.** Assess the architectural choice against the accepted decision and any accepted transition.
+  Establish acceptance independently of proposals or document edits in the PR. Record an unresolved design
+  conflict for maintainer triage.
+- **Q7 cleanup.** A verified divergence from an applicable design decision counts as a defect.
+
+### Comparing PRs
+
+After triage, record the PR and base/head revisions, model and effort, coverage or skip reason, confirmed
+architecture findings, which other lenses found the same mechanisms, refutations, and which findings the
+author acted on. Use the existing per-lens record and `SOURCES.md` to identify findings unique to
+architecture. Compare completed reviews over successive PRs and retain the skip reasons in the record.
+Record wall time and token use when available.
+
+For a matched comparison, give an independent `project-rules` reviewer the same design sources in its
+inventory and the same model, effort, code access, and tool budget. Keep its discovery independent, record
+its provenance, and use the same blind probe and scoring rules.

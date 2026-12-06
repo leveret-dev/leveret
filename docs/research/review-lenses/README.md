@@ -16,6 +16,9 @@ are in [External review](#external-review) and have been applied to the text bel
 The lens sets are prompt files that were run by hand through agent sessions. They are not yet part of the
 Leveret engine or runner.
 
+The [architecture trial](lenses/v8/RUN.md#architecture-trial-on-prs) adds a standalone lens to manual PR
+reviews and records how its findings compare with the other lenses over successive changes.
+
 ## External review
 
 On 2026-12-02 three models from other vendors (GPT-6.2 Astra, Grok 4.7, Gemini 4 Neon, each at medium effort)
