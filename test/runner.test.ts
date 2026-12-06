@@ -28,7 +28,7 @@ import {
 } from "../src/runner/serena.js";
 import { describeServer, selectServers } from "../src/runner/serena-catalog.js";
 import { SERENA_SERVERS } from "../src/runner/serena-servers.js";
-import { lostServers, parseInstallOutput, SERENA_SITECUSTOMIZE, serversToVerify } from "../src/runner/serena-install.js";
+import { installLock, lostServers, parseInstallOutput, SERENA_SITECUSTOMIZE, serversToVerify } from "../src/runner/serena-install.js";
 import { buildEvidenceTools } from "./evidence-tools.js";
 import { localLauncher, type ProcessLauncher } from "../src/runner/harness.js";
 import { buildLeveretTools } from "../src/runner/tools.js";
@@ -754,6 +754,25 @@ except OSError as error:
     expect(lostServers(["typescript"], ["go"], ["typescript", "go"])).toEqual([]);
     expect(lostServers(["typescript"], ["go"], ["typescript"])).toEqual(["go"]);
     expect(lostServers(["rust"], [], [])).toEqual(["rust"]);
+  });
+
+  it("runs one install at a time on a host, and takes over a lock whose owner is gone", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "leveret-lock-"));
+    try {
+      const path = join(dir, "install.lock");
+      const order: string[] = [];
+      const release = await installLock(path, () => order.push("waiting"));
+      const second = installLock(path, () => order.push("waiting")).then((done) => { order.push("second"); return done; });
+      await new Promise((resolve) => setTimeout(resolve, 700));
+      order.push("first done");
+      await release();
+      await (await second)();
+      expect(order).toEqual(["waiting", "first done", "second"]);
+      // A crashed install's lock: a pid that no longer runs.
+      writeFileSync(path, "2147483646");
+      await (await installLock(path, () => order.push("stale wait")))();
+      expect(order).not.toContain("stale wait");
+    } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 
   it("generates read-only Serena config only for staged languages present in the checkout", async () => {

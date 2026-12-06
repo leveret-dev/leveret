@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { execFile, spawn } from "node:child_process";
 import { promisify } from "node:util";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { stringify } from "yaml";
@@ -123,6 +123,31 @@ function runLive(runtime: ContainerRuntime, args: string[]): Promise<string> {
   });
 }
 
+const alive = (pid: number): boolean => {
+  try { process.kill(pid, 0); return true; } catch (error) { return (error as NodeJS.ErrnoException).code === "EPERM"; }
+};
+
+/**
+ * Takes the host's install lock and returns its release: staging, verification and the manifest it publishes are
+ * one transaction, or two installs would each publish a manifest without the other's servers. A lock whose owner
+ * process is gone is taken over.
+ */
+export async function installLock(path = join(tmpdir(), `${SERENA_VOLUME}.install.lock`), log = (line: string) => console.error(line)): Promise<() => Promise<void>> {
+  for (let waiting = false; ; await new Promise((resolve) => setTimeout(resolve, 500))) {
+    try {
+      await writeFile(path, String(process.pid), { flag: "wx" });
+      return () => unlink(path).catch(() => {});
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+    }
+    const owner = Number(await readFile(path, "utf8").catch(() => ""));
+    // An empty file is a lock being written: wait.
+    if (owner > 0 && !alive(owner)) { await unlink(path).catch(() => {}); continue; }
+    if (!waiting) log(`waiting for another leveret-serena install (pid ${owner || "?"})`);
+    waiting = true;
+  }
+}
+
 /**
  * Installs Serena and the language servers into the `leveret-serena` volume, then proves each one indexes its
  * fixture in a review's own container (no network, volume read-only). Only servers that pass are written to the
@@ -133,6 +158,7 @@ export async function installSerena(runtime: ContainerRuntime, requested: readon
   for (const server of servers) log(`will stage ${describeServer(server)}`);
   const toolchains = [...new Set(servers.flatMap((server) => server.toolchains ?? []))];
   const pypi = servers.filter((server) => PYPI_SERVERS[server.id]);
+  const release = await installLock(undefined, log);
   const work = await mkdtemp(join(tmpdir(), "leveret-serena-install-"));
   try {
     const fixtures = join(work, "fixtures");
@@ -187,6 +213,7 @@ export async function installSerena(runtime: ContainerRuntime, requested: readon
     return manifest;
   } finally {
     await rm(work, { recursive: true, force: true });
+    await release();
   }
 }
 
