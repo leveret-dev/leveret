@@ -68,7 +68,7 @@ export interface HarnessOpenOptions {
   web?: "on" | "off";
   /**
    * When the model ends its turn while `flag` (a path the harness sees) does not exist, the harness continues
-   * the same turn once with `prompt`. Claude Code and Codex so far.
+   * once with `prompt`: Claude Code and Codex in the same turn (a Stop hook), Grok by resuming the turn's session.
    */
   reminder?: { flag: string; prompt: string };
 }

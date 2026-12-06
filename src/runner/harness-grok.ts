@@ -1,7 +1,8 @@
+import { randomUUID } from "node:crypto";
 import { posix } from "node:path";
 import { createInterface } from "node:readline";
 import { HARNESS_SETTINGS_DIR } from "./harness-env.js";
-import { appendTail, exitMessage, graceKill, isRateLimitError, localLauncher, toml, ZERO_USAGE, type Harness, type HarnessEvent, type HarnessOpenOptions, type HarnessSession, type ProcessLauncher, type Usage } from "./harness.js";
+import { addUsage, appendTail, exitMessage, graceKill, isRateLimitError, localLauncher, toml, ZERO_USAGE, type Harness, type HarnessEvent, type HarnessOpenOptions, type HarnessSession, type ProcessLauncher, type Usage } from "./harness.js";
 
 /** The name of Leveret's MCP server in Grok's config; its tools are `leveret__<tool>`. */
 const MCP_SERVER = "leveret";
@@ -127,80 +128,107 @@ export class GrokHarness implements Harness {
   async open(options: HarnessOpenOptions): Promise<HarnessSession> {
     const { command, killGraceMs, launcher } = this;
     const running = new Set<() => void>();
-    return {
-      async *runTurn(prompt: string, signal: AbortSignal): AsyncIterable<HarnessEvent> {
-        const child = launcher.spawn(command, grokArgs(options), { cwd: options.cwd, env: grokEnv(options) });
-        let stderr = "";
-        child.stderr.setEncoding("utf8").on("data", (data: string) => { stderr = appendTail(stderr, data); });
-        const exited = new Promise<{ code: number | null; signal: NodeJS.Signals | null; error?: Error }>((resolve) => {
-          child.once("error", (error) => resolve({ code: null, signal: null, error }));
-          child.once("close", (code, sig) => resolve({ code, signal: sig }));
-        });
-        let stopped = false;
-        const terminate = graceKill(child, killGraceMs);
-        const kill = () => {
-          stopped = true;
-          terminate();
-        };
-        if (signal.aborted) kill();
-        signal.addEventListener("abort", kill, { once: true });
-        running.add(kill);
-        child.stdin.on("error", () => {}); // EPIPE when grok exits before reading the prompt; the exit status reports it.
-        child.stdin.end(prompt);
+    /** Whether the runner wrote the reminder's submitted flag, as the container sees it. */
+    const submitted = (flag: string) => new Promise<boolean>((resolve) => {
+      const check = launcher.spawn("sh", ["-c", 'test -e "$0"', flag], { cwd: "/", env: {} });
+      check.once("error", () => resolve(false));
+      check.once("close", (code) => resolve(code === 0));
+    });
+    /** One `grok -p` run of `prompt`, in the session that `session` names. */
+    async function* run(prompt: string, session: string[], signal: AbortSignal): AsyncIterable<HarnessEvent> {
+      const child = launcher.spawn(command, [...session, ...grokArgs(options)], { cwd: options.cwd, env: grokEnv(options) });
+      let stderr = "";
+      child.stderr.setEncoding("utf8").on("data", (data: string) => { stderr = appendTail(stderr, data); });
+      const exited = new Promise<{ code: number | null; signal: NodeJS.Signals | null; error?: Error }>((resolve) => {
+        child.once("error", (error) => resolve({ code: null, signal: null, error }));
+        child.once("close", (code, sig) => resolve({ code, signal: sig }));
+      });
+      let stopped = false;
+      const terminate = graceKill(child, killGraceMs);
+      const kill = () => {
+        stopped = true;
+        terminate();
+      };
+      if (signal.aborted) kill();
+      signal.addEventListener("abort", kill, { once: true });
+      running.add(kill);
+      child.stdin.on("error", () => {}); // EPIPE when grok exits before reading the prompt; the exit status reports it.
+      child.stdin.end(prompt);
 
-        let usage: Usage | undefined;
-        const errors: string[] = [];
-        // Tool names by call id: the completed line may carry other arguments than the started one.
-        const started = new Map<string, string>();
-        let drained = false;
-        let exit: Awaited<typeof exited>;
-        try {
-          for await (const line of createInterface({ input: child.stdout, crlfDelay: Infinity })) {
-            let event: GrokEvent;
-            try { event = JSON.parse(line) as GrokEvent; } catch { continue; }
-            if (event.type === "result") {
-              // Written once, at the end of a run that finished: the run's totals.
-              usage = grokUsage(event.usage ?? {});
-              if (event.is_error) errors.push(event.errors?.map(String).join("\n") || `grok ended with ${event.subtype}`);
-            } else if (event.type === "assistant") {
-              const text = (event.message?.content ?? []).map((block) => (block.type === "text" ? block.text ?? "" : "")).join("");
-              if (text) yield { type: "message", text };
-            } else if (event.type === "tool_call" && event.tool_call && event.call_id) {
-              let name = started.get(event.call_id);
-              if (name === undefined) {
-                name = toolName(event.tool_call);
-                started.set(event.call_id, name);
-                yield { type: "tool", name, status: "started" };
-              }
-              if (event.subtype === "completed") yield { type: "tool", name, status: failed(event.tool_call) ? "failed" : "completed" };
+      let usage: Usage | undefined;
+      const errors: string[] = [];
+      // Tool names by call id: the completed line may carry other arguments than the started one.
+      const started = new Map<string, string>();
+      let drained = false;
+      let exit: Awaited<typeof exited>;
+      try {
+        for await (const line of createInterface({ input: child.stdout, crlfDelay: Infinity })) {
+          let event: GrokEvent;
+          try { event = JSON.parse(line) as GrokEvent; } catch { continue; }
+          if (event.type === "result") {
+            // Written once, at the end of a run that finished: the run's totals.
+            usage = grokUsage(event.usage ?? {});
+            if (event.is_error) errors.push(event.errors?.map(String).join("\n") || `grok ended with ${event.subtype}`);
+          } else if (event.type === "assistant") {
+            const text = (event.message?.content ?? []).map((block) => (block.type === "text" ? block.text ?? "" : "")).join("");
+            if (text) yield { type: "message", text };
+          } else if (event.type === "tool_call" && event.tool_call && event.call_id) {
+            let name = started.get(event.call_id);
+            if (name === undefined) {
+              name = toolName(event.tool_call);
+              started.set(event.call_id, name);
+              yield { type: "tool", name, status: "started" };
             }
+            if (event.subtype === "completed") yield { type: "tool", name, status: failed(event.tool_call) ? "failed" : "completed" };
           }
-          drained = true;
-          // stdout can end before the process does: an abort or close still stops it until it exits.
-          exit = await exited;
-        } finally {
-          // The consumer stopped iterating early: never leave the child running.
-          if (!drained) kill();
-          signal.removeEventListener("abort", kill);
-          running.delete(kill);
         }
+        drained = true;
+        // stdout can end before the process does: an abort or close still stops it until it exits.
+        exit = await exited;
+      } finally {
+        // The consumer stopped iterating early: never leave the child running.
+        if (!drained) kill();
+        signal.removeEventListener("abort", kill);
+        running.delete(kill);
+      }
 
-        const turnUsage = usage ?? { ...ZERO_USAGE };
-        const providerError = errors.join("\n");
-        const rateLimited = providerError ? isRateLimitError(providerError) : isRateLimitError(stderr);
-        if (stopped && !rateLimited) {
-          yield { type: "terminal", status: "interrupted", usage: turnUsage };
+      const turnUsage = usage ?? { ...ZERO_USAGE };
+      const providerError = errors.join("\n");
+      const rateLimited = providerError ? isRateLimitError(providerError) : isRateLimitError(stderr);
+      if (stopped && !rateLimited) {
+        yield { type: "terminal", status: "interrupted", usage: turnUsage };
+        return;
+      }
+      if (exit.error) errors.push(exit.error.message);
+      else if (exit.code !== 0) errors.push(exitMessage("grok", exit.code, exit.signal));
+      if (errors.length === 0 && usage) {
+        yield { type: "terminal", status: "completed", usage };
+        return;
+      }
+      // A run that fails, is cancelled or is stopped by a hook writes no result line.
+      const error = [...(errors.length ? errors : ["Grok ended without a result"]), stderr.trim()].filter(Boolean).join("\n");
+      yield { type: "terminal", status: "failed", error, ...(rateLimited ? { rateLimited: true } : {}), usage: turnUsage };
+    }
+    return {
+      /**
+       * `grok -p` runs a Stop hook but ignores its reply (Grok Build 2.0.13), so the reminder is a second run instead:
+       * a turn that completed without the runner's submitted flag resumes its session, once, with the reminder.
+       */
+      async *runTurn(prompt: string, signal: AbortSignal): AsyncIterable<HarnessEvent> {
+        const session = randomUUID();
+        let first: Extract<HarnessEvent, { type: "terminal" }> | undefined;
+        for await (const event of run(prompt, ["--session-id", session], signal)) {
+          if (event.type === "terminal") first = event;
+          else yield event;
+        }
+        // The abort is checked again after the flag: the deadline can fire while the check runs.
+        if (!first || first.status !== "completed" || !options.reminder || signal.aborted || await submitted(options.reminder.flag) || signal.aborted) {
+          if (first) yield first;
           return;
         }
-        if (exit.error) errors.push(exit.error.message);
-        else if (exit.code !== 0) errors.push(exitMessage("grok", exit.code, exit.signal));
-        if (errors.length === 0 && usage) {
-          yield { type: "terminal", status: "completed", usage };
-          return;
+        for await (const event of run(options.reminder.prompt, ["--resume", session], signal)) {
+          yield event.type === "terminal" ? { ...event, usage: addUsage(first.usage, event.usage) } : event;
         }
-        // A run that fails, is cancelled or is stopped by a hook writes no result line.
-        const error = [...(errors.length ? errors : ["Grok ended without a result"]), stderr.trim()].filter(Boolean).join("\n");
-        yield { type: "terminal", status: "failed", error, ...(rateLimited ? { rateLimited: true } : {}), usage: turnUsage };
       },
       async close() {
         for (const kill of running) kill();
