@@ -48,7 +48,7 @@ export type HarnessEvent =
   | { type: "message"; text: string }
   | { type: "terminal"; status: "completed" | "interrupted" | "failed"; error?: string; rateLimited?: boolean; usage: Usage };
 
-const RATE_LIMIT_RE = /\b(?:rate[- ]?limit(?:ed|s|ing)?|too many requests|quota exceeded|exceeded (?:your )?(?:current )?quota|resource[_ ]exhausted|usage limit|hit your (?:usage )?limit|http\s*429|status(?:\s*code)?\s*[:=]?\s*429|error\s*429)\b/i;
+const RATE_LIMIT_RE = /(?:\b(?:rate[-_ ]?limit(?:ed|ing|[_ ]?(?:exceeded|error|hit|reached|rejected))|too[-_ ]?many[-_ ]?requests|quota[-_ ]?exceeded|insufficient[-_ ]?quota|exceeded (?:your |the )?(?:current )?quota|resource[-_ ]?exhausted|usage limit|hit your (?:usage )?limit|http(?:\/\d(?:\.\d)?)?\s*429|status(?:\s*code)?\s*[:=]?\s*429|error\s*[:=]?\s*429)\b|"(?:status|statusCode|code)"\s*:\s*429\b)/i;
 
 /** Whether a harness error message indicates an API rate limit or quota exhaustion. */
 export const isRateLimitError = (error?: string): boolean => Boolean(error && RATE_LIMIT_RE.test(error));

@@ -666,8 +666,6 @@ function measuredTool(tool: LeveretTool, options: RunPhaseOptions, attempt: numb
  */
 let socketCount = 0;
 
-class PhaseRateLimitError extends Error {}
-
 export async function runPhase(options: RunPhaseOptions): Promise<unknown> {
   const phaseDeadline = Date.now() + options.deadlineMs;
   const { runtime, route } = options;
@@ -774,7 +772,7 @@ export async function runPhase(options: RunPhaseOptions): Promise<unknown> {
         await session?.close();
       });
       if (terminal?.rateLimited) {
-        throw new PhaseRateLimitError(`phase ${options.phase} hit an API rate limit${terminal.error ? `: ${terminal.error}` : ""}`);
+        throw new Error(`phase ${options.phase} hit an API rate limit${terminal.error ? `: ${terminal.error}` : ""}`);
       }
       if (submitted) {
         await options.audit?.record("result", "phase_submitted", { assistant_text: assistantText, result: phaseResult }, context);
@@ -788,7 +786,7 @@ export async function runPhase(options: RunPhaseOptions): Promise<unknown> {
       if (submitted && !terminal?.rateLimited) return phaseResult;
       failed = true;
       await options.audit?.record("lifecycle", "attempt_failed", { error, assistant_text: assistantText, ...(terminal?.rateLimited ? { rate_limited: true } : {}) }, context);
-      if (options.signal?.aborted || error instanceof PhaseDeadlineError || error instanceof PhaseRateLimitError || attempt === 2) throw error;
+      if (options.signal?.aborted || error instanceof PhaseDeadlineError || terminal?.rateLimited || attempt === 2) throw error;
     } finally {
       clearTimeout(graceTimer);
       if (consumed && !terminal) {

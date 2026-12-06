@@ -158,7 +158,9 @@ export class CodexHarness implements Harness {
         }
 
         const turnUsage = usage ?? { ...ZERO_USAGE };
-        if (stopped) {
+        const providerError = errors.join("\n");
+        const rateLimited = providerError ? isRateLimitError(providerError) : isRateLimitError(stderr);
+        if (stopped && !isRateLimitError(providerError)) {
           yield { type: "terminal", status: "interrupted", usage: turnUsage };
           return;
         }
@@ -169,7 +171,7 @@ export class CodexHarness implements Harness {
           return;
         }
         const error = [...(errors.length ? errors : ["Codex ended without turn.completed"]), stderr.trim()].filter(Boolean).join("\n");
-        yield { type: "terminal", status: "failed", error, ...(isRateLimitError(error) ? { rateLimited: true } : {}), usage: turnUsage };
+        yield { type: "terminal", status: "failed", error, ...(rateLimited ? { rateLimited: true } : {}), usage: turnUsage };
       },
       async close() {
         for (const kill of running) kill();

@@ -186,7 +186,9 @@ export class GrokHarness implements Harness {
         }
 
         const turnUsage = usage ?? { ...ZERO_USAGE };
-        if (stopped) {
+        const providerError = errors.join("\n");
+        const rateLimited = providerError ? isRateLimitError(providerError) : isRateLimitError(stderr);
+        if (stopped && !isRateLimitError(providerError)) {
           yield { type: "terminal", status: "interrupted", usage: turnUsage };
           return;
         }
@@ -198,7 +200,7 @@ export class GrokHarness implements Harness {
         }
         // A run that fails, is cancelled or is stopped by a hook writes no result line.
         const error = [...(errors.length ? errors : ["Grok ended without a result"]), stderr.trim()].filter(Boolean).join("\n");
-        yield { type: "terminal", status: "failed", error, ...(isRateLimitError(error) ? { rateLimited: true } : {}), usage: turnUsage };
+        yield { type: "terminal", status: "failed", error, ...(rateLimited ? { rateLimited: true } : {}), usage: turnUsage };
       },
       async close() {
         for (const kill of running) kill();

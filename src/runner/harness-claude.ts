@@ -113,14 +113,17 @@ export function claudeResultUsage(result: ResultMessage): Usage {
 
 function resultEvent(result: ResultMessage, aborted: boolean, rateLimitRejected?: string): HarnessEvent {
   const usage = claudeResultUsage(result);
-  if (aborted) return { type: "terminal", status: "interrupted", usage };
-  if (result.subtype === "success" && !result.is_error) {
-    if (rateLimitRejected) return { type: "terminal", status: "failed", error: rateLimitRejected, rateLimited: true, usage };
-    return { type: "terminal", status: "completed", usage };
+  const resultError = result.subtype === "success"
+    ? (result.is_error ? result.result || "error" : undefined)
+    : [result.subtype, ...(result.errors ?? [])].filter(Boolean).join(": ");
+  const rateLimited = Boolean(rateLimitRejected) || result.api_error_status === 429 || isRateLimitError(resultError);
+  if (rateLimited) {
+    const error = [rateLimitRejected, resultError].filter(Boolean).join("\n") || "Claude API rate limit exceeded";
+    return { type: "terminal", status: "failed", error, rateLimited: true, usage };
   }
-  const error = result.subtype === "success" ? result.result ?? rateLimitRejected ?? "error" : [result.subtype, ...(result.errors ?? [])].join(": ");
-  const rateLimited = Boolean(rateLimitRejected) || result.api_error_status === 429 || isRateLimitError(error);
-  return { type: "terminal", status: "failed", error, ...(rateLimited ? { rateLimited: true } : {}), usage };
+  if (result.subtype === "success" && !result.is_error) return { type: "terminal", status: "completed", usage };
+  if (aborted) return { type: "terminal", status: "interrupted", usage };
+  return { type: "terminal", status: "failed", error: resultError || "error", usage };
 }
 
 interface Block { type: string; id?: string; name?: string; text?: string; tool_use_id?: string; is_error?: boolean }
@@ -211,14 +214,19 @@ export class ClaudeHarness implements Harness {
         }
         // No result arrives on abort or crash, so usage falls back to the API calls seen so far.
         const usage = [...callUsage.values()].reduce(addUsage, { ...ZERO });
+        if (rateLimitRejected) {
+          const failure = exit.error?.message ?? (exit.code !== 0 ? exitMessage("claude", exit.code, exit.signal) : undefined);
+          const error = [rateLimitRejected, failure, stderr.trim()].filter(Boolean).join("\n");
+          yield { type: "terminal", status: "failed", error, rateLimited: true, usage };
+          return;
+        }
         if (stopped) {
           yield { type: "terminal", status: "interrupted", usage };
           return;
         }
-        const failure = exit.error?.message ?? (exit.code !== 0 ? exitMessage("claude", exit.code, exit.signal) : rateLimitRejected ?? "Claude Code ended without a result");
-        const error = [rateLimitRejected && failure !== rateLimitRejected ? rateLimitRejected : undefined, failure, stderr.trim()].filter(Boolean).join("\n");
-        const rateLimited = Boolean(rateLimitRejected) || isRateLimitError(error);
-        yield { type: "terminal", status: "failed", error, ...(rateLimited ? { rateLimited: true } : {}), usage };
+        const failure = exit.error?.message ?? (exit.code !== 0 ? exitMessage("claude", exit.code, exit.signal) : "Claude Code ended without a result");
+        const error = [failure, stderr.trim()].filter(Boolean).join("\n");
+        yield { type: "terminal", status: "failed", error, ...(isRateLimitError(stderr) ? { rateLimited: true } : {}), usage };
       },
       async close() {
         for (const kill of running) kill();

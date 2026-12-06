@@ -3,7 +3,7 @@ import { chmodSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it, vi } from "vitest";
-import { localLauncher, type HarnessEvent, type HarnessOpenOptions, type ProcessLauncher } from "../src/runner/harness.js";
+import { isRateLimitError, localLauncher, type HarnessEvent, type HarnessOpenOptions, type ProcessLauncher } from "../src/runner/harness.js";
 import { CLAUDE_STOP_HOOK, ClaudeHarness, claudeArgs } from "../src/runner/harness-claude.js";
 
 const dir = mkdtempSync(join(tmpdir(), "leveret-claude-test-"));
@@ -192,6 +192,27 @@ process.exitCode = 1;`);
     const noResult = fakeClaude(emit({ type: "rate_limit_event", rate_limit_info: { status: "rejected" } }));
     expect(await collect((await new ClaudeHarness(noResult.command).open(open)).runTurn("x", new AbortController().signal)))
       .toEqual([{ type: "terminal", status: "failed", error: "Claude API rate limit rejected", rateLimited: true, usage: { input: 0, cachedInput: 0, cacheWrite: 0, output: 0 } }]);
+
+    // An abort (such as submitGraceMs) after a rate_limit_event rejection still reports rateLimited: true.
+    const abortedAfterReject = fakeClaude(`${emit({ type: "rate_limit_event", rate_limit_info: { status: "rejected", rateLimitType: "five_hour" } }, assistant("m1", [{ type: "tool_use", id: "t1", name: "Grep", input: {} }]))}
+process.on("SIGTERM", () => {});
+setInterval(() => {}, 1000);`);
+    const abort = new AbortController();
+    const abortEvents: HarnessEvent[] = [];
+    for await (const event of (await new ClaudeHarness(abortedAfterReject.command, 100).open(open)).runTurn("x", abort.signal)) {
+      abortEvents.push(event);
+      if (event.type === "tool") abort.abort();
+    }
+    expect(abortEvents.at(-1)).toMatchObject({ type: "terminal", status: "failed", rateLimited: true, error: expect.stringContaining("Claude API rate limit rejected (five_hour)") });
+  });
+
+  it("classifies provider rate-limit and quota error codes accurately without matching ordinary paths", () => {
+    for (const hit of ["rate_limit_exceeded", "rate_limit_error", "insufficient_quota", "quota_exceeded", "resource-exhausted", "HTTP/1.1 429", '{"status": 429}', "Error: 429"]) {
+      expect(isRateLimitError(hit), hit).toBe(true);
+    }
+    for (const miss of ["Error: failed to read docs/rate-limit.md", "invalid API key", "the rate limiter dropped a token"]) {
+      expect(isRateLimitError(miss), miss).toBe(false);
+    }
   });
 
   it("skips non-object lines and messages without content or usage", async () => {

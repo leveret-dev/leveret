@@ -253,11 +253,13 @@ describe("runPhase through a harness", () => {
     await expect(runPhase(options)).rejects.toThrow(/phase review hit an API rate limit: Claude API rate limit rejected \(five_hour\)/);
     expect(turns).toBe(1);
 
-    // Even if the model called leveret_submit_phase before the harness reported rateLimited, the phase still fails.
+    // Even if the model called leveret_submit_phase before the harness reported rateLimited (including after submitGraceMs), the phase still fails.
     let submittedTurns = 0;
     const degraded = scripted(async (turn) => {
       submittedTurns++;
-      await turn.call("leveret_submit_phase", { ids: ["R1", "R2"] });
+      const reply = await turn.call("leveret_submit_phase", { ids: ["R1", "R2"] });
+      expect(reply.isError).toBe(false);
+      await aborted(turn.signal);
     });
     const degradedHarness: Harness = {
       id: "claude",
@@ -274,7 +276,7 @@ describe("runPhase through a harness", () => {
         };
       },
     };
-    await expect(runPhase(phaseOptions(await scriptedRuntime(degradedHarness)))).rejects.toThrow(/phase review hit an API rate limit: Claude API rate limit rejected/);
+    await expect(runPhase(phaseOptions(await scriptedRuntime(degradedHarness), { submitGraceMs: 20 }))).rejects.toThrow(/phase review hit an API rate limit: Claude API rate limit rejected/);
     expect(submittedTurns).toBe(1);
   });
 

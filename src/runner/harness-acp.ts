@@ -323,14 +323,15 @@ export class AcpHarness implements Harness {
       }
       flushText(current);
       const usage = responseUsage ?? { ...ZERO_USAGE };
-      if (cancelled || stopReason === "cancelled") {
+      const providerError = [current.error, error?.message].filter(Boolean).join("\n");
+      const rateLimited = providerError ? isRateLimitError(providerError) : isRateLimitError(stderr);
+      if ((cancelled || stopReason === "cancelled") && !isRateLimitError(providerError)) {
         push({ type: "terminal", status: "interrupted", usage });
       } else if (!error && !current.error && stopReason === "end_turn") {
         push({ type: "terminal", status: "completed", usage });
       } else {
-        const message = error?.message ?? current.error ?? `the agent stopped with ${String(stopReason)}`;
-        const fullError = [message, stderr.trim()].filter(Boolean).join("\n");
-        push({ type: "terminal", status: "failed", error: fullError, ...(isRateLimitError(fullError) ? { rateLimited: true } : {}), usage });
+        const fullError = [providerError || `the agent stopped with ${String(stopReason)}`, stderr.trim()].filter(Boolean).join("\n");
+        push({ type: "terminal", status: "failed", error: fullError, ...(rateLimited ? { rateLimited: true } : {}), usage });
       }
     };
 
