@@ -71,7 +71,8 @@ export function engineMounts(paths: readonly string[]): string[] {
       if (gitDir && existsSync(gitDir)) {
         mounts.add(gitDir);
         const commonFile = join(gitDir, "commondir");
-        if (existsSync(commonFile)) mounts.add(resolve(gitDir, readFileSync(commonFile, "utf8").trim()));
+        const common = existsSync(commonFile) ? resolve(gitDir, readFileSync(commonFile, "utf8").trim()) : undefined;
+        if (common && existsSync(common)) mounts.add(common);
       }
     }
   }

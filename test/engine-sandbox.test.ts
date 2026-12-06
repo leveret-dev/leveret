@@ -2,7 +2,10 @@ import { mkdirSync, mkdtempSync, realpathSync, symlinkSync, writeFileSync } from
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { ENGINE_TOOLS } from "../src/engines/catalog.js";
+import { execFileSync } from "node:child_process";
+import { lstatSync } from "node:fs";
+import { ENGINE_CHECK_SCRIPT, ENGINE_TOOLS } from "../src/engines/catalog.js";
+import { CONTAINER_UID, shareTreeWithContainer } from "../src/runner/container.js";
 import { ENGINES } from "../src/engines/registry.js";
 import { engineIdentity, engineMounts, engineSandbox, type EngineSandbox } from "../src/engines/sandbox.js";
 import { scan } from "../src/scan.js";
@@ -15,6 +18,33 @@ describe("engine catalog", () => {
     expect(bins).toContain("lizard");
     for (const tool of ENGINE_TOOLS.filter((t) => t.install.startsWith("case $ARCH"))) {
       for (const arch of ["x86_64", "aarch64"]) expect(tool.install).toMatch(new RegExp(`  ${arch}\\) fetch ${tool.bin} https://\\S+ [0-9a-f]{64} \\S+ ;;`));
+    }
+  });
+});
+
+describe("install checks", () => {
+  it("reports each engine that passes, and exits 0, though the last one fails", () => {
+    const bin = mkdtempSync(join(tmpdir(), "leveret-checkbin-"));
+    const tool = ENGINE_TOOLS[0]!;
+    writeFileSync(join(bin, tool.bin), `#!/bin/sh\necho "${tool.bin} ${tool.version}"\n`, { mode: 0o755 });
+    // Only the first engine answers; a near-miss version must not count as the pinned one.
+    const second = ENGINE_TOOLS[1]!;
+    writeFileSync(join(bin, second.bin), `#!/bin/sh\necho "${second.version}0"\n`, { mode: 0o755 });
+    const out = execFileSync("/bin/sh", ["-c", ENGINE_CHECK_SCRIPT], { env: { PATH: `${bin}:/usr/bin:/bin` } }).toString();
+    // Host-installed engines in /usr/bin may pass too; the two planted ones decide.
+    const passed = out.trim().split("\n");
+    expect(passed).toContain(tool.bin);
+    expect(passed).not.toContain(second.bin);
+  });
+
+  it.runIf(process.getuid?.() === 0)("shares a tree written under a restrictive umask with the container uid, and no one else", async () => {
+    const root = mkdtempSync(join(tmpdir(), "leveret-share-"));
+    mkdirSync(join(root, "rules"), { mode: 0o700 });
+    writeFileSync(join(root, "rules/a.yml"), "rules: []\n", { mode: 0o600 });
+    await shareTreeWithContainer(root);
+    for (const [path, mode] of [[root, 0o750], [join(root, "rules"), 0o750], [join(root, "rules/a.yml"), 0o640]] as const) {
+      const stat = lstatSync(path);
+      expect([stat.gid, stat.mode & 0o777]).toEqual([CONTAINER_UID, mode]);
     }
   });
 });

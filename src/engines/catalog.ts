@@ -99,9 +99,9 @@ pypi() {
 /** Each piece is fetched again on every install: a re-run refreshes the rule packs and vulnerability databases. */
 function prefetch(): string[] {
   return [
-    // A failed refresh removes the old copy, so the offline check fails the install rather than keep stale data.
-    ...SEMGREP_PACKS.map((pack) => `curl -fsSLo ${semgrepPack(pack)}.tmp https://semgrep.dev/c/p/${pack} && mv ${semgrepPack(pack)}.tmp ${semgrepPack(pack)} || { rm -f ${semgrepPack(pack)}; echo "semgrep pack ${pack} failed" >&2; }`),
-    ...OSV_ECOSYSTEMS.map((eco) => `mkdir -p '${OSV_DB}/osv-scalibr/${eco}' && curl -fsSLo '${osvDatabase(eco)}.tmp' 'https://osv-vulnerabilities.storage.googleapis.com/${eco}/all.zip' && mv '${osvDatabase(eco)}.tmp' '${osvDatabase(eco)}' || { rm -f '${osvDatabase(eco)}'; echo "osv database ${eco} failed" >&2; }`),
+    // A failed refresh keeps the last good copy (scans go on with it) and prints `STALE`, which fails the install.
+    ...SEMGREP_PACKS.map((pack) => `curl -fsSLo ${semgrepPack(pack)}.tmp https://semgrep.dev/c/p/${pack} && mv ${semgrepPack(pack)}.tmp ${semgrepPack(pack)} || echo "STALE semgrep pack ${pack}"`),
+    ...OSV_ECOSYSTEMS.map((eco) => `mkdir -p '${OSV_DB}/osv-scalibr/${eco}' && curl -fsSLo '${osvDatabase(eco)}.tmp' 'https://osv-vulnerabilities.storage.googleapis.com/${eco}/all.zip' && mv '${osvDatabase(eco)}.tmp' '${osvDatabase(eco)}' || echo "STALE osv-scanner database ${eco}"`),
   ];
 }
 
@@ -116,7 +116,7 @@ export function engineInstallScript(): string {
  */
 export const ENGINE_CHECK_SCRIPT = [
   // The pinned version must be the one that runs: a failed download can leave an older binary that still answers.
-  ...ENGINE_TOOLS.map((tool) => [`${tool.bin} ${tool.versionArgs.join(" ")} 2>&1 | grep -qF '${tool.version}'`, ...(tool.data ?? []).map((file) => `test -s '${file}'`), `echo ${tool.bin}`].join(" && ")),
+  ...ENGINE_TOOLS.map((tool) => [`${tool.bin} ${tool.versionArgs.join(" ")} 2>&1 | grep -qE '(^|[^0-9.])${tool.version.replaceAll(".", "\\.")}([^0-9.]|$)'`, ...(tool.data ?? []).map((file) => `test -s '${file}'`), `echo ${tool.bin}`].join(" && ")),
   // Each line reports for itself; the last one failing must not discard the others.
   "true",
 ].join("\n");

@@ -59,7 +59,7 @@ while read -r id spec; do
   if ${LSP_ROOT}/bin/uv venv -q --allow-existing --managed-python --python 3.13 "${LSP_ROOT}/venvs/$id" >&2 && ${LSP_ROOT}/bin/uv pip install -q --python "${LSP_ROOT}/venvs/$id/bin/python" "$spec" >&2; then echo "STAGED $id"; else echo "UNAVAILABLE $id pip install failed"; fi
 done < /fixtures/.pypi
 echo "installing scan engines" >&2
-ARCH=$ARCH sh -u /fixtures/.engines.sh >&2 || echo "scan engines install failed" >&2
+ARCH=$ARCH sh -u /fixtures/.engines.sh || echo "scan engines install failed" >&2
 # Applied only now: GOPROXY=off and the like would stop the toolchains' own installers.
 set -a
 . /fixtures/.env
@@ -225,6 +225,8 @@ export async function installSerena(runtime: ContainerRuntime, requested: readon
       "sh", "-c", `cp /out/manifest.json ${LSP_ROOT}/home/.manifest.tmp && chmod a+r ${LSP_ROOT}/home/.manifest.tmp && mv ${LSP_ROOT}/home/.manifest.tmp ${TOOLS_MANIFEST}`]);
     // The manifest is written regardless.
     const failed = lostServers(requested, previous.languages, manifest.languages);
+    // A refresh that failed kept the previous data: the volume still works, but the install did not do what it was asked.
+    failed.push(...out.split("\n").filter((line) => line.startsWith("STALE ")).map((line) => `${line.slice(6)} (its refresh failed; the previous copy is kept)`));
     failed.push(...ENGINE_TOOLS.filter((tool) => !manifest.engines[tool.bin]).map((tool) => `scan engine ${tool.bin}`));
     if (failed.length) throw new Error(`could not install or keep ${failed.join(", ")}`);
     return manifest;
