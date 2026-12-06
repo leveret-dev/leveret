@@ -1,11 +1,12 @@
-import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { ENGINE_CHECK_SCRIPT, ENGINE_TOOLS, engineInstallScript } from "../src/engines/catalog.js";
+import { ENGINE_TOOLS } from "../src/engines/catalog.js";
 import { ENGINES } from "../src/engines/registry.js";
-import { engineIdentity, engineMounts } from "../src/engines/sandbox.js";
+import { engineIdentity, engineMounts, engineSandbox, type EngineSandbox } from "../src/engines/sandbox.js";
 import { scan } from "../src/scan.js";
+import { engineTmp } from "./engine-tmp.js";
 
 describe("engine catalog", () => {
   it("pins every built-in engine and lizard, release binaries by SHA-256 for both architectures", () => {
@@ -15,12 +16,6 @@ describe("engine catalog", () => {
     for (const tool of ENGINE_TOOLS.filter((t) => t.install.startsWith("case $ARCH"))) {
       for (const arch of ["x86_64", "aarch64"]) expect(tool.install).toMatch(new RegExp(`  ${arch}\\) fetch ${tool.bin} https://\\S+ [0-9a-f]{64} \\S+ ;;`));
     }
-    for (const tool of ENGINE_TOOLS) expect(ENGINE_CHECK_SCRIPT).toContain(`${tool.bin} ${tool.versionArgs.join(" ")} >/dev/null 2>&1 && echo ${tool.bin}`);
-  });
-
-  it("keeps one failing engine from stopping the others", () => {
-    const script = engineInstallScript();
-    for (const tool of ENGINE_TOOLS) expect(script).toContain(`|| echo "engine ${tool.bin} failed to install" >&2`);
   });
 });
 
@@ -38,16 +33,50 @@ describe("engine sandbox", () => {
     expect(engineIdentity("ruff", {})).toEqual({ command: "ruff", available: false });
   });
 
-  it("reports built-in engines missing, never running them from PATH, when the sandbox cannot open", async () => {
+  it("reports built-in engines missing, never running them from PATH, when no container runtime is there", async () => {
     const repo = mkdtempSync(join(tmpdir(), "leveret-nosandbox-"));
     writeFileSync(join(repo, "a.py"), "x = 1\n");
-    const saved = process.env.PATH;
-    process.env.PATH = "/nonexistent"; // no container runtime, and no host ruff either
+    const saved = { path: process.env.PATH, runtime: process.env.LEVERET_CONTAINER_RUNTIME };
+    process.env.PATH = "/nonexistent";
+    delete process.env.LEVERET_CONTAINER_RUNTIME;
     try {
       const result = await scan({ repo, files: ["a.py"], engines: ["ruff"] });
-      expect(result.engines).toEqual([expect.objectContaining({ engine: "ruff", status: "missing", detail: expect.stringMatching(/not on PATH|container runtime/) })]);
+      expect(result.engines).toEqual([expect.objectContaining({ engine: "ruff", status: "missing", detail: "No container runtime found: install Docker or Podman" })]);
     } finally {
-      process.env.PATH = saved;
+      process.env.PATH = saved.path;
+      if (saved.runtime !== undefined) process.env.LEVERET_CONTAINER_RUNTIME = saved.runtime;
     }
+  });
+});
+
+// Against the real tools volume, as every engine test runs.
+describe("engine sandbox confinement", () => {
+  const open = async (repo: string): Promise<EngineSandbox> => {
+    const sandbox = await engineSandbox([repo]);
+    if ("missing" in sandbox) throw new Error(sandbox.missing);
+    return sandbox;
+  };
+
+  it("gives a command no network, no capabilities and a read-only checkout and root", async () => {
+    const repo = engineTmp(join(tmpdir(), "leveret-confine-"));
+    const sandbox = await open(repo);
+    const probe = await sandbox.run("sh", ["-c", [
+      "touch planted 2>/dev/null && echo checkout-writable",
+      "touch /planted 2>/dev/null && echo root-writable",
+      "grep -q '^CapEff:\\s*0*$' /proc/self/status || echo has-capabilities",
+      "grep -q '^NoNewPrivs:\\s*1$' /proc/self/status || echo new-privileges",
+      "[ \"$(ls /sys/class/net)\" = lo ] || echo has-network",
+      "touch /tmp/scratch && echo tmp-writable",
+    ].join("; ")], repo);
+    expect(probe.stdout.trim()).toBe("tmp-writable");
+  });
+
+  it("runs under the spelling the caller used for a symlinked checkout", async () => {
+    const real = engineTmp(join(tmpdir(), "leveret-real-"));
+    writeFileSync(join(real, "a.py"), "import os\n");
+    const link = `${real}-link`;
+    symlinkSync(real, link);
+    const result = await scan({ repo: link, files: ["a.py"], engines: ["ruff"] });
+    expect(result.findings.map((f) => f.rule)).toEqual(["F401"]);
   });
 });

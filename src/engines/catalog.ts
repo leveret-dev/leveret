@@ -12,12 +12,13 @@ export const ENGINE_BIN = `${ENGINE_ROOT}/bin`;
 const GO_BIN = `${LSP_ROOT}/toolchains/go/bin`;
 
 /** The registry rule packs the semgrep engine uses, fetched at install time so scans need no network. */
-export const SEMGREP_PACKS = ["security-audit", "php", "python", "javascript"] as const;
-export const semgrepPack = (name: string): string => `${ENGINE_ROOT}/semgrep/${name}.yml`;
+const SEMGREP_PACKS = ["security-audit", "php", "python", "javascript"] as const;
+export const semgrepPack = (name: (typeof SEMGREP_PACKS)[number]): string => `${ENGINE_ROOT}/semgrep/${name}.yml`;
 
 /** osv-scanner's offline databases, one per ecosystem the engine's manifests cover. */
 const OSV_ECOSYSTEMS = ["npm", "PyPI", "Packagist", "Go", "crates.io", "RubyGems"];
 const OSV_DB = `${ENGINE_ROOT}/osv`;
+const osvDatabase = (eco: string): string => `${OSV_DB}/osv-scalibr/${eco}/all.zip`;
 
 type Arch = "x86_64" | "aarch64";
 
@@ -26,6 +27,8 @@ export interface EngineTool {
   version: string;
   /** Prints the version and exits 0: the offline check after install. */
   versionArgs: string[];
+  /** Files on the volume it cannot scan without (prefetched rule packs, databases). */
+  data?: string[];
   /** POSIX sh run as root in the install container (`$ARCH` set, `fetch`, `pypi` and `$B` defined by `ENGINE_INSTALL_PRELUDE`). */
   install: string;
 }
@@ -38,7 +41,11 @@ function release(bin: string, version: string, versionArgs: string[], member: st
   return { bin, version, versionArgs, install: `case $ARCH in\n${lines.join("\n")}\nesac` };
 }
 
-const pypi = (bin: string, version: string): EngineTool => ({ bin, version, versionArgs: ["--version"], install: `pypi ${bin} ${version}` });
+// shortcut: PyPI pins only the engine itself (its dependencies and uv's Python 3.13 float); add a hash-locked requirements file if one ever breaks a scan.
+const withData = (tool: EngineTool, data: string[]): EngineTool => ({ ...tool, data });
+// shortcut: npm pins jscpd itself, not its dependency tree; ship a lockfile if a dependency ever breaks a scan.
+const npm = (bin: string, version: string): EngineTool => ({ bin, version, versionArgs: ["--version"], install: `npm install -g -q --prefix ${ENGINE_ROOT}/npm --ignore-scripts ${bin}@${version} >&2 && ln -sf ${ENGINE_ROOT}/npm/bin/${bin} $B/${bin}` });
+const pypi = (bin: string, version: string, data?: string[]): EngineTool => ({ bin, version, versionArgs: ["--version"], install: `pypi ${bin} ${version}`, ...(data ? { data } : {}) });
 
 export const ENGINE_TOOLS: EngineTool[] = [
   release("gitleaks", "8.30.1", ["version"], "gitleaks", {
@@ -53,10 +60,10 @@ export const ENGINE_TOOLS: EngineTool[] = [
     x86_64: [github("crate-ci/typos", "v1.52.2", "typos-v1.52.2-x86_64-unknown-linux-musl.tar.gz"), "3b13d1291281d39d01822e54035636487a7a0f228e70097899b1e33aeb0e7e93"],
     aarch64: [github("crate-ci/typos", "v1.52.2", "typos-v1.52.2-aarch64-unknown-linux-musl.tar.gz"), "f2f54b567f5f4688f000f1bf85c585ee22cce3b55befc9418bcdd4c5adc16595"],
   }),
-  release("osv-scanner", "2.7.1", ["--version"], "osv-scanner", {
+  withData(release("osv-scanner", "2.7.1", ["--version"], "osv-scanner", {
     x86_64: [github("google/osv-scanner", "v2.7.1", "osv-scanner_linux_amd64"), "fb7dab19a8bd9bbe5c3189f09d4b7ee1820c9553a23bac202648a56efd2f6ee8"],
     aarch64: [github("google/osv-scanner", "v2.7.1", "osv-scanner_linux_arm64"), "983d22fbad9724514e3fcc6acc83b5fa64c5ffa6b0d9f510028f22c1b223ff81"],
-  }),
+  }), OSV_ECOSYSTEMS.map(osvDatabase)),
   release("ast-grep", "0.51.3", ["--version"], "ast-grep", {
     x86_64: [github("ast-grep/ast-grep", "0.51.3", "app-x86_64-unknown-linux-gnu.zip"), "22803eb0c5bf83164fb7fd76d4721d355ecf0c8466ef47342c1ec7d80897ca47"],
     aarch64: [github("ast-grep/ast-grep", "0.51.3", "app-aarch64-unknown-linux-gnu.zip"), "5b44fd68e78744934b359b07badce347d4197ed50b341d50f1f99d056ecedb08"],
@@ -65,12 +72,12 @@ export const ENGINE_TOOLS: EngineTool[] = [
     x86_64: [github("koalaman/shellcheck", "v0.11.0", "shellcheck-v0.11.0.linux.x86_64.tar.gz"), "b7af85e41cc99489dcc21d66c6d5f3685138f06d34651e6d34b42ec6d54fe6f6"],
     aarch64: [github("koalaman/shellcheck", "v0.11.0", "shellcheck-v0.11.0.linux.aarch64.tar.gz"), "68a8133197a50beb8803f8d42f9908d1af1c5540d4bb05fdfca8c1fa47decefc"],
   }),
-  pypi("semgrep", "1.186.0"),
+  pypi("semgrep", "1.186.0", SEMGREP_PACKS.map(semgrepPack)),
   pypi("ruff", "0.17.6"),
   pypi("zizmor", "1.33.1"),
   pypi("lizard", "1.26.1"),
-  // shortcut: npm pins jscpd itself, not its dependency tree; ship a lockfile if a dependency ever breaks a scan.
-  { bin: "jscpd", version: "5.4.3", versionArgs: ["--version"], install: `npm install -g -q --prefix ${ENGINE_ROOT}/npm --ignore-scripts jscpd@5.4.3 >&2 && ln -sf ${ENGINE_ROOT}/npm/bin/jscpd $B/jscpd` },
+  npm("jscpd", "5.4.3"),
+  // shortcut: govulncheck is built by the volume's Go, which tracks the current release; pin it there if stdlib results must not move.
   { bin: "govulncheck", version: "1.10.0", versionArgs: ["-version"], install: `GOBIN=$B GOPATH=/tmp/gopath GOTOOLCHAIN=local ${GO_BIN}/go install golang.org/x/vuln/cmd/govulncheck@v1.10.0` },
 ];
 
@@ -106,7 +113,7 @@ export function engineInstallScript(): string {
  * Prints `<bin>` for each engine whose version command succeeds, offline in the sandbox; run with
  * `ENGINE_ENVIRONMENT`.
  */
-export const ENGINE_CHECK_SCRIPT = ENGINE_TOOLS.map((tool) => `${tool.bin} ${tool.versionArgs.join(" ")} >/dev/null 2>&1 && echo ${tool.bin}`).join("\n");
+export const ENGINE_CHECK_SCRIPT = ENGINE_TOOLS.map((tool) => [`${tool.bin} ${tool.versionArgs.join(" ")} >/dev/null 2>&1`, ...(tool.data ?? []).map((file) => `test -s '${file}'`), `echo ${tool.bin}`].join(" && ")).join("\n");
 
 /** Every engine's environment in the sandbox: the volume's binaries first, a fresh home, no network features. */
 export const ENGINE_ENVIRONMENT: Readonly<Record<string, string>> = {

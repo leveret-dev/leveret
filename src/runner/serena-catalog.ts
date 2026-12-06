@@ -31,6 +31,8 @@ export interface SerenaServer {
 
 /** Where the volume is mounted, in the install container and the review's Serena container alike. */
 export const LSP_ROOT = "/lsp";
+/** Where `leveret-serena install` records what it installed and verified. */
+export const TOOLS_MANIFEST = `${LSP_ROOT}/home/leveret-lsp-manifest.json`;
 const TOOLCHAIN_ROOT = `${LSP_ROOT}/toolchains`;
 
 export interface Toolchain {

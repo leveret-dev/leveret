@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { context } from "../src/context.js";
-import { run, scratchPath } from "../src/exec.js";
+import { run } from "../src/exec.js";
 import { scan } from "../src/scan.js";
 
 // exec-robustness bucket from the self-review: signal deaths, tmp collisions,
@@ -15,16 +15,6 @@ describe("run() (R6)", () => {
     const r = await run("sh", ["-c", "echo partial; kill -TERM $$"], "/tmp");
     expect(r.code).not.toBe(0);
     expect(r.signal).toBe("SIGTERM");
-  });
-});
-
-describe("scratchPath (R7)", () => {
-  it("two calls never collide, even within one process", () => {
-    const a = scratchPath("leveret-x");
-    const b = scratchPath("leveret-x");
-    expect(a).not.toBe(b);
-    // pid alone is NOT unique across concurrent calls in the long-lived MCP server
-    expect(a).not.toBe(join(tmpdir(), `leveret-x-${process.pid}`));
   });
 });
 

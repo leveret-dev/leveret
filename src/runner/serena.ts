@@ -8,7 +8,7 @@ import { chmod, mkdir, readdir, writeFile } from "node:fs/promises";
 import { basename, extname, join, relative } from "node:path";
 import { parse, stringify } from "yaml";
 import { SERENA_SERVERS } from "./serena-servers.js";
-import { LSP_ROOT, PYPI_SERVERS, SERENA_VERSION, pypiServerPath, toolchainEnvironment } from "./serena-catalog.js";
+import { LSP_ROOT, PYPI_SERVERS, SERENA_VERSION, TOOLS_MANIFEST, pypiServerPath, toolchainEnvironment } from "./serena-catalog.js";
 import { runtimeCall, SERENA_PROJECT, SERENA_SETUP, TOOLS_VOLUME, startSerenaContainer, type ContainerLimits, type ContainerRuntime } from "./container.js";
 
 export interface SerenaManifest {
@@ -313,17 +313,17 @@ export async function connectSerenaContainer(repo: string, runtimeRoot: string, 
   await mkdir(configDir);
   // A missing named volume would be created empty by the run below; say what to do instead.
   await runtimeCall(runtime, ["volume", "inspect", TOOLS_VOLUME]).catch(() => {
-    throw new Error("no Serena volume: run `leveret-serena install`");
+    throw new Error("no ${TOOLS_VOLUME} volume: run `leveret-serena install`");
   });
   const container = await startSerenaContainer(runtime, { checkout: repo, configDir, ...(options.limits ? { limits: options.limits } : {}) });
   try {
-    const manifestText = options.manifest ? JSON.stringify(options.manifest) : await container.exec(["cat", `${LSP_ROOT}/home/leveret-lsp-manifest.json`]).catch(() => {
-      throw new Error("the Serena volume has no language servers: run `leveret-serena install`");
+    const manifestText = options.manifest ? JSON.stringify(options.manifest) : await container.exec(["cat", TOOLS_MANIFEST]).catch(() => {
+      throw new Error(`the ${TOOLS_VOLUME} volume has no language servers: run \`leveret-serena install\``);
     });
     const manifestSha256 = sha256(manifestText);
     const manifest = parseSerenaManifest(manifestText);
     if (manifest.serena_version && manifest.serena_version !== SERENA_VERSION) {
-      throw new Error(`the Serena volume has Serena ${manifest.serena_version}, Leveret expects ${SERENA_VERSION}: run \`leveret-serena install\``);
+      throw new Error(`the ${TOOLS_VOLUME} volume has Serena ${manifest.serena_version}, Leveret expects ${SERENA_VERSION}: run \`leveret-serena install\``);
     }
     const lsPaths = Object.fromEntries(Object.keys(PYPI_SERVERS).map((id) => [id, pypiServerPath(id)]));
     const staged = await container.exec(["cat", `${LSP_ROOT}/home/serena_config.yml`]).catch(() => "");

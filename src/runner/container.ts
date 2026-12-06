@@ -532,7 +532,7 @@ export interface SerenaContainer {
 
 /**
  * Starts a review's Serena container: no network and no capabilities, a read-only root, the checkout, Leveret's
- * generated config and the Serena volume mounted read-only, and only /tmp writable. `SERENA_SETUP` then builds its
+ * generated config and the tools volume mounted read-only, and only /tmp writable. `SERENA_SETUP` then builds its
  * project, once the config is written. Language servers that build or
  * load checkout code run here, never on the host.
  */

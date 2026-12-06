@@ -8,7 +8,7 @@ import { stringify } from "yaml";
 import { isEntryPoint } from "../path.js";
 import { ENGINE_CHECK_SCRIPT, ENGINE_ENVIRONMENT, ENGINE_TOOLS, engineInstallScript } from "../engines/catalog.js";
 import { containerIdentity, LEVERET_IMAGE, TOOLS_VOLUME, resolveSandbox, runtimeCall, type ContainerRuntime } from "./container.js";
-import { describeServer, LSP_ROOT, PYPI_SERVERS, SERENA_VERSION, selectServers, TOOLCHAINS, toolchainEnvironment, type SerenaServer } from "./serena-catalog.js";
+import { describeServer, LSP_ROOT, TOOLS_MANIFEST, PYPI_SERVERS, SERENA_VERSION, selectServers, TOOLCHAINS, toolchainEnvironment, type SerenaServer } from "./serena-catalog.js";
 import { SERENA_SERVERS } from "./serena-servers.js";
 import { connectSerenaContainer, parseSerenaManifest, serenaReviewConfig, type SerenaManifest } from "./serena.js";
 
@@ -183,7 +183,7 @@ export async function installSerena(runtime: ContainerRuntime, requested: readon
     const manifest: Required<SerenaManifest> = { serena_version: SERENA_VERSION, languages: [], servers: {}, unavailable, engines: {} };
     // Servers verified by an earlier install are checked again too: this one may have reinstalled their toolchain.
     const previous = await runtimeCall(runtime, ["run", "--rm", "--pull", "never", "--network", "none", "--mount", `type=volume,src=${TOOLS_VOLUME},dst=${LSP_ROOT},readonly`, LEVERET_IMAGE,
-      "sh", "-c", `cat ${LSP_ROOT}/home/leveret-lsp-manifest.json 2>/dev/null || echo '{"languages":[]}'`]).then(parseSerenaManifest);
+      "sh", "-c", `cat ${TOOLS_MANIFEST} 2>/dev/null || echo '{"languages":[]}'`]).then(parseSerenaManifest);
     // The same path a review takes: its own container, no network, the volume read-only.
     for (const id of serversToVerify(staged, previous.languages)) {
       const server = serverById.get(id)!;
@@ -220,7 +220,7 @@ export async function installSerena(runtime: ContainerRuntime, requested: readon
     await mkdir(manifestDir);
     await writeFile(join(manifestDir, "manifest.json"), `${JSON.stringify({ ...manifest, generated_at: new Date().toISOString() }, null, 2)}\n`);
     await runtimeCall(runtime, ["run", "--rm", "--pull", "never", "--network", "none", "-v", `${TOOLS_VOLUME}:${LSP_ROOT}`, "-v", `${manifestDir}:/out:ro`, LEVERET_IMAGE,
-      "sh", "-c", `cp /out/manifest.json ${LSP_ROOT}/home/.manifest.tmp && chmod a+r ${LSP_ROOT}/home/.manifest.tmp && mv ${LSP_ROOT}/home/.manifest.tmp ${LSP_ROOT}/home/leveret-lsp-manifest.json`]);
+      "sh", "-c", `cp /out/manifest.json ${LSP_ROOT}/home/.manifest.tmp && chmod a+r ${LSP_ROOT}/home/.manifest.tmp && mv ${LSP_ROOT}/home/.manifest.tmp ${TOOLS_MANIFEST}`]);
     // The manifest is written regardless.
     const failed = lostServers(requested, previous.languages, manifest.languages);
     failed.push(...ENGINE_TOOLS.filter((tool) => !manifest.engines[tool.bin]).map((tool) => `scan engine ${tool.bin}`));

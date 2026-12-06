@@ -1,7 +1,7 @@
 import { existsSync, lstatSync, realpathSync } from "node:fs";
 import { readdir, realpath } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
-import { which, type ExecResult } from "../exec.js";
+import type { ExecResult } from "../exec.js";
 import { pathIsInside } from "../path.js";
 import type { Finding, Severity } from "../findings.js";
 import { GO_EGRESS, semgrepPack } from "./catalog.js";
@@ -66,6 +66,8 @@ const semgrep: Engine = {
     for (const c of configs) args.push("--config", c);
     for (const r of ctx.rules ?? []) args.push("--config", r);
     const r = await run(ctx, "semgrep", [...args, ...selected]);
+    // 0 or 1 is a finished scan; anything else (7: a config it cannot load) has no results to trust.
+    if (r.code !== 0 && r.code !== 1) throw new Error(`semgrep rc=${r.code}: ${r.stderr.slice(0, 300)}`);
     const doc = JSON.parse(r.stdout) as {
       results: {
         check_id: string;
@@ -183,7 +185,8 @@ const gitleaks: Engine = {
       "/dev/stdout",
       ".",
     ]);
-    if (r.code !== 0) throw new Error(`gitleaks rc=${r.code}: ${r.stderr.slice(0, 500)}`);
+    // With --exit-code 0 a git failure still exits 0 with an empty report: git's own error is the only sign.
+    if (r.code !== 0 || /\bfatal: /.test(r.stderr)) throw new Error(`gitleaks rc=${r.code}: ${r.stderr.slice(0, 500)}`);
     const doc = JSON.parse(r.stdout) as {
       RuleID: string;
       File: string;
@@ -265,6 +268,8 @@ const osvScanner: Engine = {
     const args = ["scan", "--offline", "--format", "json"];
     for (const f of selected) args.push("-L", f);
     const r = await run(ctx, "osv-scanner", args);
+    // 1 means vulnerabilities found; 127 and up (a database it cannot load) print an empty result.
+    if (r.code !== 0 && r.code !== 1) throw new Error(`osv-scanner rc=${r.code}: ${r.stderr.slice(0, 300)}`);
     const doc = JSON.parse(r.stdout) as {
       results?: {
         source: { path: string };
@@ -560,4 +565,3 @@ const jscpd: Engine = {
 };
 
 export const ENGINES: Engine[] = [gitleaks, semgrep, shellcheck, ruff, actionlint, zizmor, osvScanner, govulncheck, astGrep, typos, jscpd];
-export { which };

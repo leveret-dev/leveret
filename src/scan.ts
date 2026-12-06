@@ -3,10 +3,11 @@ import { basename, dirname, join, matchesGlob, resolve } from "node:path";
 import { buildChangeManifest, validateChangeManifestCheckout, type ChangeManifest } from "./change-evidence.js";
 import { parseSarif } from "./sarif.js";
 import { baseFindingKeys, consumeKey, findingKey } from "./delta.js";
-import { ENGINES, goModuleRoot, which, type Engine, type ScanContext } from "./engines/registry.js";
+import { ENGINES, goModuleRoot, type Engine, type ScanContext } from "./engines/registry.js";
 import { engineSandbox, type EngineSandbox } from "./engines/sandbox.js";
+import { pathIsInside } from "./path.js";
 import type { ContainerRuntime } from "./runner/container.js";
-import { run } from "./exec.js";
+import { run, which } from "./exec.js";
 import type { EngineReport, Finding, ScanResult } from "./findings.js";
 import { applyMemory } from "./memory.js";
 import { filterFindings, loadProfile, scopeFiles, type Profile } from "./profile.js";
@@ -73,8 +74,9 @@ async function runEngines(
   const findings: Finding[] = [];
   // Opened once per tree, on first use: a scan whose built-in engines all deselect starts no container.
   let sandbox: Promise<EngineSandbox | { missing: string }> | undefined;
-  const openSandbox = (rules: string[]) => sandbox ??= engineSandbox([ctx.repo, ...rules.map((rule) => dirname(rule))], runtime);
-  const allRules = wanted.flatMap((engine) => profile.engines[engine.id]?.rules?.map((r) => resolve(headRepo, r)) ?? []);
+  // The rules root whole: an ast-grep config names rule directories beside it. A rule outside it brings its own directory.
+  const ruleDirs = wanted.flatMap((engine) => profile.engines[engine.id]?.rules?.map((r) => dirname(resolve(headRepo, r))) ?? []).filter((dir) => !pathIsInside(headRepo, dir));
+  const openSandbox = () => sandbox ??= engineSandbox([ctx.repo, headRepo, ...ruleDirs], runtime);
   await Promise.all(
     wanted.map(async (engine) => {
       const startedAt = Date.now();
@@ -91,13 +93,11 @@ async function runEngines(
       }
       if (ENGINES.includes(engine)) {
         // Built-in engines run only from the tools volume, in the sandbox: never from the host's PATH.
-        const opened = await openSandbox(allRules);
-        const missing = "missing" in opened ? opened.missing : opened.engines[engine.bin] ? undefined : `${engine.bin} is not on the tools volume: run \`leveret-serena install\``;
-        if (missing) {
-          reports?.push({ engine: engine.id, status: "missing", detail: missing, selectedFiles: selected, durationMs: Date.now() - startedAt });
-          return;
-        }
-        ectx.sandbox = opened as EngineSandbox;
+        const opened = await openSandbox();
+        const missing = (detail: string) => reports?.push({ engine: engine.id, status: "missing", detail, selectedFiles: selected, durationMs: Date.now() - startedAt });
+        if ("missing" in opened) return void missing(opened.missing);
+        if (!opened.engines[engine.bin]) return void missing(`${engine.bin} is not on the tools volume: run \`leveret-serena install\``);
+        ectx.sandbox = opened;
       } else if (!(await which(engine.bin)) && !existsSync(join(ctx.repo, engine.bin))) {
         // custom engines may name a repo-local script rather than a PATH binary
         reports?.push({ engine: engine.id, status: "missing", detail: `${engine.bin} not on PATH`, selectedFiles: selected, durationMs: Date.now() - startedAt });

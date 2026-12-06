@@ -1,8 +1,6 @@
 import { execFile, spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
-import { createHash, randomBytes } from "node:crypto";
+import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { currentAuditTrace } from "./audit.js";
 
 export interface ExecResult {
@@ -194,12 +192,6 @@ export function runStreaming(cmd: string, args: string[], cwd: string, opts?: St
       else resolveResult(result);
     });
   });
-}
-
-/** Unique scratch path: the MCP server is one long-lived process serving
- * concurrent calls, so pid alone collides — always add entropy. */
-export function scratchPath(prefix: string): string {
-  return join(tmpdir(), `${prefix}-${process.pid}-${randomBytes(4).toString("hex")}`);
 }
 
 export function which(cmd: string): Promise<boolean> {

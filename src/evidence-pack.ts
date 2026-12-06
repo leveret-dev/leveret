@@ -502,7 +502,9 @@ async function analyzerFacts(options: CreateEvidencePackOptions, leads: Evidence
     const sources = await ruleSources(options.rulesRoot ?? options.repo, profileConfig.rules ?? []);
     const definition = engine ? { id: engine.id, bin: engine.bin, select: String(engine.select), scan: String(engine.scan) } : custom?.source ?? { id, unavailable: true };
     // Built-in engines run from the tools volume; only a custom engine's command is on the host.
-    const executable = !applicable ? null : engine ? engineIdentity(engine.bin, await (versions ??= engineVersions(options.runtime))) : custom?.bin ? await executableIdentity(custom.bin, options.repo) : null;
+    let executable: ExecutableIdentity | null = null;
+    if (applicable && engine) executable = engineIdentity(engine.bin, await (versions ??= engineVersions(options.runtime)));
+    else if (applicable && custom?.bin) executable = await executableIdentity(custom.bin, options.repo);
     const analyzerLeadIds = leads.filter((lead) => lead.engine === id).map((lead) => lead.evidenceId);
     const statusEvidence = evidenceId("analyzer", { id, report, baseError });
     const suppressed = options.scan.suppressed.filter((entry) => entry.rule.startsWith(`${id}/`)).reduce((count, entry) => count + entry.count, 0);

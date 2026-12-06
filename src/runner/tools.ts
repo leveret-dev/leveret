@@ -316,7 +316,7 @@ export async function buildLeveretTools(options: LeveretToolsOptions): Promise<L
         const paths = params.paths
           ? await Promise.all(params.paths.map(async (path) => relative(repo, await jailedPath(repo, path))))
           : undefined;
-        return json(await astSearch({ repo, pattern: params.pattern, lang: params.lang, paths }));
+        return json(await astSearch({ repo, pattern: params.pattern, lang: params.lang, paths, runtime: options.runtime }));
       },
     }),
     tool({
