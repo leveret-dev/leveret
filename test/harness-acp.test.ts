@@ -190,7 +190,7 @@ handlers["session/set_config_option"] = (m) => reply(m.id, { configOptions: m.pa
 });
 
 describe("AcpHarness permissions", () => {
-  it("allows Leveret's tools and read-only kinds once, and rejects anything that writes or executes", async () => {
+  it("allows Leveret's tools, execute and read-only kinds once, and rejects anything that writes", async () => {
     const fake = fakeAgent(`
 const options = [
   { optionId: "yes-always", name: "Always", kind: "allow_always" },
@@ -199,7 +199,7 @@ const options = [
   { optionId: "never", name: "Never", kind: "reject_always" },
 ];
 const calls = [
-  { toolCallId: "1", kind: "execute", title: "rm -rf /" },
+  { toolCallId: "1", kind: "execute", title: "git status" },
   { toolCallId: "2", kind: "edit", title: "Edit AGENTS.md" },
   { toolCallId: "3", kind: "delete" },
   { toolCallId: "4", kind: "move" },
@@ -207,7 +207,7 @@ const calls = [
   { toolCallId: "6", kind: "read" },
   { toolCallId: "7", kind: "search" },
   { toolCallId: "8", kind: "fetch" },
-  { toolCallId: "9", kind: "execute", rawInput: { ServerName: "leveret", ToolName: "leveret_scan" } },
+  { toolCallId: "9", kind: "edit", rawInput: { ServerName: "leveret", ToolName: "leveret_scan" } },
   { toolCallId: "10", kind: "other", rawInput: { ServerName: "leveret", ToolName: "leveret_submit_phase" } },
   { toolCallId: "11", kind: "other", rawInput: { ServerName: "evil", ToolName: "leveret_scan" } },
   { toolCallId: "13", kind: "read", locations: [{ path: "/home/leveret/.grok/auth.json" }] },
@@ -218,7 +218,7 @@ const calls = [
 ];
 handlers["session/prompt"] = async (m) => {
   for (const toolCall of calls) await ask("session/request_permission", { sessionId: "s-1", toolCall, options });
-  await ask("session/request_permission", { sessionId: "s-1", toolCall: { toolCallId: "12", kind: "execute" }, options: [{ optionId: "ok", kind: "allow_once" }] });
+  await ask("session/request_permission", { sessionId: "s-1", toolCall: { toolCallId: "12", kind: "edit" }, options: [{ optionId: "ok", kind: "allow_once" }] });
   await ask("fs/write_text_file", { sessionId: "s-1", path: "/x", content: "y" });
   reply(m.id, { stopReason: "end_turn" });
 };`);
@@ -226,7 +226,7 @@ handlers["session/prompt"] = async (m) => {
     expect((await collect(session.runTurn("x", never))).at(-1)).toMatchObject({ status: "completed" });
     const answers = fake.record().messages.filter((m) => m.id !== undefined && m.id > 1000);
     expect(answers.map((m) => m.result?.outcome ?? (m as { error?: unknown }).error)).toEqual([
-      { outcome: "selected", optionId: "no" },
+      { outcome: "selected", optionId: "yes" },
       { outcome: "selected", optionId: "no" },
       { outcome: "selected", optionId: "no" },
       { outcome: "selected", optionId: "no" },
@@ -235,7 +235,7 @@ handlers["session/prompt"] = async (m) => {
       { outcome: "selected", optionId: "no" },
       { outcome: "selected", optionId: "no" },
       { outcome: "selected", optionId: "yes" },
-      // A Leveret name does not make a kind that executes acceptable.
+      // A Leveret name does not make a kind that writes acceptable.
       { outcome: "selected", optionId: "no" },
       { outcome: "selected", optionId: "yes" },
       { outcome: "selected", optionId: "no" },

@@ -8,20 +8,22 @@ const CLAUDE_FILE_TOOLS = ["Read", "Grep", "Glob"];
 const CLAUDE_WEB_TOOLS = ["WebFetch", "WebSearch"];
 export const CLAUDE_READ_ONLY_TOOLS = [...CLAUDE_FILE_TOOLS, ...CLAUDE_WEB_TOOLS];
 /**
- * The only built-ins in the model's context: the read-only ones, and ToolSearch, behind which Claude Code may
- * defer MCP tools. Every other built-in (writes, shell, subagents, skills, scheduling) never loads.
+ * Built-ins offered in the model's context: read-only file/web tools, ToolSearch (behind which Claude Code may
+ * defer MCP tools), and Agent (subagents, which inherit the parent's tool and path rules). Inside the container,
+ * Bash is also enabled (the container is the sandbox); on the host (`--sandbox=none`), Bash stays off so
+ * path-scoped Read rules continue to confine file access. File-editing built-ins never load.
  */
-export const CLAUDE_TOOLS = [...CLAUDE_READ_ONLY_TOOLS, "ToolSearch"];
+export const CLAUDE_TOOLS = [...CLAUDE_READ_ONLY_TOOLS, "ToolSearch", "Agent"];
 
 /**
- * The allow rules of the read-only built-ins. In the container, its mounts confine them. On the host
+ * The allow rules of the built-ins. In the container, its mounts confine them and Bash is allowed. On the host
  * (`--sandbox=none`) the file tools are confined by path, so under `dontAsk` every other host path is denied;
  * a `Read` rule also covers Grep and Glob, and `//` marks an absolute path.
  */
-function readRules(o: HarnessOpenOptions, contained: boolean): string[] {
+function allowRules(o: HarnessOpenOptions, contained: boolean): string[] {
   const web = o.web === "off" ? [] : CLAUDE_WEB_TOOLS;
-  if (contained) return [...CLAUDE_FILE_TOOLS, ...web];
-  return [...(o.readable ?? [o.cwd]).flatMap((path) => [`Read(/${path})`, `Read(/${path}/**)`]), ...web];
+  if (contained) return [...CLAUDE_FILE_TOOLS, ...web, "Agent", "Bash"];
+  return [...(o.readable ?? [o.cwd]).flatMap((path) => [`Read(/${path})`, `Read(/${path}/**)`]), ...web, "Agent"];
 }
 
 /**
@@ -51,8 +53,8 @@ export function claudeArgs(o: HarnessOpenOptions, contained = false): string[] {
     `--mcp-config=${JSON.stringify(mcp)}`,
     "--no-session-persistence",
     "--permission-mode", "dontAsk",
-    `--tools=${(o.web === "off" ? CLAUDE_TOOLS.filter((tool) => !CLAUDE_WEB_TOOLS.includes(tool)) : CLAUDE_TOOLS).join(",")}`,
-    `--allowedTools=${[...readRules(o, contained), "mcp__leveret__*"].join(",")}`,
+    `--tools=${[...(o.web === "off" ? CLAUDE_TOOLS.filter((tool) => !CLAUDE_WEB_TOOLS.includes(tool)) : CLAUDE_TOOLS), ...(contained ? ["Bash"] : [])].join(",")}`,
+    `--allowedTools=${[...allowRules(o, contained), "mcp__leveret__*"].join(",")}`,
     // The login sits outside the working directory, but in the container the `Read` allow rule above covers
     // every path; a path-scoped deny rule wins over it (and applies to Grep and Glob as well). /proc holds
     // every process's environment and open files, and /dev/fd links to the reading process's open files.

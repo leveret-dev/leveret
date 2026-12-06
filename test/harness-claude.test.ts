@@ -65,9 +65,9 @@ describe("ClaudeHarness", () => {
       `--mcp-config=${JSON.stringify({ mcpServers: { leveret: { type: "stdio", command: "/usr/bin/node", args: ["/opt/leveret/mcp-stdio.js"] } } })}`,
       "--no-session-persistence",
       "--permission-mode", "dontAsk",
-      // Exactly these built-ins load; on the host the file tools may read only work/, the checkout and the docs.
-      "--tools=Read,Grep,Glob,WebFetch,WebSearch,ToolSearch",
-      "--allowedTools=Read(//run/work),Read(//run/work/**),Read(//src/repo),Read(//src/repo/**),WebFetch,WebSearch,mcp__leveret__*",
+      // Read-only built-ins plus ToolSearch and Agent; Bash is enabled only in the container so host reads stay path-confined.
+      "--tools=Read,Grep,Glob,WebFetch,WebSearch,ToolSearch,Agent",
+      "--allowedTools=Read(//run/work),Read(//run/work/**),Read(//src/repo),Read(//src/repo/**),WebFetch,WebSearch,Agent,mcp__leveret__*",
       // The login directory and /proc (the processes' environments) are denied by path: `//` marks an absolute path.
       "--disallowedTools=Read(//home/leveret/.claude/**),Read(//proc/**),Read(//dev/fd/**)",
     ]);
@@ -292,7 +292,8 @@ setInterval(() => {}, 1000);
     expect(events.at(-1)).toMatchObject({ type: "terminal", status: "completed" });
     expect(calls).toEqual([{ command: fake.command, cwd: dir }]);
     const argv = fake.record().argv;
-    expect(argv).toContain("--allowedTools=Read,Grep,Glob,WebFetch,WebSearch,mcp__leveret__*");
+    expect(argv).toContain("--tools=Read,Grep,Glob,WebFetch,WebSearch,ToolSearch,Agent,Bash");
+    expect(argv).toContain("--allowedTools=Read,Grep,Glob,WebFetch,WebSearch,Agent,Bash,mcp__leveret__*");
     expect(argv).toContain("--disallowedTools=Read(//home/leveret/.claude/**),Read(//proc/**),Read(//dev/fd/**)");
   });
 });
@@ -301,7 +302,7 @@ describe("Claude Code with web access off", () => {
   it("loads and allows neither WebFetch nor WebSearch, in the container or on the host", () => {
     for (const contained of [true, false]) {
       const args = claudeArgs({ ...open, web: "off" }, contained);
-      expect(args).toContain("--tools=Read,Grep,Glob,ToolSearch");
+      expect(args).toContain(contained ? "--tools=Read,Grep,Glob,ToolSearch,Agent,Bash" : "--tools=Read,Grep,Glob,ToolSearch,Agent");
       expect(args.find((arg) => arg.startsWith("--allowedTools="))).not.toMatch(/Web/);
     }
   });

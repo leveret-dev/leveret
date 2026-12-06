@@ -6,10 +6,10 @@ import { appendTail, exitMessage, graceKill, localLauncher, ZERO_USAGE, type Har
 
 /** The name Leveret's MCP server gets in `session/new`; tool calls on it are pre-approved. */
 export const ACP_MCP_SERVER = "leveret";
-/** ACP tool kinds that write or execute: refused, whatever the call is named. */
-const REFUSED_KINDS = new Set(["edit", "delete", "move", "execute"]);
-/** ACP tool kinds that neither write nor execute; their permission requests are allowed. */
-const READ_ONLY_KINDS = new Set(["read", "search", "think", "fetch"]);
+/** ACP tool kinds that write files: refused, whatever the call is named. */
+const REFUSED_KINDS = new Set(["edit", "delete", "move"]);
+/** ACP tool kinds that are allowed once per request (reads/searches are still path-checked; execute runs inside the container or host sandbox). */
+const ALLOWED_KINDS = new Set(["read", "search", "think", "fetch", "execute"]);
 /** Read-only kinds that touch files: allowed only when every path they name is readable. */
 const FILE_KINDS = new Set(["read", "search"]);
 /** Input fields that may name a path, whatever an agent calls them (`path`, `AbsolutePath`, `paths`, `dir_path`...). */
@@ -82,10 +82,10 @@ function realPath(path: string): string {
 }
 
 /**
- * Answers `session/request_permission`: rejection for anything that writes or executes, whatever its name;
- * once-only approval for Leveret's MCP tools and for read-only kinds, except a read or search that names no
- * path or one outside `readable` (paths relative to `cwd`, symlinks resolved), such as the agent's own login
- * in the per-run home. A persistent "always" choice is never picked.
+ * Answers `session/request_permission`: rejection for anything that writes (`edit`, `delete`, `move`), whatever
+ * its name; once-only approval for Leveret's MCP tools, `execute`, and read-only kinds, except a read or search
+ * that names no path or one outside `readable` (paths relative to `cwd`, symlinks resolved), such as the agent's
+ * own login in the per-run home. A persistent "always" choice is never picked.
  */
 export function permissionOutcome(params: Json, cwd: string, readable: readonly string[]): Json {
   const toolCall = record(params.toolCall);
@@ -103,7 +103,7 @@ export function permissionOutcome(params: Json, cwd: string, readable: readonly 
     kind === MCP_KIND ? acpToolName(toolCall).startsWith(`${ACP_MCP_SERVER}.`)
       // A read or search naming no path Leveret can check is refused.
       : FILE_KINDS.has(kind) ? paths.length > 0 && paths.every(inside)
-      : READ_ONLY_KINDS.has(kind)
+      : ALLOWED_KINDS.has(kind)
   );
   const option = allowed ? options.find((o) => o.kind === "allow_once") : options.find((o) => o.kind === "reject_once") ?? options.find((o) => o.kind === "reject_always");
   return { outcome: option ? { outcome: "selected", optionId: option.optionId } : { outcome: "cancelled" } };

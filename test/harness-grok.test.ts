@@ -55,11 +55,11 @@ describe("GrokHarness", () => {
     const rec = fake.record();
     expect(rec.argv).toEqual([
       "--sandbox", "read-only",
-      "--no-subagents", "--no-memory", "--no-plan",
+      "--no-memory", "--no-plan",
       "--permission-mode", "dontAsk",
-      "--tools", "read_file,list_dir,grep,web_search,web_fetch",
-      "--allow", "MCPTool(leveret__*)", "--allow", "WebFetch",
-      "--deny", "Bash", "--deny", "Edit",
+      "--tools", "read_file,list_dir,grep,bash,task,web_search,web_fetch",
+      "--allow", "MCPTool(leveret__*)", "--allow", "Bash", "--allow", "WebFetch",
+      "--deny", "Edit",
       "--deny", "MCPTool([!l]*)", "--deny", "MCPTool(l[!e]*)", "--deny", "MCPTool(le[!v]*)", "--deny", "MCPTool(lev[!e]*)", "--deny", "MCPTool(leve[!r]*)",
       "--deny", "MCPTool(lever[!e]*)", "--deny", "MCPTool(levere[!t]*)", "--deny", "MCPTool(leveret[!_]*)", "--deny", "MCPTool(leveret_[!_]*)",
       "--deny", "Read(/home/leveret/.grok/**)", "--deny", "Read(/proc/**)", "--deny", "Read(/dev/fd/**)",
@@ -71,7 +71,7 @@ describe("GrokHarness", () => {
     expect(rec.env).toEqual({
       PATH: "/usr/bin:/bin", XAI_API_KEY: "k", LEVERET_MCP_SOCKET: "/run/leveret/mcp.sock", LEVERET_MCP_TOKEN: TOKEN,
       HOME: "/home/leveret", GROK_HOME: "/home/leveret/.grok",
-      GROK_DISABLE_AUTOUPDATER: "1", GROK_SUBAGENTS: "0", GROK_MEMORY: "0", GROK_WRITE_FILE: "0", GROK_WEB_FETCH: "1",
+      GROK_DISABLE_AUTOUPDATER: "1", GROK_MEMORY: "0", GROK_WRITE_FILE: "0", GROK_WEB_FETCH: "1",
       GROK_CURSOR_SKILLS_ENABLED: "0", GROK_CURSOR_RULES_ENABLED: "0", GROK_CURSOR_AGENTS_ENABLED: "0", GROK_CURSOR_MCPS_ENABLED: "0", GROK_CURSOR_HOOKS_ENABLED: "0",
       GROK_CLAUDE_SKILLS_ENABLED: "0", GROK_CLAUDE_RULES_ENABLED: "0", GROK_CLAUDE_AGENTS_ENABLED: "0", GROK_CLAUDE_MCPS_ENABLED: "0", GROK_CLAUDE_HOOKS_ENABLED: "0",
     });
@@ -218,7 +218,7 @@ describe("Grok Build with web access off", () => {
   it("removes its web search and web fetch tools and their allow rule, and only then", () => {
     const off = grokArgs({ ...open, web: "off" }, true);
     expect(off).toContain("--disable-web-search");
-    expect(off[off.indexOf("--tools") + 1]).toBe("read_file,list_dir,grep");
+    expect(off[off.indexOf("--tools") + 1]).toBe("read_file,list_dir,grep,bash,task");
     expect(off).not.toContain("WebFetch");
     expect(grokArgs(open, true)).not.toContain("--disable-web-search");
   });

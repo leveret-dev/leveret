@@ -60,7 +60,7 @@ describe.skipIf(!installed)("Claude Code with --sandbox=none", () => {
     // The built-ins offered: the request's tools, and the deferred ones listed by name for ToolSearch.
     const listed = (JSON.parse(body) as { tools: Array<{ name: string }> }).tools.map((tool) => tool.name);
     const deferred = /to load tool schemas before calling them:\\n((?:\w+\\n)+)/.exec(body)?.[1]!.split("\\n").filter(Boolean) ?? [];
-    expect([...listed, ...deferred].filter((name) => name !== "DeferredToolPlaceholder").sort()).toEqual(["Glob", "Grep", "Read", "ToolSearch", "WebFetch", "WebSearch"]);
+    expect([...listed, ...deferred].filter((name) => name !== "DeferredToolPlaceholder").sort()).toEqual(["Agent", "Glob", "Grep", "Read", "ToolSearch", "WebFetch", "WebSearch"]);
     expect(body).toContain("INSIDE_CONTENT");
     expect(body).not.toContain("OUTSIDE_CONTENT");
     expect(body).not.toContain("found.glob");
