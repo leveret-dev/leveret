@@ -462,9 +462,12 @@ whether the comparison holds on other models. Lens and area texts, briefs and re
 Fable runs. Two differences: `ui-behaviour` was left out of the separate-lens runs (fourteen lenses per run, not
 fifteen), because R11 has no UI in scope; and the probe and rules stages of v8 were not run, so only recall is
 measured. The merges ran on Fable, except Astra run A, Sol runs A and B, and all five Grok runs, which ran on
-Opus 5.5 because Fable had hit its usage limit. Each model's runs were scored by one GPT-6.2 Astra scorer with the
-brief used for the one-standard scoring of the Fable runs above. Files: [`runs/pfb3517-gpt/`](runs/pfb3517-gpt/)
-and [`runs/pfb3517-grok/`](runs/pfb3517-grok/).
+Opus 5.5 because Fable had hit its usage limit. Grok 4.7 ran through T3 Code's `cursor` (Grok Build)
+provider at its defaults (`reasoning_effort: high`, `contextWindow: 500k`, `fastMode: true`); three of its
+43 pre-walk scouts (`v8/A/concurrency`, `v8/B/external-contracts`, `v9/2/boundaries`) failed on a Claude
+API rate limit and those three reviewers ran without a scout list. Each model's runs were scored by one
+GPT-6.2 Astra scorer with the brief used for the one-standard scoring of the Fable runs above. Files:
+[`runs/pfb3517-gpt/`](runs/pfb3517-gpt/) and [`runs/pfb3517-grok/`](runs/pfb3517-grok/).
 
 Found of the 46-issue pool:
 
@@ -483,7 +486,8 @@ The Fable column is the one-standard scoring from the v9 section.
   the v9 conclusion that the number of reviewers, not one lens per reviewer, explains recall holds for Fable only.
 - **Sol matches Fable with separate lenses** (35 against 34 per run, 40 against 39 joined) and falls behind it
   with areas. Astra sits below both, and Grok 4.7 is lowest in every setup (though Grok found `I1`, buffered TCP
-  frames starving the event loop, in every run where Fable, Sol and Astra all missed it).
+  frames starving the event loop, in every run where Fable, Sol and Astra never scored `found` on it; Fable v9
+  run 2 had a `mention` at `R2-21`).
 - **Majors:** every separate-lens run on every model found all four. Astra missed one major in two of its three
   area runs, and Grok missed one major (`I14`, unbounded per-query timeout logging) in all three area runs.
 - **Repeat runs:** joining the two separate-lens runs added five or six issues on Fable, Sol and Astra, and two
