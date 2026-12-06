@@ -248,6 +248,8 @@ describe.skipIf(skip !== undefined)("harness isolation against a mock provider",
       // Leveret's standing instructions reach the model: Claude's user-level CLAUDE.md, Codex's work/AGENTS.md.
       expect(model.some((request) => request.body.includes(STANDING))).toBe(true);
       if (harness === "claude") expect(model.at(-1)!.body).toContain("export const x = 1;");
+      // Hooks were on for Codex: Leveret's Stop hook reminded it.
+      if (harness === "codex") expect(model.some((request) => request.body.includes("REMINDER_TEXT"))).toBe(true);
       for (const request of requests) expect(request.body).not.toContain(MARK);
       expect(ran).toEqual([]);
     });
