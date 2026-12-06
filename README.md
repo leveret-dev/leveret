@@ -142,22 +142,30 @@ MCP tools: `scan`, `ast_search` (structural search via ast-grep), `context`
 ## The reviewer toolbelt
 
 The engines and structural indexes are capabilities of the reviewer, not the
-reviewed repository: install them beside Leveret. Full belt:
-`semgrep`, `gitleaks`, `shellcheck`, `ruff`, `actionlint`, `zizmor`,
-`osv-scanner`, `govulncheck`, `typos`, `jscpd`, `ast-grep`, `lizard`, and a pre-staged Serena
-LSP volume for semantic navigation: `leveret-serena install` downloads Serena, its
-language servers and their toolchains into the `leveret-serena` volume once, naming
-each server and its license first, and every review mounts it read-only into
-Serena's own no-network container ([details](docs/app.md)). Runtime downloads are
-refused.
+reviewed repository. `leveret-serena install` puts them all in the `leveret-tools`
+volume once: the scan engines (`semgrep`, `gitleaks`, `shellcheck`, `ruff`,
+`actionlint`, `zizmor`, `osv-scanner`, `govulncheck`, `typos`, `jscpd`, `ast-grep`,
+`lizard`) at pinned versions, release binaries checked against their SHA-256, and
+Serena with its language servers and their toolchains, naming each server and its
+license first. Every review mounts the volume read-only. Serena runs in its own
+no-network container ([details](docs/app.md)), and each engine command runs in a
+container of its own: no capabilities, a read-only root, only `/tmp` writable, the
+checkout mounted read-only, and no network. Engines never run from the host's
+`PATH`: without the volume (or a container runtime) each one reports `missing`.
+Runtime downloads are refused.
 
-`govulncheck` also needs the `go` command. It runs with `GOTOOLCHAIN=local`, `CGO_ENABLED=0` and
-`GOWORK=off`. It refuses a checkout holding a symlink whose target is outside the repository, or
-a FIFO or device, anywhere outside `.git`, and a `go.mod` with a local `replace` outside it. A module whose `go.mod` asks for a newer Go than the installed one, or that needs a
-`go.work` or a package made only of cgo files to build, fails as an engine error; call sites in
-cgo files are not seen. It downloads the reviewed module's dependencies through the
-configured Go proxy; set `GOPRIVATE` (with `go env -w` when `LEVERET_SANITIZE_CHILD_ENV=1` strips
-the environment) so private module paths stay off the public proxy.
+semgrep's registry rule packs and osv-scanner's vulnerability databases are fetched
+onto the volume at install time; re-run `leveret-serena install` to refresh them.
+`govulncheck` is the one engine with network access: it downloads the reviewed
+module's dependencies, and its container reaches only `proxy.golang.org`,
+`sum.golang.org` and `vuln.go.dev`, through the same egress proxy as a review without
+web access. Dependencies only reachable elsewhere (private modules) fail as an engine
+error. It runs with `GOTOOLCHAIN=local`, `CGO_ENABLED=0` and `GOWORK=off`. It refuses
+a checkout holding a symlink whose target is outside the repository, or a FIFO or
+device, anywhere outside `.git`, and a `go.mod` with a local `replace` outside it. A
+module whose `go.mod` asks for a newer Go than the volume's, or that needs a
+`go.work` or a package made only of cgo files to build, fails as an engine error;
+call sites in cgo files are not seen.
 
 Before autonomous model work, Leveret warms one Serena symbol query per
 detected installed language. Missing indexes fail closed by default; set

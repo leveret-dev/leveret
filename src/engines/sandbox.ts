@@ -1,0 +1,135 @@
+import { randomBytes } from "node:crypto";
+import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { run, type ExecResult, type ExecutableIdentity } from "../exec.js";
+import {
+  containerIdentity, DEFAULT_CONTAINER_LIMITS, EGRESS_PROXY_ENV, EGRESS_PROXY_PORT, egressProxyArgs, hostAddresses, LEVERET_IMAGE, LEVERET_PACKAGE_DIR,
+  netLockArgs, PROXY_READY, PROXY_UID, resolveSandbox, runtimeCall, TOOLS_VOLUME, trackContainer, volume, type ContainerIdentity, type ContainerRuntime,
+} from "../runner/container.js";
+import { LSP_ROOT } from "../runner/serena-catalog.js";
+import { ENGINE_BIN, ENGINE_ENVIRONMENT } from "./catalog.js";
+
+/** Where `leveret-serena install` records what it installed and verified. */
+export const TOOLS_MANIFEST = `${LSP_ROOT}/home/leveret-lsp-manifest.json`;
+
+export interface EngineRunOptions {
+  /** Added to `ENGINE_ENVIRONMENT`. */
+  env?: Record<string, string>;
+  /** Hosts (`host[:port]`) the command may reach through the egress proxy; without them it has no network. */
+  egress?: readonly string[];
+}
+
+export interface EngineSandbox {
+  /** Engine binaries on the tools volume that passed the install's offline check, with their pinned versions. */
+  engines: Readonly<Record<string, string>>;
+  /** Runs an engine command in a container of its own; host paths keep their place, mounted read-only. */
+  run(cmd: string, args: string[], cwd: string, options?: EngineRunOptions): Promise<ExecResult>;
+}
+
+const identities = new Map<ContainerRuntime, Promise<ContainerIdentity>>();
+
+/** The engine versions the tools volume records, or why there are none. */
+export async function toolsEngines(runtime: ContainerRuntime): Promise<Record<string, string>> {
+  // A missing named volume would be created empty by the run below; say what to do instead.
+  await runtimeCall(runtime, ["volume", "inspect", TOOLS_VOLUME]).catch(() => {
+    throw new Error(`no ${TOOLS_VOLUME} volume: run \`leveret-serena install\``);
+  });
+  const text = await runtimeCall(runtime, ["run", "--rm", "--pull", "never", "--network", "none", "--mount", `type=volume,src=${TOOLS_VOLUME},dst=${LSP_ROOT},readonly`, LEVERET_IMAGE, "cat", TOOLS_MANIFEST])
+    .catch(() => { throw new Error(`the ${TOOLS_VOLUME} volume has no manifest: run \`leveret-serena install\``); });
+  const engines = (JSON.parse(text) as { engines?: unknown }).engines;
+  if (!engines || typeof engines !== "object") throw new Error(`the ${TOOLS_VOLUME} volume has no scan engines: run \`leveret-serena install\``);
+  return engines as Record<string, string>;
+}
+
+/** The engine versions on the tools volume, or none when there is no volume or runtime here. */
+export async function engineVersions(runtime?: ContainerRuntime): Promise<Record<string, string>> {
+  try {
+    return await toolsEngines(runtime ?? resolveSandbox({ runtime: process.env.LEVERET_CONTAINER_RUNTIME }));
+  } catch {
+    return {};
+  }
+}
+
+/** A built-in engine's identity: the pinned version the tools volume verified. */
+export function engineIdentity(bin: string, versions: Readonly<Record<string, string>>): ExecutableIdentity {
+  const version = versions[bin];
+  return version ? { command: bin, available: true, path: `${ENGINE_BIN}/${bin}`, version } : { command: bin, available: false };
+}
+
+/** The directories a command needs: each path, and the git directory a linked worktree's `.git` file points to. */
+export function engineMounts(paths: readonly string[]): string[] {
+  const mounts = new Set<string>();
+  for (const path of paths) {
+    if (!existsSync(path)) continue;
+    const real = realpathSync(path);
+    mounts.add(real);
+    const dotGit = join(real, ".git");
+    if (existsSync(dotGit) && statSync(dotGit).isFile()) {
+      // gitdir: <repo>/.git/worktrees/<name>; the shared objects and refs sit two levels up.
+      const match = /^gitdir: (.+)$/m.exec(readFileSync(dotGit, "utf8"));
+      const common = match && resolve(real, match[1]!.trim(), "../..");
+      if (common && existsSync(common)) mounts.add(realpathSync(common));
+    }
+  }
+  return [...mounts].sort();
+}
+
+/**
+ * Opens the engine sandbox over `paths` (the checkout, rule packs): each engine command runs in a fresh container with
+ * no capabilities, a read-only root and only /tmp writable, the tools volume and `paths` mounted read-only, and no
+ * network unless it names egress hosts. Returns the reason instead when engines cannot run here.
+ */
+export async function engineSandbox(paths: readonly string[], runtime?: ContainerRuntime): Promise<EngineSandbox | { missing: string }> {
+  try {
+    const chosen = runtime ?? resolveSandbox({ runtime: process.env.LEVERET_CONTAINER_RUNTIME });
+    const engines = await toolsEngines(chosen);
+    let identity = identities.get(chosen);
+    if (!identity) identities.set(chosen, identity = containerIdentity(chosen));
+    const id = await identity;
+    const mounts = engineMounts(paths).flatMap((path) => volume(path, path, true));
+    return { engines, run: (cmd, args, cwd, options) => (options?.egress?.length ? runWithEgress : runOffline)(chosen, id, mounts, cmd, args, cwd, options) };
+  } catch (error) {
+    return { missing: (error as Error).message };
+  }
+}
+
+function confinement(id: ContainerIdentity, mounts: string[]): string[] {
+  const memory = DEFAULT_CONTAINER_LIMITS.memory;
+  return [
+    "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--user", id.user, ...(id.keepId ? ["--userns", "keep-id"] : []),
+    "--read-only", "--tmpfs", "/tmp:size=2g,exec", "--pids-limit", "512", "--memory", memory, "--memory-swap", memory,
+    "--mount", `type=volume,src=${TOOLS_VOLUME},dst=${LSP_ROOT},readonly`, ...mounts,
+  ];
+}
+
+const environment = (extra?: Record<string, string>): string[] => Object.entries({ ...ENGINE_ENVIRONMENT, ...extra }).flatMap(([key, value]) => ["-e", `${key}=${value}`]);
+
+function runOffline(runtime: ContainerRuntime, id: ContainerIdentity, mounts: string[], cmd: string, args: string[], cwd: string, options?: EngineRunOptions): Promise<ExecResult> {
+  return run(runtime, ["run", "--rm", "--init", "--pull", "never", "--network", "none", ...confinement(id, mounts), "-w", cwd, ...environment(options?.env), LEVERET_IMAGE, cmd, ...args], "/");
+}
+
+/**
+ * A container with a network, locked like a review's without web access (container/net-lock.sh): only the egress
+ * proxy's uid leaves it, and the proxy lets through only `options.egress`.
+ */
+async function runWithEgress(runtime: ContainerRuntime, id: ContainerIdentity, mounts: string[], cmd: string, args: string[], cwd: string, options: EngineRunOptions | undefined): Promise<ExecResult> {
+  if (id.user.split(":")[0] === String(PROXY_UID)) throw new Error(`the engine would run as uid ${PROXY_UID}, the egress proxy's: run Leveret as another user`);
+  const proxy = join(LEVERET_PACKAGE_DIR, "dist/runner/egress-proxy.js");
+  if (!existsSync(proxy)) throw new Error(`${proxy} is missing: build Leveret with \`npm run build\``);
+  const spec = { name: `leveret-engine-${randomBytes(6).toString("hex")}`, image: LEVERET_IMAGE, packageDir: LEVERET_PACKAGE_DIR };
+  const removeEngine = trackContainer(spec.name, runtime);
+  let removeProxy = async () => {};
+  try {
+    await runtimeCall(runtime, ["run", "-d", "--rm", "--init", "--pull", "never", "--name", spec.name, ...confinement(id, mounts), LEVERET_IMAGE, "sleep", "infinity"]);
+    await runtimeCall(runtime, netLockArgs(spec, hostAddresses(), PROXY_UID));
+    removeProxy = trackContainer(`${spec.name}-egress`, runtime);
+    await runtimeCall(runtime, egressProxyArgs(spec, options!.egress!));
+    await runtimeCall(runtime, ["exec", "--user", id.user, spec.name, "node", "-e", PROXY_READY, String(EGRESS_PROXY_PORT)])
+      .catch((error: Error) => { throw new Error(`the egress proxy did not start: ${error.message}`); });
+    return await run(runtime, ["exec", "--user", id.user, "-w", cwd, ...environment({ ...EGRESS_PROXY_ENV, ...options?.env }), spec.name, cmd, ...args], "/");
+  } finally {
+    // The proxy shares the engine container's network namespace: it goes first.
+    await removeProxy();
+    await removeEngine();
+  }
+}

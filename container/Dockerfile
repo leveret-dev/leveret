@@ -9,10 +9,10 @@
 # The base image is pinned by digest (the multi-architecture index), so a rebuild cannot change it silently;
 # a new digest is a change to the image.
 FROM node:22-bookworm-slim@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df9314debd6eb
-# iptables (with ip6tables) is used only by net-lock.sh, run from a separate helper container. curl runs the
+# iptables (with ip6tables) is used only by net-lock.sh, run from a separate helper container. git serves gitleaks, which reads commits. curl runs the
 # installers.
 RUN apt-get update \
- && apt-get install -y --no-install-recommends ca-certificates curl iptables ripgrep unzip \
+ && apt-get install -y --no-install-recommends ca-certificates curl iptables git ripgrep unzip \
  && rm -rf /var/lib/apt/lists/*
 COPY net-lock.sh /opt/net-lock.sh
 # Bundled runtimes (agy's Python among them) look for the CA bundle in other distributions' places.

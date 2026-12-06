@@ -1,4 +1,6 @@
-import { run, which } from "./exec.js";
+import { engineSandbox } from "./engines/sandbox.js";
+import { run } from "./exec.js";
+import type { ContainerRuntime } from "./runner/container.js";
 
 // Prioritization context for the review agent: not findings, signal. A function
 // with high complexity in a file churned thirty times this year deserves the
@@ -46,13 +48,15 @@ function parseLizard(csv: string): Map<string, FunctionInfo[]> {
   return byFile;
 }
 
-export async function context(opts: { repo: string; files: string[] }): Promise<FileContext[]> {
+export async function context(opts: { repo: string; files: string[]; runtime?: ContainerRuntime }): Promise<FileContext[]> {
   let functions: Map<string, FunctionInfo[]> | null = null;
   let lizardError: string | undefined;
-  if (!(await which("lizard"))) {
-    lizardError = "lizard not on PATH: complexity unavailable";
+  // lizard parses the checkout, so it runs in the engine sandbox like the scan engines.
+  const sandbox = await engineSandbox([opts.repo], opts.runtime);
+  if ("missing" in sandbox || !sandbox.engines.lizard) {
+    lizardError = `lizard unavailable (${"missing" in sandbox ? sandbox.missing : "not on the tools volume"}): complexity unavailable`;
   } else {
-    const lizard = await run("lizard", ["--csv", ...opts.files], opts.repo);
+    const lizard = await sandbox.run("lizard", ["--csv", ...opts.files], opts.repo);
     if (lizard.code === 0) {
       functions = parseLizard(lizard.stdout);
     } else {

@@ -9,7 +9,7 @@ import { basename, extname, join, relative } from "node:path";
 import { parse, stringify } from "yaml";
 import { SERENA_SERVERS } from "./serena-servers.js";
 import { LSP_ROOT, PYPI_SERVERS, SERENA_VERSION, pypiServerPath, toolchainEnvironment } from "./serena-catalog.js";
-import { runtimeCall, SERENA_PROJECT, SERENA_SETUP, SERENA_VOLUME, startSerenaContainer, type ContainerLimits, type ContainerRuntime } from "./container.js";
+import { runtimeCall, SERENA_PROJECT, SERENA_SETUP, TOOLS_VOLUME, startSerenaContainer, type ContainerLimits, type ContainerRuntime } from "./container.js";
 
 export interface SerenaManifest {
   /** The ids staged and verified, in catalog order. */
@@ -19,6 +19,8 @@ export interface SerenaManifest {
   /** Ids that were asked for and could not be staged or verified, with the reason. */
   unavailable?: Record<string, string>;
   serena_version?: string;
+  /** Scan engines that ran offline from the volume after the install, with their pinned versions. */
+  engines?: Record<string, string>;
 }
 
 export function parseSerenaManifest(text: string): SerenaManifest {
@@ -305,12 +307,12 @@ function serenaContainerEnvironment(): Record<string, string> {
   return { ...toolchainEnvironment(), ...OFFLINE_ENVIRONMENT, SERENA_HOME: "/tmp/home", HOME: "/tmp/home", XDG_CACHE_HOME: "/tmp/home/.cache", PYTHONPATH: `${LSP_ROOT}/leveret` };
 }
 
-/** Serena in its own container, from the `leveret-serena` volume (`leveret-serena install`). */
+/** Serena in its own container, from the `leveret-tools` volume (`leveret-serena install`). */
 export async function connectSerenaContainer(repo: string, runtimeRoot: string, runtime: ContainerRuntime, options: { limits?: ContainerLimits; timeoutMs?: number; manifest?: SerenaManifest } = {}): Promise<SerenaBridge> {
   const configDir = join(runtimeRoot, "serena-config");
   await mkdir(configDir);
   // A missing named volume would be created empty by the run below; say what to do instead.
-  await runtimeCall(runtime, ["volume", "inspect", SERENA_VOLUME]).catch(() => {
+  await runtimeCall(runtime, ["volume", "inspect", TOOLS_VOLUME]).catch(() => {
     throw new Error("no Serena volume: run `leveret-serena install`");
   });
   const container = await startSerenaContainer(runtime, { checkout: repo, configDir, ...(options.limits ? { limits: options.limits } : {}) });

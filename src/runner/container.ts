@@ -17,7 +17,7 @@ const RUNTIMES: readonly ContainerRuntime[] = ["podman", "docker"];
  * The harness image, built from `container/` by `npm run container:build`: no harness CLI inside (each comes from
  * the CLI store, src/runner/harness-install.ts). Bump the tag with any change to it, since it is part of the reviewer identity.
  */
-export const LEVERET_IMAGE = "leveret-harness:2";
+export const LEVERET_IMAGE = "leveret-harness:3";
 /**
  * Every harness container, update containers included, gets this hostname: Grok names its unpacked runtime after
  * the host, so only the same name lets a review reuse the stored runtime from its read-only mount.
@@ -197,7 +197,7 @@ export function containerLimits(env: Record<string, string | undefined>): Contai
   return cpus ? { memory, cpus } : { memory };
 }
 
-function volume(source: string, target: string, readOnly: boolean): string[] {
+export function volume(source: string, target: string, readOnly: boolean): string[] {
   // `-v` splits on ':'; refuse instead of mounting something else.
   if (source.includes(":") || target.includes(":")) throw new Error(`cannot mount a path containing ':': ${source}`);
   return ["-v", `${source}:${target}${readOnly ? ":ro" : ""}`];
@@ -252,7 +252,7 @@ export function runArgs(spec: ContainerSpec): string[] {
  * namespace with NET_ADMIN, installs the rules (container/net-lock.sh) and exits, so the harness
  * container itself never holds a capability that could undo them.
  */
-export function netLockArgs(spec: ContainerSpec, hostAddresses: string[], proxyUid?: number): string[] {
+export function netLockArgs(spec: Pick<ContainerSpec, "name" | "image">, hostAddresses: string[], proxyUid?: number): string[] {
   return [
     "run", "--rm", "--pull", "never", "--network", `container:${spec.name}`,
     "--cap-drop", "ALL", "--cap-add", "NET_ADMIN", "--cap-add", "NET_RAW", "--security-opt", "no-new-privileges", "--user", "0:0",
@@ -267,7 +267,7 @@ export function netLockArgs(spec: ContainerSpec, hostAddresses: string[], proxyU
  * package mounted. Under rootless Podman it keeps the default user namespace, as the net-lock helper does, so
  * the uid its rules name is this one.
  */
-export function egressProxyArgs(spec: ContainerSpec, allow: readonly string[]): string[] {
+export function egressProxyArgs(spec: Pick<ContainerSpec, "name" | "image" | "packageDir">, allow: readonly string[]): string[] {
   return [
     "run", "-d", "--rm", "--init", "--pull", "never", "--name", `${spec.name}-egress`, "--network", `container:${spec.name}`,
     "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--user", `${PROXY_UID}:${PROXY_UID}`,
@@ -279,7 +279,7 @@ export function egressProxyArgs(spec: ContainerSpec, allow: readonly string[]): 
 }
 
 /** Waits, as the harness user, until the egress proxy accepts connections on the container's loopback. */
-const PROXY_READY = 'const net = require("node:net"); const until = Date.now() + 15000; '
+export const PROXY_READY = 'const net = require("node:net"); const until = Date.now() + 15000; '
   + 'const attempt = () => net.connect(Number(process.argv[1]), "127.0.0.1").on("connect", function () { this.destroy(); process.exit(0); })'
   + '.on("error", () => Date.now() < until ? setTimeout(attempt, 100) : process.exit(1)); attempt();';
 
@@ -365,6 +365,15 @@ export function onSignal(cleanup: () => Promise<void>): () => void {
   hookExit();
   signalCleanups.add(cleanup);
   return () => signalCleanups.delete(cleanup);
+}
+
+/** Tracks a container started detached, so it is removed if the process exits first; returns its removal. */
+export function trackContainer(name: string, runtime: ContainerRuntime): () => Promise<void> {
+  live.set(name, runtime);
+  hookExit();
+  return async () => {
+    if (live.delete(name)) await runtimeCall(runtime, ["rm", "-f", name]).catch(() => {});
+  };
 }
 
 export interface Container {
@@ -485,8 +494,8 @@ export async function startContainer(options: StartContainerOptions): Promise<Co
   return { runtime, name: spec.name, launcher: containerLauncher(spec), ...(identity.owner ? { owner: identity.owner } : {}), ...(allow ? { egress: { allow } } : {}), stop };
 }
 
-/** The volume holding Serena, its language servers and their toolchains (`leveret-serena install`). */
-export const SERENA_VOLUME = "leveret-serena";
+/** The volume holding Serena, its language servers, their toolchains and the scan engines (`leveret-serena install`). */
+export const TOOLS_VOLUME = "leveret-tools";
 
 /** Where Serena sees the project inside its container: `cp --parents` keeps the checkout's mount path under it. */
 export const SERENA_PROJECT = "/tmp/leveret-project/leveret-checkout";
@@ -544,7 +553,7 @@ export async function startSerenaContainer(runtime: ContainerRuntime, options: {
       // Language servers keep caches and unpack helpers under /tmp (the home), and some run what they unpack there.
       "--read-only", "--tmpfs", "/tmp:size=4g,exec", "--pids-limit", "2048",
       "--memory", limits.memory, "--memory-swap", limits.memory, ...(limits.cpus ? ["--cpus", limits.cpus] : []),
-      "--mount", `type=volume,src=${SERENA_VOLUME},dst=/lsp,readonly`,
+      "--mount", `type=volume,src=${TOOLS_VOLUME},dst=/lsp,readonly`,
       ...volume(options.checkout, "/leveret-checkout", true),
       ...volume(options.configDir, "/config", true),
       LEVERET_IMAGE, "sleep", "infinity",

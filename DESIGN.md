@@ -449,7 +449,7 @@ hosts reachable, so a reviewer can then send what it reads only to its own provi
 account.
 
 Serena runs in a per-review container with no network, reading a disposable
-symlink tree of the checkout and the read-only `leveret-serena` volume, and writes
+symlink tree of the checkout and the read-only `leveret-tools` volume, and writes
 configuration/cache only under its own `/tmp`. Leveret creates a fresh
 `SERENA_HOME`, launches the symlink tree as the active project, and successfully queries one representative
 source file for every detected packaged language before exposing any model phase; a language whose query fails

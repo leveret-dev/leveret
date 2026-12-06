@@ -1,9 +1,11 @@
 import { existsSync, lstatSync, realpathSync } from "node:fs";
 import { readdir, realpath } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
-import { defaultChildEnvironment, run, scratchPath, which } from "../exec.js";
+import { which, type ExecResult } from "../exec.js";
 import { pathIsInside } from "../path.js";
 import type { Finding, Severity } from "../findings.js";
+import { GO_EGRESS, semgrepPack } from "./catalog.js";
+import type { EngineRunOptions, EngineSandbox } from "./sandbox.js";
 
 export interface ScanContext {
   repo: string;
@@ -15,6 +17,13 @@ export interface ScanContext {
   /** this engine's full profile block, for engine-specific keys (jscpd corpus,
    * semgrep registry opt-out) */
   engineProfile?: { corpus?: string[]; minTokens?: number; registry?: boolean };
+  /** Where the built-in engines run (`engineSandbox`); custom engines run on the host. */
+  sandbox?: EngineSandbox;
+}
+
+function run(ctx: ScanContext, cmd: string, args: string[], cwd = ctx.repo, options?: EngineRunOptions): Promise<ExecResult> {
+  if (!ctx.sandbox) throw new Error(`${cmd} runs only in the engine sandbox`);
+  return ctx.sandbox.run(cmd, args, cwd, options);
 }
 
 export interface Engine {
@@ -44,19 +53,20 @@ const semgrep: Engine = {
   async scan(ctx, selected) {
     const configs = new Set<string>();
     if (ctx.engineProfile?.registry !== false) {
-      configs.add("p/security-audit");
+      // The registry packs were fetched onto the tools volume at install time: the scan itself is offline.
+      configs.add(semgrepPack("security-audit"));
       for (const f of selected) {
         const e = ext(f);
-        if (e === "php" || e === "inc") configs.add("p/php");
-        if (e === "py") configs.add("p/python");
-        if (e === "sh") configs.add("p/bash");
-        if (e === "js" || e === "ts") configs.add("p/javascript");
+        if (e === "php" || e === "inc") configs.add(semgrepPack("php"));
+        if (e === "py") configs.add(semgrepPack("python"));
+        if (e === "sh") configs.add(semgrepPack("bash"));
+        if (e === "js" || e === "ts") configs.add(semgrepPack("javascript"));
       }
     }
     const args = ["scan", "--json", "--metrics=off", "--quiet"];
     for (const c of configs) args.push("--config", c);
     for (const r of ctx.rules ?? []) args.push("--config", r);
-    const r = await run("semgrep", [...args, ...selected], ctx.repo);
+    const r = await run(ctx, "semgrep", [...args, ...selected]);
     const doc = JSON.parse(r.stdout) as {
       results: {
         check_id: string;
@@ -84,7 +94,7 @@ const shellcheck: Engine = {
   bin: "shellcheck",
   select: (ctx) => byExt(ctx.files, ["sh"]),
   async scan(ctx, selected) {
-    const r = await run("shellcheck", ["-f", "json", ...selected], ctx.repo);
+    const r = await run(ctx, "shellcheck", ["-f", "json", ...selected]);
     const doc = JSON.parse(r.stdout) as {
       file: string;
       line: number;
@@ -110,7 +120,7 @@ const ruff: Engine = {
   bin: "ruff",
   select: (ctx) => byExt(ctx.files, ["py"]),
   async scan(ctx, selected) {
-    const r = await run("ruff", ["check", "--output-format", "json", ...selected], ctx.repo);
+    const r = await run(ctx, "ruff", ["check", "--no-cache", "--output-format", "json", ...selected]);
     const doc = JSON.parse(r.stdout) as {
       code: string | null;
       message: string;
@@ -136,7 +146,7 @@ const actionlint: Engine = {
   select: (ctx) =>
     ctx.files.filter((f) => f.startsWith(".github/workflows/") && ["yml", "yaml"].includes(ext(f))),
   async scan(ctx, selected) {
-    const r = await run("actionlint", ["-format", "{{json .}}", ...selected], ctx.repo);
+    const r = await run(ctx, "actionlint", ["-format", "{{json .}}", ...selected]);
     const doc = JSON.parse(r.stdout) as {
       message: string;
       filepath: string;
@@ -160,34 +170,28 @@ const gitleaks: Engine = {
   // Range engine: scans commits base..HEAD, so any non-empty change set applies.
   select: (ctx) => (ctx.base && ctx.files.length > 0 ? ctx.files : []),
   async scan(ctx) {
-    const report = `${scratchPath("leveret-gitleaks")}.json`;
-    const r = await run(
-      "gitleaks",
-      [
-        "git",
-        `--log-opts=${ctx.base}..HEAD`,
-        "--no-banner",
-        "--redact",
-        "--exit-code",
-        "0",
-        "--report-format",
-        "json",
-        "--report-path",
-        report,
-        ".",
-      ],
-      ctx.repo,
-    );
+    const r = await run(ctx, "gitleaks", [
+      "git",
+      `--log-opts=${ctx.base}..HEAD`,
+      "--no-banner",
+      "--redact",
+      "--exit-code",
+      "0",
+      "--report-format",
+      "json",
+      // Logs go to stderr, so stdout carries the report alone.
+      "--report-path",
+      "/dev/stdout",
+      ".",
+    ]);
     if (r.code !== 0) throw new Error(`gitleaks rc=${r.code}: ${r.stderr.slice(0, 500)}`);
-    const { readFile, unlink } = await import("node:fs/promises");
-    const doc = JSON.parse(await readFile(report, "utf8")) as {
+    const doc = JSON.parse(r.stdout) as {
       RuleID: string;
       File: string;
       StartLine: number;
       EndLine: number;
       Description: string;
     }[];
-    await unlink(report).catch(() => {});
     return doc.map((x) => ({
       engine: "gitleaks",
       rule: x.RuleID,
@@ -206,7 +210,7 @@ const zizmor: Engine = {
   select: (ctx) =>
     ctx.files.filter((f) => f.startsWith(".github/workflows/") && ["yml", "yaml"].includes(ext(f))),
   async scan(ctx, selected) {
-    const r = await run("zizmor", ["--format", "json", ...selected], ctx.repo);
+    const r = await run(ctx, "zizmor", ["--offline", "--format", "json", ...selected]);
     const doc = JSON.parse(r.stdout) as {
       ident: string;
       desc: string;
@@ -258,9 +262,10 @@ const osvScanner: Engine = {
   bin: "osv-scanner",
   select: (ctx) => ctx.files.filter((f) => OSV_MANIFESTS.has(f.split("/").pop() ?? "")),
   async scan(ctx, selected) {
-    const args = ["scan", "--format", "json"];
+    // The vulnerability databases were fetched onto the tools volume at install time.
+    const args = ["scan", "--offline", "--format", "json"];
     for (const f of selected) args.push("-L", f);
-    const r = await run("osv-scanner", args, ctx.repo);
+    const r = await run(ctx, "osv-scanner", args);
     const doc = JSON.parse(r.stdout) as {
       results?: {
         source: { path: string };
@@ -372,10 +377,9 @@ const govulncheck: Engine = {
     ),
   async scan(ctx, selected) {
     const roots = [...new Set(selected.map((f) => goScanRoot(ctx.repo, f)!))];
-    // GOTOOLCHAIN=local: a reviewed go.mod must not make the scan download and run another
-    // Go toolchain. CGO_ENABLED=0: package loading must not feed the checkout's C to the host
-    // compiler. GOWORK=off: a go.work in or above the checkout must not pull in outside modules.
-    const env = { ...defaultChildEnvironment(), GOTOOLCHAIN: "local", CGO_ENABLED: "0", GOWORK: "off" };
+    // ENGINE_ENVIRONMENT sets GOTOOLCHAIN=local (a reviewed go.mod must not make the scan download and run
+    // another Go toolchain), CGO_ENABLED=0 (package loading must not feed the checkout's C to a compiler) and
+    // GOWORK=off (a go.work in or above the checkout must not pull in outside modules).
     const repoReal = realpathSync(ctx.repo);
     await assertCheckoutContained(repoReal);
     const findings = [];
@@ -383,7 +387,7 @@ const govulncheck: Engine = {
     for (const root of roots) {
       const dir = join(ctx.repo, root);
       const dirReal = realpathSync(dir);
-      const mod = await run("go", ["mod", "edit", "-json"], dir, { env });
+      const mod = await run(ctx, "go", ["mod", "edit", "-json"], dir);
       if (mod.code !== 0) throw new Error(`go mod edit rc=${mod.code} in ${root}: ${mod.stderr.slice(0, 300)}`);
       const modFile = JSON.parse(mod.stdout) as {
         Module?: { Path?: string };
@@ -396,7 +400,8 @@ const govulncheck: Engine = {
         const real = existsSync(local) ? realpathSync(local) : local;
         if (!pathIsInside(repoReal, real)) throw new Error(`govulncheck: ${root}/go.mod replaces a module with a path outside the repository`);
       }
-      const r = await run("govulncheck", ["-format", "json", "./..."], dir, { env });
+      // Loading packages downloads the module's dependencies: only the Go proxy and databases are reachable.
+      const r = await run(ctx, "govulncheck", ["-format", "json", "./..."], dir, { egress: GO_EGRESS });
       if (r.code !== 0) throw new Error(`govulncheck rc=${r.code} in ${root}: ${r.stderr.slice(0, 300)}`);
       const summaries = new Map<string, string | undefined>();
       const hits: GovulnFinding[] = [];
@@ -444,7 +449,7 @@ const astGrep: Engine = {
   async scan(ctx, selected) {
     const findings = [];
     for (const config of ctx.rules ?? []) {
-      const r = await run("ast-grep", ["scan", "--config", config, "--json", ...selected], ctx.repo);
+      const r = await run(ctx, "ast-grep", ["scan", "--config", config, "--json", ...selected]);
       const doc = JSON.parse(r.stdout) as {
         ruleId: string;
         severity: string;
@@ -475,7 +480,7 @@ const typos: Engine = {
   bin: "typos",
   select: (ctx) => ctx.files, // typos skips binaries on its own
   async scan(ctx, selected) {
-    const r = await run("typos", ["--format", "json", ...selected], ctx.repo);
+    const r = await run(ctx, "typos", ["--format", "json", ...selected]);
     // typos exits 0 (clean) or 2 (typos found); anything else is a crash — e.g. a
     // malformed _typos.toml in the scanned repo exits 78 with EMPTY stdout, which
     // the line parser would otherwise fail-open into a lying "clean".
@@ -513,27 +518,25 @@ const jscpd: Engine = {
   // thereby opts the repo in (whole-corpus runs cost real time).
   select: (ctx) => (ctx.engineProfile?.corpus?.length ? ctx.files : []),
   async scan(ctx, selected) {
-    const out = scratchPath("leveret-jscpd");
     const args = [
       "--reporters",
       "json",
       "--output",
-      out,
+      "/tmp/jscpd",
       "--silent",
       "--min-tokens",
       String(ctx.engineProfile?.minTokens ?? 50),
     ];
     for (const g of ctx.engineProfile?.corpus ?? []) args.push("--pattern", g);
-    const r = await run("jscpd", [...args, "."], ctx.repo);
+    // The report is a file in the sandbox's /tmp, printed once jscpd succeeds.
+    const r = await run(ctx, "sh", ["-c", 'jscpd "$@" >&2 && cat /tmp/jscpd/jscpd-report.json', "sh", ...args, "."]);
     if (r.code !== 0) throw new Error(`jscpd rc=${r.code}: ${r.stderr.slice(0, 300)}`);
-    const { readFile, rm } = await import("node:fs/promises");
-    const doc = JSON.parse(await readFile(`${out}/jscpd-report.json`, "utf8")) as {
+    const doc = JSON.parse(r.stdout) as {
       duplicates: {
         firstFile: { name: string; startLoc: { line: number }; endLoc: { line: number } };
         secondFile: { name: string; startLoc: { line: number }; endLoc: { line: number } };
       }[];
     };
-    await rm(out, { recursive: true, force: true }).catch(() => {});
     const changed = new Set(selected);
     const findings = [];
     for (const d of doc.duplicates) {

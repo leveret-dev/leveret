@@ -5,6 +5,8 @@ import { basename, dirname, extname, join, resolve } from "node:path";
 import { parse } from "yaml";
 import { validateChangeManifestCheckout, type ChangeFile, type ChangeManifest } from "./change-evidence.js";
 import { ENGINES, type Engine } from "./engines/registry.js";
+import { engineIdentity, engineVersions } from "./engines/sandbox.js";
+import type { ContainerRuntime } from "./runner/container.js";
 import { executableIdentity, run, safeChildEnvironment, type ExecutableIdentity } from "./exec.js";
 import type { EngineReport, Finding, ScanResult } from "./findings.js";
 import { pathIsInside } from "./path.js";
@@ -182,6 +184,8 @@ export interface CreateEvidencePackOptions {
   project: ProjectFacts;
   scan: ScanResult;
   engines?: Engine[];
+  /** The runtime whose tools volume identifies the built-in engines. */
+  runtime?: ContainerRuntime;
 }
 
 export interface LoadEvidencePackExpected {
@@ -483,6 +487,7 @@ function customDefinition(profile: Profile, id: string): { bin: string; source: 
 
 async function analyzerFacts(options: CreateEvidencePackOptions, leads: EvidenceLead[], profileSourceSha256: string | null): Promise<AnalyzerFact[]> {
   const installed = options.engines ?? ENGINES;
+  let versions: Promise<Record<string, string>> | undefined;
   const reports = new Map(options.scan.engines.map((report) => [report.engine, report]));
   const ids = [...new Set([...installed.map((engine) => engine.id), ...reports.keys()])].sort();
   return Promise.all(ids.map(async (id) => {
@@ -496,7 +501,8 @@ async function analyzerFacts(options: CreateEvidencePackOptions, leads: Evidence
     const profileConfig = options.profile.engines[id] ?? {};
     const sources = await ruleSources(options.rulesRoot ?? options.repo, profileConfig.rules ?? []);
     const definition = engine ? { id: engine.id, bin: engine.bin, select: String(engine.select), scan: String(engine.scan) } : custom?.source ?? { id, unavailable: true };
-    const executable = applicable && (engine?.bin || custom?.bin) ? await executableIdentity(engine?.bin ?? custom!.bin, options.repo) : null;
+    // Built-in engines run from the tools volume; only a custom engine's command is on the host.
+    const executable = !applicable ? null : engine ? engineIdentity(engine.bin, await (versions ??= engineVersions(options.runtime))) : custom?.bin ? await executableIdentity(custom.bin, options.repo) : null;
     const analyzerLeadIds = leads.filter((lead) => lead.engine === id).map((lead) => lead.evidenceId);
     const statusEvidence = evidenceId("analyzer", { id, report, baseError });
     const suppressed = options.scan.suppressed.filter((entry) => entry.rule.startsWith(`${id}/`)).reduce((count, entry) => count + entry.count, 0);
