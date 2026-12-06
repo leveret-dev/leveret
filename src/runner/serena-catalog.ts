@@ -1,6 +1,6 @@
 /**
  * The language servers Leveret can stage for Serena, and the toolchains it installs for them. The server list itself
- * (serena-servers.ts) is generated from the pinned Serena release; this module holds its shape and Leveret's choices.
+ * (serena-servers.ts) is maintained by hand from the pinned Serena release; this module holds its shape and Leveret's choices.
  */
 
 /** The Serena release the server list was generated from; `leveret-serena install` installs exactly this one. */
@@ -126,11 +126,10 @@ export function selectServers(all: readonly SerenaServer[], requested?: readonly
 }
 
 /** PATH and environment for the toolchains, before the image's own PATH. */
-export function toolchainEnvironment(names: readonly string[] = Object.keys(TOOLCHAINS)): Record<string, string> {
+export function toolchainEnvironment(): Record<string, string> {
   const env: Record<string, string> = {};
   const path: string[] = [`${LSP_ROOT}/bin`];
-  for (const name of names) {
-    const toolchain = TOOLCHAINS[name]!;
+  for (const toolchain of Object.values(TOOLCHAINS)) {
     path.push(...toolchain.path);
     Object.assign(env, toolchain.env);
   }

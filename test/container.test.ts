@@ -334,6 +334,13 @@ esac
     writeFileSync(at("checkout/src/build/gen.go"), "package build\n");
     writeFileSync(at("checkout/-rf/$(touch pwned).go"), "package x\n");
     symlinkSync("/etc/passwd", at("checkout/src/passwd.go"));
+    writeFileSync(at("checkout/build"), "#!/bin/sh\n");
+    // Over find's batch size in path bytes: every directory must exist before its links, whatever the batching.
+    const padding = "d".repeat(60);
+    for (let i = 0; i < 3000; i++) {
+      mkdirSync(at(`checkout/many/${padding}${i}`), { recursive: true });
+      writeFileSync(at(`checkout/many/${padding}${i}/f.go`), "package f\n");
+    }
     writeFileSync(at("config/project.yml"), "leveret\n");
     writeFileSync(at("config/serena_config.yml"), "projects: []\n");
     writeFileSync(at("lsp/static/LuaLanguageServer/lua/bin/lua-language-server"), "binary\n");
@@ -341,11 +348,15 @@ esac
     const script = SERENA_SETUP.replaceAll("/leveret-checkout", at("checkout")).replaceAll("/tmp/leveret-project", at("project"))
       .replaceAll("/tmp/home", at("home")).replaceAll("/config/", `${at("config")}/`).replaceAll("/lsp/home/language_servers", at("lsp"));
     execFileSync("sh", ["-c", script], { cwd: root });
-    expect(readFileSync(at("project/.serena/project.yml"), "utf8")).toBe("leveret\n");
-    expect(await readlink(at("project/src/main.go"))).toBe(`${at("checkout")}/./src/main.go`);
-    expect(await readlink(at("project/-rf/$(touch pwned).go"))).toBe(`${at("checkout")}/./-rf/$(touch pwned).go`);
-    expect(existsSync(at("project/src/build"))).toBe(false);
-    expect(existsSync(at("project/src/passwd.go"))).toBe(false);
+    // The remapped SERENA_PROJECT: the project tree keeps the checkout's path under it.
+    const project = (path: string) => `${at("project")}${at("checkout")}/${path}`;
+    expect(readFileSync(project(".serena/project.yml"), "utf8")).toBe("leveret\n");
+    expect(await readlink(project("src/main.go"))).toBe(`${at("checkout")}/src/main.go`);
+    expect(await readlink(project("-rf/$(touch pwned).go"))).toBe(`${at("checkout")}/-rf/$(touch pwned).go`);
+    expect(existsSync(project("src/build"))).toBe(false);
+    expect(existsSync(project("src/passwd.go"))).toBe(false);
+    expect(existsSync(project("build"))).toBe(true);
+    for (const i of [0, 1499, 2999]) expect(await readlink(project(`many/${padding}${i}/f.go`))).toBe(`${at("checkout")}/many/${padding}${i}/f.go`);
     expect(existsSync(at("checkout/pwned")) || existsSync(at("pwned"))).toBe(false);
     // Directories are real (writable in tmpfs), files link to the volume, and the lua binary is a copy.
     expect((await lstat(at("home/language_servers"))).isSymbolicLink()).toBe(false);

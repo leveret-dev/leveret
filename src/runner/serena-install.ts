@@ -12,6 +12,16 @@ import { connectSerenaContainer, parseSerenaManifest, serenaReviewConfig, type S
 
 const serverById = new Map(SERENA_SERVERS.map((server) => [server.id, server]));
 
+/** The servers to verify offline: those staged now and those an earlier install verified, which it may have broken. */
+export function serversToVerify(staged: readonly string[], previous: readonly string[]): string[] {
+  return [...new Set([...staged, ...previous])].filter((id) => serverById.has(id));
+}
+
+/** The ids that fail the install: requested or verified before, and not verified now. */
+export function lostServers(requested: readonly string[], previous: readonly string[], verified: readonly string[]): string[] {
+  return [...new Set([...requested, ...previous])].filter((id) => serverById.has(id) && !verified.includes(id));
+}
+
 /** Writes the server's fixture project under `root/<id>`. */
 export async function writeFixture(root: string, server: SerenaServer): Promise<string> {
   const project = join(root, server.id);
@@ -52,7 +62,7 @@ export SERENA_HOME=${LSP_ROOT}/home SERENA_USAGE_REPORTING=false HOME=/tmp/home
 for id; do
   echo "staging $id" >&2
   rm -rf "/tmp/fx/$id" && cp -r "/fixtures/$id" "/tmp/fx/$id"
-  if out=$(timeout 1800 ${LSP_ROOT}/serena/bin/serena project create "/tmp/fx/$id" --name "leveret-prefetch-$id" --ls "$id" --index --log-level WARNING --timeout 300 2>&1); then
+  if out=$(timeout 1800 ${LSP_ROOT}/serena/bin/serena project create "/tmp/fx/$id" --name "leveret-install-$id" --ls "$id" --index --log-level WARNING --timeout 300 2>&1); then
     echo "STAGED $id"
   else
     printf 'UNAVAILABLE %s %s\\n' "$id" "$(printf '%s' "$out" | tail -n 3 | tr '\\n' ' ' | cut -c 1-400)"
@@ -140,10 +150,8 @@ export async function installSerena(runtime: ContainerRuntime, requested: readon
     // Servers verified by an earlier install are checked again too: this one may have reinstalled their toolchain.
     const previous = await runtimeCall(runtime, ["run", "--rm", "--pull", "never", "--network", "none", "--mount", `type=volume,src=${SERENA_VOLUME},dst=${LSP_ROOT},readonly`, LEVERET_IMAGE,
       "sh", "-c", `cat ${LSP_ROOT}/home/leveret-lsp-manifest.json 2>/dev/null || echo '{"languages":[]}'`]).then(parseSerenaManifest);
-    const retried = new Set(servers.map((server) => server.id));
-    const toVerify = [...staged, ...previous.languages.filter((id) => !retried.has(id) && serverById.has(id))];
     // The same path a review takes: its own container, no network, the volume read-only.
-    for (const id of toVerify) {
+    for (const id of serversToVerify(staged, previous.languages)) {
       const server = serverById.get(id)!;
       const runtimeRoot = join(work, "verify", id);
       await mkdir(runtimeRoot, { recursive: true });
@@ -155,6 +163,8 @@ export async function installSerena(runtime: ContainerRuntime, requested: readon
         if (!indexed) throw new Error("did not index its fixture");
         manifest.languages.push(id);
         manifest.servers[id] = describeServer(server);
+        // An earlier server whose restaging failed (a network blip) but whose files still work is kept.
+        delete manifest.unavailable[id];
         log(`verified ${id}`);
       } catch (error) {
         manifest.unavailable[id] = `offline check failed: ${String(error).slice(0, 400)}`;
@@ -163,13 +173,13 @@ export async function installSerena(runtime: ContainerRuntime, requested: readon
     for (const [id, reason] of Object.entries(manifest.unavailable)) log(`unavailable ${id}: ${reason}`);
     const order = SERENA_SERVERS.map((server) => server.id);
     manifest.languages.sort((a, b) => order.indexOf(a) - order.indexOf(b));
-    const out2 = join(work, "out");
-    await mkdir(out2);
-    await writeFile(join(out2, "manifest.json"), `${JSON.stringify({ ...manifest, generated_at: new Date().toISOString() }, null, 2)}\n`);
-    await runtimeCall(runtime, ["run", "--rm", "--pull", "never", "--network", "none", "-v", `${SERENA_VOLUME}:${LSP_ROOT}`, "-v", `${out2}:/out:ro`, LEVERET_IMAGE,
+    const manifestDir = join(work, "out");
+    await mkdir(manifestDir);
+    await writeFile(join(manifestDir, "manifest.json"), `${JSON.stringify({ ...manifest, generated_at: new Date().toISOString() }, null, 2)}\n`);
+    await runtimeCall(runtime, ["run", "--rm", "--pull", "never", "--network", "none", "-v", `${SERENA_VOLUME}:${LSP_ROOT}`, "-v", `${manifestDir}:/out:ro`, LEVERET_IMAGE,
       "sh", "-c", `cp /out/manifest.json ${LSP_ROOT}/home/.manifest.tmp && chmod a+r ${LSP_ROOT}/home/.manifest.tmp && mv ${LSP_ROOT}/home/.manifest.tmp ${LSP_ROOT}/home/leveret-lsp-manifest.json`]);
-    // A requested server that did not verify, or an earlier one this install broke, fails it; the manifest is written regardless.
-    const failed = [...new Set([...requested, ...previous.languages])].filter((id) => serverById.has(id) && !manifest.languages.includes(id));
+    // The manifest is written regardless.
+    const failed = lostServers(requested, previous.languages, manifest.languages);
     if (failed.length) throw new Error(`could not install or keep ${failed.join(", ")}`);
     return manifest;
   } finally {

@@ -243,8 +243,7 @@ async function fixedComparisons(repo: string, output: string): Promise<Record<st
     try {
       const tool = connection.tools.find((entry) => entry.name === "lsp_find_referencing_symbols");
       if (!tool) throw new Error("Serena has no reference tool");
-      const result = await tool.execute("fixture-serena", { name_path: "Pricing/price", relative_path: targetPath },
-        undefined, undefined, {} as never);
+      const result = await tool.execute({ name_path: "Pricing/price", relative_path: targetPath }, { evidenceId: "fixture-serena" });
       serena = { availability: "available", basis: "language-server-candidate", version: connection.version,
         result: result.content };
     } finally { await connection.close(); }
@@ -368,8 +367,7 @@ async function evaluateCorpus(repo: string, cache: string, output: string, templ
       const candidates = [];
       for (const item of selected) {
         try {
-          const reply = await tool.execute(`serena-${item.nameOffset}`, { name_path: `${item.owner}/${item.name}`, relative_path: item.path },
-            undefined, undefined, {} as never);
+          const reply = await tool.execute({ name_path: `${item.owner}/${item.name}`, relative_path: item.path }, { evidenceId: `serena-${item.nameOffset}` });
           candidates.push({ selector: item.nameOffset, basis: "language-server-candidate", result: reply.content });
         } catch (error) { candidates.push({ selector: item.nameOffset, error: String(error) }); }
       }

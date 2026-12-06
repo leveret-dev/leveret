@@ -64,7 +64,8 @@ network and the volume read-only, it must index a small fixture project. Only
 servers that pass enter the manifest reviews read. The others, often because their
 toolchain is not installed (Ruby, Swift, Haskell, OCaml, Elixir, R, Perl and
 similar), are listed with the reason. Running the command again for some ids keeps
-the servers verified earlier. Optional servers (alternative backends such as
+the servers verified earlier. Run one install at a time, while no review runs: an
+install reinstalls toolchains in place and rewrites the manifest. Optional servers (alternative backends such as
 `python_ty`, and servers that need something only you have, such as a running
 Godot editor or a MATLAB license) are installed only when named.
 
@@ -271,7 +272,7 @@ node dist/app/server.js
 | `--container-runtime` | `LEVERET_CONTAINER_RUNTIME` | detected: `podman`, then `docker` |
 | none | `LEVERET_CLAUDE_AUTOUPDATE`, `LEVERET_CODEX_AUTOUPDATE`, `LEVERET_GROK_AUTOUPDATE`, `LEVERET_ANTIGRAVITY_AUTOUPDATE` | `never`; `hourly` or `daily` makes the App server run `leveret-harness install <harness>` on that interval (any other value refuses to start) |
 | none | `LEVERET_CLAUDE_TELEMETRY`, `LEVERET_CODEX_TELEMETRY`, `LEVERET_GROK_TELEMETRY`, `LEVERET_ANTIGRAVITY_TELEMETRY` | unset: the harness's own default; `on`, `true` or `1` forces its telemetry on, `off`, `false` or `0` forces it off (any other value is refused). Off sets `DISABLE_TELEMETRY` and `DISABLE_ERROR_REPORTING` for Claude Code, `analytics.enabled=false` for Codex, those two plus `GROK_TELEMETRY_ENABLED=0` and `GROK_TELEMETRY_TRACE_UPLOAD=0` for Grok Build, and `--disable-telemetry` for Antigravity; on sets `analytics.enabled=true` for Codex and `GROK_TELEMETRY_ENABLED=1` for Grok Build, and changes nothing for Claude Code and Antigravity, which have no switch to force it on. With web access off, the egress allowlist still blocks the telemetry endpoints |
-| none | `LEVERET_CONTAINER_MEMORY` | `4g` per harness container, in the runtime's notation, with no swap beyond it; the phases and concurrent legs that share a container share it |
+| none | `LEVERET_CONTAINER_MEMORY` | `4g` per container (each harness container and the review's Serena container), in the runtime's notation, with no swap beyond it; the phases and concurrent legs that share a container share it |
 | none | `LEVERET_CONTAINER_CPUS` | `2`, or the container runtime's CPU count when lower, per harness container; unbounded under rootless Docker or Podman, whose `cpu` cgroup controller is not delegated by default (setting it there needs that controller delegated to the user) |
 | `--discovery-mode` | `LEVERET_DISCOVERY_MODE` | `single` |
 | `--discovery-scheduler` | `LEVERET_DISCOVERY_SCHEDULER` | `serial/v1` |

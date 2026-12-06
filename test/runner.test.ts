@@ -27,7 +27,7 @@ import {
 } from "../src/runner/serena.js";
 import { describeServer, selectServers } from "../src/runner/serena-catalog.js";
 import { SERENA_SERVERS } from "../src/runner/serena-servers.js";
-import { parseInstallOutput, SERENA_SITECUSTOMIZE } from "../src/runner/serena-install.js";
+import { lostServers, parseInstallOutput, SERENA_SITECUSTOMIZE, serversToVerify } from "../src/runner/serena-install.js";
 import { buildEvidenceTools } from "./evidence-tools.js";
 import { localLauncher, type ProcessLauncher } from "../src/runner/harness.js";
 import { buildLeveretTools } from "../src/runner/tools.js";
@@ -147,6 +147,9 @@ describe("runner configuration and tools", () => {
     expect(startupIndexProblem({ required: false, serenaTools: 0 })).toBeNull();
     expect(startupIndexProblem({ required: true, serenaTools: 0, lspError: "bundle missing" })).toContain("bundle missing");
     expect(startupIndexProblem({ required: true, serenaTools: 6 })).toBeNull();
+    // Partial indexing is fine when optional, not when required.
+    expect(startupIndexProblem({ required: false, serenaTools: 6, skipped: ["java"] })).toBeNull();
+    expect(startupIndexProblem({ required: true, serenaTools: 6, skipped: ["java"] })).toBe("Serena failed to index java");
   });
 
   it("registers no mutation or unrestricted shell tools", async () => {
@@ -741,6 +744,14 @@ except OSError as error:
     expect(parseInstallOutput(out)).toEqual({ staged: ["typescript", "python"], unavailable: { ruby: "ruby: not found on PATH", go: "staging failed" } });
   });
 
+  it("re-verifies the servers an earlier install verified, even when restaging them failed, and fails the install for any it loses", () => {
+    // go failed to restage now, but was verified before: it is checked again from its files on the volume.
+    expect(serversToVerify(["typescript"], ["go", "typescript", "gone-from-catalog"])).toEqual(["typescript", "go"]);
+    expect(lostServers(["typescript"], ["go"], ["typescript", "go"])).toEqual([]);
+    expect(lostServers(["typescript"], ["go"], ["typescript"])).toEqual(["go"]);
+    expect(lostServers(["rust"], [], [])).toEqual(["rust"]);
+  });
+
   it("generates read-only Serena config only for staged languages present in the checkout", async () => {
     const { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } = await import("node:fs");
     const { tmpdir } = await import("node:os");
@@ -755,10 +766,17 @@ except OSError as error:
     writeFileSync(join(repo, "plugin.inc"), "<?php function plugin() {}\n");
     writeFileSync(join(repo, "lib.rs"), "pub fn value() {}\n");
     writeFileSync(join(repo, "node_modules", "ignored.py"), "value = 1\n");
+    // Breadth-first: the shallow file seeds, and a sibling's subtree cannot hide another directory's language.
+    mkdirSync(join(repo, "a", "deep"), { recursive: true });
+    writeFileSync(join(repo, "a", "deep", "nested.py"), "value = 2\n");
+    mkdirSync(join(repo, "b"));
+    writeFileSync(join(repo, "b", "top.py"), "value = 3\n");
     try {
       const configDir = join(root, "config");
-      const manifest = { languages: ["php", "typescript", "rust"] };
-      expect(await prepareSerenaProject(repo, configDir, manifest, { rust: "/lsp/ra" })).toEqual({ languages: ["rust", "php"], seedFiles: { rust: "lib.rs", php: "plugin.inc" }, skipped: {} });
+      const manifest = { languages: ["php", "typescript", "rust", "python"] };
+      const project = await prepareSerenaProject(repo, configDir, manifest, { rust: "/lsp/ra" });
+      expect(project.seedFiles).toEqual({ rust: "lib.rs", php: "plugin.inc", python: "b/top.py" });
+      expect(project.languages).not.toContain("typescript");
       expect(existsSync(join(repo, ".serena"))).toBe(false);
       const config = readFileSync(join(configDir, "project.yml"), "utf8");
       expect(config).toContain("read_only: true");
@@ -803,16 +821,20 @@ import { CallToolRequestSchema, ListToolsRequestSchema } from ${JSON.stringify(j
 const server = new Server({ name: "fake-serena", version: "0" }, { capabilities: { tools: {} } });
 server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: [{ name: "get_symbols_overview", inputSchema: { type: "object" } }] }));
 server.setRequestHandler(CallToolRequestSchema, async ({ params }) => params.arguments.relative_path.endsWith(".sh")
-  ? { isError: true, content: [{ type: "text", text: "bash server crashed" }] }
-  : { content: [{ type: "text", text: "[]" }] });
+  ? { isError: true, content: [{ type: "text", text: "bash server crashed on: echo secret" }] }
+  : { content: [{ type: "text", text: "/container/project/main.ts" }] });
 await server.connect(new StdioServerTransport());
 `);
     chmodSync(fake, 0o755);
     try {
       const project = await prepareSerenaProject(repo, join(root, "config"), { languages: ["typescript", "bash"] });
-      const bridge = await openSerena(repo, project, { command: fake, args: [], env: { PATH: process.env.PATH! }, projectPaths: [] }, async () => {}, 30_000);
-      expect(bridge.indexing).toEqual({ languages: ["typescript"], seedFiles: { typescript: "main.ts" }, skipped: { bash: expect.stringContaining("bash server crashed") } });
+      const bridge = await openSerena(repo, project, { command: fake, args: [], env: { PATH: process.env.PATH! }, projectPaths: ["/container/project"] }, async () => {}, 30_000);
+      // The skip reason never carries the server's text, which can quote checkout source.
+      expect(bridge.indexing).toEqual({ languages: ["typescript"], seedFiles: { typescript: "main.ts" }, skipped: { bash: "failed to index run.sh" } });
       expect(bridge.tools.map((tool) => tool.name)).toEqual(["lsp_get_symbols_overview"]);
+      // Tool output names checkout paths, not the container's.
+      const result = await bridge.tools[0]!.execute({ relative_path: "main.ts" }, { signal: undefined } as never);
+      expect(result.content).toEqual([{ type: "text", text: join(repo, "main.ts") }]);
       await bridge.close();
     } finally {
       rmSync(root, { recursive: true, force: true });

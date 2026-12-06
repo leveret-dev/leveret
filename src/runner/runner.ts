@@ -180,12 +180,15 @@ export interface StartupIndexState {
   required: boolean;
   serenaTools: number;
   lspError?: string;
+  /** Detected languages Serena failed to index. */
+  skipped?: string[];
 }
 
 /** Host-owned fail-closed gate: required indexes must be ready before model work. */
 export function startupIndexProblem(state: StartupIndexState): string | null {
   if (!state.required) return null;
   if (state.serenaTools < 1) return `Serena indexing unavailable${state.lspError ? `: ${state.lspError}` : ""}`;
+  if (state.skipped?.length) return `Serena failed to index ${state.skipped.join(", ")}`;
   return null;
 }
 
@@ -1003,6 +1006,7 @@ export async function runReview(options: ReviewOptions): Promise<void> {
     const indexProblem = startupIndexProblem({
       required: env.LEVERET_REQUIRE_INDEXES === "1",
       serenaTools: serena?.tools.length ?? 0,
+      skipped: Object.keys(serena?.indexing?.skipped ?? {}),
       ...(lspError ? { lspError } : {}),
     });
     if (indexProblem) throw new Error(`required startup index unavailable: ${indexProblem}`);
