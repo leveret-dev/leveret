@@ -72,7 +72,9 @@ rm -rf ${TOOLCHAIN_ROOT}/java && mkdir -p ${TOOLCHAIN_ROOT}/java && tar -xzf /tm
     env: { JAVA_HOME: `${TOOLCHAIN_ROOT}/java` },
   },
   dotnet: {
-    install: `curl -fsSL https://dot.net/v1/dotnet-install.sh | DOTNET_CLI_TELEMETRY_OPTOUT=1 bash -s -- --channel 10.0 --install-dir ${TOOLCHAIN_ROOT}/dotnet --no-path`,
+    // dotnet-install adds each release beside the last: start empty, as go and java do.
+    install: `rm -rf ${TOOLCHAIN_ROOT}/dotnet
+curl -fsSL https://dot.net/v1/dotnet-install.sh | DOTNET_CLI_TELEMETRY_OPTOUT=1 bash -s -- --channel 10.0 --install-dir ${TOOLCHAIN_ROOT}/dotnet --no-path`,
     path: [`${TOOLCHAIN_ROOT}/dotnet`],
     env: { DOTNET_ROOT: `${TOOLCHAIN_ROOT}/dotnet`, DOTNET_CLI_TELEMETRY_OPTOUT: "1", DOTNET_SYSTEM_GLOBALIZATION_INVARIANT: "1", DOTNET_NOLOGO: "1" },
   },
