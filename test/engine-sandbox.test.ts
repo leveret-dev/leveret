@@ -23,9 +23,18 @@ describe("engine sandbox", () => {
   it("mounts a linked worktree's shared git directory beside it", () => {
     const root = realpathSync(mkdtempSync(join(tmpdir(), "leveret-mounts-")));
     mkdirSync(join(root, "main/.git/worktrees/wt"), { recursive: true });
+    writeFileSync(join(root, "main/.git/worktrees/wt/commondir"), "../..\n");
     mkdirSync(join(root, "wt"));
     writeFileSync(join(root, "wt/.git"), `gitdir: ${join(root, "main/.git/worktrees/wt")}\n`);
-    expect(engineMounts([join(root, "wt"), join(root, "missing")])).toEqual([join(root, "main/.git"), join(root, "wt")]);
+    expect(engineMounts([join(root, "wt"), join(root, "missing")])).toEqual([join(root, "main/.git"), join(root, "main/.git/worktrees/wt"), join(root, "wt")]);
+  });
+
+  it("mounts a separate git directory itself, never the directory around it", () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "leveret-mounts-")));
+    mkdirSync(join(root, "home/project.git"), { recursive: true });
+    mkdirSync(join(root, "checkout"));
+    writeFileSync(join(root, "checkout/.git"), `gitdir: ${join(root, "home/project.git")}\n`);
+    expect(engineMounts([join(root, "checkout")])).toEqual([join(root, "checkout"), join(root, "home/project.git")]);
   });
 
   it("identifies a built-in engine by the version the volume verified", () => {

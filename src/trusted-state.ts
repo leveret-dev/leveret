@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { shareWithContainer } from "./runner/container.js";
+import { shareTreeWithContainer } from "./runner/container.js";
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
@@ -70,8 +70,6 @@ export async function materializeTrustedReviewState(
   memoryOverlay?: TrustedMemoryOverlay,
 ): Promise<TrustedReviewState> {
   const root = await mkdtemp(join(tmpdir(), "leveret-trusted-"));
-  // Its rule packs are mounted into the engine sandbox, which runs as CONTAINER_UID when Leveret runs as root.
-  await shareWithContainer(root);
   const profilePath = join(root, ".leveret.yml");
   try {
     await writeFile(profilePath, (await fileAtRef(repo, base, ".leveret.yml")) ?? "");
@@ -90,6 +88,8 @@ export async function materializeTrustedReviewState(
       await mkdir(join(root, ".leveret"), { recursive: true });
       await writeFile(join(root, ".leveret", "memory.jsonl"), memory);
     }
+    // Its rule packs are mounted into the engine sandbox, which runs as CONTAINER_UID when Leveret runs as root.
+    await shareTreeWithContainer(root);
     return {
       root,
       profilePath,

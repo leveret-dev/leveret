@@ -62,22 +62,29 @@ const semgrep: Engine = {
         if (e === "js" || e === "ts") configs.add(semgrepPack("javascript"));
       }
     }
-    const args = ["scan", "--json", "--metrics=off", "--quiet"];
-    for (const c of configs) args.push("--config", c);
-    for (const r of ctx.rules ?? []) args.push("--config", r);
-    const r = await run(ctx, "semgrep", [...args, ...selected]);
-    // 0 or 1 is a finished scan; anything else (7: a config it cannot load) has no results to trust.
-    if (r.code !== 0 && r.code !== 1) throw new Error(`semgrep rc=${r.code}: ${r.stderr.slice(0, 300)}`);
-    const doc = JSON.parse(r.stdout) as {
-      results: {
-        check_id: string;
-        path: string;
-        start: { line: number };
-        end: { line: number };
-        extra: { severity: string; message: string; lines?: string };
-      }[];
-    };
-    return doc.results.map((x) => ({
+    // Two runs: local files get their path folded into rule ids, which registry packs never had. The packs keep
+    // their registry ids (`--no-rewrite-rule-ids`), so suppressions saved against them still match; custom packs
+    // keep the ids they always had.
+    const results = [];
+    for (const [paths, rewrite] of [[[...configs], false], [ctx.rules ?? [], true]] as const) {
+      if (!paths.length) continue;
+      const args = ["scan", "--json", "--metrics=off", "--quiet", ...(rewrite ? [] : ["--no-rewrite-rule-ids"])];
+      for (const c of paths) args.push("--config", c);
+      const r = await run(ctx, "semgrep", [...args, ...selected]);
+      // 0 or 1 is a finished scan; anything else (7: a config it cannot load) has no results to trust.
+      if (r.code !== 0 && r.code !== 1) throw new Error(`semgrep rc=${r.code}: ${r.stderr.slice(0, 300)}`);
+      const doc = JSON.parse(r.stdout) as {
+        results: {
+          check_id: string;
+          path: string;
+          start: { line: number };
+          end: { line: number };
+          extra: { severity: string; message: string; lines?: string };
+        }[];
+      };
+      results.push(...doc.results);
+    }
+    return results.map((x) => ({
       engine: "semgrep",
       rule: x.check_id,
       severity: sev(x.extra.severity, { error: "error", warning: "warning", info: "info" }),

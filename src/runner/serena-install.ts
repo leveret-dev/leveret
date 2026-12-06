@@ -204,13 +204,15 @@ export async function installSerena(runtime: ContainerRuntime, requested: readon
         manifest.unavailable[id] = `offline check failed: ${String(error).slice(0, 400)}`;
       }
     }
+    const generatedAt = new Date().toISOString();
     // Each engine must run offline, as a review's user, from the read-only volume.
     const identity = await containerIdentity(runtime);
     const checked = await runtimeCall(runtime, ["run", "--rm", "--pull", "never", "--network", "none", "--user", identity.user, ...(identity.keepId ? ["--userns", "keep-id"] : []),
       "--read-only", "--tmpfs", "/tmp:exec", "--mount", `type=volume,src=${TOOLS_VOLUME},dst=${LSP_ROOT},readonly`,
       ...Object.entries(ENGINE_ENVIRONMENT).flatMap(([key, value]) => ["-e", `${key}=${value}`]), LEVERET_IMAGE, "sh", "-c", ENGINE_CHECK_SCRIPT]).catch(() => "");
     for (const tool of ENGINE_TOOLS) {
-      if (checked.split("\n").includes(tool.bin)) manifest.engines[tool.bin] = tool.version;
+      // An engine with prefetched data names when it was fetched: its identity, and so the App's scan cache, moves with a refresh.
+      if (checked.split("\n").includes(tool.bin)) manifest.engines[tool.bin] = tool.data ? `${tool.version} (data ${generatedAt})` : tool.version;
       else log(`scan engine ${tool.bin} ${tool.version} did not run offline`);
     }
     for (const [id, reason] of Object.entries(manifest.unavailable)) log(`unavailable ${id}: ${reason}`);
@@ -218,7 +220,7 @@ export async function installSerena(runtime: ContainerRuntime, requested: readon
     manifest.languages.sort((a, b) => order.indexOf(a) - order.indexOf(b));
     const manifestDir = join(work, "out");
     await mkdir(manifestDir);
-    await writeFile(join(manifestDir, "manifest.json"), `${JSON.stringify({ ...manifest, generated_at: new Date().toISOString() }, null, 2)}\n`);
+    await writeFile(join(manifestDir, "manifest.json"), `${JSON.stringify({ ...manifest, generated_at: generatedAt }, null, 2)}\n`);
     await runtimeCall(runtime, ["run", "--rm", "--pull", "never", "--network", "none", "-v", `${TOOLS_VOLUME}:${LSP_ROOT}`, "-v", `${manifestDir}:/out:ro`, LEVERET_IMAGE,
       "sh", "-c", `cp /out/manifest.json ${LSP_ROOT}/home/.manifest.tmp && chmod a+r ${LSP_ROOT}/home/.manifest.tmp && mv ${LSP_ROOT}/home/.manifest.tmp ${TOOLS_MANIFEST}`]);
     // The manifest is written regardless.

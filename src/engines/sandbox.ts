@@ -65,10 +65,14 @@ export function engineMounts(paths: readonly string[]): string[] {
     mounts.add(path);
     const dotGit = join(path, ".git");
     if (existsSync(dotGit) && statSync(dotGit).isFile()) {
-      // gitdir: <repo>/.git/worktrees/<name>; the shared objects and refs sit two levels up.
+      // A linked worktree's git directory names the shared one in its `commondir`; a separate git directory has none.
       const match = /^gitdir: (.+)$/m.exec(readFileSync(dotGit, "utf8"));
-      const common = match && resolve(path, match[1]!.trim(), "../..");
-      if (common && existsSync(common)) mounts.add(common);
+      const gitDir = match && resolve(path, match[1]!.trim());
+      if (gitDir && existsSync(gitDir)) {
+        mounts.add(gitDir);
+        const commonFile = join(gitDir, "commondir");
+        if (existsSync(commonFile)) mounts.add(resolve(gitDir, readFileSync(commonFile, "utf8").trim()));
+      }
     }
   }
   return [...mounts].sort();

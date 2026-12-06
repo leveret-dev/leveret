@@ -38,6 +38,13 @@ describe("memory store hardening (R9, R18)", () => {
 });
 
 describe("semgrep registry knob (R13)", () => {
+  it("registry packs keep their registry rule ids, though they load from the tools volume", async () => {
+    const repo = engineTmp(join(tmpdir(), "lev-sgids-"));
+    writeFileSync(join(repo, "a.py"), 'import subprocess\nsubprocess.call("ls " + x, shell=True)\n');
+    const r = await scan({ repo, files: ["a.py"], engines: ["semgrep"] });
+    expect(r.findings.map((f) => f.rule)).toContain("python.lang.security.audit.subprocess-shell-true.subprocess-shell-true");
+  });
+
   it("registry: false with no rule packs makes semgrep not-applicable instead of fetching semgrep.dev", async () => {
     const repo = engineTmp(join(tmpdir(), "lev-sgreg-"));
     writeFileSync(join(repo, "a.py"), "x = 1\n");

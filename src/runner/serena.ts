@@ -313,7 +313,7 @@ export async function connectSerenaContainer(repo: string, runtimeRoot: string, 
   await mkdir(configDir);
   // A missing named volume would be created empty by the run below; say what to do instead.
   await runtimeCall(runtime, ["volume", "inspect", TOOLS_VOLUME]).catch(() => {
-    throw new Error("no ${TOOLS_VOLUME} volume: run `leveret-serena install`");
+    throw new Error(`no ${TOOLS_VOLUME} volume: run \`leveret-serena install\``);
   });
   const container = await startSerenaContainer(runtime, { checkout: repo, configDir, ...(options.limits ? { limits: options.limits } : {}) });
   try {
