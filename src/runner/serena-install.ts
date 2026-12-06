@@ -30,7 +30,7 @@ export function lostServers(requested: readonly string[], previous: readonly str
  */
 export function serversToStage(selected: readonly SerenaServer[], previous: SerenaManifest): SerenaServer[] {
   if (!serenaChanged(previous)) return [...selected];
-  return SERENA_SERVERS.filter((server) => selected.includes(server) || previous.languages.includes(server.id));
+  return SERENA_SERVERS.filter((server) => selected.some((one) => one.id === server.id) || previous.languages.includes(server.id));
 }
 
 function serenaChanged(previous: SerenaManifest): boolean {

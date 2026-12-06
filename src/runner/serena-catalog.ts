@@ -75,7 +75,7 @@ rm -rf ${TOOLCHAIN_ROOT}/java && mkdir -p ${TOOLCHAIN_ROOT}/java && tar -xzf /tm
     // dotnet-install adds each release beside the last: install into an empty folder, swapped in only once it worked.
     install: `curl -fsSLo /tmp/dotnet-install.sh https://dot.net/v1/dotnet-install.sh
 rm -rf ${TOOLCHAIN_ROOT}/dotnet.new
-DOTNET_CLI_TELEMETRY_OPTOUT=1 bash /tmp/dotnet-install.sh --channel 10.0 --install-dir ${TOOLCHAIN_ROOT}/dotnet.new --no-path
+DOTNET_CLI_TELEMETRY_OPTOUT=1 bash /tmp/dotnet-install.sh --channel 10.0 --install-dir ${TOOLCHAIN_ROOT}/dotnet.new --no-path || { rm -rf ${TOOLCHAIN_ROOT}/dotnet.new; exit 1; }
 rm -rf ${TOOLCHAIN_ROOT}/dotnet && mv ${TOOLCHAIN_ROOT}/dotnet.new ${TOOLCHAIN_ROOT}/dotnet`,
     path: [`${TOOLCHAIN_ROOT}/dotnet`],
     env: { DOTNET_ROOT: `${TOOLCHAIN_ROOT}/dotnet`, DOTNET_CLI_TELEMETRY_OPTOUT: "1", DOTNET_SYSTEM_GLOBALIZATION_INVARIANT: "1", DOTNET_NOLOGO: "1" },
@@ -89,7 +89,7 @@ rm -rf ${TOOLCHAIN_ROOT}/dotnet && mv ${TOOLCHAIN_ROOT}/dotnet.new ${TOOLCHAIN_R
     // elan keeps every Lean release it resolved "stable" to: start from an empty folder; staging fetches the current one.
     install: `curl -fsSLo /tmp/elan-init.sh https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh
 rm -rf ${TOOLCHAIN_ROOT}/elan.new
-ELAN_HOME=${TOOLCHAIN_ROOT}/elan.new sh /tmp/elan-init.sh -y --no-modify-path --default-toolchain stable
+ELAN_HOME=${TOOLCHAIN_ROOT}/elan.new sh /tmp/elan-init.sh -y --no-modify-path --default-toolchain stable || { rm -rf ${TOOLCHAIN_ROOT}/elan.new; exit 1; }
 rm -rf ${TOOLCHAIN_ROOT}/elan && mv ${TOOLCHAIN_ROOT}/elan.new ${TOOLCHAIN_ROOT}/elan`,
     path: [`${TOOLCHAIN_ROOT}/elan/bin`],
     env: { ELAN_HOME: `${TOOLCHAIN_ROOT}/elan` },
