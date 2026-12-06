@@ -322,7 +322,9 @@ Claude Code or Codex ends its turn without a submission, a native
 `Stop` hook (passed with `--settings`, or in Codex's own `hooks.json`, trusted by a precomputed
 `[hooks.state]` entry in the per-run user `config.toml`) blocks the stop once and reminds it in the same turn; the hook reads a flag
 file that the runner writes on the read-only MCP mount when it accepts a submission, so
-the contained harness cannot forge it. A phase that still ends without a submission is
+the contained harness cannot forge it. `grok -p` runs a `Stop` hook but ignores its reply, so a
+Grok turn that completes without that flag is resumed instead (`--resume` of the turn's own
+`--session-id`), once, with the reminder as its prompt. A phase that still ends without a submission is
 retried once; one that exceeds its deadline or is aborted is not. A turn aborted at its deadline gets a bounded grace to report its
 terminal event, so a timed-out phase keeps its token usage.
 

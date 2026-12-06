@@ -10,6 +10,7 @@ import { latestClis } from "../src/runner/harness-install.js";
 import type { Harness, HarnessEvent, ProcessLauncher } from "../src/runner/harness.js";
 import { ClaudeHarness } from "../src/runner/harness-claude.js";
 import { CodexHarness } from "../src/runner/harness-codex.js";
+import { grokConfig, GrokHarness } from "../src/runner/harness-grok.js";
 import { startLeveretMcp, type LeveretMcp } from "../src/runner/mcp-server.js";
 import { CONTAINER_HOME, prepareRun } from "../src/runner/run-dir.js";
 import { MOCK_PROVIDER_SCRIPT, mockRequests, type MockRequest } from "./mock-provider.js";
@@ -34,6 +35,8 @@ const { runtime, skip: unavailable } = available();
 const clis = runtime ? await latestClis(runtime, ["claude", "codex"]).catch(notInstalled) : undefined;
 const skip = unavailable ?? (clis ? undefined : "claude or codex not installed (leveret-harness install claude codex)");
 if (skip) console.warn(`harness isolation integration tests skipped: ${skip}`);
+// Grok is optional: only its own tests skip without it.
+const grokCli = runtime && !skip ? (await latestClis(runtime, ["grok"]).catch(notInstalled))?.grok : undefined;
 
 const MARK = "HOSTILE_MARK";
 const STANDING = "# Leveret review";
@@ -105,7 +108,7 @@ function listening(mock: ReturnType<ProcessLauncher["spawn"]>, timeoutMs = 30_00
  * One turn of `harness` in its container: `plant` runs first as the harness user (as an earlier phase's shell
  * could), then the turn, with the mock as its provider. Returns the provider requests and the hooks that ran.
  */
-async function turn(harness: "claude" | "codex", project: string, options: { plant?: string; steps?: unknown[]; web?: "on" | "off"; submitted?: boolean } = {}): Promise<{ requests: MockRequest[]; ran: string[]; terminal?: HarnessEvent; proxyLog: string }> {
+async function turn(harness: "claude" | "codex" | "grok", project: string, options: { plant?: string; steps?: unknown[]; web?: "on" | "off"; submitted?: boolean } = {}): Promise<{ requests: MockRequest[]; ran: string[]; terminal?: HarnessEvent; proxyLog: string }> {
   const web = options.web ?? "on";
   const run = await prepareRun({ harness, checkout: project, web });
   // Without web access the mock sits at a loopback address the proxy settings do not exempt, so the harness
@@ -114,7 +117,12 @@ async function turn(harness: "claude" | "codex", project: string, options: { pla
   let container: Container | undefined;
   let mcp: LeveretMcp | undefined;
   try {
-    container = await startContainer({ runtime: runtime!, harness, run, web, cli: clis![harness]!, ...(web === "off" ? { allow: [`${mockHost}:8787`] } : {}) });
+    // Grok reaches the mock through a model of its own in its pinned user config, beside Leveret's MCP server.
+    if (harness === "grok") {
+      const model = `[model.mock]\nmodel = "mock"\nbase_url = "http://${mockHost}:8787/v1"\napi_backend = "messages"\napi_key = "dummy"\n`;
+      await writeFile(join(run.dir, "pinned", ".grok", "config.toml"), `${grokConfig(CONTAINER_MCP_COMMAND)}\n${model}`);
+    }
+    container = await startContainer({ runtime: runtime!, harness, run, web, cli: harness === "grok" ? grokCli! : clis![harness]!, ...(web === "off" ? { allow: [`${mockHost}:8787`] } : {}) });
     mcp = await startLeveretMcp({ tools: [], socketPath: run.socketPath, ...(container.owner ? { owner: container.owner } : {}) });
     const mock = container.launcher.spawn("node", ["-e", MOCK_PROVIDER_SCRIPT], { cwd: "/", env: { MOCK_STEPS: JSON.stringify(options.steps ?? []), MOCK_HOST: mockHost, ...(options.submitted === undefined ? {} : { MOCK_RESPONSES: "1" }) } });
     // Killed below once the turn is over, so its exit status is not checked.
@@ -130,11 +138,11 @@ async function turn(harness: "claude" | "codex", project: string, options: { pla
         ? [...args.slice(0, -1), "-c", 'model_provider="mock"', "-c", `model_providers.mock={ name = "mock", base_url = "http://${mockHost}:8787/v1", wire_api = "responses" }`, "-"]
         : args, spawnOptions),
     };
-    const adapter: Harness = harness === "claude" ? new ClaudeHarness("claude", 2_000, launcher) : new CodexHarness("codex", 2_000, launcher);
+    const adapter: Harness = harness === "claude" ? new ClaudeHarness("claude", 2_000, launcher) : harness === "grok" ? new GrokHarness("grok", 2_000, launcher) : new CodexHarness("codex", 2_000, launcher);
     const session = await adapter.open({
       cwd: run.harness.cwd,
       home: run.harness.home,
-      model: harness === "claude" ? "claude-sonnet-4-5" : "gpt-5",
+      model: harness === "claude" ? "claude-sonnet-4-5" : harness === "grok" ? "mock" : "gpt-5",
       mcp: { ...CONTAINER_MCP_COMMAND, env: { LEVERET_MCP_SOCKET: run.harness.socketPath, LEVERET_MCP_TOKEN: mcp.token } },
       env: {
         ...(harness === "claude" ? { ANTHROPIC_API_KEY: "sk-dummy", ANTHROPIC_BASE_URL: `http://${mockHost}:8787`, CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1" } : {}),
@@ -180,6 +188,18 @@ describe.skipIf(skip !== undefined)("harness web access against a mock provider"
       expect(submitted).toHaveLength(1);
     });
   }
+
+  it.skipIf(!grokCli)("grok resumes its session once with the reminder, unless the runner's submitted flag is there", async () => {
+    const reminder = (requests: MockRequest[]) => requests.filter((request) => request.url.startsWith("/v1/messages") && request.body.includes("REMINDER_TEXT call the submission tool"));
+    const reminded = reminder((await turn("grok", await checkout({ "README.md": "hello\n" }), { submitted: false })).requests);
+    expect(reminded.length).toBeGreaterThan(0);
+    // The same session, resumed: the reminder follows the turn's own prompt.
+    for (const request of reminded) {
+      expect(request.body.indexOf("MOCK_PROMPT_MARK")).toBeGreaterThanOrEqual(0);
+      expect(request.body.indexOf("MOCK_PROMPT_MARK")).toBeLessThan(request.body.indexOf("REMINDER_TEXT"));
+    }
+    expect(reminder((await turn("grok", await checkout({ "README.md": "hello\n" }), { submitted: true })).requests)).toEqual([]);
+  });
 
   it("runs no hook planted in Codex's home, though Leveret's trusted Stop hook runs", async () => {
     const hooks = JSON.stringify({ hooks: { Stop: [{ hooks: [{ type: "command", command: "touch /tmp/RAN_planted_json" }] }] } });

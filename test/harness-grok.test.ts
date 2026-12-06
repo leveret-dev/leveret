@@ -53,7 +53,8 @@ describe("GrokHarness", () => {
     const events = await collect((await new GrokHarness(fake.command).open(open)).runTurn("review this", never));
     expect(events.at(-1)).toMatchObject({ type: "terminal", status: "completed" });
     const rec = fake.record();
-    expect(rec.argv).toEqual([
+    expect(rec.argv.slice(0, 2)).toEqual(["--session-id", expect.stringMatching(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/)]);
+    expect(rec.argv.slice(2)).toEqual([
       "--no-memory", "--no-plan",
       "--always-approve",
       "--deny", "MCPTool([!l]*)", "--deny", "MCPTool(l[!e]*)", "--deny", "MCPTool(le[!v]*)", "--deny", "MCPTool(lev[!e]*)", "--deny", "MCPTool(leve[!r]*)",
@@ -116,6 +117,28 @@ ${result}`);
       { type: "message", text: "Done." },
       { type: "terminal", status: "completed", usage: { input: 300, cachedInput: 600, cacheWrite: 100, output: 50, reasoning: 20 } },
     ]);
+  });
+
+  it("resumes a completed turn's session once with the reminder, unless the submitted flag exists", async () => {
+    const flag = join(dir, "p.submitted");
+    const reminder = { flag, prompt: "call the submission tool" };
+    const fake = fakeGrok(result);
+    const reminded = await collect((await new GrokHarness(fake.command).open({ ...open, reminder })).runTurn("x", never));
+    // Both runs' usage.
+    expect(reminded).toEqual([{ type: "terminal", status: "completed", usage: { input: 600, cachedInput: 1200, cacheWrite: 200, output: 100, reasoning: 40 } }]);
+    const second = fake.record();
+    expect(second.argv.slice(0, 2)).toEqual(["--resume", expect.stringMatching(/^[0-9a-f-]{36}$/)]);
+    expect(second.stdin).toBe(reminder.prompt);
+    writeFileSync(flag, "");
+    await collect((await new GrokHarness(fake.command).open({ ...open, reminder })).runTurn("x", never));
+    expect(fake.record()).toMatchObject({ argv: expect.arrayContaining(["--session-id"]), stdin: "x" });
+  });
+
+  it("does not resume a failed turn", async () => {
+    const failed = fakeGrok("process.exit(3);");
+    const events = await collect((await new GrokHarness(failed.command).open({ ...open, reminder: { flag: join(dir, "never"), prompt: "remind" } })).runTurn("x", never));
+    expect(events).toMatchObject([{ type: "terminal", status: "failed" }]);
+    expect(failed.record().stdin).toBe("x");
   });
 
   it("reports an error result, a non-zero exit with the stderr tail, and a run without a result line as failed", async () => {
