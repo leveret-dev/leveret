@@ -41,24 +41,38 @@ Log in once with the harness's own command on the host (for example `codex login
 or set its API key in the server's environment. See [Logins](#logins) for what the
 runner reads; headless reviews never launch a login UI.
 
-Stage the curated Serena LSP bundle during installation. This command performs
-downloads now; reviews refuse runtime LSP downloads:
+Install Serena and its language servers into the `leveret-serena` volume. This is
+the only step that downloads; every review mounts the volume read-only, so no review
+downloads a server again:
 
 ```sh
-node dist/runner/prefetch-serena.js --bundle /opt/leveret/serena-bundle
+leveret-serena install            # every default server
+leveret-serena install go rust    # or only these Serena language-server ids
 ```
 
-The initial self-contained bundle covers TypeScript/JavaScript, PHP (including
-project-scoped `.inc`), Bash, YAML, JSON, and HTML. HTML is pre-staged from
-`vscode-langservers-extracted`, not installed as a Leveret runtime dependency.
-The manifest pins each absolute server executable under `LEVERET_SERENA_BUNDLE`;
-prefetch fails instead of advertising a language backed only by a host toolchain
-or uvx cache. Python, C/C++, Go, Rust, and Java remain explicitly unavailable
-until packaged.
+Before staging anything, the command prints each server it will download: the
+actual server, its version, how it is obtained and its license (for example
+`php: Intelephense 1.14.4 (npm package; license: ...)`). Servers whose terms do not
+allow Leveret to redistribute them, such as Intelephense, are downloaded onto your
+host under your own rights; Leveret never ships them. The install uses Serena
+2.1.0, and the official installers of the toolchains some servers need: Go with
+gopls, rustup with rust-analyzer, a Temurin JDK 21, .NET 10, Deno and Lean (elan).
+Servers that Serena runs from PyPI get a venv of their own on the volume.
+
+Each server is then proven to work the way a review runs it: in a container with no
+network and the volume read-only, it must index a small fixture project. Only
+servers that pass enter the manifest reviews read. The others (R, Terraform and a few
+more whose server fails to start offline) are listed with the reason. Servers whose
+toolchain Leveret does not install (Ruby, Swift, Haskell, OCaml, Elixir, Perl, Elm
+and similar) are optional: they are tried only when named. Running the command again for some ids keeps
+the servers verified earlier. Run one install at a time, while no review runs: an
+install reinstalls toolchains in place and rewrites the manifest. Optional servers (alternative backends such as
+`python_ty`, and servers that need something only you have, such as a running
+Godot editor or a MATLAB license) are installed only when named.
 
 By default autonomous reviews set `LEVERET_REQUIRE_INDEXES=1` and fail before
-model work unless Serena starts from the staged bundle and successfully queries one
-representative source file for every detected packaged language.
+model work unless Serena starts and successfully queries one representative
+source file for every detected installed language.
 
 Set `LEVERET_REQUIRE_INDEXES=0` only for an explicitly degraded run.
 
@@ -87,7 +101,6 @@ cloudflared tunnel --url http://127.0.0.1:8090
 ```sh
 LEVERET_PUBLIC_URL=https://YOUR-PUBLIC-URL \
 LEVERET_RUNNER="node $PWD/dist/runner/runner.js" \
-LEVERET_SERENA_BUNDLE=/opt/leveret/serena-bundle \
 node dist/app/server.js
 ```
 
@@ -134,7 +147,6 @@ LEVERET_SERVES='your-owner/*' \
 LEVERET_RELAY_SIGNING_KEYS='{"sig-2026-08-23":{"crv":"Ed25519","x":"0O-SD4D0p7MSoKL3njPV4rvkJXDM9DAKC7sKPXlwGnc","kty":"OKP"}}' \
 LEVERET_RELAY_BOT_LOGIN='leveret[bot]' \
 LEVERET_RUNNER="node $PWD/dist/runner/runner.js" \
-LEVERET_SERENA_BUNDLE=/opt/leveret/serena-bundle \
 node dist/app/server.js
 ```
 
@@ -245,7 +257,6 @@ LEVERET_APP_ID=12345 \
 LEVERET_PRIVATE_KEY_PATH=/path/to/app.pem \
 LEVERET_WEBHOOK_SECRET=... \
 LEVERET_RUNNER="node $PWD/dist/runner/runner.js" \
-LEVERET_SERENA_BUNDLE=/opt/leveret/serena-bundle \
 node dist/app/server.js
 ```
 
@@ -262,7 +273,7 @@ node dist/app/server.js
 | `--container-runtime` | `LEVERET_CONTAINER_RUNTIME` | detected: `podman`, then `docker` |
 | none | `LEVERET_CLAUDE_AUTOUPDATE`, `LEVERET_CODEX_AUTOUPDATE`, `LEVERET_GROK_AUTOUPDATE`, `LEVERET_ANTIGRAVITY_AUTOUPDATE` | `never`; `hourly` or `daily` makes the App server run `leveret-harness install <harness>` on that interval (any other value refuses to start) |
 | none | `LEVERET_CLAUDE_TELEMETRY`, `LEVERET_CODEX_TELEMETRY`, `LEVERET_GROK_TELEMETRY`, `LEVERET_ANTIGRAVITY_TELEMETRY` | unset: the harness's own default; `on`, `true` or `1` forces its telemetry on, `off`, `false` or `0` forces it off (any other value is refused). Off sets `DISABLE_TELEMETRY` and `DISABLE_ERROR_REPORTING` for Claude Code, `analytics.enabled=false` for Codex, those two plus `GROK_TELEMETRY_ENABLED=0` and `GROK_TELEMETRY_TRACE_UPLOAD=0` for Grok Build, and `--disable-telemetry` for Antigravity; on sets `analytics.enabled=true` for Codex and `GROK_TELEMETRY_ENABLED=1` for Grok Build, and changes nothing for Claude Code and Antigravity, which have no switch to force it on. With web access off, the egress allowlist still blocks the telemetry endpoints |
-| none | `LEVERET_CONTAINER_MEMORY` | `4g` per harness container, in the runtime's notation, with no swap beyond it; the phases and concurrent legs that share a container share it |
+| none | `LEVERET_CONTAINER_MEMORY` | `4g` per container (each harness container and the review's Serena container), in the runtime's notation, with no swap beyond it; the phases and concurrent legs that share a container share it |
 | none | `LEVERET_CONTAINER_CPUS` | `2`, or the container runtime's CPU count when lower, per harness container; unbounded under rootless Docker or Podman, whose `cpu` cgroup controller is not delegated by default (setting it there needs that controller delegated to the user) |
 | `--discovery-mode` | `LEVERET_DISCOVERY_MODE` | `single` |
 | `--discovery-scheduler` | `LEVERET_DISCOVERY_SCHEDULER` | `serial/v1` |
@@ -443,17 +454,23 @@ verdicts are retained in the run artifact, while versioned repo memory and human
 replies through the learn feed remain the durable write paths. A reviewed checkout
 therefore cannot teach future reviews through prompt injection.
 
-Serena starts only when `LEVERET_SERENA_BUNDLE` contains
-`leveret-lsp-manifest.json`, created by the prefetch command. Leveret creates and
-sets a fresh `SERENA_HOME` inside the per-review temporary runtime directory,
-activates the disposable shadow project through the Serena launch arguments, and
-warms one symbol query per detected packaged language before exposing any model
-phase. Its dashboard, HTTP stats endpoint, GUI, tray process, and anonymous usage
+Each review runs Serena in a container of its own: no network, no capabilities, a
+read-only root, and the checkout, Leveret's generated project config and the
+`leveret-serena` volume mounted read-only; only `/tmp` is writable. Language
+servers that build or load checkout code (rust-analyzer's build scripts, Gradle in
+JDT LS, MSBuild, SwiftPM, Lake and others) therefore never run on the host. Inside,
+Serena opens a symlink tree of the checkout without its own `.serena`, with a
+fresh `SERENA_HOME`, and warms one symbol query per detected installed language
+before exposing any model phase. A language that fails its warmup is skipped and
+recorded in the run's provenance; the others stay available.
+
+Serena's dashboard, HTTP stats endpoint, GUI, tray process, and anonymous usage
 reporting are disabled. Metrics and seed-file/language readiness are captured
 durably by the runner.
 
-Serena's read-only proxy runs in the runner on the host and reaches the harness
-through Leveret's per-phase MCP server, next to the other Leveret tools.
+Serena's read-only proxy runs in the runner, talking to Serena over stdio, and
+reaches the harness through Leveret's per-phase MCP server, next to the other
+Leveret tools.
 Checkout-provided resources remain untrusted.
 
 Without any runner configured, reviews are deterministic-only: engine findings

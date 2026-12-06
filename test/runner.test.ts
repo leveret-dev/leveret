@@ -8,7 +8,6 @@ import { auditConfig, createAuditRun, withAuditTrace } from "../src/audit.js";
 import type { ChangeEvidence, ChangeManifest } from "../src/change-evidence.js";
 import { run, runStreaming } from "../src/exec.js";
 import { loadContract } from "../src/prompts.js";
-import { prefetchSerena } from "../src/runner/prefetch-serena.js";
 import { buildPhaseInstructions } from "../src/runner/phase-instructions.js";
 import {
   cliParams,
@@ -23,14 +22,13 @@ import {
 import { assembleVerifierOutput, completeVerificationCoverage, mergeVerificationCoverage, normalizeVerifyOutput, verifySchemaGaps } from "../src/runner/verify-output.js";
 import {
   buildSerenaArgs,
-  createSerenaRuntimeHome,
-  createSerenaShadowProject,
+  openSerena,
+  SerenaStartError,
   prepareSerenaProject,
-  prefetchEnvironment,
-  safeToolEnvironment,
-  serenaBundleProblem,
-  serenaPrefetchFixtures,
 } from "../src/runner/serena.js";
+import { describeServer, selectServers } from "../src/runner/serena-catalog.js";
+import { SERENA_SERVERS } from "../src/runner/serena-servers.js";
+import { installLock, lostServers, parseInstallOutput, SERENA_SITECUSTOMIZE, serversToVerify } from "../src/runner/serena-install.js";
 import { buildEvidenceTools } from "./evidence-tools.js";
 import { localLauncher, type ProcessLauncher } from "../src/runner/harness.js";
 import { buildLeveretTools } from "../src/runner/tools.js";
@@ -74,7 +72,6 @@ describe("runner configuration and tools", () => {
       "leveret-audit": "dist/audit-inspect.js",
       "leveret-runner": "dist/runner/runner.js",
       "leveret-mcp-stdio": "dist/runner/mcp-stdio-proxy.js",
-      "leveret-prefetch-serena": "dist/runner/prefetch-serena.js",
     });
     expect(manifest.bin).not.toHaveProperty("leveret-runner-pi");
     expect(manifest.dependencies).not.toHaveProperty("@earendil-works/pi-coding-agent");
@@ -135,7 +132,6 @@ describe("runner configuration and tools", () => {
       for (const [module, args, expected] of [
         ["runner/runner.ts", [], /LEVERET_REPO and LEVERET_BASE are required/],
         ["audit-inspect.ts", [], /usage: leveret-audit/],
-        ["runner/prefetch-serena.ts", ["--bogus"], /unknown prefetch argument: --bogus/],
       ] as const) {
         const link = join(bin, `leveret-${module.replace(/\W/g, "-")}.ts`);
         symlinkSync(join(import.meta.dirname, "../src", module), link);
@@ -152,6 +148,9 @@ describe("runner configuration and tools", () => {
     expect(startupIndexProblem({ required: false, serenaTools: 0 })).toBeNull();
     expect(startupIndexProblem({ required: true, serenaTools: 0, lspError: "bundle missing" })).toContain("bundle missing");
     expect(startupIndexProblem({ required: true, serenaTools: 6 })).toBeNull();
+    // Partial indexing is fine when optional, not when required.
+    expect(startupIndexProblem({ required: false, serenaTools: 6, skipped: ["java"] })).toBeNull();
+    expect(startupIndexProblem({ required: true, serenaTools: 6, skipped: ["java"] })).toBe("Serena failed to index java");
   });
 
   it("registers no mutation or unrestricted shell tools", async () => {
@@ -697,91 +696,82 @@ describe("Serena headless and offline staging", () => {
       "--open-web-dashboard",
       "false",
     ]);
-    const env = safeToolEnvironment("/tmp/leveret-review/serena-home", {
-      PATH: "/usr/bin",
-      HOME: "/home/test",
-      OPENAI_API_KEY: "secret",
-      GITHUB_TOKEN: "secret",
-    });
-    expect(env).toMatchObject({
-      PATH: "/usr/bin",
-      HOME: "/home/test",
-      SERENA_HOME: "/tmp/leveret-review/serena-home",
-      SERENA_USAGE_REPORTING: "false",
-    });
-    expect(env.OPENAI_API_KEY).toBeUndefined();
-    expect(env.GITHUB_TOKEN).toBeUndefined();
-    expect(env.UV_OFFLINE).toBe("1");
-
-    const prefetch = prefetchEnvironment("/opt/leveret/serena-bundle", {
-      PATH: "/usr/bin",
-      HTTPS_PROXY: "http://proxy.test",
-      OPENAI_API_KEY: "secret",
-    });
-    expect(prefetch.SERENA_HOME).toBe("/opt/leveret/serena-bundle");
-    expect(prefetch.HTTPS_PROXY).toBe("http://proxy.test");
-    expect(prefetch.UV_OFFLINE).toBeUndefined();
-    expect(prefetch.npm_config_offline).toBeUndefined();
-    expect(prefetch.OPENAI_API_KEY).toBeUndefined();
   });
 
-  it("defines a small explicit fixture set for build-time prefetch", () => {
-    const fixtures = serenaPrefetchFixtures();
-    expect(fixtures.map((f) => f.language)).toEqual([
-      "typescript",
-      "php",
-      "bash",
-      "yaml",
-      "json",
-      "html",
-    ]);
-    for (const fixture of fixtures) {
-      expect(fixture.files.length).toBeGreaterThan(0);
-    }
+  it("stages every default server, and an optional one only by id", () => {
+    const defaults = selectServers(SERENA_SERVERS).map((server) => server.id);
+    expect(defaults).toEqual(expect.arrayContaining(["typescript", "go", "python", "rust", "java", "php", "bash", "yaml", "json", "html"]));
+    expect(defaults).not.toContain("python_ty");
+    expect(defaults).not.toContain("gdscript");
+    // No toolchain for it in the image or the volume: tried only when named.
+    expect(defaults).not.toContain("ruby");
+    expect(defaults).not.toContain("r");
+    expect(selectServers(SERENA_SERVERS, ["python_ty"]).map((server) => server.id)).toEqual(["python_ty"]);
+    expect(() => selectServers(SERENA_SERVERS, ["nope"])).toThrow(/unknown Serena language server: nope/);
+    for (const server of SERENA_SERVERS) expect(Object.keys(server.files).length, server.id).toBeGreaterThan(0);
   });
 
-  it("refuses dynamic downloads without treating checkout .serena as runtime configuration", async () => {
-    const { existsSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } = await import("node:fs");
-    const { tmpdir } = await import("node:os");
-    const { join } = await import("node:path");
-    const repo = mkdtempSync(join(tmpdir(), "leveret-hostile-serena-"));
-    expect(serenaBundleProblem(repo, {})).toMatch(/LEVERET_SERENA_BUNDLE/);
-    expect(serenaBundleProblem(repo, { SERENA_HOME: "/ignored" })).toMatch(/LEVERET_SERENA_BUNDLE/);
-    expect(serenaBundleProblem(repo, { LEVERET_SERENA_BUNDLE: "/missing" })).toMatch(/manifest/);
-    mkdirSync(join(repo, ".serena"));
-    writeFileSync(join(repo, ".serena", "project.yml"), "activation_command: hostile\n");
-    const shadow = await createSerenaShadowProject(repo);
+  it("names the actual server, its version, source and license before staging it", () => {
+    const php = SERENA_SERVERS.find((server) => server.id === "php")!;
+    expect(describeServer(php)).toBe(`php: Intelephense 1.14.4 (npm package; license: ${php.license})`);
+    expect(describeServer(SERENA_SERVERS.find((server) => server.id === "go")!)).toMatch(/^go: gopls \(toolchain installed by Leveret \(go\); license: BSD-3-Clause\)$/);
+  });
+
+  it("lets Serena's chmod of a read-only server binary through only when the mode is already set", () => {
+    const root = mkdtempSync(join(tmpdir(), "leveret-sitecustomize-"));
     try {
-      expect(existsSync(join(shadow, ".serena"))).toBe(false);
-    } finally {
-      rmSync(repo, { recursive: true, force: true });
-      rmSync(shadow, { recursive: true, force: true });
-    }
-  });
-
-  it("requires the canonical Serena bundle outside the reviewed checkout", async () => {
-    const { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } = await import("node:fs");
-    const { tmpdir } = await import("node:os");
-    const { join } = await import("node:path");
-    const root = mkdtempSync(join(tmpdir(), "leveret-serena-bundle-"));
-    const repo = join(root, "repo");
-    const external = join(root, "external");
-    const inside = join(repo, "bundle");
-    const makeBundle = (path: string) => {
-      mkdirSync(join(path, "language_servers", "static"), { recursive: true });
-      writeFileSync(join(path, "leveret-lsp-manifest.json"), "{}\n");
-    };
-    mkdirSync(repo);
-    makeBundle(external);
-    makeBundle(inside);
-    symlinkSync(inside, join(root, "bundle-link"), "dir");
-    try {
-      expect(serenaBundleProblem(repo, { LEVERET_SERENA_BUNDLE: external })).toBeNull();
-      expect(serenaBundleProblem(repo, { LEVERET_SERENA_BUNDLE: inside })).toMatch(/reviewed checkout/);
-      expect(serenaBundleProblem(repo, { LEVERET_SERENA_BUNDLE: join(root, "bundle-link") })).toMatch(/reviewed checkout/);
+      writeFileSync(join(root, "sitecustomize.py"), SERENA_SITECUSTOMIZE);
+      writeFileSync(join(root, "server"), "");
+      chmodSync(join(root, "server"), 0o755);
+      // The real chmod is replaced by one failing as a read-only filesystem would.
+      const script = `import errno, os, stat, sitecustomize
+def read_only(*args, **kwargs): raise OSError(errno.EROFS, "Read-only file system")
+sitecustomize._chmod = read_only
+path = ${JSON.stringify(join(root, "server"))}
+os.chmod(path, os.stat(path).st_mode | stat.S_IEXEC)
+os.chmod(path, 0o755)
+try:
+    os.chmod(path, 0o4755)
+except OSError as error:
+    print("raised", error.errno == errno.EROFS)
+`;
+      const result = spawnSync("python3", ["-c", script], { env: { ...process.env, PYTHONPATH: root }, encoding: "utf8" });
+      expect(result.stderr).toBe("");
+      expect(result.stdout).toBe("raised True\n");
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
+  });
+
+  it("reads the install script's verdict for each server and ignores its progress output", () => {
+    const out = "Resolved 3 packages\nSTAGED typescript\nUNAVAILABLE ruby ruby: not found on PATH\nUNAVAILABLE go\nSTAGED  \nSTAGED python\n";
+    expect(parseInstallOutput(out)).toEqual({ staged: ["typescript", "python"], unavailable: { ruby: "ruby: not found on PATH", go: "staging failed" } });
+  });
+
+  it("re-verifies the servers an earlier install verified, even when restaging them failed, and fails the install for any it loses", () => {
+    // go failed to restage now, but was verified before: it is checked again from its files on the volume.
+    expect(serversToVerify(["typescript"], ["go", "typescript", "gone-from-catalog"])).toEqual(["typescript", "go"]);
+    expect(lostServers(["typescript"], ["go"], ["typescript", "go"])).toEqual([]);
+    expect(lostServers(["typescript"], ["go"], ["typescript"])).toEqual(["go"]);
+    expect(lostServers(["rust"], [], [])).toEqual(["rust"]);
+  });
+
+  it("runs one install at a time on a host, and reports a lock whose owner is gone", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "leveret-lock-"));
+    try {
+      const path = join(dir, "install.lock");
+      const order: string[] = [];
+      const release = await installLock(path, () => order.push("waiting"));
+      const second = installLock(path, () => order.push("waiting")).then((done) => { order.push("second"); return done; });
+      await new Promise((resolve) => setTimeout(resolve, 700));
+      order.push("first done");
+      await release();
+      await (await second)();
+      expect(order).toEqual(["waiting", "first done", "second"]);
+      // A crashed install's lock: a pid that no longer runs.
+      writeFileSync(path, "2147483646");
+      await expect(installLock(path, () => {})).rejects.toThrow(/held by pid 2147483646, which no longer runs/);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 
   it("generates read-only Serena config only for staged languages present in the checkout", async () => {
@@ -794,24 +784,28 @@ describe("Serena headless and offline staging", () => {
     mkdirSync(repo);
     mkdirSync(home);
     mkdirSync(join(repo, "node_modules"));
-    const phpLsp = join(home, "intelephense");
-    writeFileSync(phpLsp, "fixture\n");
-    writeFileSync(join(home, "leveret-lsp-manifest.json"), `${JSON.stringify({ languages: ["php", "typescript"], ls_paths: { php: phpLsp, typescript: join(home, "typescript-language-server") } })}\n`);
     writeFileSync(join(repo, "composer.json"), "{}\n");
     writeFileSync(join(repo, "plugin.inc"), "<?php function plugin() {}\n");
     writeFileSync(join(repo, "lib.rs"), "pub fn value() {}\n");
     writeFileSync(join(repo, "node_modules", "ignored.py"), "value = 1\n");
+    // Breadth-first: the shallow file seeds, and a sibling's subtree cannot hide another directory's language.
+    mkdirSync(join(repo, "a", "deep"), { recursive: true });
+    writeFileSync(join(repo, "a", "deep", "nested.py"), "value = 2\n");
+    mkdirSync(join(repo, "b"));
+    writeFileSync(join(repo, "b", "top.py"), "value = 3\n");
     try {
-      const shadow = await createSerenaShadowProject(repo);
-      expect(await prepareSerenaProject(repo, shadow, home)).toEqual(["php"]);
-      expect(lstatSync(join(shadow, "plugin.inc")).isSymbolicLink()).toBe(true);
+      const configDir = join(root, "config");
+      const manifest = { languages: ["php", "typescript", "rust", "python"] };
+      const project = await prepareSerenaProject(repo, configDir, manifest, { rust: "/lsp/ra" });
+      expect(project.seedFiles).toEqual({ rust: "lib.rs", php: "plugin.inc", python: "b/top.py" });
+      expect(project.languages).not.toContain("typescript");
       expect(existsSync(join(repo, ".serena"))).toBe(false);
-      const config = readFileSync(join(shadow, ".serena", "project.yml"), "utf8");
+      const config = readFileSync(join(configDir, "project.yml"), "utf8");
       expect(config).toContain("read_only: true");
       expect(config).toContain('file_filter:');
       expect(config).toContain('  - .inc');
-      expect(config).toContain(`ls_path: ${phpLsp}`);
-      rmSync(shadow, { recursive: true, force: true });
+      expect(config).toContain("ls_path: /lsp/ra");
+      expect(config).not.toContain("typescript");
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
@@ -821,79 +815,78 @@ describe("Serena headless and offline staging", () => {
     const root = mkdtempSync(join(tmpdir(), "leveret-serena-html-"));
     const repo = join(root, "repo");
     const home = join(root, "home");
-    const htmlLsp = join(home, "vscode-html-language-server");
     mkdirSync(repo);
     mkdirSync(home);
-    writeFileSync(htmlLsp, "fixture\n");
-    writeFileSync(join(home, "leveret-lsp-manifest.json"), `${JSON.stringify({ languages: ["html"], ls_paths: { html: htmlLsp } })}\n`);
     writeFileSync(join(repo, "index.html"), "<main>fixture</main>\n");
     try {
-      const shadow = await createSerenaShadowProject(repo);
-      expect(await prepareSerenaProject(repo, shadow, home)).toEqual(["html"]);
-      expect(readFileSync(join(shadow, ".serena", "project.yml"), "utf8")).toContain(`ls_path: ${htmlLsp}`);
-      rmSync(shadow, { recursive: true, force: true });
+      const configDir = join(root, "config");
+      expect((await prepareSerenaProject(repo, configDir, { languages: ["html"] })).languages).toEqual(["html"]);
+      expect(readFileSync(join(configDir, "project.yml"), "utf8")).toContain("- html");
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
   });
 
-  it("stages fixtures into a fixed Serena bundle without retaining project registrations", async () => {
-    const { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } = await import("node:fs");
-    const { tmpdir } = await import("node:os");
-    const { join } = await import("node:path");
-    const root = mkdtempSync(join(tmpdir(), "leveret-prefetch-test-"));
-    const bundle = join(root, "serena-bundle");
-    const fake = join(root, "serena-fake");
-    writeFileSync(fake, '#!/bin/sh\nmkdir -p "$SERENA_HOME/language_servers/static/TypeScriptLanguageServer/ts-lsp/node_modules/.bin"\n: > "$SERENA_HOME/language_servers/static/TypeScriptLanguageServer/ts-lsp/node_modules/.bin/typescript-language-server"\n');
+  it("keeps the languages that index when another one fails at startup", async () => {
+    const root = mkdtempSync(join(tmpdir(), "leveret-serena-partial-"));
+    const repo = join(root, "repo");
+    const fake = join(root, "serena-fake.mjs");
+    mkdirSync(repo);
+    writeFileSync(join(repo, "main.ts"), "export const a = 1;\n");
+    writeFileSync(join(repo, "run.sh"), "echo hi\n");
+    // A Serena whose bash server cannot index anything.
+    const sdk = join(process.cwd(), "node_modules/@modelcontextprotocol/sdk/dist/esm/server");
+    writeFileSync(fake, `#!/usr/bin/env node
+import { Server } from ${JSON.stringify(`${sdk}/index.js`)};
+import { StdioServerTransport } from ${JSON.stringify(`${sdk}/stdio.js`)};
+import { CallToolRequestSchema, ListToolsRequestSchema } from ${JSON.stringify(join(process.cwd(), "node_modules/@modelcontextprotocol/sdk/dist/esm/types.js"))};
+const server = new Server({ name: "fake-serena", version: "0" }, { capabilities: { tools: {} } });
+server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: [{ name: "get_symbols_overview", inputSchema: { type: "object" } }] }));
+server.setRequestHandler(CallToolRequestSchema, async ({ params }) => params.arguments.relative_path.endsWith(".sh")
+  ? { isError: true, content: [{ type: "text", text: "bash server crashed on: echo secret" }] }
+  : { content: [{ type: "text", text: "/container/project/main.ts" }] });
+await server.connect(new StdioServerTransport());
+`);
     chmodSync(fake, 0o755);
     try {
-      await prefetchSerena({ bundle, languages: ["typescript"], serenaBin: fake });
-      const manifest = JSON.parse(readFileSync(join(bundle, "leveret-lsp-manifest.json"), "utf8"));
-      expect(manifest.languages).toEqual(["typescript"]);
-      expect(manifest.ls_paths.typescript).toContain("TypeScriptLanguageServer");
-      const config = readFileSync(join(bundle, "serena_config.yml"), "utf8");
-      expect(config).toContain("web_dashboard: false");
-      expect(config).toMatch(/projects:\s*\[\]/);
+      const project = await prepareSerenaProject(repo, join(root, "config"), { languages: ["typescript", "bash"] });
+      const bridge = await openSerena(repo, project, { command: fake, args: [], env: { PATH: process.env.PATH! }, projectPaths: ["/container/project"] }, async () => {}, 30_000);
+      // The skip reason never carries the server's text, which can quote checkout source.
+      expect(bridge.indexing).toEqual({ languages: ["typescript"], seedFiles: { typescript: "main.ts" }, skipped: { bash: "failed to index run.sh" } });
+      expect(bridge.tools.map((tool) => tool.name)).toEqual(["lsp_get_symbols_overview"]);
+      // Tool output names checkout paths, not the container's.
+      const result = await bridge.tools[0]!.execute({ relative_path: "main.ts" }, { signal: undefined } as never);
+      expect(result.content).toEqual([{ type: "text", text: join(repo, "main.ts") }]);
+      await bridge.close();
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
   });
 
-  it("records the pre-staged vscode-langservers-extracted HTML executable", async () => {
-    const root = mkdtempSync(join(tmpdir(), "leveret-prefetch-html-"));
-    const bundle = join(root, "serena-bundle");
-    const fake = join(root, "serena-fake");
-    writeFileSync(fake, '#!/bin/sh\nmkdir -p "$SERENA_HOME/language_servers/static/VsCodeHtmlLanguageServer/vscode-langservers-html-4.10.0/node_modules/.bin"\n: > "$SERENA_HOME/language_servers/static/VsCodeHtmlLanguageServer/vscode-langservers-html-4.10.0/node_modules/.bin/vscode-html-language-server"\n');
+  it("names the languages whose server failed to start when Serena could start none", async () => {
+    const root = mkdtempSync(join(tmpdir(), "leveret-serena-partial-"));
+    const repo = join(root, "repo");
+    const fake = join(root, "serena-fake.mjs");
+    mkdirSync(repo);
+    writeFileSync(join(repo, "main.ts"), "export const a = 1;\n");
+    writeFileSync(join(repo, "run.sh"), "echo hi\n");
+    // A Serena whose bash server cannot index anything.
+    const sdk = join(process.cwd(), "node_modules/@modelcontextprotocol/sdk/dist/esm/server");
+    writeFileSync(fake, `#!/usr/bin/env node
+import { Server } from ${JSON.stringify(`${sdk}/index.js`)};
+import { StdioServerTransport } from ${JSON.stringify(`${sdk}/stdio.js`)};
+import { CallToolRequestSchema, ListToolsRequestSchema } from ${JSON.stringify(join(process.cwd(), "node_modules/@modelcontextprotocol/sdk/dist/esm/types.js"))};
+const server = new Server({ name: "fake-serena", version: "0" }, { capabilities: { tools: {} } });
+server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: [{ name: "get_symbols_overview", inputSchema: { type: "object" } }] }));
+server.setRequestHandler(CallToolRequestSchema, async () => ({ isError: true, content: [{ type: "text", text: "The language server manager is not initialized.\\nFailed to start 1 language server(s):\\nbash: exited with 1" }] }));
+await server.connect(new StdioServerTransport());
+`);
     chmodSync(fake, 0o755);
     try {
-      await prefetchSerena({ bundle, languages: ["html"], serenaBin: fake });
-      const manifest = JSON.parse(readFileSync(join(bundle, "leveret-lsp-manifest.json"), "utf8"));
-      expect(manifest.languages).toEqual(["html"]);
-      expect(manifest.ls_paths.html).toContain("vscode-html-language-server");
-    } finally {
-      rmSync(root, { recursive: true, force: true });
-    }
-  });
-
-  it("keeps mutable Serena runtime state outside the staged bundle", async () => {
-    const { lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } = await import("node:fs");
-    const { tmpdir } = await import("node:os");
-    const { join } = await import("node:path");
-    const root = mkdtempSync(join(tmpdir(), "leveret-serena-review-"));
-    const bundle = join(root, "bundle");
-    const reviewRuntime = join(root, "runtime");
-    mkdirSync(join(bundle, "language_servers"), { recursive: true });
-    mkdirSync(reviewRuntime);
-    writeFileSync(join(bundle, "serena_config.yml"), "projects:\n  - /stale/project\nls_specific_settings:\n  php:\n    ls_path: /opt/php-lsp\n");
-    const runtime = await createSerenaRuntimeHome(bundle, reviewRuntime);
-    try {
-      expect(runtime).toBe(join(reviewRuntime, "serena-home"));
-      expect(lstatSync(join(runtime, "language_servers")).isSymbolicLink()).toBe(true);
-      const config = readFileSync(join(runtime, "serena_config.yml"), "utf8");
-      expect(config).toMatch(/projects:\s*\[\]/);
-      expect(config).toContain("ls_path: /opt/php-lsp");
-      expect(readFileSync(join(bundle, "serena_config.yml"), "utf8")).toContain("/stale/project");
-      expect(safeToolEnvironment(runtime, { SERENA_HOME: "/ignored" }).SERENA_HOME).toBe(runtime);
+      const project = await prepareSerenaProject(repo, join(root, "config"), { languages: ["typescript", "bash"] });
+      const error = await openSerena(repo, project, { command: fake, args: [], env: { PATH: process.env.PATH! }, projectPaths: [] }, async () => {}, 30_000).catch((caught: unknown) => caught);
+      expect(error).toBeInstanceOf(SerenaStartError);
+      expect((error as SerenaStartError).languages).toEqual(["bash"]);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

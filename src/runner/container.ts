@@ -17,7 +17,7 @@ const RUNTIMES: readonly ContainerRuntime[] = ["podman", "docker"];
  * The harness image, built from `container/` by `npm run container:build`: no harness CLI inside (each comes from
  * the CLI store, src/runner/harness-install.ts). Bump the tag with any change to it, since it is part of the reviewer identity.
  */
-export const LEVERET_IMAGE = "leveret-harness:1";
+export const LEVERET_IMAGE = "leveret-harness:2";
 /**
  * Every harness container, update containers included, gets this hostname: Grok names its unpacked runtime after
  * the host, so only the same name lets a review reuse the stored runtime from its read-only mount.
@@ -152,6 +152,17 @@ export interface ContainerLimits {
 
 /** The container's memory limit in bytes: cgroup v2, then v1; unlimited reads as `max` or a near-2^63 number, no controller as `missing`. */
 const MEMORY_MAX = "cat /sys/fs/cgroup/memory.max 2>/dev/null || cat /sys/fs/cgroup/memory/memory.limit_in_bytes 2>/dev/null || echo missing";
+
+/**
+ * A runtime that cannot limit memory (rootless on cgroup v1, or without systemd) drops --memory with a warning.
+ * The kernel rounds the limit down to a page, so an applied one is at most what was asked for.
+ */
+async function checkMemoryLimit(runtime: ContainerRuntime, user: string, name: string, memory: string): Promise<void> {
+  const memoryMax = (await runtimeCall(runtime, ["exec", "--user", user, name, "sh", "-c", MEMORY_MAX])).trim();
+  if (!/^\d+$/.test(memoryMax) || Number(memoryMax) > (memoryBytes(memory) ?? 2 ** 62)) {
+    throw new Error(`${runtime} did not apply the container memory limit of ${memory} (the cgroup reports ${JSON.stringify(memoryMax)}): a rootless runtime needs cgroup v2 with systemd`);
+  }
+}
 
 export const DEFAULT_CONTAINER_LIMITS: ContainerLimits = { memory: "4g" };
 
@@ -459,12 +470,7 @@ export async function startContainer(options: StartContainerOptions): Promise<Co
   };
   try {
     await runtimeCall(runtime, netLockArgs(spec, hostAddresses(), allow ? PROXY_UID : undefined));
-    // A runtime that cannot limit memory (rootless on cgroup v1, or without systemd) drops --memory with a warning.
-    // The kernel rounds the limit down to a page, so an applied one is at most what was asked for.
-    const memoryMax = (await runtimeCall(runtime, ["exec", "--user", spec.user, spec.name, "sh", "-c", MEMORY_MAX])).trim();
-    if (!/^\d+$/.test(memoryMax) || Number(memoryMax) > (memoryBytes(spec.limits.memory) ?? 2 ** 62)) {
-      throw new Error(`${runtime} did not apply the container memory limit of ${spec.limits.memory} (the cgroup reports ${JSON.stringify(memoryMax)}): a rootless runtime needs cgroup v2 with systemd`);
-    }
+    await checkMemoryLimit(runtime, spec.user, spec.name, spec.limits.memory);
     if (allow) {
       // Tracked before it starts: a signal or a failure during `run` must not leave it behind.
       live.set(sidecar, runtime);
@@ -477,4 +483,76 @@ export async function startContainer(options: StartContainerOptions): Promise<Co
     throw error;
   }
   return { runtime, name: spec.name, launcher: containerLauncher(spec), ...(identity.owner ? { owner: identity.owner } : {}), ...(allow ? { egress: { allow } } : {}), stop };
+}
+
+/** The volume holding Serena, its language servers and their toolchains (`leveret-serena install`). */
+export const SERENA_VOLUME = "leveret-serena";
+
+/** Where Serena sees the project inside its container: `cp --parents` keeps the checkout's mount path under it. */
+export const SERENA_PROJECT = "/tmp/leveret-project/leveret-checkout";
+
+/**
+ * Builds the project Serena opens inside its container: a tree of symlinks to the read-only checkout's regular files,
+ * without the checkout's own .serena (never configuration), its symlinks, or the directories `sourceFiles` skips,
+ * plus Leveret's project.yml; and a fresh Serena home whose language servers are the volume's. Their directories are a
+ * symlink tree in tmpfs, since some servers write next to their own files (JDTLS workspaces, lua-language-server logs).
+ * One find pass: `cp -s --parents` creates each link's directories itself, whatever the batch order, and writable
+ * whatever the checkout's modes (`--no-preserve=mode`).
+ */
+export const SERENA_SETUP = `set -eu
+mkdir -p ${SERENA_PROJECT}/.serena /tmp/home
+find /leveret-checkout \\( -name .git -o -name .serena \\) -prune \\
+  -o -type d \\( -name node_modules -o -name vendor -o -name dist -o -name build -o -name target -o -name .venv \\) -prune \\
+  -o -type f -exec cp -s --parents --no-preserve=mode -t /tmp/leveret-project {} +
+cp /config/project.yml ${SERENA_PROJECT}/.serena/project.yml
+cp /config/serena_config.yml /tmp/home/serena_config.yml
+cp -rs /lsp/home/language_servers /tmp/home/language_servers
+# lua-language-server logs next to its real path, so it runs from a copy.
+cd /
+lua=/tmp/home/language_servers/static/LuaLanguageServer/lua/bin/lua-language-server
+[ ! -L "$lua" ] || cp --remove-destination "$(readlink -f "$lua")" "$lua"
+`;
+
+export interface SerenaContainer {
+  name: string;
+  user: string;
+  /** Runs a command in it as the review's user and returns its stdout. */
+  exec(args: readonly string[]): Promise<string>;
+  stop(): Promise<void>;
+}
+
+/**
+ * Starts a review's Serena container: no network and no capabilities, a read-only root, the checkout, Leveret's
+ * generated config and the Serena volume mounted read-only, and only /tmp writable. `SERENA_SETUP` then builds its
+ * project, once the config is written. Language servers that build or
+ * load checkout code run here, never on the host.
+ */
+export async function startSerenaContainer(runtime: ContainerRuntime, options: { checkout: string; configDir: string; limits?: ContainerLimits }): Promise<SerenaContainer> {
+  const identity = await containerIdentity(runtime);
+  const limits = withDefaultCpus(options.limits ?? DEFAULT_CONTAINER_LIMITS, identity.cpus);
+  const name = `leveret-serena-${randomBytes(6).toString("hex")}`;
+  live.set(name, runtime);
+  hookExit();
+  const stop = async () => {
+    if (live.delete(name)) await runtimeCall(runtime, ["rm", "-f", name]).catch(() => {});
+  };
+  try {
+    await runtimeCall(runtime, [
+      "run", "-d", "--rm", "--init", "--pull", "never", "--name", name,
+      "--network", "none", "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--user", identity.user,
+      ...(identity.keepId ? ["--userns", "keep-id"] : []),
+      // Language servers keep caches and unpack helpers under /tmp (the home), and some run what they unpack there.
+      "--read-only", "--tmpfs", "/tmp:size=4g,exec", "--pids-limit", "2048",
+      "--memory", limits.memory, "--memory-swap", limits.memory, ...(limits.cpus ? ["--cpus", limits.cpus] : []),
+      "--mount", `type=volume,src=${SERENA_VOLUME},dst=/lsp,readonly`,
+      ...volume(options.checkout, "/leveret-checkout", true),
+      ...volume(options.configDir, "/config", true),
+      LEVERET_IMAGE, "sleep", "infinity",
+    ]);
+    await checkMemoryLimit(runtime, identity.user, name, limits.memory);
+  } catch (error) {
+    await stop();
+    throw error;
+  }
+  return { name, user: identity.user, exec: (args) => runtimeCall(runtime, ["exec", "--user", identity.user, name, ...args], 16 << 20), stop };
 }

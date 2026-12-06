@@ -1,10 +1,10 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
-import { lstat, mkdtemp, readdir, readFile, stat } from "node:fs/promises";
+import { lstat, mkdtemp, readdir, readFile, readlink, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { CONTAINER_UID, containerIdentity, containerLimits, effectiveLimits, EGRESS_PROXY_ENV, egressProxyArgs, execArgs, LEVERET_IMAGE, LEVERET_PACKAGE_DIR, netLockArgs, PROXY_UID, resolveSandbox, runArgs, shareWithContainer, startContainer, type ContainerLimits, type ContainerSpec } from "../src/runner/container.js";
+import { CONTAINER_UID, containerIdentity, containerLimits, containerLauncher, effectiveLimits, EGRESS_PROXY_ENV, egressProxyArgs, execArgs, LEVERET_IMAGE, LEVERET_PACKAGE_DIR, netLockArgs, PROXY_UID, resolveSandbox, runArgs, SERENA_VOLUME, SERENA_SETUP, shareWithContainer, startContainer, startSerenaContainer, type ContainerLimits, type ContainerSpec } from "../src/runner/container.js";
 import { HarnessPool } from "../src/runner/runner.js";
 import { ScriptedHarness } from "./scripted-harness.js";
 import { HARNESS_CLI_PATHS, HARNESS_PROVIDER_HOSTS, HARNESS_SETTINGS_DIR, harnessEnv } from "../src/runner/harness-env.js";
@@ -326,6 +326,76 @@ esac
     return run;
   };
 
+  // SERENA_SETUP runs in the image's GNU coreutils; BSD cp has no --parents.
+  const gnuCp = spawnSync("cp", ["--version"]).status === 0;
+  it.skipIf(!gnuCp)("builds Serena's project from checkout files only, never the checkout's .serena, symlinks or skipped directories", async () => {
+    const root = mkdtempSync(join(tmpdir(), "leveret-serena-setup-"));
+    const at = (path: string) => join(root, path);
+    mkdirSync(at("checkout/.serena"), { recursive: true });
+    mkdirSync(at("checkout/src/build"), { recursive: true });
+    mkdirSync(at("checkout/-rf"), { recursive: true });
+    mkdirSync(at("config"));
+    mkdirSync(at("lsp/static/LuaLanguageServer/lua/bin"), { recursive: true });
+    writeFileSync(at("checkout/.serena/project.yml"), "hostile\n");
+    writeFileSync(at("checkout/src/main.go"), "package main\n");
+    writeFileSync(at("checkout/src/build/gen.go"), "package build\n");
+    writeFileSync(at("checkout/-rf/$(touch pwned).go"), "package x\n");
+    symlinkSync("/etc/passwd", at("checkout/src/passwd.go"));
+    writeFileSync(at("checkout/build"), "#!/bin/sh\n");
+    // A read-only checkout directory with two files: the project's copy of it must stay writable for the second link.
+    mkdirSync(at("checkout/ro"));
+    writeFileSync(at("checkout/ro/a.go"), "package ro\n");
+    writeFileSync(at("checkout/ro/b.go"), "package ro\n");
+    chmodSync(at("checkout/ro"), 0o555);
+    // Over find's batch size in path bytes: every directory must exist before its links, whatever the batching.
+    const padding = "d".repeat(60);
+    for (let i = 0; i < 3000; i++) {
+      mkdirSync(at(`checkout/many/${padding}${i}`), { recursive: true });
+      writeFileSync(at(`checkout/many/${padding}${i}/f.go`), "package f\n");
+    }
+    writeFileSync(at("config/project.yml"), "leveret\n");
+    writeFileSync(at("config/serena_config.yml"), "projects: []\n");
+    writeFileSync(at("lsp/static/LuaLanguageServer/lua/bin/lua-language-server"), "binary\n");
+    writeFileSync(at("lsp/static/LuaLanguageServer/lua/main.lua"), "-- main\n");
+    const script = SERENA_SETUP.replaceAll("/leveret-checkout", at("checkout")).replaceAll("/tmp/leveret-project", at("project"))
+      .replaceAll("/tmp/home", at("home")).replaceAll("/config/", `${at("config")}/`).replaceAll("/lsp/home/language_servers", at("lsp"));
+    execFileSync("sh", ["-c", script], { cwd: root });
+    // The remapped SERENA_PROJECT: the project tree keeps the checkout's path under it.
+    const project = (path: string) => `${at("project")}${at("checkout")}/${path}`;
+    expect(readFileSync(project(".serena/project.yml"), "utf8")).toBe("leveret\n");
+    expect(await readlink(project("src/main.go"))).toBe(`${at("checkout")}/src/main.go`);
+    expect(await readlink(project("-rf/$(touch pwned).go"))).toBe(`${at("checkout")}/-rf/$(touch pwned).go`);
+    expect(existsSync(project("src/build"))).toBe(false);
+    expect(existsSync(project("src/passwd.go"))).toBe(false);
+    expect(existsSync(project("build"))).toBe(true);
+    expect(existsSync(project("ro/b.go"))).toBe(true);
+    expect((await stat(project("ro"))).mode & 0o200).toBe(0o200);
+    for (const i of [0, 1499, 2999]) expect(await readlink(project(`many/${padding}${i}/f.go`))).toBe(`${at("checkout")}/many/${padding}${i}/f.go`);
+    expect(existsSync(at("checkout/pwned")) || existsSync(at("pwned"))).toBe(false);
+    // Directories are real (writable in tmpfs), files link to the volume, and the lua binary is a copy.
+    expect((await lstat(at("home/language_servers"))).isSymbolicLink()).toBe(false);
+    expect((await lstat(at("home/language_servers/static/LuaLanguageServer/lua/bin"))).isSymbolicLink()).toBe(false);
+    expect(await readlink(at("home/language_servers/static/LuaLanguageServer/lua/main.lua"))).toBe(at("lsp/static/LuaLanguageServer/lua/main.lua"));
+    const lua = at("home/language_servers/static/LuaLanguageServer/lua/bin/lua-language-server");
+    expect((await lstat(lua)).isSymbolicLink()).toBe(false);
+    expect((await stat(lua)).ino).not.toBe((await stat(at("lsp/static/LuaLanguageServer/lua/bin/lua-language-server"))).ino);
+  });
+
+  it("starts Serena with no network or capabilities and only /tmp writable, the checkout, config and volume read-only", async () => {
+    const checkout = await mkdtemp(join(tmpdir(), "leveret-checkout-"));
+    const config = await mkdtemp(join(tmpdir(), "leveret-serena-config-"));
+    const serena = await startSerenaContainer("docker", { checkout, configDir: config });
+    const started = calls().find((call) => call.startsWith("run -d"))!;
+    expect(started).toContain("--network none --cap-drop ALL --security-opt no-new-privileges");
+    expect(started).toContain("--read-only --tmpfs /tmp:size=4g,exec");
+    expect(started).toContain(`--mount type=volume,src=${SERENA_VOLUME},dst=/lsp,readonly`);
+    expect(started).toContain(`-v ${checkout}:/leveret-checkout:ro -v ${config}:/config:ro`);
+    await serena.exec(["true"]);
+    expect(calls().at(-1)).toBe(`exec --user ${serena.user} ${serena.name} true`);
+    await serena.stop();
+    expect(calls().at(-1)).toBe(`rm -f ${serena.name}`);
+  });
+
   it("runs the harness as a fixed non-root user when the runner is root, as 0:0 under rootless Docker, and as the host user otherwise", async () => {
     const own = `${process.getuid!()}:${process.getgid!()}`;
     expect(await containerIdentity("docker")).toEqual(root
@@ -410,8 +480,8 @@ esac
 
   it("says to build a missing image, but reports any other runtime failure as it is", async () => {
     const run = await newRun();
-    process.env.FAKE_IMAGE_ERROR = "Error: No such image: leveret-harness:1";
-    await expect(startContainer({ runtime: "docker", harness: "codex", run, packageDir: pkg })).rejects.toThrow(/leveret-harness:1 not found: build it with `npm run container:build`/);
+    process.env.FAKE_IMAGE_ERROR = "Error: No such image: leveret-harness:2";
+    await expect(startContainer({ runtime: "docker", harness: "codex", run, packageDir: pkg })).rejects.toThrow(/leveret-harness:2 not found: build it with `npm run container:build`/);
     process.env.FAKE_IMAGE_ERROR = "Cannot connect to the Docker daemon at unix:///var/run/docker.sock";
     await expect(startContainer({ runtime: "docker", harness: "codex", run, packageDir: pkg })).rejects.toThrow(/docker image failed: Cannot connect to the Docker daemon/);
   });

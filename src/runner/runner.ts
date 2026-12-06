@@ -12,7 +12,6 @@ import { changeManifestSha256, createEvidencePack, loadEvidencePack, writeEviden
 import { loadInspectJavaConfig, openInspectJava, type InspectJavaBridge } from "../inspect-java.js";
 import { createGuidanceResult, loadGuidanceResult, writeGuidanceResult, type GuidanceResult } from "../semantic-checks.js";
 import { loadContract } from "../prompts.js";
-import { which } from "../exec.js";
 import { projectFacts } from "../project-facts.js";
 import { loadProfile } from "../profile.js";
 import { scan } from "../scan.js";
@@ -30,7 +29,7 @@ import {
   type ToolResult,
 } from "./tools.js";
 import { startLeveretMcp } from "./mcp-server.js";
-import { connectSerena, serenaBundleProblem } from "./serena.js";
+import { connectSerenaContainer } from "./serena.js";
 import { materializeTrustedReviewState, type TrustedReviewState } from "../trusted-state.js";
 import { assembleVerifierOutput, completeVerificationCoverage, mergeVerificationCoverage, parseReviewOutput, reviewSubmissionSchema, verifierModelOutputSchema, verifySchemaGaps, type ReviewOutput } from "./verify-output.js";
 import {
@@ -181,12 +180,15 @@ export interface StartupIndexState {
   required: boolean;
   serenaTools: number;
   lspError?: string;
+  /** Detected languages Serena failed to index. */
+  skipped?: string[];
 }
 
 /** Host-owned fail-closed gate: required indexes must be ready before model work. */
 export function startupIndexProblem(state: StartupIndexState): string | null {
   if (!state.required) return null;
   if (state.serenaTools < 1) return `Serena indexing unavailable${state.lspError ? `: ${state.lspError}` : ""}`;
+  if (state.skipped?.length) return `Serena failed to index ${state.skipped.join(", ")}`;
   return null;
 }
 
@@ -869,7 +871,7 @@ export interface ReviewOptions {
   /** Replaces the harness adapters (tests). */
   factory?: HarnessFactory;
   /** Replaces container runtime calls (tests). */
-  container?: { runtime?: ContainerRuntime; start?: typeof startContainer; clis?: typeof latestClis; limits?: typeof effectiveLimits };
+  container?: { runtime?: ContainerRuntime; start?: typeof startContainer; clis?: typeof latestClis; limits?: typeof effectiveLimits; serena?: typeof connectSerenaContainer };
   write?: (text: string) => void;
 }
 
@@ -902,21 +904,13 @@ export async function runReview(options: ReviewOptions): Promise<void> {
     : undefined;
   const trusted: TrustedReviewState = await materializeTrustedReviewState(repo, pinnedBase, trustedMemory);
   // Serena connects only now, right before the cleanup below owns it: no earlier startup failure can leave it running.
-  let serena: Awaited<ReturnType<typeof connectSerena>> | undefined;
+  let serena: Awaited<ReturnType<typeof connectSerenaContainer>> | undefined;
   let lspError: string | undefined;
-  const serenaCommand = env.LEVERET_SERENA_BIN ?? "serena";
-  const serenaExists = serenaCommand.includes("/") ? existsSync(serenaCommand) : await which(serenaCommand);
-  const bundleProblem = serenaBundleProblem(repo, env);
-  if (bundleProblem) {
-    lspError = bundleProblem;
-  } else if (serenaExists) {
-    try {
-      serena = await connectSerena(repo, runtimeDir, serenaCommand);
-    } catch (error) {
-      lspError = String(error).slice(0, 500);
-    }
-  } else {
-    lspError = `${serenaCommand} not found`;
+  // Serena and its servers run in their own container, from the leveret-serena volume.
+  try {
+    serena = await (options.container?.serena ?? connectSerenaContainer)(repo, runtimeDir, containerRuntime, { limits: runtime.limits });
+  } catch (error) {
+    lspError = String(error).slice(0, 500);
   }
 
   let bundle: LeveretToolsBundle | undefined;
@@ -1009,15 +1003,10 @@ export async function runReview(options: ReviewOptions): Promise<void> {
     }
     const preparationDurationMs = Math.max(0, performance.now() - wallStartedAt);
 
-    const serenaManifest = env.LEVERET_SERENA_BUNDLE
-      ? join(env.LEVERET_SERENA_BUNDLE, "leveret-lsp-manifest.json")
-      : undefined;
-    const serenaBundleSha256 = serenaManifest && existsSync(serenaManifest)
-      ? createHash("sha256").update(await readFile(serenaManifest)).digest("hex")
-      : undefined;
     const indexProblem = startupIndexProblem({
       required: env.LEVERET_REQUIRE_INDEXES === "1",
       serenaTools: serena?.tools.length ?? 0,
+      skipped: Object.keys(serena?.indexing?.skipped ?? {}),
       ...(lspError ? { lspError } : {}),
     });
     if (indexProblem) throw new Error(`required startup index unavailable: ${indexProblem}`);
@@ -1039,7 +1028,6 @@ export async function runReview(options: ReviewOptions): Promise<void> {
       memoryRepo: trusted.root,
       base: pinnedBase,
       evidence,
-      serenaBundleSha256,
     });
     // Antigravity has no switch for its web tools: without web access it would keep them, and they may run at the provider.
     const webless = active.find((agent) => web[agent].web === "off" && routing.routes[agent].harness === "antigravity");

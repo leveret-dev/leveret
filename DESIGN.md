@@ -24,7 +24,7 @@ leveret replicates each pillar with local, inspectable pieces:
 | --- | --- |
 | Deterministic first pass | engine registry behind the `scan` MCP tool |
 | Structural context | Serena language servers for definitions and references, plus checked Java references from Leveret Inspect, exposed through fixed Leveret tools over MCP. |
-| AST grounding | `ast_search` (ast-grep) + custom rule packs; Serena starts from a staged bundle and warms one symbol query per detected packaged language before model work. |
+| AST grounding | `ast_search` (ast-grep) + custom rule packs; Serena starts in its own no-network container from the installed language-server volume and warms one symbol query per detected language before model work. |
 | Verification filter | three-layer filter pipeline (below) ending in a verification agent |
 | Memory | in-repo, versioned finding-verdict store + `remember` tool |
 
@@ -334,9 +334,10 @@ read/grep/find/ls tools, the bounded probe, and the submission tool) are served 
 runner process, over streamable HTTP on a Unix socket in the run directory, behind a
 per-phase bearer token. The harness starts `leveret-mcp-stdio` inside its sandbox as a
 stdio MCP server that forwards to that socket, so no network path to the host is
-needed. Tools that need host binaries (engines, ast-grep, Serena) run in
-the runner, outside the harness sandbox, and every call's evidence id is the
-runner's own. The exception is `leveret_probe`, which runs the checkout's code inside the review's
+needed. Tools that need host binaries (engines, ast-grep) run in the runner,
+outside the harness sandbox; the Serena proxy runs there too, talking over stdio to
+Serena in its own no-network container. Every call's evidence id is the runner's own.
+The exception is `leveret_probe`, which runs the checkout's code inside the review's
 container as the harness user, never on the host. Native harness tools return no
 evidence id; the instructions tell the reviewer to read code it cites through
 `leveret_read`.
@@ -447,21 +448,22 @@ keys where possible. Claude Code's login directory is additionally denied to its
 hosts reachable, so a reviewer can then send what it reads only to its own provider
 account.
 
-Serena reads a disposable shadow tree of file symlinks and writes
-configuration/cache only outside the checkout. It starts only from a pre-staged
-`LEVERET_SERENA_BUNDLE` manifest; Leveret creates a fresh `SERENA_HOME`, launches
-the shadow as the active project, and successfully queries one representative
-source file for every detected packaged language before exposing any model phase.
+Serena runs in a per-review container with no network, reading a disposable
+symlink tree of the checkout and the read-only `leveret-serena` volume, and writes
+configuration/cache only under its own `/tmp`. Leveret creates a fresh
+`SERENA_HOME`, launches the symlink tree as the active project, and successfully queries one representative
+source file for every detected packaged language before exposing any model phase; a language whose query fails
+is recorded as skipped and the rest stay available.
 Runtime LSP downloads are refused. Its dashboard, HTTP server, GUI, tray manager,
 and anonymous usage reporting are disabled. The runner records durable index
 identity, warmup seeds, and tool metrics.
 
-The initial fixed-path bundle is intentionally limited to
-TypeScript/JavaScript, PHP, Bash, YAML, JSON, and HTML; its manifest records
-absolute packaged executables. HTML is pre-staged from
-`vscode-langservers-extracted`, not installed as a Leveret runtime dependency.
-Languages that still depend on uvx or a host toolchain are reported unavailable
-rather than falsely labeled staged.
+The volume holds every server of the pinned Serena release (2.1.0) that installs
+and passes an offline index of its fixture, with the toolchains Leveret installs
+(Go, Rust, JDK, .NET, Deno, Lean). Each server is named with its version and license
+before download, and servers Leveret may not redistribute are downloaded onto the
+operator's host under the operator's rights. Servers whose toolchain is missing are
+reported unavailable with the reason rather than falsely labeled staged.
 
 The autonomous runner can read trusted rulings but cannot promote its own
 verdicts into memory. Its verdicts remain in the durable run artifact; versioned
