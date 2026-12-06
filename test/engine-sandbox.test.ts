@@ -27,12 +27,13 @@ describe("install checks", () => {
     const bin = mkdtempSync(join(tmpdir(), "leveret-checkbin-"));
     const tool = ENGINE_TOOLS[0]!;
     writeFileSync(join(bin, tool.bin), `#!/bin/sh\necho "${tool.bin} ${tool.version}"\n`, { mode: 0o755 });
-    // Only the first engine answers; a near-miss version must not count as the pinned one.
+    // Only the first engine answers; a pre-release of the pinned version must not count as it.
     const second = ENGINE_TOOLS[1]!;
-    writeFileSync(join(bin, second.bin), `#!/bin/sh\necho "${second.version}0"\n`, { mode: 0o755 });
+    writeFileSync(join(bin, second.bin), `#!/bin/sh\necho "${second.version}-rc1"\n`, { mode: 0o755 });
     // The last engine fails for certain, whatever the host has installed.
     const last = ENGINE_TOOLS.at(-1)!;
-    writeFileSync(join(bin, last.bin), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+    // Its output names the pin, but the command fails: that is no pass.
+    writeFileSync(join(bin, last.bin), `#!/bin/sh\necho "${last.version}"\nexit 1\n`, { mode: 0o755 });
     const out = execFileSync("/bin/sh", ["-c", ENGINE_CHECK_SCRIPT], { env: { PATH: `${bin}:/usr/bin:/bin` } }).toString();
     // Host-installed engines in /usr/bin may pass too; the two planted ones decide.
     const passed = out.trim().split("\n");

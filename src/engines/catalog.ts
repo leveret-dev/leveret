@@ -116,7 +116,7 @@ export function engineInstallScript(): string {
  */
 export const ENGINE_CHECK_SCRIPT = [
   // The pinned version must be the one that runs: a failed download can leave an older binary that still answers.
-  ...ENGINE_TOOLS.map((tool) => [`${tool.bin} ${tool.versionArgs.join(" ")} 2>&1 | grep -qE '(^|[^0-9.])${tool.version.replaceAll(".", "\\.")}([^0-9.]|$)'`, ...(tool.data ?? []).map((file) => `test -s '${file}'`), `echo ${tool.bin}`].join(" && ")),
+  ...ENGINE_TOOLS.map((tool) => [`out=$(${tool.bin} ${tool.versionArgs.join(" ")} 2>&1)`, `printf '%s\\n' "$out" | grep -qE '(^|[^0-9.])${tool.version.replaceAll(".", "\\.")}([^0-9.-]|$)'`, ...(tool.data ?? []).map((file) => `test -s '${file}'`), `echo ${tool.bin}`].join(" && ")),
   // Each line reports for itself; the last one failing must not discard the others.
   "true",
 ].join("\n");
