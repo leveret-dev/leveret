@@ -8,8 +8,8 @@ A leveret is a young hare — small, fast, and born with its eyes open.
 
 Leveret is a self-hosted, hybrid engine for private code reviews: the successor to
 hosted AI review bots for teams that want reviews to run on their own infrastructure.
-It combines a deterministic static-analysis layer, a code graph built into every
-checkout, a graded noise filter with durable memory, and adversarial agent
+It combines a deterministic static-analysis layer, language-server navigation of
+every checkout, a graded noise filter with durable memory, and adversarial agent
 contracts — driven by the AI you bring (BYOAI: your harness, provider and model —
 Claude Code, Codex, Grok Build or Antigravity, by API key or subscription). The
 engine layer itself never calls an LLM, and Leveret operates no hosted analysis
@@ -57,8 +57,7 @@ flowchart TD
    **Delta scanning** is on by default with a base ref: findings already present at
    the base tree are dropped as pre-existing — counted, never silent — with multiset
    identity (a *copy* of a known-bad line still surfaces), rename tracking, and
-   surfaced base-pass failures. A code graph is generated into the checkout at the
-   exact reviewed commit, so agents query structure instead of grepping for it.
+   surfaced base-pass failures.
 2. **Accounted filter.** After discovery completes, surviving deterministic leads
    enter verification as one bounded, routed stream. Every supplied concern and lead
    ends as `actionable`, `priced-noise`, `false-positive`, or `dropped`; profile and
@@ -87,7 +86,7 @@ flowchart TD
 ## Ways to run it
 
 **GitHub App (autonomous).** A self-hosted App layer receives PR webhooks, checks
-out the head, builds the code graph, runs the scan, drives the standardized runner,
+out the head, runs the scan, drives the standardized runner,
 and posts the review — inline comments plus walkthrough. The App holds only a GitHub
 App key and webhook secret; model credentials live exclusively in the runner. Human
 replies on findings feed `learn`. Getting started + diagram: [docs/app.md](docs/app.md).
@@ -143,7 +142,7 @@ MCP tools: `scan`, `ast_search` (structural search via ast-grep), `context`
 ## The reviewer toolbelt
 
 The engines and structural indexes are capabilities of the reviewer, not the
-reviewed repository: install them beside Leveret. Full belt: `codegraph`,
+reviewed repository: install them beside Leveret. Full belt:
 `semgrep`, `gitleaks`, `shellcheck`, `ruff`, `actionlint`, `zizmor`,
 `osv-scanner`, `govulncheck`, `typos`, `jscpd`, `ast-grep`, `lizard`, and a pre-staged Serena
 LSP bundle for semantic navigation. From a clone, build one with
@@ -159,8 +158,7 @@ cgo files are not seen. It downloads the reviewed module's dependencies through 
 configured Go proxy; set `GOPRIVATE` (with `go env -w` when `LEVERET_SANITIZE_CHILD_ENV=1` strips
 the environment) so private module paths stay off the public proxy.
 
-Before autonomous model work, Leveret builds and validates exact-checkout
-CodeGraph index, then warms one Serena symbol query per
+Before autonomous model work, Leveret warms one Serena symbol query per
 detected packaged language. Missing indexes fail closed by default; set
 `LEVERET_REQUIRE_INDEXES=0` only for an explicitly degraded run.
 

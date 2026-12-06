@@ -64,7 +64,7 @@ const disclosureFor = (
   checklists: plan.checklistIds.map((id) => ({ id, state: "examined" as const })),
   stopping: { rule: plan.definition.stoppingRule, reason: "complete" },
 });
-const tools = ["leveret_diff", "leveret_read", "leveret_grep", "leveret_find", "leveret_ast_search", "leveret_probe", "leveret_scan", "leveret_context", "leveret_memory", "leveret_java_references", "codegraph_explore", "lsp_find_declaration", "lsp_find_referencing_symbols"].map((name) => ({ name, description: name, inputSchema: {}, execute: vi.fn() })) as unknown as LeveretTool[];
+const tools = ["leveret_diff", "leveret_read", "leveret_grep", "leveret_find", "leveret_ast_search", "leveret_probe", "leveret_scan", "leveret_context", "leveret_memory", "leveret_java_references", "lsp_find_declaration", "lsp_find_referencing_symbols"].map((name) => ({ name, description: name, inputSchema: {}, execute: vi.fn() })) as unknown as LeveretTool[];
 
 describe("specialized discovery", () => {
   it("keeps discovery and scheduling host-owned and separate", () => {
@@ -163,7 +163,7 @@ describe("specialized discovery", () => {
     expect(called).toEqual(["correctness", "test-honesty"]);
     const verifierTools = selectPhaseTools(tools, TARGETED_VERIFIER_TOOLS.required, TARGETED_VERIFIER_TOOLS.optional, true);
     expect(verifierTools.map((tool) => tool.name)).toEqual([...TARGETED_VERIFIER_TOOLS.required, ...TARGETED_VERIFIER_TOOLS.optional]);
-    for (const forbidden of ["leveret_scan", "leveret_context", "leveret_memory", "codegraph_explore"]) {
+    for (const forbidden of ["leveret_scan", "leveret_context", "leveret_memory"]) {
       expect(verifierTools.map((tool) => tool.name)).not.toContain(forbidden);
     }
     const verifierDiff = verifierTools.find((tool) => tool.name === "leveret_diff")!;
