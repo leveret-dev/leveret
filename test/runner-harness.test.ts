@@ -1,3 +1,4 @@
+import type { SerenaBridge } from "../src/runner/serena.js";
 import { execFileSync, spawn } from "node:child_process";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -67,6 +68,7 @@ function fakeReviewContainer() {
       start: fakeStartContainer(runs),
       clis: async () => ({}),
       limits: async (_runtime: unknown, limits: { memory: string; cpus?: string }) => limits,
+      serena: async (): Promise<SerenaBridge> => { throw new Error("no Serena in tests"); },
     },
   };
 }
@@ -672,7 +674,7 @@ describe("runReview with a scripted harness", () => {
       let output = "";
       await runReview({
         runtimeDir,
-        env: { PATH: process.env.PATH, LEVERET_REPO: repo, LEVERET_BASE: base, LEVERET_SERENA_BIN: "/nonexistent/serena", CODEX_API_KEY: "test-key" },
+        env: { PATH: process.env.PATH, LEVERET_REPO: repo, LEVERET_BASE: base, CODEX_API_KEY: "test-key" },
         argv: ["--discovery-mode", mode, "--model", "gpt-test", "--effort", "low"],
         factory: () => harness,
         container: fake.container,
@@ -713,7 +715,7 @@ describe("runReview with a scripted harness", () => {
       let output = "";
       await runReview({
         runtimeDir: scratch("leveret-runner-runtime-"),
-        env: { PATH: process.env.PATH, LEVERET_REPO: repoPath, LEVERET_BASE: baseSha, LEVERET_SERENA_BIN: "/nonexistent/serena", CODEX_API_KEY: "test-key", ...extra },
+        env: { PATH: process.env.PATH, LEVERET_REPO: repoPath, LEVERET_BASE: baseSha, CODEX_API_KEY: "test-key", ...extra },
         argv: ["--discovery-mode", "specialized/v1", "--model", "gpt-test", "--effort", "low", ...argv],
         factory: () => harness,
         container: fake.container,
@@ -751,7 +753,7 @@ describe("runReview with a scripted harness", () => {
     const { repo, base } = fixtureRepo();
     const review = (argv: string[], extra: Record<string, string> = {}) => runReview({
       runtimeDir: scratch("leveret-runner-runtime-"),
-      env: { PATH: process.env.PATH, LEVERET_REPO: repo, LEVERET_BASE: base, LEVERET_SERENA_BIN: "/nonexistent/serena", ANTHROPIC_API_KEY: "k", ...extra },
+      env: { PATH: process.env.PATH, LEVERET_REPO: repo, LEVERET_BASE: base, ANTHROPIC_API_KEY: "k", ...extra },
       argv: ["--harness", "claude", ...argv],
       factory: () => scripted(reviewer, undefined, "claude"),
       container: fakeReviewContainer().container,
@@ -763,7 +765,7 @@ describe("runReview with a scripted harness", () => {
     // Antigravity keeps its web tools: an agent on it cannot be without web access.
     const antigravity = (argv: string[]) => runReview({
       runtimeDir: scratch("leveret-runner-runtime-"),
-      env: { PATH: process.env.PATH, LEVERET_REPO: repo, LEVERET_BASE: base, LEVERET_SERENA_BIN: "/nonexistent/serena", GEMINI_API_KEY: "k" },
+      env: { PATH: process.env.PATH, LEVERET_REPO: repo, LEVERET_BASE: base, GEMINI_API_KEY: "k" },
       argv: ["--harness", "antigravity", "--model", "gemini-test", ...argv],
       factory: () => scripted(reviewer, undefined, "antigravity"),
       container: fakeReviewContainer().container,
@@ -773,28 +775,17 @@ describe("runReview with a scripted harness", () => {
   });
 
   it("closes Serena when preparing the change evidence fails", async () => {
-    const { repo } = fixtureRepo();
-    const tmp = realpathSync(scratch("leveret-runner-serena-"));
-    const bundle = join(tmp, "bundle");
-    mkdirSync(join(bundle, "language_servers", "static"), { recursive: true });
-    // No language to index: Serena starts no process, and its shadow project under TMPDIR is what closing removes.
-    writeFileSync(join(bundle, "leveret-lsp-manifest.json"), JSON.stringify({ languages: [], ls_paths: {} }));
-    mkdirSync(join(tmp, "tmp"));
-    const runtimeDir = scratch("leveret-runner-runtime-");
-    const saved = { TMPDIR: process.env.TMPDIR, LEVERET_SERENA_BUNDLE: process.env.LEVERET_SERENA_BUNDLE };
-    Object.assign(process.env, { TMPDIR: join(tmp, "tmp"), LEVERET_SERENA_BUNDLE: bundle });
-    try {
-      await expect(runReview({
-        runtimeDir,
-        env: { PATH: process.env.PATH, LEVERET_REPO: repo, LEVERET_BASE: "0".repeat(40), LEVERET_SERENA_BUNDLE: bundle, LEVERET_SERENA_BIN: process.execPath, CODEX_API_KEY: "k" },
-        argv: [],
-        container: fakeReviewContainer().container,
-        write: () => {},
-      })).rejects.toThrow();
-      expect(readdirSync(join(tmp, "tmp"))).toEqual([]);
-    } finally {
-      for (const [name, value] of Object.entries(saved)) if (value === undefined) delete process.env[name]; else process.env[name] = value;
-    }
+    const { repo, base } = fixtureRepo();
+    let closed = 0;
+    await expect(runReview({
+      runtimeDir: scratch("leveret-runner-runtime-"),
+      // An evidence pack without its digest fails after Serena has connected.
+      env: { PATH: process.env.PATH, LEVERET_REPO: repo, LEVERET_BASE: base, LEVERET_EVIDENCE_PACK: "pack.json", CODEX_API_KEY: "k" },
+      argv: [],
+      container: { ...fakeReviewContainer().container, serena: async () => ({ tools: [], close: async () => { closed++; } }) },
+      write: () => {},
+    })).rejects.toThrow(/LEVERET_EVIDENCE_PACK and LEVERET_EVIDENCE_PACK_SHA256 must be supplied together/);
+    expect(closed).toBe(1);
   });
 
   it("refuses to start without a container runtime", async () => {

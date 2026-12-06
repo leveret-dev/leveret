@@ -9,7 +9,6 @@
     "leveret-audit": "dist/audit-inspect.js",
     "leveret-runner": "dist/runner/runner.js",
     "leveret-mcp-stdio": "dist/runner/mcp-stdio-proxy.js",
-    "leveret-prefetch-serena": "dist/runner/prefetch-serena.js",
     "leveret-serena": "dist/runner/serena-install.js",
     "leveret-harness": "dist/runner/harness-install.js"
   },

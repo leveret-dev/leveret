@@ -2,16 +2,25 @@
 import { spawn } from "node:child_process";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { stringify } from "yaml";
 import { isEntryPoint } from "../path.js";
 import { LEVERET_IMAGE, SERENA_VOLUME, resolveSandbox, runtimeCall, type ContainerRuntime } from "./container.js";
-import { describeServer, LSP_ROOT, PYPI_SERVERS, SERENA_VERSION, selectServers, TOOLCHAINS, toolchainEnvironment } from "./serena-catalog.js";
+import { describeServer, LSP_ROOT, PYPI_SERVERS, SERENA_VERSION, selectServers, TOOLCHAINS, toolchainEnvironment, type SerenaServer } from "./serena-catalog.js";
 import { SERENA_SERVERS } from "./serena-servers.js";
-import { writeFixture } from "./prefetch-serena.js";
 import { connectSerenaContainer, parseSerenaManifest, serenaReviewConfig, type SerenaManifest } from "./serena.js";
 
 const serverById = new Map(SERENA_SERVERS.map((server) => [server.id, server]));
+
+/** Writes the server's fixture project under `root/<id>`. */
+export async function writeFixture(root: string, server: SerenaServer): Promise<string> {
+  const project = join(root, server.id);
+  for (const [path, content] of Object.entries(server.files)) {
+    await mkdir(dirname(join(project, path)), { recursive: true });
+    await writeFile(join(project, path), content);
+  }
+  return project;
+}
 
 /**
  * Fills the Serena volume, as root, with network access: uv and the pinned Serena, the toolchains the servers need,
@@ -173,9 +182,7 @@ const USAGE = "usage: leveret-serena install [language-server-id ...]";
 async function main(argv: string[]): Promise<void> {
   const [command, ...ids] = argv;
   if (command !== "install") throw new Error(USAGE);
-  const sandbox = resolveSandbox({ runtime: process.env.LEVERET_CONTAINER_RUNTIME });
-  if (sandbox.sandbox !== "container") throw new Error("leveret-serena needs Docker or Podman");
-  const manifest = await installSerena(sandbox.runtime, ids);
+  const manifest = await installSerena(resolveSandbox({ runtime: process.env.LEVERET_CONTAINER_RUNTIME }), ids);
   process.stdout.write(`installed: ${manifest.languages.join(", ") || "none"}\n`);
 }
 
