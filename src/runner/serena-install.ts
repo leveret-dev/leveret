@@ -130,7 +130,7 @@ const alive = (pid: number): boolean => {
 /**
  * Takes the host's install lock and returns its release: staging, verification and the manifest it publishes are
  * one transaction, or two installs would each publish a manifest without the other's servers. A lock whose owner
- * process is gone is taken over.
+ * process is gone is reported, not taken over: two installs taking it over at once would both hold it.
  */
 export async function installLock(path = join(tmpdir(), `${SERENA_VOLUME}.install.lock`), log = (line: string) => console.error(line)): Promise<() => Promise<void>> {
   for (let waiting = false; ; await new Promise((resolve) => setTimeout(resolve, 500))) {
@@ -142,7 +142,7 @@ export async function installLock(path = join(tmpdir(), `${SERENA_VOLUME}.instal
     }
     const owner = Number(await readFile(path, "utf8").catch(() => ""));
     // An empty file is a lock being written: wait.
-    if (owner > 0 && !alive(owner)) { await unlink(path).catch(() => {}); continue; }
+    if (owner > 0 && !alive(owner)) throw new Error(`${path} is held by pid ${owner}, which no longer runs: remove it if no other install is running`);
     if (!waiting) log(`waiting for another leveret-serena install (pid ${owner || "?"})`);
     waiting = true;
   }

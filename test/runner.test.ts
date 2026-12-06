@@ -756,7 +756,7 @@ except OSError as error:
     expect(lostServers(["rust"], [], [])).toEqual(["rust"]);
   });
 
-  it("runs one install at a time on a host, and takes over a lock whose owner is gone", async () => {
+  it("runs one install at a time on a host, and reports a lock whose owner is gone", async () => {
     const dir = mkdtempSync(join(tmpdir(), "leveret-lock-"));
     try {
       const path = join(dir, "install.lock");
@@ -770,8 +770,7 @@ except OSError as error:
       expect(order).toEqual(["waiting", "first done", "second"]);
       // A crashed install's lock: a pid that no longer runs.
       writeFileSync(path, "2147483646");
-      await (await installLock(path, () => order.push("stale wait")))();
-      expect(order).not.toContain("stale wait");
+      await expect(installLock(path, () => {})).rejects.toThrow(/held by pid 2147483646, which no longer runs/);
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 
