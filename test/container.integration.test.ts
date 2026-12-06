@@ -8,7 +8,7 @@ import { CONTAINER_MCP_COMMAND, CONTAINER_UID, containerIdentity, type HarnessCl
 import { HARNESS_IDS, type Harness } from "../src/runner/harness.js";
 import { HARNESS_INSTALL, latestClis } from "../src/runner/harness-install.js";
 import { startLeveretMcp, type LeveretMcp } from "../src/runner/mcp-server.js";
-import { HARNESS_CLI_PATHS, HARNESS_INSTRUCTIONS_FILE, HARNESS_SETTINGS_DIR } from "../src/runner/harness-env.js";
+import { HARNESS_CLI_PATHS, HARNESS_HOME_INSTRUCTIONS, HARNESS_INSTRUCTIONS_FILE, HARNESS_SETTINGS_DIR } from "../src/runner/harness-env.js";
 import { prepareRun, type RunDir } from "../src/runner/run-dir.js";
 
 // Needs Docker or Podman, the harness image (`npm run container:build`), the harnesses (`leveret-harness install`) and the built package (`npm run build`).
@@ -174,7 +174,7 @@ describe.skipIf(built.length === 0).each(built.length ? built : (["claude"] as c
     // The CLI's mount points leave the rest of ~/.local to the harness (Claude keeps state there).
     expect((await inContainer("mkdir", ["-p", "/home/leveret/.local/state/x"])).code).toBe(0);
     // Only this harness's settings directory and its CLI (from the store, linked in ~/.local/bin) are in the home.
-    expect((await inContainer("ls", ["-A", "/home/leveret"])).stdout.split("\n").filter((name) => name.startsWith(".")).sort()).toEqual([HARNESS_SETTINGS_DIR[harness], ".local"].sort());
+    expect((await inContainer("ls", ["-A", "/home/leveret"])).stdout.split("\n").filter((name) => name.startsWith(".")).sort()).toEqual([...new Set([HARNESS_SETTINGS_DIR[harness], ".local", ...HARNESS_HOME_INSTRUCTIONS[harness].map((path) => path.split("/")[0]!)])].sort());
     expect((await inContainer(HARNESS_INSTALL[harness].bin, ["--version"])).code).toBe(0);
     // The CLI is mounted read-only: a checkout script the harness runs can neither replace it nor put a command on PATH.
     for (const path of HARNESS_CLI_PATHS[harness]) expect((await write(`/home/leveret/${path}/node`)).code, path).not.toBe(0);

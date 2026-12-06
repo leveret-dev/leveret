@@ -6,8 +6,8 @@
  *
  * Anthropic Messages requests whose messages contain `MOCK_PROMPT_MARK` (the harness's main loop) get the tool
  * calls in `MOCK_STEPS` (a JSON array of `[name, input]`), one per request, then a final text reply; every other
- * Messages request gets a plain text reply. Every other request (Codex's Responses API) gets HTTP 400, which
- * ends the Codex turn after its first request.
+ * Messages request gets a plain text reply. With `MOCK_RESPONSES=1`, a Responses API request (Codex) gets a final
+ * text reply; every other request gets HTTP 400, which ends the Codex turn after its first request.
  */
 export const MOCK_PROVIDER_SCRIPT = String.raw`
 const http = require("node:http");
@@ -35,6 +35,15 @@ const server = http.createServer((req, res) => {
   req.on("end", () => {
     const body = Buffer.concat(chunks).toString("utf8");
     process.stdout.write(JSON.stringify({ url: req.url, body }) + "\n");
+    if (req.url.startsWith("/v1/responses") && process.env.MOCK_RESPONSES === "1") {
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      const send = (type, data) => res.write("event: " + type + "\ndata: " + JSON.stringify({ type, ...data }) + "\n\n");
+      const id = "resp_" + Math.random().toString(36).slice(2);
+      send("response.created", { response: { id } });
+      send("response.output_item.done", { item: { type: "message", role: "assistant", id: "msg_" + id, content: [{ type: "output_text", text: "done" }] } });
+      send("response.completed", { response: { id, usage: { input_tokens: 5, input_tokens_details: { cached_tokens: 0 }, output_tokens: 2, output_tokens_details: { reasoning_tokens: 0 }, total_tokens: 7 } } });
+      return res.end();
+    }
     if (!req.url.startsWith("/v1/messages")) {
       res.writeHead(400, { "content-type": "application/json" });
       return res.end('{"type":"error","error":{"type":"invalid_request_error","message":"mock"}}');

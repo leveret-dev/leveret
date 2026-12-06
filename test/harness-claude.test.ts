@@ -3,8 +3,8 @@ import { chmodSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it, vi } from "vitest";
-import { isRateLimitError, localLauncher, type HarnessEvent, type HarnessOpenOptions, type ProcessLauncher } from "../src/runner/harness.js";
-import { CLAUDE_STOP_HOOK, ClaudeHarness, claudeArgs } from "../src/runner/harness-claude.js";
+import { isRateLimitError, localLauncher, STOP_HOOK, type HarnessEvent, type HarnessOpenOptions, type ProcessLauncher } from "../src/runner/harness.js";
+import { ClaudeHarness, claudeArgs } from "../src/runner/harness-claude.js";
 
 const dir = mkdtempSync(join(tmpdir(), "leveret-claude-test-"));
 process.env.LEVERET_TEST_SENTINEL = "leak";
@@ -94,7 +94,7 @@ describe("ClaudeHarness", () => {
     const session = await new ClaudeHarness(fake.command).open({ ...open, reminder });
     await collect(session.runTurn("review this", new AbortController().signal));
     const rec = fake.record();
-    expect(rec.argv.at(-1)).toBe(`--settings=${JSON.stringify({ hooks: { Stop: [{ hooks: [{ type: "command", command: CLAUDE_STOP_HOOK }] }] } })}`);
+    expect(rec.argv.at(-1)).toBe(`--settings=${JSON.stringify({ hooks: { Stop: [{ hooks: [{ type: "command", command: STOP_HOOK }] }] } })}`);
     expect(rec.env).toMatchObject({ LEVERET_SUBMITTED_FLAG: reminder.flag, LEVERET_STOP_REMINDER: JSON.stringify({ decision: "block", reason: reminder.prompt }) });
   });
 
@@ -103,7 +103,7 @@ describe("ClaudeHarness", () => {
     const reminder = JSON.stringify({ decision: "block", reason: "call it" });
     // Claude Code 2.1.337's Stop-hook input, compact JSON; `stop_hook_active` is true on the stop after a block.
     const input = (active: boolean) => JSON.stringify({ hook_event_name: "Stop", stop_hook_active: active, last_assistant_message: '"stop_hook_active":true' });
-    const hook = (active: boolean) => execFileSync("sh", ["-c", CLAUDE_STOP_HOOK], { input: input(active), env: { PATH: process.env.PATH, LEVERET_SUBMITTED_FLAG: flag, LEVERET_STOP_REMINDER: reminder }, encoding: "utf8" });
+    const hook = (active: boolean) => execFileSync("sh", ["-c", STOP_HOOK], { input: input(active), env: { PATH: process.env.PATH, LEVERET_SUBMITTED_FLAG: flag, LEVERET_STOP_REMINDER: reminder }, encoding: "utf8" });
     expect(hook(false)).toBe(reminder);
     expect(hook(true)).toBe("");
     writeFileSync(flag, "");

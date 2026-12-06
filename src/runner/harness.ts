@@ -68,7 +68,7 @@ export interface HarnessOpenOptions {
   web?: "on" | "off";
   /**
    * When the model ends its turn while `flag` (a path the harness sees) does not exist, the harness continues
-   * the same turn once with `prompt`. Claude Code only so far.
+   * the same turn once with `prompt`. Claude Code and Codex so far.
    */
   reminder?: { flag: string; prompt: string };
 }
@@ -100,3 +100,16 @@ export interface ProcessLauncher {
 export const localLauncher: ProcessLauncher = {
   spawn: (command, args, { cwd, env }) => spawn(command, args, { cwd, env, stdio: ["pipe", "pipe", "pipe"] }),
 };
+
+/**
+ * The Stop hook of `HarnessOpenOptions.reminder`, for Claude Code and Codex alike (their Stop input is the same
+ * compact JSON): it blocks the stop, once (`stop_hook_active` is set on the stop that follows a block), while the
+ * runner has not written the submitted flag. POSIX sh; it reads the flag path and the hook's JSON output from the
+ * harness process environment (`stopHookEnv`), so nothing needs quoting.
+ */
+export const STOP_HOOK = `input=$(cat); [ -e "$LEVERET_SUBMITTED_FLAG" ] && exit 0; case $input in *'"stop_hook_active":true'*|*'"stop_hook_active": true'*) exit 0;; esac; printf '%s' "$LEVERET_STOP_REMINDER"`;
+
+/** The environment `STOP_HOOK` reads, when a reminder is set. */
+export function stopHookEnv(o: HarnessOpenOptions): Record<string, string> {
+  return o.reminder ? { LEVERET_SUBMITTED_FLAG: o.reminder.flag, LEVERET_STOP_REMINDER: JSON.stringify({ decision: "block", reason: o.reminder.prompt }) } : {};
+}

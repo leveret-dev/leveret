@@ -2,7 +2,7 @@ import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
-import { localLauncher, type HarnessEvent, type HarnessOpenOptions, type ProcessLauncher } from "../src/runner/harness.js";
+import { localLauncher, STOP_HOOK, type HarnessEvent, type HarnessOpenOptions, type ProcessLauncher } from "../src/runner/harness.js";
 import { CodexHarness } from "../src/runner/harness-codex.js";
 
 const dir = mkdtempSync(join(tmpdir(), "leveret-codex-test-"));
@@ -51,7 +51,7 @@ describe("CodexHarness", () => {
     expect(events.at(-1)).toMatchObject({ type: "terminal", status: "completed" });
     const rec = fake.record();
     expect(rec.argv).toEqual([
-      "exec", "--json", "--ephemeral", "--skip-git-repo-check", "--ignore-user-config", "--ignore-rules",
+      "exec", "--json", "--ephemeral", "--skip-git-repo-check", "--ignore-rules",
       "-C", dir,
       "-m", "gpt-6-luna",
       "-c", 'model_reasoning_effort="low"',
@@ -69,6 +69,26 @@ describe("CodexHarness", () => {
     expect(rec.cwd).toBe(dir);
     expect(rec.env).toEqual({ PATH: "/usr/bin:/bin", CODEX_API_KEY: "k", LEVERET_MCP_SOCKET: "/run/leveret/mcp.sock", LEVERET_MCP_TOKEN: "t", HOME: "/home/leveret", CODEX_HOME: "/home/leveret/.codex" });
     expect(rec.argv.join(" ")).not.toContain('"t"');
+  });
+
+  it("turns hooks on, with no trust bypass, only when a reminder is set", async () => {
+    const { codexArgs, codexEnv } = await import("../src/runner/harness-codex.js");
+    const reminder = { flag: "/run/leveret/p1.sock.submitted", prompt: "call the submission tool" };
+    const args = codexArgs({ ...open, reminder }).join(" ");
+    expect(args).not.toContain("--disable hooks");
+    expect(args).not.toContain("hook-trust");
+    expect(args).not.toContain("--ignore-user-config");
+    expect(codexEnv({ ...open, reminder })).toMatchObject({ LEVERET_SUBMITTED_FLAG: reminder.flag, LEVERET_STOP_REMINDER: JSON.stringify({ decision: "block", reason: reminder.prompt }) });
+    expect(codexArgs(open).join(" ")).toContain("--disable hooks");
+  });
+
+  it("writes Leveret's Stop hook into hooks.json and trusts exactly that handler in config.toml", async () => {
+    const { codexUserConfig } = await import("../src/runner/harness-codex.js");
+    const { hooksJson, configToml } = codexUserConfig("/home/leveret/.codex");
+    expect(JSON.parse(hooksJson)).toEqual({ hooks: { Stop: [{ hooks: [{ type: "command", command: STOP_HOOK, timeout: 30 }] }] } });
+    // Checked against Codex 0.174's own hooks/list ("trustStatus":"trusted"); update both when STOP_HOOK changes.
+    expect(configToml).toContain('trusted_hash = "sha256:660cb7872da729aaa9de0d9342d68cd5329820be400e13a21ae9ab34d2f1224b"');
+    expect(configToml).toMatch(/^\[hooks\.state\."\/home\/leveret\/\.codex\/hooks\.json:stop:0:0"\]\ntrusted_hash = "sha256:[0-9a-f]{64}"\n$/);
   });
 
   it("sends effort off as Codex's none", async () => {

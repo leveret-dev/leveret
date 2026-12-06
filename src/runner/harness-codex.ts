@@ -1,7 +1,8 @@
-import { join } from "node:path";
+import { createHash } from "node:crypto";
+import { join, posix } from "node:path";
 import { HARNESS_SETTINGS_DIR, harnessTelemetry } from "./harness-env.js";
 import { createInterface } from "node:readline";
-import { appendTail, exitMessage, graceKill, isRateLimitError, localLauncher, toml, ZERO_USAGE, type Harness, type HarnessEvent, type HarnessOpenOptions, type HarnessSession, type ProcessLauncher, type Usage } from "./harness.js";
+import { appendTail, exitMessage, graceKill, isRateLimitError, localLauncher, STOP_HOOK, stopHookEnv, toml, ZERO_USAGE, type Harness, type HarnessEvent, type HarnessOpenOptions, type HarnessSession, type ProcessLauncher, type Usage } from "./harness.js";
 
 
 /**
@@ -26,7 +27,7 @@ export function codexArgs(o: HarnessOpenOptions): string[] {
   ];
   const telemetry = harnessTelemetry("codex", o.env);
   return [
-    "exec", "--json", "--ephemeral", "--skip-git-repo-check", "--ignore-user-config", "--ignore-rules",
+    "exec", "--json", "--ephemeral", "--skip-git-repo-check", "--ignore-rules",
     "-C", o.cwd,
     "-m", o.model,
     ...(o.effort ? ["-c", `model_reasoning_effort=${toml(o.effort === "off" ? "none" : o.effort)}`] : []),
@@ -43,7 +44,10 @@ export function codexArgs(o: HarnessOpenOptions): string[] {
     "-c", "skills.bundled.enabled=false",
     // Codex 0.173 takes disabled, cached, indexed or live; disabled offers the model no web_search tool.
     ...(o.web === "off" ? ["-c", 'web_search="disabled"'] : []),
-    "--disable", "hooks", "--disable", "plugins", "--disable", "apps", "--disable", "memories",
+    // Hooks run only with a reminder: then Codex runs the Stop hook of Leveret's pinned user config (`codexUserConfig`),
+    // and any hooks the operator's login has managed for it (enterprise-managed hooks need no trust entry).
+    ...(o.reminder ? [] : ["--disable", "hooks"]),
+    "--disable", "plugins", "--disable", "apps", "--disable", "memories",
     "-c", `mcp_servers.leveret={ ${mcp.join(", ")} }`,
     // Unset leaves analytics to Codex's own default.
     ...(telemetry === undefined ? [] : ["-c", `analytics.enabled=${telemetry}`]),
@@ -51,10 +55,28 @@ export function codexArgs(o: HarnessOpenOptions): string[] {
   ];
 }
 
+/** The Stop hook's single handler, as `$CODEX_HOME/hooks.json` holds it; the timeout is explicit because Codex hashes it. */
+const STOP_HANDLER = { type: "command", command: STOP_HOOK, timeout: 30 };
+
+/**
+ * Leveret's per-run Codex user config, pinned read-only into `$CODEX_HOME` (`codexHome`, as the container sees it):
+ * `hooks.json` with the Stop hook, and `config.toml` with that hook's trust entry. Codex runs a hook only once its
+ * user config trusts it: `[hooks.state."<file>:<event>:<group>:<handler>"]` holds the SHA-256 of the handler group,
+ * normalized (`async` added) and serialized as compact JSON with sorted keys (codex-rs `hook_hash`, Codex 0.174).
+ */
+export function codexUserConfig(codexHome: string): { hooksJson: string; configToml: string } {
+  const normalized = { event_name: "stop", hooks: [{ async: false, command: STOP_HANDLER.command, timeout: STOP_HANDLER.timeout, type: STOP_HANDLER.type }] };
+  const hash = createHash("sha256").update(JSON.stringify(normalized)).digest("hex");
+  return {
+    hooksJson: `${JSON.stringify({ hooks: { Stop: [{ hooks: [STOP_HANDLER] }] } })}\n`,
+    configToml: `[hooks.state.${toml(`${posix.join(codexHome, "hooks.json")}:stop:0:0`)}]\ntrusted_hash = ${toml(`sha256:${hash}`)}\n`,
+  };
+}
+
 /** The child environment: exactly the caller's allowlist, the MCP server's variables and the per-run home; `process.env` is not inherited. */
 export function codexEnv(o: HarnessOpenOptions): Record<string, string> {
   const codexHome = join(o.home, HARNESS_SETTINGS_DIR.codex);
-  return { ...o.env, ...o.mcp.env, HOME: o.home, CODEX_HOME: codexHome };
+  return { ...o.env, ...o.mcp.env, HOME: o.home, CODEX_HOME: codexHome, ...stopHookEnv(o) };
 }
 
 interface CodexUsage {

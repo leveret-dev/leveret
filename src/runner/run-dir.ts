@@ -4,6 +4,7 @@ import { dirname, join, resolve } from "node:path";
 import type { Harness } from "./harness.js";
 import { HARNESS_HOME_INSTRUCTIONS, HARNESS_INSTRUCTIONS_FILE, HARNESS_SETTINGS_DIR } from "./harness-env.js";
 import { ANTIGRAVITY_TMPDIR } from "./harness-antigravity.js";
+import { codexUserConfig } from "./harness-codex.js";
 
 /** The harness user's home inside the container: the per-run home, with the working directory `work/` beneath it. */
 export const CONTAINER_HOME = "/home/leveret";
@@ -110,6 +111,9 @@ export async function prepareRun(options: PrepareRunOptions): Promise<RunDir> {
     const standing = standingInstructions(Object.keys(docs), options.web);
     const instructions = HARNESS_INSTRUCTIONS_FILE[options.harness];
     const pinned = HARNESS_HOME_INSTRUCTIONS[options.harness].map((path) => path.replace(/\/$/, ""));
+    // Codex's user config: Leveret's Stop hook and its trust entry, at the paths the container gives `$CODEX_HOME`.
+    const codex = options.harness === "codex" ? codexUserConfig(`${CONTAINER_HOME}/${HARNESS_SETTINGS_DIR.codex}`) : undefined;
+    const own: Record<string, string> = codex ? { ".codex/hooks.json": codex.hooksJson, ".codex/config.toml": codex.configToml } : {};
     for (const path of HARNESS_HOME_INSTRUCTIONS[options.harness]) {
       // The mount point in the home, and Leveret's copy, readable by the harness user, that is mounted over it.
       const directory = path.endsWith("/");
@@ -119,7 +123,7 @@ export async function prepareRun(options: PrepareRunOptions): Promise<RunDir> {
         else {
           await mkdir(dirname(at), { recursive: true });
           const empty = path.endsWith(".json") ? "{}\n" : "";
-          await writeFile(at, root === home || path !== instructions ? empty : standing, { mode: 0o644 });
+          await writeFile(at, root === home ? empty : path === instructions ? standing : own[path] ?? empty, { mode: 0o644 });
         }
       }
     }

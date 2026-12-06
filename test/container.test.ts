@@ -8,6 +8,7 @@ import { CONTAINER_UID, containerIdentity, containerLimits, effectiveLimits, EGR
 import { HarnessPool } from "../src/runner/runner.js";
 import { ScriptedHarness } from "./scripted-harness.js";
 import { HARNESS_CLI_PATHS, HARNESS_PROVIDER_HOSTS, HARNESS_SETTINGS_DIR, harnessEnv } from "../src/runner/harness-env.js";
+import { codexUserConfig } from "../src/runner/harness-codex.js";
 import { ANTIGRAVITY_TMPDIR } from "../src/runner/harness-antigravity.js";
 import { prepareRun, standingInstructions, type RunDir } from "../src/runner/run-dir.js";
 
@@ -69,7 +70,7 @@ describe("prepareRun", () => {
     expect(run).toMatchObject({ home: join(run.dir, "home"), work: join(run.dir, "work"), checkout, docs: { node: docs }, socketPath: join(run.dir, "mcp", "mcp.sock") });
     // Only this harness's settings and pinned directories, outside work/; work/ holds the instructions and the mount points.
     expect((await readdir(run.home)).sort()).toEqual([".agents", ".codex", "work"]);
-    expect(run.pinned).toEqual([".codex/AGENTS.md", ".codex/AGENTS.override.md", ".codex/skills", ".codex/agents", ".agents/skills"]);
+    expect(run.pinned).toEqual([".codex/AGENTS.md", ".codex/AGENTS.override.md", ".codex/hooks.json", ".codex/config.toml", ".codex/environments.toml", ".codex/skills", ".codex/agents", ".agents/skills"]);
     expect((await readdir(run.work)).sort()).toEqual(["AGENTS.md", "docs", "project"]);
     expect(await readFile(join(run.work, "AGENTS.md"), "utf8")).toBe(standingInstructions(["node"]));
     // The standing instructions are in the file, so the turn prompt goes alone.
@@ -97,6 +98,10 @@ describe("prepareRun", () => {
     const run = await prepareRun({ harness: "codex", checkout, web: "off" });
     runs.push(run);
     expect(await readFile(join(run.work, "AGENTS.md"), "utf8")).toBe(standingInstructions([], "off"));
+    // Codex's user config is Leveret's, read-only: its Stop hook and that hook's trust entry.
+    const own = codexUserConfig("/home/leveret/.codex");
+    expect(await readFile(join(run.dir, "pinned", ".codex", "hooks.json"), "utf8")).toBe(own.hooksJson);
+    expect(await readFile(join(run.dir, "pinned", ".codex", "config.toml"), "utf8")).toBe(own.configToml);
   });
 
   it("gives Claude Code the standing instructions as its user-level CLAUDE.md and nothing else in its config directory", async () => {
