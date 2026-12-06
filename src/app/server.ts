@@ -860,10 +860,8 @@ export async function main(): Promise<void> {
   // A bad LEVERET_<HARNESS>_TELEMETRY refuses to start, not at the first review.
   for (const harness of HARNESS_IDS) harnessTelemetry(harness, process.env);
   if (Object.values(autoupdate).some((setting) => setting !== "never")) {
-    const sandbox = resolveSandbox({ sandbox: process.env.LEVERET_SANDBOX === "none" ? "none" : undefined, runtime: process.env.LEVERET_CONTAINER_RUNTIME });
-    if (sandbox.sandbox === "container") {
-      scheduleUpdates(sandbox.runtime, autoupdate, (harness, error) => process.stderr.write(`${formatLine("warn", "harness update failed", { component: "app", harness, error: error.message })}\n`));
-    }
+    const sandbox = resolveSandbox({ runtime: process.env.LEVERET_CONTAINER_RUNTIME });
+    scheduleUpdates(sandbox.runtime, autoupdate, (harness, error) => process.stderr.write(`${formatLine("warn", "harness update failed", { component: "app", harness, error: error.message })}\n`));
   }
   server.listen(port, () => process.stdout.write(`${formatLine("info", "server listening", {
     component: "app",

@@ -5,9 +5,6 @@ import { appendTail, exitMessage, graceKill, localLauncher, toml, ZERO_USAGE, ty
 
 /** The name of Leveret's MCP server in Grok's config; its tools are `leveret__<tool>`. */
 const MCP_SERVER = "leveret";
-/** Grok Build's review built-ins: read-only file tools, bash (for read-only checks/probes in the sandbox), and task (subagents). Edits stay off. */
-const GROK_CORE_TOOLS = ["read_file", "list_dir", "grep", "bash", "task"];
-const GROK_WEB_TOOLS = ["web_search", "web_fetch"];
 
 /** Grok Build's scanners for Cursor and Claude Code project files (skills, rules, agents, MCP servers, hooks), all turned off. */
 const COMPAT_OFF = Object.fromEntries(
@@ -43,30 +40,20 @@ const mcpDenyRules = (prefix = `${MCP_SERVER}__`): string[] =>
 /**
  * The `grok -p` arguments of one turn; the prompt follows on stdin.
  *
- * The permission rules confine edits and sensitive file-read paths. `--tools` offers the read-only built-ins plus
- * `bash` and `task` (subagents), while `--deny Edit` and `GROK_WRITE_FILE=0` refuse edits even if a Grok release
- * renames a tool. Under `dontAsk` Grok runs its read-only built-ins (`read_file`, `list_dir`, `grep`, `web_search`)
- * without an allow rule; the allow rules add Leveret's MCP tools, `Bash`, `Task`, and `WebFetch`. Grok's `Read`
- * deny rules govern file-read tools for its home, /proc and /dev/fd; for `Bash`, the container's mounts (with
- * `.grok/config.toml` and instruction directories pinned read-only) are the sandbox, and on the host
- * (`--sandbox=none`, only with LEVERET_SANDBOXED=1) Grok runs under `--sandbox read-only`.
+ * Inside the review container, its read-only mounts (including `.grok/config.toml` and instruction directories),
+ * dropped capabilities and network lock are the sandbox: Grok keeps its full native built-in toolset (no
+ * `--tools` whitelist) under `--always-approve`, while `--deny` rules still refuse non-Leveret MCP connectors
+ * and confine file-read built-ins away from `$GROK_HOME`, `/proc` and `/dev/fd`.
  * Grok loads the working directory's AGENTS.md only for a trusted folder, and no `--trust` is passed, so the
  * runner puts Leveret's standing instructions at the start of the turn prompt instead (`RunDir.turnPrompt`).
  */
-export function grokArgs(o: HarnessOpenOptions, contained: boolean): string[] {
+export function grokArgs(o: HarnessOpenOptions): string[] {
   const web = o.web !== "off";
   return [
-    ...(contained ? [] : ["--sandbox", "read-only"]),
     "--no-memory", "--no-plan",
     // Grok Build 2.0.13: "Disable web search and web fetch tools".
     ...(web ? [] : ["--disable-web-search"]),
-    "--permission-mode", "dontAsk",
-    "--tools", [...GROK_CORE_TOOLS, ...(web ? GROK_WEB_TOOLS : [])].join(","),
-    "--allow", `MCPTool(${MCP_SERVER}__*)`,
-    "--allow", "Bash",
-    "--allow", "Task",
-    ...(web ? ["--allow", "WebFetch"] : []),
-    "--deny", "Edit",
+    "--always-approve",
     ...mcpDenyRules().flatMap((rule) => ["--deny", rule]),
     "--deny", `Read(${posix.join(o.home, HARNESS_SETTINGS_DIR.grok)}/**)`, "--deny", "Read(/proc/**)", "--deny", "Read(/dev/fd/**)",
     "-m", o.model,
@@ -84,7 +71,6 @@ export function grokEnv(o: HarnessOpenOptions): Record<string, string> {
     GROK_HOME: posix.join(o.home, HARNESS_SETTINGS_DIR.grok),
     GROK_DISABLE_AUTOUPDATER: "1",
     GROK_MEMORY: "0",
-    GROK_WRITE_FILE: "0",
     // Lenses look things up online, as with Claude's WebFetch; Grok turns web fetch off by default.
     GROK_WEB_FETCH: o.web === "off" ? "0" : "1",
     ...COMPAT_OFF,
@@ -144,7 +130,7 @@ export class GrokHarness implements Harness {
     const running = new Set<() => void>();
     return {
       async *runTurn(prompt: string, signal: AbortSignal): AsyncIterable<HarnessEvent> {
-        const child = launcher.spawn(command, grokArgs(options, launcher.contained), { cwd: options.cwd, env: grokEnv(options) });
+        const child = launcher.spawn(command, grokArgs(options), { cwd: options.cwd, env: grokEnv(options) });
         let stderr = "";
         child.stderr.setEncoding("utf8").on("data", (data: string) => { stderr = appendTail(stderr, data); });
         const exited = new Promise<{ code: number | null; signal: NodeJS.Signals | null; error?: Error }>((resolve) => {

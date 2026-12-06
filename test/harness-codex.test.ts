@@ -55,7 +55,7 @@ describe("CodexHarness", () => {
       "-C", dir,
       "-m", "gpt-6-luna",
       "-c", 'model_reasoning_effort="low"',
-      "-c", 'sandbox_mode="read-only"',
+      "-c", 'sandbox_mode="danger-full-access"',
       "-c", 'approval_policy="never"',
       "-c", "project_root_markers=[]",
       "-c", "project_doc_max_bytes=1048576",
@@ -204,11 +204,10 @@ setInterval(() => {}, 1000);
     expect(isAlive(fake.record().pid)).toBe(false);
   });
 
-  it("starts codex through the launcher and drops Codex's own sandbox inside the container", async () => {
+  it("starts codex through the launcher", async () => {
     const fake = fakeCodex(`out({ type: "turn.completed", usage: ${JSON.stringify(usage)} });`);
     const calls: Array<{ command: string; cwd: string }> = [];
     const launcher: ProcessLauncher = {
-      contained: true,
       spawn: (command, args, options) => { calls.push({ command, cwd: options.cwd }); return localLauncher.spawn(command, args, options); },
     };
     const events = await collect((await new CodexHarness(fake.command, 5_000, launcher).open(open)).runTurn("x", new AbortController().signal));
@@ -216,23 +215,22 @@ setInterval(() => {}, 1000);
     expect(calls).toEqual([{ command: fake.command, cwd: dir }]);
     const argv = fake.record().argv;
     expect(argv).toContain('sandbox_mode="danger-full-access"');
-    expect(argv).not.toContain('sandbox_mode="read-only"');
   });
 });
 
 describe("Codex with web access off", () => {
   it("disables its web search tool, and only then", async () => {
     const { codexArgs } = await import("../src/runner/harness-codex.js");
-    const off = codexArgs({ ...open, web: "off" }, true);
+    const off = codexArgs({ ...open, web: "off" });
     const at = off.indexOf('web_search="disabled"');
     expect(off[at - 1]).toBe("-c");
     expect(at).toBeLessThan(off.indexOf("-"));
-    expect(codexArgs(open, true).join(" ")).not.toContain("web_search");
+    expect(codexArgs(open).join(" ")).not.toContain("web_search");
   });
 
   it("leaves Codex's analytics to Codex unless LEVERET_CODEX_TELEMETRY forces them", async () => {
     const { codexArgs } = await import("../src/runner/harness-codex.js");
-    const forced = (value?: string) => codexArgs({ ...open, env: { ...open.env, ...(value ? { LEVERET_CODEX_TELEMETRY: value } : {}) } }, true);
+    const forced = (value?: string) => codexArgs({ ...open, env: { ...open.env, ...(value ? { LEVERET_CODEX_TELEMETRY: value } : {}) } });
     expect(forced().join(" ")).not.toContain("analytics");
     const off = forced("false");
     expect(off[off.indexOf("analytics.enabled=false") - 1]).toBe("-c");

@@ -335,11 +335,10 @@ per-phase bearer token. The harness starts `leveret-mcp-stdio` inside its sandbo
 stdio MCP server that forwards to that socket, so no network path to the host is
 needed. Tools that need host binaries (engines, ast-grep, Serena, CodeGraph) run in
 the runner, outside the harness sandbox, and every call's evidence id is the
-runner's own. The exception is `leveret_probe`, which runs the checkout's code: with
-the container sandbox it runs inside the review's container as the harness user, never
-on the host; with `--sandbox=none` it is offered only when the operator sets
-`LEVERET_SANDBOXED=1`. Native harness tools return no evidence id; the instructions tell the
-reviewer to read code it cites through `leveret_read`.
+runner's own. The exception is `leveret_probe`, which runs the checkout's code inside the review's
+container as the harness user, never on the host. Native harness tools return no
+evidence id; the instructions tell the reviewer to read code it cites through
+`leveret_read`.
 
 **Run layout.** Each harness gets its own run directory, reused by every phase of
 that harness in the review:
@@ -383,7 +382,7 @@ of them in a request and runs no hook, while Leveret's standing instructions arr
 For Grok Build and Antigravity the same test is open: their isolation rests on the
 flags and environment above, not yet on a run against a hostile checkout.
 
-**Sandbox.** By default each harness runs in a container of its own (Docker or
+**Sandbox.** Each harness runs in a container of its own (Docker or
 Podman, `--container-runtime`, detected when not given; rootless Podman is preferred),
 from one image built by `npm run container:build` that contains no harness CLI. Only
 Codex's license allows redistributing its CLI, so no image carries one: `leveret-harness
@@ -417,11 +416,8 @@ set per agent (spec section 5a, #105): `--web` / `--web-agent` (or `LEVERET_WEB`
 containers by harness and policy), where the network lock lets out only the uid of
 an egress proxy sidecar that tunnels to the harness's provider hosts alone, and the
 harness's web tools are off ([docs/app.md](docs/app.md#web-access)). Without a
-container runtime the runner refuses to start unless `--sandbox=none` is passed,
-which runs the harness on the host; the result records the sandbox level. On the host
-only Claude Code confines its reads to the review's roots, so `--sandbox=none` refuses
-Codex, Grok and Antigravity unless the operator sets `LEVERET_SANDBOXED=1` to assert an
-outer sandbox. Bubblewrap is not used.
+container runtime the runner refuses to start; host execution (`--sandbox=none`) is
+not supported. Bubblewrap is not used.
 
 **Logins.** API keys pass through the environment allowlist (`ANTHROPIC_API_KEY` or
 `CLAUDE_CODE_OAUTH_TOKEN`, `CODEX_API_KEY`, `XAI_API_KEY`, `GEMINI_API_KEY`).

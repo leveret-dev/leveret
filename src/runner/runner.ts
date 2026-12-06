@@ -74,15 +74,14 @@ import { ClaudeHarness } from "./harness-claude.js";
 import { CodexHarness } from "./harness-codex.js";
 import { grokConfig, GrokHarness } from "./harness-grok.js";
 import { AntigravityHarness, ANTIGRAVITY_APP_DIR } from "./harness-antigravity.js";
-import { CONTAINER_MCP_COMMAND, containerLimits, DEFAULT_CONTAINER_LIMITS, effectiveLimits, EGRESS_PROXY_ENV, type ContainerLimits, type HarnessCli, LEVERET_IMAGE, onPath, onSignal, resolveSandbox, startContainer, type Container, type SandboxChoice } from "./container.js";
+import { CONTAINER_MCP_COMMAND, containerLimits, effectiveLimits, EGRESS_PROXY_ENV, type ContainerLimits, type ContainerRuntime, type HarnessCli, LEVERET_IMAGE, onPath, onSignal, resolveSandbox, startContainer, type Container } from "./container.js";
 import { latestClis } from "./harness-install.js";
-import { prepareRun, type RunDir, type Sandbox } from "./run-dir.js";
+import { prepareRun, type RunDir } from "./run-dir.js";
 
 export type HarnessId = Harness["id"];
 
 export interface RunnerParams {
   harness?: string;
-  sandbox?: string;
   containerRuntime?: string;
   model?: string;
   effort?: string;
@@ -105,7 +104,6 @@ export interface RuntimeConfig {
   deadlineMs: number;
   discoveryMode: DiscoveryMode;
   discoveryScheduler: DiscoveryScheduler;
-  sandbox: Sandbox;
   containerRuntime?: string;
   docs: Record<string, string>;
   /** The operator's web policy, before the trusted `.leveret.yml` narrows it. */
@@ -151,6 +149,7 @@ function parseDocs(values: readonly string[], cwd: string): Record<string, strin
 /** `cwd` is where relative paths on the command line resolve: the launch directory. */
 export function runtimeConfig(params: RunnerParams, env: Record<string, string | undefined>, cwd = process.cwd()): RuntimeConfig {
   if (env.LEVERET_RUNNER_PROVIDER) throw new Error("LEVERET_RUNNER_PROVIDER was removed: the harness implies the provider; set LEVERET_RUNNER_HARNESS to claude, codex, grok or antigravity");
+  if (env.LEVERET_SANDBOX !== undefined) throw new Error("LEVERET_SANDBOX was removed: Leveret always runs harnesses in a container");
   const maxTime = params.maxTime ?? env.LEVERET_RUNNER_MAX_TIME ?? "30m";
   const deadlineMs = parseDuration(maxTime);
   if (deadlineMs === null) throw new Error(`invalid max time: ${maxTime}`);
@@ -162,8 +161,6 @@ export function runtimeConfig(params: RunnerParams, env: Record<string, string |
   if (!EFFORTS.includes(effort as ModelRoute["effort"])) throw new Error(`--effort must be one of ${EFFORTS.join(", ")}, not ${effort}`);
   // With a routing file the routes name their own harnesses, and loadModelRouting checks each one's effort.
   if (!env.LEVERET_MODEL_ROUTING) checkEffort(harness as HarnessId, effort);
-  const sandbox = params.sandbox ?? env.LEVERET_SANDBOX ?? "container";
-  if (sandbox !== "container" && sandbox !== "none") throw new Error(`--sandbox must be container or none, not ${sandbox}`);
   for (const id of HARNESS_IDS) harnessTelemetry(id, env);
   const containerRuntime = params.containerRuntime ?? env.LEVERET_CONTAINER_RUNTIME;
   return {
@@ -173,12 +170,10 @@ export function runtimeConfig(params: RunnerParams, env: Record<string, string |
     deadlineMs,
     discoveryMode: discoveryMode(params.discoveryMode ?? env.LEVERET_DISCOVERY_MODE),
     discoveryScheduler: discoveryScheduler(params.discoveryScheduler ?? env.LEVERET_DISCOVERY_SCHEDULER, params.discoveryConcurrency ?? env.LEVERET_DISCOVERY_CONCURRENCY),
-    sandbox,
     ...(containerRuntime ? { containerRuntime } : {}),
     docs: parseDocs(params.docs ?? [], cwd),
     web: operatorWeb(params, env),
-    // Only a container has limits: a review on the host ignores the settings rather than failing on them.
-    limits: sandbox === "container" ? containerLimits(env) : DEFAULT_CONTAINER_LIMITS,
+    limits: containerLimits(env),
   };
 }
 
@@ -455,20 +450,12 @@ async function returnLogin(id: HarnessId, login: LoginCopy): Promise<void> {
   }
 }
 
-/** How a harness starts leveret-mcp-stdio on the host: the proxy next to this module (`.ts` under tsx, with its loader). */
-function hostMcpCommand(): { command: string; args: string[] } {
-  const source = import.meta.url.endsWith(".ts");
-  const proxy = fileURLToPath(new URL(`./mcp-stdio-proxy${source ? ".ts" : ".js"}`, import.meta.url));
-  if (!existsSync(proxy)) throw new Error(`leveret-mcp-stdio is missing at ${proxy}: build Leveret with \`npm run build\``);
-  return { command: process.execPath, args: [...(source ? process.execArgv : []), proxy] };
-}
-
-/** One harness's sandbox for the review: its run directory, its container (if any) and the adapter. */
+/** One harness's sandbox for the review: its run directory, its container and the adapter. */
 export interface HarnessRuntime {
   id: HarnessId;
   harness: Harness;
   run: RunDir;
-  container?: Container;
+  container: Container;
   /** How the harness starts `leveret-mcp-stdio`. */
   mcpCommand: { command: string; args: string[] };
   /** The subscription login copied into the per-run home. */
@@ -493,9 +480,11 @@ export const createHarness: HarnessFactory = (id, launcher) => {
 export interface HarnessPoolOptions {
   checkout: string;
   docs: Record<string, string>;
-  sandbox: SandboxChoice;
+  runtime: ContainerRuntime;
   env?: Record<string, string | undefined>;
   factory?: HarnessFactory;
+  /** Replaces `startContainer` (tests). */
+  startContainer?: typeof startContainer;
   limits?: ContainerLimits;
   /** Each harness's CLI version, picked once at the review's start, so every container of the review runs the same version. */
   clis?: Partial<Record<HarnessId, HarnessCli>>;
@@ -529,7 +518,7 @@ export class HarnessPool {
   private async start(id: HarnessId, web: Web): Promise<HarnessRuntime> {
     const { options } = this;
     const env = options.env ?? process.env;
-    const run = await prepareRun({ harness: id, checkout: options.checkout, docs: options.docs, sandbox: options.sandbox.sandbox, web });
+    const run = await prepareRun({ harness: id, checkout: options.checkout, docs: options.docs, web });
     let container: Container | undefined;
     try {
       const found = loginFile(id, env);
@@ -542,22 +531,21 @@ export class HarnessPool {
         await chmod(copy, 0o600);
         login = { source: found.source, copy, original };
       }
-      const mcpCommand = options.sandbox.sandbox === "container" ? CONTAINER_MCP_COMMAND : hostMcpCommand();
-      // Grok takes its MCP servers from its user config only; in a container it is pinned read-only so a turn's shell cannot tamper with it for later phases.
+      const mcpCommand = CONTAINER_MCP_COMMAND;
+      // Grok takes its MCP servers from its user config only; it is pinned read-only so a turn's shell cannot tamper with it for later phases.
       if (id === "grok") {
-        const configRoot = options.sandbox.sandbox === "container" ? join(run.dir, "pinned") : run.home;
-        await writeFile(join(configRoot, HARNESS_SETTINGS_DIR.grok, "config.toml"), grokConfig(mcpCommand), { mode: options.sandbox.sandbox === "container" ? 0o644 : 0o600 });
+        await writeFile(join(run.dir, "pinned", HARNESS_SETTINGS_DIR.grok, "config.toml"), grokConfig(mcpCommand), { mode: 0o644 });
       }
-      if (options.sandbox.sandbox === "container") container = await startContainer({ runtime: options.sandbox.runtime, harness: id, run, web, limits: options.limits, cli: options.clis?.[id] });
+      container = await (options.startContainer ?? startContainer)({ runtime: options.runtime, harness: id, run, web, limits: options.limits, cli: options.clis?.[id] });
       return {
         id,
         run,
         web,
-        ...(container ? { container } : {}),
+        container,
         ...(login ? { login } : {}),
-        harness: (options.factory ?? createHarness)(id, container?.launcher),
+        harness: (options.factory ?? createHarness)(id, container.launcher),
         mcpCommand,
-        env: { ...harnessEnv(id, env), ...(container?.egress ? EGRESS_PROXY_ENV : {}) },
+        env: { ...harnessEnv(id, env), ...(container.egress ? EGRESS_PROXY_ENV : {}) },
       };
     } catch (error) {
       await container?.stop();
@@ -732,7 +720,7 @@ export async function runPhase(options: RunPhaseOptions): Promise<unknown> {
         harness: route.harness,
         model: route.model,
         effort: route.effort,
-        sandbox: runtime.container ? "container" : "none",
+        sandbox: "container",
         web: runtime.web,
         prompt_sha256: promptSha,
       }, context);
@@ -744,7 +732,6 @@ export async function runPhase(options: RunPhaseOptions): Promise<unknown> {
       const opening = runtime.harness.open({
         cwd: runtime.run.harness.cwd,
         home: runtime.run.harness.home,
-        readable: runtime.run.harness.readable,
         model: route.model,
         effort: route.effort,
         mcp: {
@@ -836,7 +823,6 @@ export function cliParams(argv: string[]): RunnerParams {
   const params: RunnerParams = {};
   const flags: Record<string, keyof Omit<RunnerParams, "docs" | "webAgents">> = {
     "--harness": "harness",
-    "--sandbox": "sandbox",
     "--container-runtime": "containerRuntime",
     "--model": "model",
     "--effort": "effort",
@@ -856,6 +842,7 @@ export function cliParams(argv: string[]): RunnerParams {
       return next;
     };
     if (flag === "--provider") throw new Error("--provider was removed: the harness implies the provider; pass --harness claude|codex|grok|antigravity");
+    if (flag === "--sandbox") throw new Error("--sandbox was removed: Leveret always runs harnesses in a container");
     if (flag === "--docs") (params.docs ??= []).push(value());
     else if (flag === "--web-agent") (params.webAgents ??= []).push(value());
     else if (flag in flags) params[flags[flag]!] = value();
@@ -873,6 +860,8 @@ export interface ReviewOptions {
   audit?: AuditWriter;
   /** Replaces the harness adapters (tests). */
   factory?: HarnessFactory;
+  /** Replaces container runtime calls (tests). */
+  container?: { runtime?: ContainerRuntime; start?: typeof startContainer; clis?: typeof latestClis; limits?: typeof effectiveLimits };
   write?: (text: string) => void;
 }
 
@@ -891,16 +880,9 @@ export async function runReview(options: ReviewOptions): Promise<void> {
     { harness: runtime.harness, model: runtime.model, effort: runtime.effort },
   );
   if (runtime.discoveryMode === "single" && routing.config.mode === "routed") throw new Error("per-phase model routing requires specialized/v1 discovery");
-  // Refuses to start without a container runtime unless --sandbox=none.
-  const sandbox = resolveSandbox({ sandbox: runtime.sandbox, runtime: runtime.containerRuntime }, (name) => onPath(name, env.PATH));
-  if (sandbox.sandbox === "none" && env.LEVERET_SANDBOXED !== "1") {
-    // On the host only Claude confines its file reads to work/, the checkout and the docs (path-scoped read rules);
-    // Codex's read-only sandbox and Grok's and Antigravity's own tools read anywhere the host user can.
-    const unconfined = [...new Set(Object.values(routing.routes).map((route) => route.harness))].filter((id) => id !== "claude").sort();
-    if (unconfined.length) {
-      throw new Error(`--sandbox=none would run ${unconfined.join(", ")} on the host, where only Claude confines its reads to the checkout and docs: run in a container, or set LEVERET_SANDBOXED=1 if this host is itself a sandbox`);
-    }
-  }
+  const sandbox = options.container?.runtime
+    ? { sandbox: "container" as const, runtime: options.container.runtime }
+    : resolveSandbox({ runtime: runtime.containerRuntime }, (name) => onPath(name, env.PATH));
 
   const evidencePath = env.LEVERET_CHANGE_MANIFEST ?? join(runtimeDir, "change-evidence.v1.json");
   const evidence = await ensureChangeEvidence(repo, base, evidencePath);
@@ -940,9 +922,6 @@ export async function runReview(options: ReviewOptions): Promise<void> {
     // Single discovery launches only the verifier's route (review and verify); the other agents never run.
     const active = WEB_AGENTS.filter((agent) => runtime.discoveryMode !== "single" || agent === "verifier");
     const webOff = active.some((agent) => web[agent].web === "off");
-    if (webOff && sandbox.sandbox === "none" && env.LEVERET_SANDBOXED !== "1") {
-      throw new Error("--sandbox=none cannot block web access: an agent without web access needs the container sandbox, or LEVERET_SANDBOXED=1 if this host is itself a sandbox whose network the operator controls (the harnesses' web tools are still turned off)");
-    }
     if (Boolean(env.LEVERET_EVIDENCE_PACK) !== Boolean(env.LEVERET_EVIDENCE_PACK_SHA256)) {
       throw new Error("LEVERET_EVIDENCE_PACK and LEVERET_EVIDENCE_PACK_SHA256 must be supplied together");
     }
@@ -1048,9 +1027,8 @@ export async function runReview(options: ReviewOptions): Promise<void> {
       repo,
       graphLive: env.LEVERET_GRAPH === "1",
       codegraphBin: env.LEVERET_CODEGRAPH_BIN ?? "codegraph",
-      // Probes run inside the review's container; on the host only when the operator vouches for it as a sandbox.
-      sandboxed: sandbox.sandbox === "container" || env.LEVERET_SANDBOXED === "1",
-      probeInContainer: sandbox.sandbox === "container",
+      sandboxed: true,
+      probeInContainer: true,
       serena,
       inspectJava,
       profilePath: trusted.profilePath,
@@ -1065,15 +1043,15 @@ export async function runReview(options: ReviewOptions): Promise<void> {
     if (webless) throw new Error(`${webless} runs on Antigravity, whose web tools cannot be turned off: give it web access or route it to another harness`);
     const harnesses = [...new Set(Object.values(routing.routes).map((route) => route.harness))].sort();
     // Picked once: an update during the review stores a newer version, which this review never mixes in.
-    const clis = sandbox.sandbox === "container" ? await latestClis(sandbox.runtime, [...new Set(active.map((agent) => routing.routes[agent].harness))].sort()) : undefined;
+    const clis = await (options.container?.clis ?? latestClis)(sandbox.runtime, [...new Set(active.map((agent) => routing.routes[agent].harness))].sort());
     // What a container without web access may reach, per harness that runs one.
-    const egressAllowlist = sandbox.sandbox === "container" && webOff
+    const egressAllowlist = webOff
       ? Object.fromEntries([...new Set(active.filter((agent) => web[agent].web === "off").map((agent) => routing.routes[agent].harness))].sort().map((harness) => [harness, HARNESS_PROVIDER_HOSTS[harness]]))
       : undefined;
     // Resolved once, so the record shows the default CPUs the containers get. An unreachable daemon fails the
     // first container start instead, and records only the configured limits.
-    const limits = sandbox.sandbox === "container" ? await effectiveLimits(sandbox.runtime, runtime.limits).catch(() => runtime.limits) : runtime.limits;
-    const sandboxIdentity = sandbox.sandbox === "container" ? { level: "container", runtime: sandbox.runtime, image: LEVERET_IMAGE, harnesses: clis, limits, ...(egressAllowlist ? { egress_allowlist: egressAllowlist } : {}) } : { level: "none" };
+    const limits = await (options.container?.limits ?? effectiveLimits)(sandbox.runtime, runtime.limits).catch(() => runtime.limits);
+    const sandboxIdentity = { level: "container", runtime: sandbox.runtime, image: LEVERET_IMAGE, harnesses: clis, limits, ...(egressAllowlist ? { egress_allowlist: egressAllowlist } : {}) };
     const docNames = Object.keys(runtime.docs).sort();
     await audit?.writeCapabilities({
       provider_visibility: Object.fromEntries(harnesses.map((harness) => [harness, {
@@ -1143,9 +1121,9 @@ export async function runReview(options: ReviewOptions): Promise<void> {
         // The model sees it when it stops without a result.
         submission_reminder_sha256: sha256(SUBMISSION_REMINDER),
         phase_deadline_ms: runtime.deadlineMs,
-        sandbox: sandbox.sandbox,
-        harness_image: sandbox.sandbox === "container" ? LEVERET_IMAGE : null,
-        harness_clis: clis ?? null,
+        sandbox: "container",
+        harness_image: LEVERET_IMAGE,
+        harness_clis: clis,
         web: Object.fromEntries(WEB_AGENTS.map((agent) => [agent, web[agent].web])),
         egress_allowlist: egressAllowlist ?? null,
         docs: docNames,
@@ -1172,7 +1150,7 @@ export async function runReview(options: ReviewOptions): Promise<void> {
       }, null, 2));
       return;
     }
-    pool = new HarnessPool({ checkout: repo, docs: runtime.docs, sandbox, env, factory: options.factory, limits, clis });
+    pool = new HarnessPool({ checkout: repo, docs: runtime.docs, runtime: sandbox.runtime, env, factory: options.factory, startContainer: options.container?.start, limits, clis });
     /** Runs a phase as `agent`: on its route, in the runtime of its route's harness and its web policy. */
     const phaseRun = async (phase: string, agent: RoutedPhase, extra: Omit<RunPhaseOptions, "phase" | "route" | "runtime" | "metrics" | "usage" | "harnessTools" | "deadlineMs" | "audit">) => runPhase({
       phase,

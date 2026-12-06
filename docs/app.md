@@ -265,7 +265,6 @@ node dist/app/server.js
 | `--model` | `LEVERET_RUNNER_MODEL` | `gpt-5.6-sol` for Codex, `opus` for Claude Code; required for Grok Build and Antigravity |
 | `--effort` | `LEVERET_RUNNER_EFFORT` | `high` (Codex: `off`, `minimal` to `xhigh`; Claude Code: `low` to `max`) |
 | `--max-time` | `LEVERET_RUNNER_MAX_TIME` | `30m` per phase |
-| `--sandbox` | `LEVERET_SANDBOX` | `container` (`none` runs the harness on the host) |
 | `--container-runtime` | `LEVERET_CONTAINER_RUNTIME` | detected: `podman`, then `docker` |
 | none | `LEVERET_CLAUDE_AUTOUPDATE`, `LEVERET_CODEX_AUTOUPDATE`, `LEVERET_GROK_AUTOUPDATE`, `LEVERET_ANTIGRAVITY_AUTOUPDATE` | `never`; `hourly` or `daily` makes the App server run `leveret-harness install <harness>` on that interval (any other value refuses to start) |
 | none | `LEVERET_CLAUDE_TELEMETRY`, `LEVERET_CODEX_TELEMETRY`, `LEVERET_GROK_TELEMETRY`, `LEVERET_ANTIGRAVITY_TELEMETRY` | unset: the harness's own default; `on`, `true` or `1` forces its telemetry on, `off`, `false` or `0` forces it off (any other value is refused). Off sets `DISABLE_TELEMETRY` and `DISABLE_ERROR_REPORTING` for Claude Code, `analytics.enabled=false` for Codex, those two plus `GROK_TELEMETRY_ENABLED=0` and `GROK_TELEMETRY_TRACE_UPLOAD=0` for Grok Build, and `--disable-telemetry` for Antigravity; on sets `analytics.enabled=true` for Codex and `GROK_TELEMETRY_ENABLED=1` for Grok Build, and changes nothing for Claude Code and Antigravity, which have no switch to force it on. With web access off, the egress allowlist still blocks the telemetry endpoints |
@@ -277,32 +276,20 @@ node dist/app/server.js
 | `--docs name=path` | none | none; repeatable, mounts local documentation read-only |
 | `--web` | `LEVERET_WEB` | `on` for every agent (`off`: see [Web access](#web-access)) |
 | `--web-agent name=on\|off` | `LEVERET_WEB_AGENTS` (comma list, `verifier=off,correctness=off`) | none; repeatable, overrides `--web` for one agent |
-| none | `LEVERET_SANDBOXED` | unset; `1` lets Codex, Grok and Antigravity run and offers `leveret_probe` with `--sandbox none` (see below) |
 
-`--provider` and `LEVERET_RUNNER_PROVIDER` were removed and are refused: the harness
-implies the provider. Each harness runs in the
-`leveret-harness` image (built by `npm run container:build`), from its stored CLI
-mounted read-only into a per-run home (step 1 above), so
-host settings, skills, hooks, plugins and memory never load. Its working directory
-holds Leveret's standing instructions and the checkout under `project/`, so the
-checkout's own `AGENTS.md`, `CLAUDE.md`, skills, hooks and settings are material to
-review, never instructions. Without a container runtime the runner refuses to start
-unless `--sandbox none` is given. The container reaches the internet but not local
-networks.
+`--provider`, `LEVERET_RUNNER_PROVIDER`, `--sandbox`, and `LEVERET_SANDBOX` were
+removed and are refused: the harness implies the provider, and harnesses always run
+in containers. Each harness runs in the `leveret-harness` image (built by
+`npm run container:build`), from its stored CLI mounted read-only into a per-run
+home (step 1 above), so host settings, skills, hooks, plugins and memory never load.
+Its working directory holds Leveret's standing instructions and the checkout under
+`project/`, so the checkout's own `AGENTS.md`, `CLAUDE.md`, skills, hooks and
+settings are material to review, never instructions. Without a container runtime the
+runner refuses to start. The container reaches the internet but not local networks.
 
-With `--sandbox none` the runner runs only Claude Code, unless `LEVERET_SANDBOXED=1`
-is set, and it runs the `claude` on the host's `PATH`. On the host only Claude Code confines its file reads to `work/`, the checkout
-and the docs, through path-scoped read rules. Codex's read-only sandbox reads the whole
-filesystem, and Grok's and Antigravity's own tools are not confined either, so a
-prompt-injected checkout could make them read the host user's files. Set
-`LEVERET_SANDBOXED=1` only when the host running Leveret is itself a disposable
-sandbox.
-
-`leveret_probe` runs one command from the reviewed checkout. With the container
-sandbox it runs inside the review's container, as the harness's user, and never on
-the host. With `--sandbox none` it is offered only when `LEVERET_SANDBOXED=1`: set it
-only when the host running Leveret is itself a disposable sandbox, since the probe
-then runs the checkout's code on that host. [DESIGN.md](../DESIGN.md#runner-standardization-owner-decision-updated-2026-12-03)
+`leveret_probe` runs one command from the reviewed checkout inside the review's
+container, as the harness's user, and never on the host.
+[DESIGN.md](../DESIGN.md#runner-standardization-owner-decision-updated-2026-12-03)
 has the full isolation model.
 
 #### Web access
@@ -348,9 +335,9 @@ fails the review.
   DNS, and the local network rules still apply to it. The harness gets `HTTPS_PROXY`,
   `HTTP_PROXY` (both spellings), `NO_PROXY=localhost,127.0.0.1` and
   `NODE_USE_ENV_PROXY=1`. A client that ignores them fails closed.
-- **Tools.** Claude Code loads neither `WebFetch` nor `WebSearch`; Codex runs with
+- **Tools.** Claude Code disallows `WebFetch` and `WebSearch`; Codex runs with
   `web_search="disabled"`; Grok Build runs with `--disable-web-search` and
-  `GROK_WEB_FETCH=0`, and its web tools are left out of its `--tools` list. Antigravity has no setting Leveret could verify that removes its
+  `GROK_WEB_FETCH=0`. Antigravity has no setting Leveret could verify that removes its
   web tools (`search_web`, `read_url_content`), and its search may run at the provider,
   so the runner refuses an agent without web access whose route is Antigravity.
 - **Instructions.** The standing instructions tell the agent that web access is off,
@@ -380,10 +367,7 @@ controlled. Claude Code and Codex were checked to offer the model no web tool wi
 web access off; Grok Build's `--disable-web-search` is its own help text's switch,
 not checked against a request. The provider hosts themselves stay
 reachable, so a prompt-injected reviewer can still send what it reads to its own
-provider account. `--sandbox none` cannot block the network: the runner refuses an
-agent without web access there unless `LEVERET_SANDBOXED=1` asserts that the host is
-itself a sandbox whose network the operator controls, and even then it only turns the
-web tools off. The proxy's uid rule is tested under Docker; under rootless Podman
+provider account. The proxy's uid rule is tested under Docker; under rootless Podman
 the helper and the proxy share the default user namespace so the rule names the same
 uid, but this is untested. Leveret refuses to run without web access when the
 harness itself would run as uid 10002. A harness whose agents run under both policies runs

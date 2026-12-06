@@ -1,15 +1,15 @@
 import { execFileSync, spawn } from "node:child_process";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { basename, dirname, join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { afterAll, describe, expect, it, vi } from "vitest";
 import { Type } from "typebox";
 import { auditConfig, createAuditRun } from "../src/audit.js";
 import { SPECIALIZED_LEG_DEFINITIONS } from "../src/runner/discovery-legs.js";
 import { HarnessPool, loginFile, main, runPhase, SUBMISSION_REMINDER, type HarnessId, runReview, usageSummary, type HarnessRuntime, type PhaseUsage, type RunPhaseOptions, type ToolMetric } from "../src/runner/runner.js";
-import type { Container } from "../src/runner/container.js";
-import type { Harness } from "../src/runner/harness.js";
+import { EGRESS_PROXY_ENV, type Container, type startContainer } from "../src/runner/container.js";
+import { localLauncher, type Harness, type Usage } from "../src/runner/harness.js";
 import { grokConfig } from "../src/runner/harness-grok.js";
 import type { LeveretTool } from "../src/runner/tools.js";
 import { aborted, ScriptedHarness, type ScriptedTurn } from "./scripted-harness.js";
@@ -39,10 +39,45 @@ function scratch(prefix: string): string {
   return root;
 }
 
-/** A harness runtime on the host (`--sandbox=none`), with a scripted harness in place of a real one. */
+const mcpDirs: string[] = [];
+const resolveSocket = (socket: string) => mcpDirs.map((dir) => join(dir, basename(socket))).find(existsSync) ?? socket;
+
+function fakeStartContainer(runs?: string[]): typeof startContainer {
+  let count = 0;
+  return async ({ runtime, run, web }) => {
+    mcpDirs.push(run.mcpDir);
+    runs?.push(run.dir);
+    return {
+      runtime,
+      name: `fake-${++count}`,
+      launcher: localLauncher,
+      ...(web === "off" ? { egress: { allow: ["example.test"] } } : {}),
+      stop: async () => {},
+    };
+  };
+}
+
+function fakeReviewContainer() {
+  const runs: string[] = [];
+  return {
+    runs,
+    container: {
+      runtime: "docker" as const,
+      start: fakeStartContainer(runs),
+      clis: async () => ({}),
+      limits: async (_runtime: unknown, limits: { memory: string; cpus?: string }) => limits,
+    },
+  };
+}
+
+function scripted(script: (turn: ScriptedTurn) => Promise<void>, usage?: Usage, id?: Harness["id"]): ScriptedHarness {
+  return new ScriptedHarness(script, usage, id, resolveSocket);
+}
+
+/** A harness runtime with a fake container and a scripted harness in place of a real one. */
 async function scriptedRuntime(harness: Harness): Promise<HarnessRuntime> {
   const checkout = scratch("leveret-runner-checkout-");
-  const pool = new HarnessPool({ checkout, docs: {}, sandbox: { sandbox: "none" }, env: { PATH: "/usr/bin:/bin", CODEX_API_KEY: "test-key" }, factory: () => harness });
+  const pool = new HarnessPool({ checkout, docs: {}, runtime: "docker", startContainer: fakeStartContainer(), env: { PATH: "/usr/bin:/bin", CODEX_API_KEY: "test-key" }, factory: () => harness });
   pools.push(pool);
   return pool.get("codex");
 }
@@ -90,19 +125,20 @@ describe("runPhase through a harness", () => {
     let listed: string[] = [];
     const prompts: string[] = [];
     const flagged: boolean[] = [];
-    const harness = new ScriptedHarness(async (turn) => {
+    let runtime!: HarnessRuntime;
+    const harness = scripted(async (turn) => {
       prompts.push(turn.prompt);
       listed = await turn.listTools();
       turn.native("Read");
       replies.push(await turn.call("leveret_echo", { text: "hi" }));
       replies.push(await turn.call("leveret_submit_phase", { ids: ["R1"] }));
-      flagged.push(existsSync(turn.options.reminder!.flag));
+      flagged.push(existsSync(join(runtime.run.mcpDir, basename(turn.options.reminder!.flag))));
       replies.push(await turn.call("leveret_submit_phase", { ids: ["R1", "R2"] }));
-      flagged.push(existsSync(turn.options.reminder!.flag));
+      flagged.push(existsSync(join(runtime.run.mcpDir, basename(turn.options.reminder!.flag))));
       replies.push(await turn.call("leveret_submit_phase", { ids: ["R2", "R1"] }));
       turn.message("done");
     });
-    const runtime = await scriptedRuntime(harness);
+    runtime = await scriptedRuntime(harness);
     const options = phaseOptions(runtime);
     await expect(runPhase(options)).resolves.toEqual({ ids: ["R1", "R2"] });
 
@@ -121,7 +157,7 @@ describe("runPhase through a harness", () => {
     expect(opened.env).toEqual({ PATH: "/usr/bin:/bin", CODEX_API_KEY: "test-key" });
     // A short socket name: a Unix socket path must fit in about 100 bytes.
     const socket = opened.mcp.env.LEVERET_MCP_SOCKET!;
-    expect(socket).toMatch(new RegExp(`^${runtime.run.mcpDir}/p\\d+\\.sock$`));
+    expect(socket).toMatch(/^\/run\/leveret\/p\d+\.sock$/);
     // The Stop hook's flag appears only once a submission is accepted.
     expect(opened.reminder).toEqual({ flag: `${socket}.submitted`, prompt: SUBMISSION_REMINDER });
     expect(flagged).toEqual([false, true]);
@@ -132,24 +168,26 @@ describe("runPhase through a harness", () => {
     expect(options.harnessTools).toEqual({ review: { Read: { calls: 1, failed: 0 }, "leveret.leveret_echo": { calls: 1, failed: 0 }, "leveret.leveret_submit_phase": { calls: 3, failed: 2 } } });
     expect(options.usage).toEqual([{ phase: "review", attempt: 1, harness: "codex", model: "gpt-test", status: "completed", input: 100, cachedInput: 900, cacheWrite: 10, output: 50, reasoning: 20 }]);
     // The phase's socket is gone once the phase ends.
-    expect(existsSync(socket)).toBe(false);
+    expect(existsSync(join(runtime.run.mcpDir, basename(socket)))).toBe(false);
   });
 
   it("accepts a submission whose Stop-hook flag cannot be written: the flag only spares a reminder", async () => {
     let reply: { isError: boolean; text: string } | undefined;
-    const harness = new ScriptedHarness(async (turn) => {
+    let runtime!: HarnessRuntime;
+    const harness = scripted(async (turn) => {
       // A directory where the flag goes makes the write fail (EISDIR); root ignores permissions.
-      mkdirSync(turn.options.reminder!.flag);
+      mkdirSync(join(runtime.run.mcpDir, basename(turn.options.reminder!.flag)));
       reply = await turn.call("leveret_submit_phase", { ids: ["R1", "R2"] });
       turn.message("done");
     });
-    await expect(runPhase(phaseOptions(await scriptedRuntime(harness)))).resolves.toEqual({ ids: ["R1", "R2"] });
+    runtime = await scriptedRuntime(harness);
+    await expect(runPhase(phaseOptions(runtime))).resolves.toEqual({ ids: ["R1", "R2"] });
     expect(reply).toEqual({ isError: false, text: "Phase result accepted." });
   });
 
   it("ends a turn that keeps going after its submission was accepted", async () => {
     let stopped = false;
-    const harness = new ScriptedHarness(async (turn) => {
+    const harness = scripted(async (turn) => {
       await turn.call("leveret_submit_phase", { ids: ["R1", "R2"] });
       await aborted(turn.signal);
       stopped = true;
@@ -167,7 +205,7 @@ describe("runPhase through a harness", () => {
     const data = scratch("leveret-runner-audit-");
     const audit = (await createAuditRun(auditConfig(data, { LEVERET_TRACE_ROOT: join(data, "traces"), LEVERET_TRACE_SINKS: "private" }), "run-missing"))!;
     let turns = 0;
-    const harness = new ScriptedHarness(async (turn) => {
+    const harness = scripted(async (turn) => {
       turns++;
       turn.message(`malformed-${turns} Bearer ghp_abcdefghijklmnopqrstuvwxyz`);
     });
@@ -188,7 +226,7 @@ describe("runPhase through a harness", () => {
   });
 
   it("aborts the turn at the phase deadline without a retry", async () => {
-    const harness = new ScriptedHarness(async (turn) => { await aborted(turn.signal); });
+    const harness = scripted(async (turn) => { await aborted(turn.signal); });
     const options = phaseOptions(await scriptedRuntime(harness), { deadlineMs: 100 });
     const started = Date.now();
     await expect(runPhase(options)).rejects.toThrow(/phase exceeded \d+ms and was aborted/);
@@ -198,7 +236,7 @@ describe("runPhase through a harness", () => {
 
   it("retries a turn whose own error mentions a timeout: only the phase deadline stops the retry", async () => {
     let turns = 0;
-    const harness = new ScriptedHarness(async () => {
+    const harness = scripted(async () => {
       turns++;
       throw new Error("request exceeded 500ms");
     });
@@ -229,7 +267,7 @@ describe("runPhase through a harness", () => {
 
   it("refuses a submission that arrives after the phase failed at its deadline", async () => {
     let late: { isError: boolean; text: string } | undefined;
-    const harness = new ScriptedHarness(async (turn) => {
+    const harness = scripted(async (turn) => {
       await aborted(turn.signal);
       late = await turn.call("leveret_submit_phase", { ids: ["R1", "R2"] });
     });
@@ -241,15 +279,14 @@ describe("runPhase through a harness", () => {
   it("hands Leveret's tools the phase's container, where leveret_probe runs", async () => {
     const seen: unknown[] = [];
     const where: LeveretTool = { ...echo, name: "leveret_where", async execute(_params, ctx) { seen.push(ctx.container); return { content: [{ type: "text", text: "ok" }], details: {} }; } };
-    const harness = new ScriptedHarness(async (turn) => {
+    const harness = scripted(async (turn) => {
       await turn.call("leveret_where", { text: "x" });
       await turn.call("leveret_submit_phase", { ids: ["R1", "R2"] });
     });
     const runtime = await scriptedRuntime(harness);
-    const launcher = { contained: true, spawn: () => { throw new Error("unused"); } };
+    const launcher = { spawn: () => { throw new Error("unused"); } };
     await runPhase(phaseOptions({ ...runtime, container: { runtime: "docker", name: "c", launcher, stop: async () => {} } }, { tools: [where] }));
-    await runPhase(phaseOptions(runtime, { tools: [where] }));
-    expect(seen).toEqual([{ launcher, checkout: join(runtime.run.harness.cwd, "project") }, undefined]);
+    expect(seen).toEqual([{ launcher, checkout: join(runtime.run.harness.cwd, "project") }]);
   });
 
   it("keeps the usage a turn reports after its phase deadline aborted it", async () => {
@@ -277,7 +314,7 @@ describe("runPhase through a harness", () => {
 
   it("stops at once when the caller aborts, as the scheduler does after a failed leg", async () => {
     const controller = new AbortController();
-    const harness = new ScriptedHarness(async (turn) => {
+    const harness = scripted(async (turn) => {
       controller.abort(new Error("sibling leg failed"));
       await aborted(turn.signal);
     });
@@ -324,8 +361,8 @@ describe("harness pool and logins", () => {
     writeFileSync(auth, "{}\n");
     const made: string[] = [];
     const pool = new HarnessPool({
-      checkout, docs: {}, sandbox: { sandbox: "none" }, env: { PATH: "/bin", LEVERET_CODEX_AUTH: auth },
-      factory: (id) => { made.push(id); return new ScriptedHarness(async () => {}, undefined, id); },
+      checkout, docs: {}, runtime: "docker", startContainer: fakeStartContainer(), env: { PATH: "/bin", LEVERET_CODEX_AUTH: auth },
+      factory: (id) => { made.push(id); return scripted(async () => {}, undefined, id); },
     });
     const [first, second] = await Promise.all([pool.get("codex"), pool.get("codex")]);
     expect(first).toBe(second);
@@ -336,9 +373,7 @@ describe("harness pool and logins", () => {
     expect(lstatSync(copy).isFile()).toBe(true);
     expect(statSync(copy).mode & 0o777).toBe(0o600);
     expect(readFileSync(copy, "utf8")).toBe("{}\n");
-    // The proxy next to the running module, here the TypeScript source.
-    expect(existsSync(first.mcpCommand.args.at(-1)!)).toBe(true);
-    expect(first.mcpCommand.args.at(-1)).toBe(fileURLToPath(new URL("../src/runner/mcp-stdio-proxy.ts", import.meta.url)));
+    expect(first.mcpCommand.args.at(-1)).toBe("/opt/leveret/dist/runner/mcp-stdio-proxy.js");
     expect(claude.run.dir).not.toBe(first.run.dir);
     await pool.close();
     expect(existsSync(first.run.dir)).toBe(false);
@@ -347,7 +382,7 @@ describe("harness pool and logins", () => {
   });
 
   it("keeps one runtime per harness and web policy: a review with mixed policies runs that harness twice", async () => {
-    const pool = new HarnessPool({ checkout: scratch("leveret-pool-checkout-"), docs: {}, sandbox: { sandbox: "none" }, env: { PATH: "/bin" }, factory: (id) => new ScriptedHarness(async () => {}, undefined, id) });
+    const pool = new HarnessPool({ checkout: scratch("leveret-pool-checkout-"), docs: {}, runtime: "docker", startContainer: fakeStartContainer(), env: { PATH: "/bin" }, factory: (id) => scripted(async () => {}, undefined, id) });
     pools.push(pool);
     const [on, off, offAgain, onDefault] = await Promise.all([pool.get("codex", "on"), pool.get("codex", "off"), pool.get("codex", "off"), pool.get("codex")]);
     expect(off).toBe(offAgain);
@@ -355,18 +390,18 @@ describe("harness pool and logins", () => {
     expect(off).not.toBe(on);
     expect([on.web, off.web]).toEqual(["on", "off"]);
     expect(off.run.dir).not.toBe(on.run.dir);
-    // On the host there is no proxy to point the harness at; only its web tools go.
-    expect(off.env).not.toHaveProperty("HTTPS_PROXY");
+    expect(off.env).toMatchObject(EGRESS_PROXY_ENV);
+    expect(on.env).not.toHaveProperty("HTTPS_PROXY");
     expect(readFileSync(join(off.run.work, "AGENTS.md"), "utf8")).toMatch(/Web access is off/);
     expect(readFileSync(join(on.run.work, "AGENTS.md"), "utf8")).not.toMatch(/Web access is off/);
   });
 
-  it("gives Grok Leveret's MCP server in its per-run user config, and no other harness a Grok config", async () => {
-    const pool = new HarnessPool({ checkout: scratch("leveret-pool-checkout-"), docs: {}, sandbox: { sandbox: "none" }, env: { PATH: "/bin" }, factory: (id) => new ScriptedHarness(async () => {}, undefined, id) });
+  it("gives Grok Leveret's MCP server in its pinned user config, and no other harness a Grok config", async () => {
+    const pool = new HarnessPool({ checkout: scratch("leveret-pool-checkout-"), docs: {}, runtime: "docker", startContainer: fakeStartContainer(), env: { PATH: "/bin" }, factory: (id) => scripted(async () => {}, undefined, id) });
     pools.push(pool);
     const [grok, codex] = await Promise.all([pool.get("grok"), pool.get("codex")]);
-    expect(readFileSync(join(grok.run.home, ".grok", "config.toml"), "utf8")).toBe(grokConfig(grok.mcpCommand));
-    expect(grok.mcpCommand.args.at(-1)).toMatch(/mcp-stdio-proxy\.(ts|js)$/);
+    expect(readFileSync(join(grok.run.dir, "pinned", ".grok", "config.toml"), "utf8")).toBe(grokConfig(grok.mcpCommand));
+    expect(grok.mcpCommand.args.at(-1)).toMatch(/mcp-stdio-proxy\.js$/);
     expect(existsSync(join(codex.run.home, ".grok"))).toBe(false);
   });
 
@@ -374,7 +409,12 @@ describe("harness pool and logins", () => {
     const runner = pathToFileURL(join(import.meta.dirname, "../src/runner/runner.ts")).href;
     const script = `
 const { HarnessPool } = await import(${JSON.stringify(runner)});
-const pool = new HarnessPool({ checkout: process.argv[1], docs: {}, sandbox: { sandbox: "none" }, env: { PATH: "/bin" }, factory: () => ({ id: "codex", open: async () => { throw new Error("unused"); } }) });
+const pool = new HarnessPool({
+  checkout: process.argv[1], docs: {}, runtime: "docker",
+  startContainer: async ({ runtime }) => ({ runtime, name: "fake", launcher: { spawn: () => { throw new Error("unused"); } }, stop: async () => {} }),
+  env: { PATH: "/bin" },
+  factory: () => ({ id: "codex", open: async () => { throw new Error("unused"); } }),
+});
 console.log((await pool.get("codex")).run.dir);
 setInterval(() => {}, 1000);`;
     for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) {
@@ -407,8 +447,8 @@ setInterval(() => {}, 1000);`;
         const auth = join(scratch("leveret-login-"), "auth.json");
         writeFileSync(auth, before);
         const pool = new HarnessPool({
-          checkout, docs: {}, sandbox: { sandbox: "none" }, env: { PATH: "/bin", LEVERET_CODEX_AUTH: auth, LEVERET_GROK_AUTH: auth },
-          factory: (harness) => new ScriptedHarness(async () => {}, undefined, harness),
+          checkout, docs: {}, runtime: "docker", startContainer: fakeStartContainer(), env: { PATH: "/bin", LEVERET_CODEX_AUTH: auth, LEVERET_GROK_AUTH: auth },
+          factory: (harness) => scripted(async () => {}, undefined, harness),
         });
         const runtime = await pool.get(id);
         writeFileSync(runtime.login!.copy, after);
@@ -434,8 +474,8 @@ setInterval(() => {}, 1000);`;
       writeFileSync(link ? join(dir, "real.json") : auth, before);
       if (link) symlinkSync(join(dir, "real.json"), auth);
       const pool = new HarnessPool({
-        checkout: scratch("leveret-pool-checkout-"), docs: {}, sandbox: { sandbox: "none" }, env: { PATH: "/bin", LEVERET_CODEX_AUTH: auth },
-        factory: (harness) => new ScriptedHarness(async () => {}, undefined, harness),
+        checkout: scratch("leveret-pool-checkout-"), docs: {}, runtime: "docker", startContainer: fakeStartContainer(), env: { PATH: "/bin", LEVERET_CODEX_AUTH: auth },
+        factory: (harness) => scripted(async () => {}, undefined, harness),
       });
       const runtime = await pool.get("codex");
       writeFileSync(runtime.login!.copy, after);
@@ -460,8 +500,8 @@ setInterval(() => {}, 1000);`;
       const auth = join(scratch("leveret-login-"), "auth.json");
       writeFileSync(auth, before);
       const pool = new HarnessPool({
-        checkout: scratch("leveret-pool-checkout-"), docs: {}, sandbox: { sandbox: "none" }, env: { PATH: "/bin", LEVERET_CODEX_AUTH: auth },
-        factory: (harness) => new ScriptedHarness(async () => {}, undefined, harness),
+        checkout: scratch("leveret-pool-checkout-"), docs: {}, runtime: "docker", startContainer: fakeStartContainer(), env: { PATH: "/bin", LEVERET_CODEX_AUTH: auth },
+        factory: (harness) => scripted(async () => {}, undefined, harness),
       });
       const [on, off] = await Promise.all([pool.get("codex", "on"), pool.get("codex", "off")]);
       writeFileSync(on.login!.copy, codexLogin("on"));
@@ -626,13 +666,15 @@ describe("runReview with a scripted harness", () => {
     it(`runs ${mode} discovery and verification, and reports the verdicts, coverage, tool calls and usage`, async () => {
       const { repo, base } = fixtureRepo();
       const runtimeDir = scratch("leveret-runner-runtime-");
-      const harness = new ScriptedHarness(reviewer);
+      const harness = scripted(reviewer);
+      const fake = fakeReviewContainer();
       let output = "";
       await runReview({
         runtimeDir,
-        env: { PATH: process.env.PATH, LEVERET_REPO: repo, LEVERET_BASE: base, LEVERET_SANDBOX: "none", LEVERET_SANDBOXED: "1", LEVERET_SERENA_BIN: "/nonexistent/serena", CODEX_API_KEY: "test-key" },
+        env: { PATH: process.env.PATH, LEVERET_REPO: repo, LEVERET_BASE: base, LEVERET_SERENA_BIN: "/nonexistent/serena", CODEX_API_KEY: "test-key" },
         argv: ["--discovery-mode", mode, "--model", "gpt-test", "--effort", "low"],
         factory: () => harness,
+        container: fake.container,
         write: (text) => { output += text; },
       });
       const result = JSON.parse(output);
@@ -644,7 +686,7 @@ describe("runReview with a scripted harness", () => {
         client: "leveret-runner",
         harness: "codex",
         harnesses: ["codex"],
-        sandbox: { level: "none" },
+        sandbox: { level: "container", runtime: "docker" },
         model: "codex/gpt-test",
         thinking: "low",
         model_routing: { schema: "leveret.model-routing/v2", routes: { verifier: { harness: "codex", model: "gpt-test", effort: "low" } } },
@@ -656,25 +698,27 @@ describe("runReview with a scripted harness", () => {
       expect(configuration.usage.total.cachedInput).toBe(900 * phases.length);
       expect(Object.keys(configuration.usage.phases).sort()).toEqual([...phases].sort());
       expect(result.post_walk_leads.accounting).toBeDefined();
-      // One run directory for the one harness, reused by every phase, and removed at the end.
-      expect(new Set(harness.opened.map((opened) => opened.cwd)).size).toBe(1);
-      expect(existsSync(harness.opened[0]!.cwd)).toBe(false);
+      // One container and run directory for the one harness, reused by every phase, and removed at the end.
+      expect(fake.runs).toHaveLength(1);
+      expect(existsSync(fake.runs[0]!)).toBe(false);
     });
   }
 
   it("runs each agent under its own web policy, records it with its source, and lets the base .leveret.yml narrow it", async () => {
     const { repo, base } = fixtureRepo();
     const review = async (argv: string[], extra: Record<string, string> = {}, repoPath = repo, baseSha = base) => {
-      const harness = new ScriptedHarness(reviewer);
+      const harness = scripted(reviewer);
+      const fake = fakeReviewContainer();
       let output = "";
       await runReview({
         runtimeDir: scratch("leveret-runner-runtime-"),
-        env: { PATH: process.env.PATH, LEVERET_REPO: repoPath, LEVERET_BASE: baseSha, LEVERET_SANDBOX: "none", LEVERET_SANDBOXED: "1", LEVERET_SERENA_BIN: "/nonexistent/serena", CODEX_API_KEY: "test-key", ...extra },
+        env: { PATH: process.env.PATH, LEVERET_REPO: repoPath, LEVERET_BASE: baseSha, LEVERET_SERENA_BIN: "/nonexistent/serena", CODEX_API_KEY: "test-key", ...extra },
         argv: ["--discovery-mode", "specialized/v1", "--model", "gpt-test", "--effort", "low", ...argv],
         factory: () => harness,
+        container: fake.container,
         write: (text) => { output += text; },
       });
-      return { result: JSON.parse(output), harness };
+      return { result: JSON.parse(output), harness, runs: fake.runs };
     };
     const mixed = await review(["--web-agent", "verifier=off"], { LEVERET_WEB_AGENTS: "correctness=off" });
     expect(mixed.result.run_configuration.web).toEqual({
@@ -684,8 +728,8 @@ describe("runReview with a scripted harness", () => {
       verifier: { web: "off", source: "flag" },
     });
     expect(mixed.harness.opened.map((options) => options.web).sort()).toEqual(["off", "off", "on", "on"]);
-    // Two run directories for the one harness: one per policy.
-    expect(new Set(mixed.harness.opened.map((options) => options.cwd)).size).toBe(2);
+    // Two containers / run directories for the one harness: one per policy.
+    expect(mixed.runs).toHaveLength(2);
     // Single discovery runs the review phase, like verify, as the verifier: under its policy, not correctness's.
     const single = await review(["--discovery-mode", "single", "--web-agent", "verifier=off"]);
     expect(single.harness.opened.map((options) => options.web)).toEqual(["off", "off"]);
@@ -702,25 +746,26 @@ describe("runReview with a scripted harness", () => {
     expect(Object.values(fromHead.result.run_configuration.web)).toEqual(Array(4).fill({ web: "on", source: "default" }));
   });
 
-  it("refuses an agent without web access on the host unless the operator vouches for the host as a sandbox, and rejects unknown agents", async () => {
+  it("rejects unknown web agents and Antigravity without web access", async () => {
     const { repo, base } = fixtureRepo();
     const review = (argv: string[], extra: Record<string, string> = {}) => runReview({
       runtimeDir: scratch("leveret-runner-runtime-"),
-      env: { PATH: process.env.PATH, LEVERET_REPO: repo, LEVERET_BASE: base, LEVERET_SANDBOX: "none", LEVERET_SERENA_BIN: "/nonexistent/serena", ANTHROPIC_API_KEY: "k", ...extra },
+      env: { PATH: process.env.PATH, LEVERET_REPO: repo, LEVERET_BASE: base, LEVERET_SERENA_BIN: "/nonexistent/serena", ANTHROPIC_API_KEY: "k", ...extra },
       argv: ["--harness", "claude", ...argv],
-      factory: () => new ScriptedHarness(reviewer, undefined, "claude"),
+      factory: () => scripted(reviewer, undefined, "claude"),
+      container: fakeReviewContainer().container,
       write: () => {},
     });
-    await expect(review(["--web", "off"])).rejects.toThrow(/--sandbox=none cannot block web access.*LEVERET_SANDBOXED=1/);
     // Single discovery launches only the verifier: another agent's setting restricts nothing.
     await expect(review(["--discovery-mode", "single", "--web-agent", "correctness=off"])).resolves.toBeUndefined();
     await expect(review(["--web-agent", "review=off"])).rejects.toThrow(/--web-agent: unknown agent review \(correctness, test-honesty, contract-operability or verifier\)/);
-    // Antigravity keeps its web tools: an agent on it cannot be without web access, even on a vouched-for host.
+    // Antigravity keeps its web tools: an agent on it cannot be without web access.
     const antigravity = (argv: string[]) => runReview({
       runtimeDir: scratch("leveret-runner-runtime-"),
-      env: { PATH: process.env.PATH, LEVERET_REPO: repo, LEVERET_BASE: base, LEVERET_SANDBOX: "none", LEVERET_SANDBOXED: "1", LEVERET_SERENA_BIN: "/nonexistent/serena", GEMINI_API_KEY: "k" },
+      env: { PATH: process.env.PATH, LEVERET_REPO: repo, LEVERET_BASE: base, LEVERET_SERENA_BIN: "/nonexistent/serena", GEMINI_API_KEY: "k" },
       argv: ["--harness", "antigravity", "--model", "gemini-test", ...argv],
-      factory: () => new ScriptedHarness(reviewer, undefined, "antigravity"),
+      factory: () => scripted(reviewer, undefined, "antigravity"),
+      container: fakeReviewContainer().container,
       write: () => {},
     });
     await expect(antigravity(["--web-agent", "verifier=off"])).rejects.toThrow(/verifier runs on Antigravity, whose web tools cannot be turned off/);
@@ -740,8 +785,9 @@ describe("runReview with a scripted harness", () => {
     try {
       await expect(runReview({
         runtimeDir,
-        env: { PATH: process.env.PATH, LEVERET_REPO: repo, LEVERET_BASE: "0".repeat(40), LEVERET_SANDBOX: "none", LEVERET_SANDBOXED: "1", LEVERET_SERENA_BUNDLE: bundle, LEVERET_SERENA_BIN: process.execPath, CODEX_API_KEY: "k" },
+        env: { PATH: process.env.PATH, LEVERET_REPO: repo, LEVERET_BASE: "0".repeat(40), LEVERET_SERENA_BUNDLE: bundle, LEVERET_SERENA_BIN: process.execPath, CODEX_API_KEY: "k" },
         argv: [],
+        container: fakeReviewContainer().container,
         write: () => {},
       })).rejects.toThrow();
       expect(readdirSync(join(tmp, "tmp"))).toEqual([]);
@@ -750,23 +796,7 @@ describe("runReview with a scripted harness", () => {
     }
   });
 
-  it("runs only Claude on the host with --sandbox=none, unless the operator vouches for the host as a sandbox", async () => {
-    const { repo } = fixtureRepo();
-    const review = (argv: string[], extra: Record<string, string> = {}) => runReview({
-      runtimeDir: scratch("leveret-runner-runtime-"),
-      // A base that does not resolve: a review the host check lets through fails on it instead.
-      env: { PATH: process.env.PATH, LEVERET_REPO: repo, LEVERET_BASE: "0".repeat(40), LEVERET_SANDBOX: "none", LEVERET_SERENA_BIN: "/nonexistent/serena", ...extra },
-      argv,
-      write: () => {},
-    });
-    for (const harness of ["codex", "grok", "antigravity"]) {
-      await expect(review(["--harness", harness, "--model", "m"]), harness).rejects.toThrow(new RegExp(`--sandbox=none would run ${harness} on the host.*LEVERET_SANDBOXED=1`));
-      await expect(review(["--harness", harness, "--model", "m"], { LEVERET_SANDBOXED: "1" }), harness).rejects.not.toThrow(/--sandbox=none would run/);
-    }
-    await expect(review(["--harness", "claude"])).rejects.not.toThrow(/--sandbox=none would run/);
-  });
-
-  it("refuses to start without a container runtime unless --sandbox=none", async () => {
+  it("refuses to start without a container runtime", async () => {
     const { repo, base } = fixtureRepo();
     await expect(runReview({
       runtimeDir: scratch("leveret-runner-runtime-"),

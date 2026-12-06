@@ -54,12 +54,8 @@ describe("GrokHarness", () => {
     expect(events.at(-1)).toMatchObject({ type: "terminal", status: "completed" });
     const rec = fake.record();
     expect(rec.argv).toEqual([
-      "--sandbox", "read-only",
       "--no-memory", "--no-plan",
-      "--permission-mode", "dontAsk",
-      "--tools", "read_file,list_dir,grep,bash,task,web_search,web_fetch",
-      "--allow", "MCPTool(leveret__*)", "--allow", "Bash", "--allow", "Task", "--allow", "WebFetch",
-      "--deny", "Edit",
+      "--always-approve",
       "--deny", "MCPTool([!l]*)", "--deny", "MCPTool(l[!e]*)", "--deny", "MCPTool(le[!v]*)", "--deny", "MCPTool(lev[!e]*)", "--deny", "MCPTool(leve[!r]*)",
       "--deny", "MCPTool(lever[!e]*)", "--deny", "MCPTool(levere[!t]*)", "--deny", "MCPTool(leveret[!_]*)", "--deny", "MCPTool(leveret_[!_]*)",
       "--deny", "Read(/home/leveret/.grok/**)", "--deny", "Read(/proc/**)", "--deny", "Read(/dev/fd/**)",
@@ -71,7 +67,7 @@ describe("GrokHarness", () => {
     expect(rec.env).toEqual({
       PATH: "/usr/bin:/bin", XAI_API_KEY: "k", LEVERET_MCP_SOCKET: "/run/leveret/mcp.sock", LEVERET_MCP_TOKEN: TOKEN,
       HOME: "/home/leveret", GROK_HOME: "/home/leveret/.grok",
-      GROK_DISABLE_AUTOUPDATER: "1", GROK_MEMORY: "0", GROK_WRITE_FILE: "0", GROK_WEB_FETCH: "1",
+      GROK_DISABLE_AUTOUPDATER: "1", GROK_MEMORY: "0", GROK_WEB_FETCH: "1",
       GROK_CURSOR_SKILLS_ENABLED: "0", GROK_CURSOR_RULES_ENABLED: "0", GROK_CURSOR_AGENTS_ENABLED: "0", GROK_CURSOR_MCPS_ENABLED: "0", GROK_CURSOR_HOOKS_ENABLED: "0",
       GROK_CLAUDE_SKILLS_ENABLED: "0", GROK_CLAUDE_RULES_ENABLED: "0", GROK_CLAUDE_AGENTS_ENABLED: "0", GROK_CLAUDE_MCPS_ENABLED: "0", GROK_CLAUDE_HOOKS_ENABLED: "0",
     });
@@ -79,10 +75,10 @@ describe("GrokHarness", () => {
     expect(rec.argv.join(" ")).not.toContain(TOKEN);
   });
 
-  it("drops Grok's own sandbox in the container, starts through the launcher and leaves the effort unset when none is given", async () => {
+  it("starts through the launcher and leaves the effort unset when none is given", async () => {
     const fake = fakeGrok(result);
     const calls: Array<{ command: string; cwd: string }> = [];
-    const launcher: ProcessLauncher = { contained: true, spawn: (command, args, options) => { calls.push({ command, cwd: options.cwd }); return localLauncher.spawn(command, args, options); } };
+    const launcher: ProcessLauncher = { spawn: (command, args, options) => { calls.push({ command, cwd: options.cwd }); return localLauncher.spawn(command, args, options); } };
     const events = await collect((await new GrokHarness(fake.command, 5_000, launcher).open({ ...open, effort: undefined })).runTurn("x", never));
     expect(events.at(-1)).toMatchObject({ type: "terminal", status: "completed" });
     expect(calls).toEqual([{ command: fake.command, cwd: dir }]);
@@ -215,18 +211,19 @@ setInterval(() => {}, 1000);`;
 });
 
 describe("Grok Build with web access off", () => {
-  it("removes its web search and web fetch tools and their allow rule, and only then", () => {
-    const off = grokArgs({ ...open, web: "off" }, true);
+  it("disables web search and web fetch, and only then", async () => {
+    const off = grokArgs({ ...open, web: "off" });
     expect(off).toContain("--disable-web-search");
-    expect(off[off.indexOf("--tools") + 1]).toBe("read_file,list_dir,grep,bash,task");
-    expect(off).not.toContain("WebFetch");
-    expect(grokArgs(open, true)).not.toContain("--disable-web-search");
+    expect(grokArgs(open)).not.toContain("--disable-web-search");
+    const fake = fakeGrok(result);
+    await collect((await new GrokHarness(fake.command).open({ ...open, web: "off" })).runTurn("x", never));
+    expect(fake.record().env.GROK_WEB_FETCH).toBe("0");
   });
 });
 
 describe("Grok's MCP deny rules", () => {
   it("deny every MCP tool outside Leveret's server, so a call to one is refused instead of ending the headless run", () => {
-    const denied = grokArgs(open, true).flatMap((arg, i, argv) => (argv[i - 1] === "--deny" && arg.startsWith("MCPTool(") ? [arg.slice(8, -1)] : []));
+    const denied = grokArgs(open).flatMap((arg, i, argv) => (argv[i - 1] === "--deny" && arg.startsWith("MCPTool(") ? [arg.slice(8, -1)] : []));
     // matchesGlob stands in for Grok's matcher; it treats `/` and a leading `.` as path rules do, which MCP names do not use.
     const blocked = (name: string) => denied.some((pattern) => matchesGlob(name, pattern));
     for (const name of ["leveret__leveret_read", "leveret__leveret_submit_phase"]) expect(blocked(name), name).toBe(false);

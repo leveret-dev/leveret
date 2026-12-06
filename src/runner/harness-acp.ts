@@ -6,8 +6,8 @@ import { appendTail, exitMessage, graceKill, localLauncher, ZERO_USAGE, type Har
 
 /** The name Leveret's MCP server gets in `session/new`; tool calls on it are pre-approved. */
 export const ACP_MCP_SERVER = "leveret";
-/** ACP tool kinds that are allowed once per request without a path check; `execute` is allowed only inside a container. */
-const ALLOWED_KINDS = new Set(["think", "fetch"]);
+/** ACP tool kinds that are allowed once per request without a path check; the container is the sandbox. */
+const ALLOWED_KINDS = new Set(["think", "fetch", "execute"]);
 /** Read-only kinds that touch files: allowed only when every path they name is readable. */
 const FILE_KINDS = new Set(["read", "search"]);
 /** Input fields that may name a path, whatever an agent calls them (`path`, `AbsolutePath`, `paths`, `dir_path`...). */
@@ -22,8 +22,8 @@ const record = (value: unknown): Json => (value && typeof value === "object" ? v
 /** What differs between ACP agents: how to start them and log in. The agent's own system prompt is left as it is. */
 export interface AcpFlavor {
   id: Extract<Harness["id"], "antigravity">;
-  /** The agent's argv; `contained` is true inside the review's container. */
-  args(o: HarnessOpenOptions, contained: boolean): string[];
+  /** The agent's argv. */
+  args(o: HarnessOpenOptions): string[];
   /** The agent's whole environment, built from the caller's allowlist and the per-run home. */
   env(o: HarnessOpenOptions): Record<string, string>;
   /** The `authenticate` method id for this environment. */
@@ -81,11 +81,11 @@ function realPath(path: string): string {
 
 /**
  * Answers `session/request_permission`: rejection for anything that writes (`edit`, `delete`, `move`), whatever
- * its name; once-only approval for Leveret's MCP tools, read-only kinds (`think`, `fetch`), `execute` when
- * running inside a container, and file reads/searches whose every path is inside `readable` (paths relative to
- * `cwd`, symlinks resolved). A persistent "always" choice is never picked.
+ * its name; once-only approval for Leveret's MCP tools, `execute`, read-only kinds (`think`, `fetch`), and
+ * file reads/searches whose every path is inside `readable` (paths relative to `cwd`, symlinks resolved).
+ * A persistent "always" choice is never picked.
  */
-export function permissionOutcome(params: Json, cwd: string, readable: readonly string[], contained = false): Json {
+export function permissionOutcome(params: Json, cwd: string, readable: readonly string[]): Json {
   const toolCall = record(params.toolCall);
   const options = (Array.isArray(params.options) ? params.options : []) as PermissionOption[];
   const kind = String(toolCall.kind ?? MCP_KIND);
@@ -101,7 +101,7 @@ export function permissionOutcome(params: Json, cwd: string, readable: readonly 
     kind === MCP_KIND ? acpToolName(toolCall).startsWith(`${ACP_MCP_SERVER}.`)
       // A read or search naming no path Leveret can check is refused.
       : FILE_KINDS.has(kind) ? paths.length > 0 && paths.every(inside)
-      : ALLOWED_KINDS.has(kind) || (contained && kind === "execute");
+      : ALLOWED_KINDS.has(kind);
   const option = allowed ? options.find((o) => o.kind === "allow_once") : options.find((o) => o.kind === "reject_once") ?? options.find((o) => o.kind === "reject_always");
   return { outcome: option ? { outcome: "selected", optionId: option.optionId } : { outcome: "cancelled" } };
 }
@@ -238,13 +238,13 @@ export class AcpHarness implements Harness {
 
     const start = async () => {
       const env = flavor.env(options);
-      const proc = launcher.spawn(command, flavor.args(options, launcher.contained), { cwd: options.cwd, env });
+      const proc = launcher.spawn(command, flavor.args(options), { cwd: options.cwd, env });
       child = proc;
       terminate = graceKill(proc, killGraceMs);
       proc.stderr.setEncoding("utf8").on("data", (data: string) => { stderr = appendTail(stderr, data); });
       const connection = new Rpc(
         proc,
-        (method, params) => (method === "session/request_permission" ? permissionOutcome(params, options.cwd, options.readable ?? [options.cwd], launcher.contained) : undefined),
+        (method, params) => (method === "session/request_permission" ? permissionOutcome(params, options.cwd, [options.cwd]) : undefined),
         (method, params) => { if (method === "session/update") onUpdate(params); },
       );
       rpc = connection;

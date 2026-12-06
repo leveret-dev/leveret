@@ -87,7 +87,6 @@ describe("runner configuration and tools", () => {
       model: "gpt-5.6-sol",
       effort: "high",
       deadlineMs: 30 * 60_000,
-      sandbox: "container",
       docs: {},
       discoveryMode: "single",
       limits: { memory: "4g" },
@@ -96,18 +95,17 @@ describe("runner configuration and tools", () => {
     expect(() => runtimeConfig({}, { LEVERET_CONTAINER_MEMORY: "0" })).toThrow(/LEVERET_CONTAINER_MEMORY/);
     // A bad telemetry setting for any harness refuses before a run directory or container exists.
     expect(() => runtimeConfig({}, { LEVERET_GROK_TELEMETRY: "maybe" })).toThrow(/LEVERET_GROK_TELEMETRY must be/);
-    expect(runtimeConfig({}, { LEVERET_SANDBOX: "none", LEVERET_CONTAINER_MEMORY: "0" }).limits).toEqual({ memory: "4g" });
-    expect(runtimeConfig(cliParams(["--harness", "claude", "--effort=low", "--max-time", "20m", "--sandbox=none", "--container-runtime", "podman"]), {
+    expect(runtimeConfig(cliParams(["--harness", "claude", "--effort=low", "--max-time", "20m", "--container-runtime", "podman"]), {
       LEVERET_RUNNER_HARNESS: "codex",
       LEVERET_RUNNER_EFFORT: "high",
-    })).toMatchObject({ harness: "claude", model: "opus", effort: "low", deadlineMs: 20 * 60_000, sandbox: "none", containerRuntime: "podman" });
-    expect(runtimeConfig({}, { LEVERET_RUNNER_HARNESS: "grok", LEVERET_RUNNER_MODEL: "grok-code", LEVERET_SANDBOX: "none" })).toMatchObject({ harness: "grok", model: "grok-code", sandbox: "none" });
+    })).toMatchObject({ harness: "claude", model: "opus", effort: "low", deadlineMs: 20 * 60_000, containerRuntime: "podman" });
+    expect(runtimeConfig({}, { LEVERET_RUNNER_HARNESS: "grok", LEVERET_RUNNER_MODEL: "grok-code" })).toMatchObject({ harness: "grok", model: "grok-code" });
     expect(runtimeConfig(cliParams(["--docs", "node=/opt/docs/node", "--docs=react=/opt/docs/react"]), {}).docs).toEqual({ node: "/opt/docs/node", react: "/opt/docs/react" });
     // Relative paths resolve against the launch directory, not the runner's own working directory.
     expect(runtimeConfig(cliParams(["--docs", "guides=./guides", "--docs", "node=/opt/docs/node"]), {}, "/launch").docs).toEqual({ guides: "/launch/guides", node: "/opt/docs/node" });
   });
 
-  it("rejects unknown harnesses, missing models, bad values and the removed --provider", () => {
+  it("rejects unknown harnesses, missing models, bad values and removed flags", () => {
     expect(() => runtimeConfig({ harness: "pi" }, {})).toThrow(/--harness must be one of/);
     expect(() => runtimeConfig({ harness: "antigravity" }, {})).toThrow(/no default model/);
     expect(() => runtimeConfig({ effort: "extreme" }, {})).toThrow(/--effort/);
@@ -119,7 +117,8 @@ describe("runner configuration and tools", () => {
     expect(runtimeConfig({ harness: "grok", model: "g", effort: "max" }, {}).effort).toBe("max");
     // A routing file names each route's harness and effort, checked there (loadModelRouting), not against the default harness.
     expect(runtimeConfig({ effort: "max" }, { LEVERET_MODEL_ROUTING: "/etc/leveret/claude-only.json" }).effort).toBe("max");
-    expect(() => runtimeConfig({ sandbox: "bubblewrap" }, {})).toThrow(/--sandbox/);
+    expect(() => cliParams(["--sandbox", "none"])).toThrow(/--sandbox was removed/);
+    expect(() => runtimeConfig({}, { LEVERET_SANDBOX: "none" })).toThrow(/LEVERET_SANDBOX was removed/);
     expect(() => runtimeConfig({ maxTime: "soon" }, {})).toThrow(/max time/);
     expect(() => runtimeConfig(cliParams(["--docs", "node"]), {})).toThrow(/name=path/);
     expect(() => runtimeConfig(cliParams(["--docs", "a=/x", "--docs", "a=/y"]), {})).toThrow(/twice/);
@@ -224,7 +223,6 @@ describe("runner configuration and tools", () => {
     const probe = bundle.tools.find((tool) => tool.name === "leveret_probe")!;
     const spawned: Array<{ command: string; args: string[]; cwd: string }> = [];
     const launcher: ProcessLauncher = {
-      contained: true,
       spawn: (command, args, options) => {
         spawned.push({ command, args, cwd: options.cwd });
         return localLauncher.spawn(process.execPath, ["-e", "console.log('in the container')"], { cwd: "/", env: {} });

@@ -27,17 +27,18 @@ export class ScriptedHarness implements Harness {
     private readonly script: (turn: ScriptedTurn) => Promise<void>,
     private readonly usage: Usage = { input: 100, cachedInput: 900, cacheWrite: 10, output: 50, reasoning: 20 },
     readonly id: Harness["id"] = "codex",
+    private readonly resolveSocket: (socket: string) => string = (socket) => socket,
   ) {}
 
   async open(options: HarnessOpenOptions): Promise<HarnessSession> {
     this.opened.push(options);
-    const { script, usage } = this;
+    const { script, usage, resolveSocket } = this;
     return {
       async *runTurn(prompt, signal): AsyncIterable<HarnessEvent> {
         const events: HarnessEvent[] = [];
         const client = new Client({ name: "scripted-harness", version: "1" });
         await client.connect(new StreamableHTTPClientTransport(new URL(MCP_SOCKET_URL), {
-          fetch: unixSocketFetch(options.mcp.env.LEVERET_MCP_SOCKET!),
+          fetch: unixSocketFetch(resolveSocket(options.mcp.env.LEVERET_MCP_SOCKET!)),
           requestInit: { headers: { authorization: `Bearer ${options.mcp.env.LEVERET_MCP_TOKEN}` } },
         }));
         let error: string | undefined;

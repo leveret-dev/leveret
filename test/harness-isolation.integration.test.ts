@@ -108,7 +108,7 @@ function listening(mock: ReturnType<ProcessLauncher["spawn"]>, timeoutMs = 30_00
  */
 async function turn(harness: "claude" | "codex", project: string, options: { plant?: string; steps?: unknown[]; web?: "on" | "off"; submitted?: boolean } = {}): Promise<{ requests: MockRequest[]; ran: string[]; terminal?: HarnessEvent; proxyLog: string }> {
   const web = options.web ?? "on";
-  const run = await prepareRun({ harness, checkout: project, sandbox: "container", web });
+  const run = await prepareRun({ harness, checkout: project, web });
   // Without web access the mock sits at a loopback address the proxy settings do not exempt, so the harness
   // reaches it only through the egress proxy, which allowlists it for the test.
   const mockHost = web === "off" ? "127.0.0.2" : "127.0.0.1";
@@ -127,7 +127,6 @@ async function turn(harness: "claude" | "codex", project: string, options: { pla
     if (options.plant) await output(container.launcher.spawn("sh", ["-c", options.plant], { cwd: run.harness.cwd, env: { HOME: CONTAINER_HOME } }));
     // Codex reaches the mock through a provider of its own, given on the command line before the prompt's `-`.
     const launcher: ProcessLauncher = {
-      contained: true,
       spawn: (command, args, spawnOptions) => container!.launcher.spawn(command, command === "codex"
         ? [...args.slice(0, -1), "-c", 'model_provider="mock"', "-c", `model_providers.mock={ name = "mock", base_url = "http://${mockHost}:8787/v1", wire_api = "responses" }`, "-"]
         : args, spawnOptions),
@@ -136,7 +135,6 @@ async function turn(harness: "claude" | "codex", project: string, options: { pla
     const session = await adapter.open({
       cwd: run.harness.cwd,
       home: run.harness.home,
-      readable: run.harness.readable,
       model: harness === "claude" ? "claude-sonnet-4-5" : "gpt-5",
       mcp: { ...CONTAINER_MCP_COMMAND, env: { LEVERET_MCP_SOCKET: run.harness.socketPath, LEVERET_MCP_TOKEN: mcp.token } },
       env: {

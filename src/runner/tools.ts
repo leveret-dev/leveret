@@ -149,7 +149,7 @@ export interface LeveretToolsOptions {
   repo: string;
   graphLive: boolean;
   codegraphBin?: string;
-  /** Offers `leveret_probe`: the review runs in a container, or the operator vouches for the host (LEVERET_SANDBOXED=1). */
+  /** Offers `leveret_probe` when the review runs inside a container. */
   sandboxed: boolean;
   /** Runs `leveret_probe` only inside the review's container (`ToolContext.container`), never on the host. */
   probeInContainer?: boolean;
