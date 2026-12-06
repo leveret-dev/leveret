@@ -477,7 +477,8 @@ describe("P4 engines", () => {
     writeFileSync(join(repo, "bad2.py"), "y = eval('2+2')\n");
     writeFileSync(join(repo, ".leveret.yml"), 'engines:\n  semgrep:\n    rules: ["rules/no-eval.yml"]\n');
     const result = await scan({ repo, files: ["bad2.py"], engines: ["semgrep"] });
-    expect(result.findings.some((f) => f.rule.endsWith("leveret-no-eval"))).toBe(true);
+    // Custom packs keep semgrep's path-derived ids (the directories leading to the pack), as they always had.
+    expect(result.findings.map((f) => f.rule)).toEqual([expect.stringMatching(/(^|\.)rules\.leveret-no-eval$/)]);
   });
 
   it("profile-declared ast-grep rule packs run as their own engine", async () => {

@@ -30,11 +30,15 @@ describe("install checks", () => {
     // Only the first engine answers; a near-miss version must not count as the pinned one.
     const second = ENGINE_TOOLS[1]!;
     writeFileSync(join(bin, second.bin), `#!/bin/sh\necho "${second.version}0"\n`, { mode: 0o755 });
+    // The last engine fails for certain, whatever the host has installed.
+    const last = ENGINE_TOOLS.at(-1)!;
+    writeFileSync(join(bin, last.bin), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
     const out = execFileSync("/bin/sh", ["-c", ENGINE_CHECK_SCRIPT], { env: { PATH: `${bin}:/usr/bin:/bin` } }).toString();
     // Host-installed engines in /usr/bin may pass too; the two planted ones decide.
     const passed = out.trim().split("\n");
     expect(passed).toContain(tool.bin);
     expect(passed).not.toContain(second.bin);
+    expect(passed).not.toContain(last.bin);
   });
 
   it.runIf(process.getuid?.() === 0)("shares a tree written under a restrictive umask with the container uid, and no one else", async () => {
