@@ -26,6 +26,11 @@ Every other lens and every pre-walk scout gets the narrow brief.
 
 The author triages the reported entries.
 
+**API rate limits and quota failures:** if any scout, lens reviewer, merger, or probe hits an API rate limit or
+quota error, that step **failed** — it did not run cleanly. Do not proceed degraded (for example, running a lens
+without its failed scout) and do not score or report a degraded run as complete; re-run the failed step or mark
+the run failed.
+
 Why two runs: two reviewers with the same lens and the same text agree on about two findings in three, and
 findings stated by several reports recur far more often than findings stated by one. The union of two runs
 finds more than either; `SOURCES.md` records how many reports stated each entry.

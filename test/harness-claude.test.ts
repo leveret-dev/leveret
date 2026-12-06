@@ -176,6 +176,24 @@ process.exitCode = 1;`);
     expect(events).toEqual([{ type: "terminal", status: "failed", error: "Invalid API key", usage: { input: 1, cachedInput: 2, cacheWrite: 3, output: 4 } }]);
   });
 
+  it("marks rate_limit_event rejected and HTTP 429 results as rate-limited failures, while ignoring allowed events", async () => {
+    const allowed = fakeClaude(emit({ type: "rate_limit_event", rate_limit_info: { status: "allowed", rateLimitType: "seven_day" } }, success));
+    expect(await collect((await new ClaudeHarness(allowed.command).open(open)).runTurn("x", new AbortController().signal)))
+      .toEqual([{ type: "terminal", status: "completed", usage: { input: 1, cachedInput: 2, cacheWrite: 3, output: 4 } }]);
+
+    const rejected = fakeClaude(emit({ type: "rate_limit_event", rate_limit_info: { status: "rejected", rateLimitType: "five_hour" } }, success));
+    expect(await collect((await new ClaudeHarness(rejected.command).open(open)).runTurn("x", new AbortController().signal)))
+      .toEqual([{ type: "terminal", status: "failed", error: "Claude API rate limit rejected (five_hour)", rateLimited: true, usage: { input: 1, cachedInput: 2, cacheWrite: 3, output: 4 } }]);
+
+    const http429 = fakeClaude(emit({ ...success, is_error: true, api_error_status: 429, result: "overloaded" }));
+    expect(await collect((await new ClaudeHarness(http429.command).open(open)).runTurn("x", new AbortController().signal)))
+      .toEqual([{ type: "terminal", status: "failed", error: "overloaded", rateLimited: true, usage: { input: 1, cachedInput: 2, cacheWrite: 3, output: 4 } }]);
+
+    const noResult = fakeClaude(emit({ type: "rate_limit_event", rate_limit_info: { status: "rejected" } }));
+    expect(await collect((await new ClaudeHarness(noResult.command).open(open)).runTurn("x", new AbortController().signal)))
+      .toEqual([{ type: "terminal", status: "failed", error: "Claude API rate limit rejected", rateLimited: true, usage: { input: 0, cachedInput: 0, cacheWrite: 0, output: 0 } }]);
+  });
+
   it("skips non-object lines and messages without content or usage", async () => {
     const fake = fakeClaude(`process.stdout.write("null\\n42\\n");\n${emit({ type: "assistant", message: { id: "m" } }, { type: "user", message: {} }, { type: "assistant" }, success)}`);
     const events = await collect((await new ClaudeHarness(fake.command).open(open)).runTurn("x", new AbortController().signal));

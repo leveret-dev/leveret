@@ -132,6 +132,12 @@ process.exitCode = 1;
     expect(error.length).toBeLessThan(2_100);
   });
 
+  it("marks API rate-limit failures as rateLimited", async () => {
+    const fake = fakeCodex(`out({ type: "turn.failed", error: { message: "HTTP 429 Too Many Requests: rate limit exceeded" } });`);
+    const events = await collect((await new CodexHarness(fake.command).open(open)).runTurn("x", new AbortController().signal));
+    expect(events).toEqual([{ type: "terminal", status: "failed", error: "HTTP 429 Too Many Requests: rate limit exceeded", rateLimited: true, usage: { input: 0, cachedInput: 0, cacheWrite: 0, output: 0, reasoning: 0 } }]);
+  });
+
   it("reports a clean exit without turn.completed as failed", async () => {
     const fake = fakeCodex("");
     const events = await collect((await new CodexHarness(fake.command).open(open)).runTurn("x", new AbortController().signal));

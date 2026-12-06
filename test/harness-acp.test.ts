@@ -168,6 +168,17 @@ handlers["session/set_config_option"] = (m) => reply(m.id, { configOptions: m.pa
     await session.close();
   });
 
+  it("marks quota-exhausted model errors as rateLimited", async () => {
+    const text = "\n⚠ agent executor error: Error 429, Status: RESOURCE_EXHAUSTED, Message: Quota exceeded.\n";
+    const fake = fakeAgent(`handlers["session/prompt"] = (m) => { notify({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: ${JSON.stringify(text)} } }); reply(m.id, { stopReason: "end_turn" }); };`);
+    const session = await new AntigravityHarness(fake.command).open(open);
+    expect(await collect(session.runTurn("x", never))).toEqual([
+      { type: "message", text },
+      { type: "terminal", status: "failed", error: "Error 429, Status: RESOURCE_EXHAUSTED, Message: Quota exceeded.", rateLimited: true, usage: ZERO },
+    ]);
+    await session.close();
+  });
+
   it("does not take a review that quotes the diagnostic for a failed turn", async () => {
     const text = "The log shows:\n⚠ agent executor error: generating and executing: Error 400, Message: API key not valid.\n";
     const fake = fakeAgent(`handlers["session/prompt"] = (m) => { notify({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: ${JSON.stringify(text)} } }); reply(m.id, { stopReason: "end_turn" }); };`);

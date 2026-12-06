@@ -666,6 +666,8 @@ function measuredTool(tool: LeveretTool, options: RunPhaseOptions, attempt: numb
  */
 let socketCount = 0;
 
+class PhaseRateLimitError extends Error {}
+
 export async function runPhase(options: RunPhaseOptions): Promise<unknown> {
   const phaseDeadline = Date.now() + options.deadlineMs;
   const { runtime, route } = options;
@@ -771,6 +773,9 @@ export async function runPhase(options: RunPhaseOptions): Promise<unknown> {
         deadline.abort();
         await session?.close();
       });
+      if (terminal?.rateLimited) {
+        throw new PhaseRateLimitError(`phase ${options.phase} hit an API rate limit${terminal.error ? `: ${terminal.error}` : ""}`);
+      }
       if (submitted) {
         await options.audit?.record("result", "phase_submitted", { assistant_text: assistantText, result: phaseResult }, context);
         return phaseResult;
@@ -779,11 +784,11 @@ export async function runPhase(options: RunPhaseOptions): Promise<unknown> {
       await options.audit?.record("result", "attempt_submission_missing", { assistant_text: assistantText, status: terminal?.status, error: terminal?.error }, context);
       throw new Error(`phase ${options.phase} ended without calling ${PHASE_SUBMISSION_TOOL}${terminal?.error ? `: ${terminal.error}` : ""}`);
     } catch (error) {
-      // A result accepted before the deadline or a harness failure stands.
-      if (submitted) return phaseResult;
+      // A result accepted before the deadline or a harness failure stands, unless the turn hit an API rate limit.
+      if (submitted && !terminal?.rateLimited) return phaseResult;
       failed = true;
-      await options.audit?.record("lifecycle", "attempt_failed", { error, assistant_text: assistantText }, context);
-      if (options.signal?.aborted || error instanceof PhaseDeadlineError || attempt === 2) throw error;
+      await options.audit?.record("lifecycle", "attempt_failed", { error, assistant_text: assistantText, ...(terminal?.rateLimited ? { rate_limited: true } : {}) }, context);
+      if (options.signal?.aborted || error instanceof PhaseDeadlineError || error instanceof PhaseRateLimitError || attempt === 2) throw error;
     } finally {
       clearTimeout(graceTimer);
       if (consumed && !terminal) {
@@ -802,6 +807,7 @@ export async function runPhase(options: RunPhaseOptions): Promise<unknown> {
         model: route.model,
         status,
         error: terminal?.error,
+        ...(terminal?.rateLimited ? { rate_limited: true } : {}),
         usage,
       }, context);
       if (options.audit?.nativeSessionsEnabled()) {

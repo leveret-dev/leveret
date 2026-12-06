@@ -235,6 +235,49 @@ describe("runPhase through a harness", () => {
     expect(harness.opened).toHaveLength(1);
   });
 
+  it("fails fast without retry on a rate-limited turn, even if a degraded submission arrived", async () => {
+    let turns = 0;
+    const rateLimitedHarness: Harness = {
+      id: "claude",
+      async open() {
+        return {
+          async *runTurn() {
+            turns++;
+            yield { type: "terminal", status: "failed", error: "Claude API rate limit rejected (five_hour)", rateLimited: true, usage: { input: 0, cachedInput: 0, output: 0 } };
+          },
+          async close() {},
+        };
+      },
+    };
+    const options = phaseOptions(await scriptedRuntime(rateLimitedHarness));
+    await expect(runPhase(options)).rejects.toThrow(/phase review hit an API rate limit: Claude API rate limit rejected \(five_hour\)/);
+    expect(turns).toBe(1);
+
+    // Even if the model called leveret_submit_phase before the harness reported rateLimited, the phase still fails.
+    let submittedTurns = 0;
+    const degraded = scripted(async (turn) => {
+      submittedTurns++;
+      await turn.call("leveret_submit_phase", { ids: ["R1", "R2"] });
+    });
+    const degradedHarness: Harness = {
+      id: "claude",
+      async open(openOpts) {
+        const inner = await degraded.open(openOpts);
+        return {
+          async *runTurn(prompt, signal) {
+            for await (const event of inner.runTurn(prompt, signal)) {
+              if (event.type === "terminal") yield { ...event, status: "failed", error: "Claude API rate limit rejected", rateLimited: true };
+              else yield event;
+            }
+          },
+          close: () => inner.close(),
+        };
+      },
+    };
+    await expect(runPhase(phaseOptions(await scriptedRuntime(degradedHarness)))).rejects.toThrow(/phase review hit an API rate limit: Claude API rate limit rejected/);
+    expect(submittedTurns).toBe(1);
+  });
+
   it("retries a turn whose own error mentions a timeout: only the phase deadline stops the retry", async () => {
     let turns = 0;
     const harness = scripted(async () => {

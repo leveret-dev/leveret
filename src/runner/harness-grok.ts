@@ -1,7 +1,7 @@
 import { posix } from "node:path";
 import { createInterface } from "node:readline";
 import { HARNESS_SETTINGS_DIR } from "./harness-env.js";
-import { appendTail, exitMessage, graceKill, localLauncher, toml, ZERO_USAGE, type Harness, type HarnessEvent, type HarnessOpenOptions, type HarnessSession, type ProcessLauncher, type Usage } from "./harness.js";
+import { appendTail, exitMessage, graceKill, isRateLimitError, localLauncher, toml, ZERO_USAGE, type Harness, type HarnessEvent, type HarnessOpenOptions, type HarnessSession, type ProcessLauncher, type Usage } from "./harness.js";
 
 /** The name of Leveret's MCP server in Grok's config; its tools are `leveret__<tool>`. */
 const MCP_SERVER = "leveret";
@@ -198,7 +198,7 @@ export class GrokHarness implements Harness {
         }
         // A run that fails, is cancelled or is stopped by a hook writes no result line.
         const error = [...(errors.length ? errors : ["Grok ended without a result"]), stderr.trim()].filter(Boolean).join("\n");
-        yield { type: "terminal", status: "failed", error, usage: turnUsage };
+        yield { type: "terminal", status: "failed", error, ...(isRateLimitError(error) ? { rateLimited: true } : {}), usage: turnUsage };
       },
       async close() {
         for (const kill of running) kill();

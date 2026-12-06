@@ -138,6 +138,13 @@ ${result}`);
     ]);
   });
 
+  it("marks API rate-limit failures as rateLimited", async () => {
+    const fake = fakeGrok(`out({ type: "result", subtype: "error", is_error: true, errors: ["429 Too Many Requests"], usage: {} });`);
+    expect(await collect((await new GrokHarness(fake.command).open(open)).runTurn("x", never))).toEqual([
+      { type: "terminal", status: "failed", error: "429 Too Many Requests", rateLimited: true, usage: ZERO },
+    ]);
+  });
+
   it("reports a run that exits 0 without a result line as failed, with Grok's reason from stderr", async () => {
     const fake = fakeGrok(`process.stderr.write("permission required: GitHub__get_me was not run, as a headless run cannot ask for approval\\n");`);
     expect(await collect((await new GrokHarness(fake.command).open(open)).runTurn("x", never))).toEqual([
