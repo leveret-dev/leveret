@@ -757,10 +757,11 @@ except OSError as error:
   });
 
   it("restages every server verified before when Serena changed, since its old server downloads are dropped", () => {
-    const ids = (servers: { id: string }[]) => servers.map((server) => server.id);
-    expect(ids(serversToStage(["typescript"], { serena_version: SERENA_VERSION, languages: ["go"] }))).toEqual(["typescript"]);
-    expect(ids(serversToStage(["typescript"], { languages: ["go"] }))).toEqual(["typescript"]);
-    expect(ids(serversToStage(["typescript"], { serena_version: "0.0.0", languages: ["go", "typescript", "gone-from-catalog"] }))).toEqual(["typescript", "go"]);
+    const ids = (servers: { id: string }[]) => servers.map((server) => server.id).sort();
+    const typescript = selectServers(SERENA_SERVERS, ["typescript"]);
+    expect(ids(serversToStage(typescript, { serena_version: SERENA_VERSION, languages: ["go"] }))).toEqual(["typescript"]);
+    expect(ids(serversToStage(typescript, { languages: ["go"] }))).toEqual(["typescript"]);
+    expect(ids(serversToStage(typescript, { serena_version: "0.0.0", languages: ["go", "typescript", "gone-from-catalog"] }))).toEqual(["go", "typescript"]);
   });
 
   it("runs one install at a time on a host, and reports a lock whose owner is gone", async () => {

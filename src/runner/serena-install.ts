@@ -28,14 +28,14 @@ export function lostServers(requested: readonly string[], previous: readonly str
  * The servers to stage: those requested and, when the volume holds another Serena version, every server verified
  * before, since the install then drops the old version's server downloads (`LEVERET_FRESH_SERVERS`).
  */
-export function serversToStage(requested: readonly string[], previous: SerenaManifest): SerenaServer[] {
-  const servers = selectServers(SERENA_SERVERS, requested);
-  if (!serenaChanged(previous)) return servers;
-  const missing = previous.languages.filter((id) => !servers.some((server) => server.id === id));
-  return [...servers, ...missing.flatMap((id) => serverById.get(id) ?? [])];
+export function serversToStage(selected: readonly SerenaServer[], previous: SerenaManifest): SerenaServer[] {
+  if (!serenaChanged(previous)) return [...selected];
+  return SERENA_SERVERS.filter((server) => selected.includes(server) || previous.languages.includes(server.id));
 }
 
-const serenaChanged = (previous: SerenaManifest): boolean => previous.serena_version !== undefined && previous.serena_version !== SERENA_VERSION;
+function serenaChanged(previous: SerenaManifest): boolean {
+  return previous.serena_version !== undefined && previous.serena_version !== SERENA_VERSION;
+}
 
 /** Writes the server's fixture project under `root/<id>`. */
 export async function writeFixture(root: string, server: SerenaServer): Promise<string> {
@@ -59,8 +59,6 @@ ARCH=$(uname -m)
 mkdir -p ${LSP_ROOT}/bin ${LSP_ROOT}/toolchains /tmp/home /tmp/fx
 exec 9>${LSP_ROOT}/.install.lock
 flock 9
-# Each Serena version downloads its servers into folders of their own: the old version's would only take space.
-[ -z "\${LEVERET_FRESH_SERVERS:-}" ] || rm -rf ${LSP_ROOT}/home/language_servers
 mkdir -p ${LSP_ROOT}/home/language_servers
 [ -x ${LSP_ROOT}/bin/uv ] || curl -fsSL https://astral.sh/uv/install.sh | env UV_INSTALL_DIR=${LSP_ROOT}/bin UV_NO_MODIFY_PATH=1 sh >&2
 [ -x ${LSP_ROOT}/serena/bin/python ] || ${LSP_ROOT}/bin/uv venv -q --managed-python --python 3.13 ${LSP_ROOT}/serena >&2
@@ -81,6 +79,8 @@ set -a
 . /fixtures/.env
 set +a
 export SERENA_HOME=${LSP_ROOT}/home SERENA_USAGE_REPORTING=false HOME=/tmp/home
+# Each Serena version downloads its servers into folders of their own: once the new one is in, the old one's only take space.
+[ -z "\${LEVERET_FRESH_SERVERS:-}" ] || { rm -rf ${LSP_ROOT}/home/language_servers && mkdir -p ${LSP_ROOT}/home/language_servers; }
 for id; do
   echo "staging $id" >&2
   rm -rf "/tmp/fx/$id" && cp -r "/fixtures/$id" "/tmp/fx/$id"
@@ -175,14 +175,14 @@ export async function installLock(path = join(tmpdir(), `${TOOLS_VOLUME}.install
  * manifest reviews read; the others are listed with their reason.
  */
 export async function installSerena(runtime: ContainerRuntime, requested: readonly string[] = [], log = (line: string) => console.error(line)): Promise<SerenaManifest> {
-  selectServers(SERENA_SERVERS, requested); // unknown ids fail before the lock wait
+  const selected = selectServers(SERENA_SERVERS, requested); // unknown ids fail before the lock wait
   const release = await installLock(undefined, log);
   const work = await mkdtemp(join(tmpdir(), "leveret-serena-install-"));
   try {
-    // Servers verified by an earlier install are checked again too: this one may have reinstalled their toolchain.
+    // The earlier install's servers: restaged after a Serena change, and verified again (their toolchain may be reinstalled).
     const previous = await runtimeCall(runtime, ["run", "--rm", "--pull", "never", "--network", "none", "--mount", `type=volume,src=${TOOLS_VOLUME},dst=${LSP_ROOT},readonly`, LEVERET_IMAGE,
       "sh", "-c", `cat ${TOOLS_MANIFEST} 2>/dev/null || echo '{"languages":[]}'`]).then(parseSerenaManifest);
-    const servers = serversToStage(requested, previous);
+    const servers = serversToStage(selected, previous);
     for (const server of servers) log(`will stage ${describeServer(server)}`);
     // Go always: govulncheck is built and run with it.
     const toolchains = [...new Set(["go", ...servers.flatMap((server) => server.toolchains ?? [])])];
