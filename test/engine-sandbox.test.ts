@@ -45,7 +45,7 @@ describe("engine sandbox", () => {
     process.env.PATH = "/nonexistent"; // no container runtime, and no host ruff either
     try {
       const result = await scan({ repo, files: ["a.py"], engines: ["ruff"] });
-      expect(result.engines).toEqual([expect.objectContaining({ engine: "ruff", status: "missing", detail: expect.stringMatching(/container runtime/) })]);
+      expect(result.engines).toEqual([expect.objectContaining({ engine: "ruff", status: "missing", detail: expect.stringMatching(/not on PATH|container runtime/) })]);
     } finally {
       process.env.PATH = saved;
     }

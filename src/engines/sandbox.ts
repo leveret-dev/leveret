@@ -3,7 +3,7 @@ import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { run, type ExecResult, type ExecutableIdentity } from "../exec.js";
 import {
-  containerIdentity, DEFAULT_CONTAINER_LIMITS, EGRESS_PROXY_ENV, EGRESS_PROXY_PORT, egressProxyArgs, hostAddresses, LEVERET_IMAGE, LEVERET_PACKAGE_DIR,
+  CONTAINER_UID, containerIdentity, DEFAULT_CONTAINER_LIMITS, EGRESS_PROXY_ENV, EGRESS_PROXY_PORT, egressProxyArgs, hostAddresses, LEVERET_IMAGE, LEVERET_PACKAGE_DIR,
   netLockArgs, PROXY_READY, PROXY_UID, resolveSandbox, runtimeCall, TOOLS_VOLUME, trackContainer, volume, type ContainerIdentity, type ContainerRuntime,
 } from "../runner/container.js";
 import { LSP_ROOT } from "../runner/serena-catalog.js";
@@ -44,7 +44,7 @@ export async function toolsEngines(runtime: ContainerRuntime): Promise<Record<st
 /** The engine versions on the tools volume, or none when there is no volume or runtime here. */
 export async function engineVersions(runtime?: ContainerRuntime): Promise<Record<string, string>> {
   try {
-    return await toolsEngines(runtime ?? resolveSandbox({ runtime: process.env.LEVERET_CONTAINER_RUNTIME }));
+    return await toolsEngines(runtime ?? resolveSandbox({ runtime: process.env.LEVERET_CONTAINER_RUNTIME || undefined }));
   } catch {
     return {};
   }
@@ -81,12 +81,20 @@ export function engineMounts(paths: readonly string[]): string[] {
  */
 export async function engineSandbox(paths: readonly string[], runtime?: ContainerRuntime): Promise<EngineSandbox | { missing: string }> {
   try {
-    const chosen = runtime ?? resolveSandbox({ runtime: process.env.LEVERET_CONTAINER_RUNTIME });
+    const chosen = runtime ?? resolveSandbox({ runtime: process.env.LEVERET_CONTAINER_RUNTIME || undefined });
     const engines = await toolsEngines(chosen);
     let identity = identities.get(chosen);
     if (!identity) identities.set(chosen, identity = containerIdentity(chosen));
     const id = await identity;
-    const mounts = engineMounts(paths).flatMap((path) => volume(path, path, true));
+    const real = engineMounts(paths);
+    if (id.owner) {
+      // As root, engines run as CONTAINER_UID: a directory it cannot read would read as empty files to every engine.
+      for (const path of real) {
+        const { mode, gid } = statSync(path);
+        if ((mode & 0o005) !== 0o005 && (gid !== CONTAINER_UID || (mode & 0o050) !== 0o050)) return { missing: `engines run as uid ${CONTAINER_UID} when Leveret runs as root, and cannot read ${path}: make it readable by others (chmod o+rx) or run Leveret as another user` };
+      }
+    }
+    const mounts = real.flatMap((path) => volume(path, path, true));
     return { engines, run: (cmd, args, cwd, options) => (options?.egress?.length ? runWithEgress : runOffline)(chosen, id, mounts, cmd, args, cwd, options) };
   } catch (error) {
     return { missing: (error as Error).message };

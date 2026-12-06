@@ -1,3 +1,4 @@
+import { engineTmp } from "./engine-tmp.js";
 import { execFileSync } from "node:child_process";
 import { chmodSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -11,7 +12,7 @@ import { scan } from "../src/scan.js";
 // surfaced base-pass failures (R2), SARIF URI decoding (R12).
 
 function mkrepo(prefix: string): { repo: string; git: (a: string[]) => void } {
-  const repo = mkdtempSync(join(tmpdir(), prefix));
+  const repo = engineTmp(join(tmpdir(), prefix));
   const git = (a: string[]) =>
     void execFileSync("git", a, {
       cwd: repo,

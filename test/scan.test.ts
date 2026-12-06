@@ -1,3 +1,4 @@
+import { engineTmp } from "./engine-tmp.js";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -26,7 +27,7 @@ const git = (args: string[]) =>
   });
 
 beforeAll(() => {
-  repo = mkdtempSync(join(tmpdir(), "leveret-test-"));
+  repo = engineTmp(join(tmpdir(), "leveret-test-"));
   execFileSync("git", ["init", "-b", "main"], { cwd: repo });
   writeFileSync(join(repo, "base.txt"), "clean\n");
   git(["add", "."]);
@@ -309,7 +310,7 @@ describe("P4 engines", () => {
 
     // Each hostile layout gets its own directory: the engine checks the whole checkout.
     const tree = (files: Record<string, string>, links: Record<string, string> = {}) => {
-      const r = mkdtempSync(join(tmpdir(), "leveret-gotree-"));
+      const r = engineTmp(join(tmpdir(), "leveret-gotree-"));
       for (const [f, body] of Object.entries(files)) {
         mkdirSync(join(r, dirname(f)), { recursive: true });
         writeFileSync(join(r, f), body);

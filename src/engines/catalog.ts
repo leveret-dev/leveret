@@ -12,7 +12,7 @@ export const ENGINE_BIN = `${ENGINE_ROOT}/bin`;
 const GO_BIN = `${LSP_ROOT}/toolchains/go/bin`;
 
 /** The registry rule packs the semgrep engine uses, fetched at install time so scans need no network. */
-export const SEMGREP_PACKS = ["security-audit", "php", "python", "bash", "javascript"] as const;
+export const SEMGREP_PACKS = ["security-audit", "php", "python", "javascript"] as const;
 export const semgrepPack = (name: string): string => `${ENGINE_ROOT}/semgrep/${name}.yml`;
 
 /** osv-scanner's offline databases, one per ecosystem the engine's manifests cover. */
@@ -113,6 +113,10 @@ export const ENGINE_ENVIRONMENT: Readonly<Record<string, string>> = {
   PATH: `${ENGINE_BIN}:${GO_BIN}:/usr/local/bin:/usr/bin:/bin`,
   HOME: "/tmp/home",
   XDG_CACHE_HOME: "/tmp/home/.cache",
+  // The checkout belongs to another uid than the sandbox's: without this, git refuses it and gitleaks reports it clean.
+  GIT_CONFIG_COUNT: "1",
+  GIT_CONFIG_KEY_0: "safe.directory",
+  GIT_CONFIG_VALUE_0: "*",
   SEMGREP_ENABLE_VERSION_CHECK: "0",
   SEMGREP_SEND_METRICS: "off",
   OSV_SCANNER_LOCAL_DB_CACHE_DIRECTORY: OSV_DB,

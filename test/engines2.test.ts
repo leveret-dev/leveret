@@ -1,3 +1,4 @@
+import { engineTmp } from "./engine-tmp.js";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -10,7 +11,7 @@ let repo: string;
 const dupBody = Array.from({ length: 8 }, (_, i) => `    x${i} = compute_thing(${i}) + adjust(${i})`).join("\n");
 
 beforeAll(() => {
-  repo = mkdtempSync(join(tmpdir(), "leveret-eng2-"));
+  repo = engineTmp(join(tmpdir(), "leveret-eng2-"));
   writeFileSync(join(repo, "doc.md"), "Teh accomodate typo fixture\n");
   writeFileSync(join(repo, "dup1.py"), `def f1():\n${dupBody}\n`);
   writeFileSync(join(repo, "dup2.py"), `def f2():\n${dupBody}\n`);

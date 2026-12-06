@@ -59,7 +59,6 @@ const semgrep: Engine = {
         const e = ext(f);
         if (e === "php" || e === "inc") configs.add(semgrepPack("php"));
         if (e === "py") configs.add(semgrepPack("python"));
-        if (e === "sh") configs.add(semgrepPack("bash"));
         if (e === "js" || e === "ts") configs.add(semgrepPack("javascript"));
       }
     }
