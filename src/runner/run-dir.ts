@@ -123,7 +123,8 @@ export async function prepareRun(options: PrepareRunOptions): Promise<RunDir> {
         if (directory) await mkdir(at, { recursive: true });
         else {
           await mkdir(dirname(at), { recursive: true });
-          await writeFile(at, root === home || path !== instructions ? "" : standing, { mode: 0o644 });
+          const empty = path.endsWith(".json") ? "{}\n" : "";
+          await writeFile(at, root === home || path !== instructions ? empty : standing, { mode: 0o644 });
         }
       }
     }

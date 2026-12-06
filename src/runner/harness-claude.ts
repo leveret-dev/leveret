@@ -42,22 +42,22 @@ export function claudeArgs(o: HarnessOpenOptions, contained = false): string[] {
   const configDir = join(o.home, HARNESS_SETTINGS_DIR.claude);
   // No `env`: the server inherits its variables (the bearer token) from the claude process, never from argv, which `ps` shows.
   const mcp = { mcpServers: { leveret: { type: "stdio", command: o.mcp.command, args: o.mcp.args } } };
+  const baseTools = o.web === "off" ? CLAUDE_TOOLS.filter((tool) => !CLAUDE_WEB_TOOLS.includes(tool)) : CLAUDE_TOOLS;
+  const tools = contained ? [...baseTools, "Bash"] : baseTools;
   return [
     "-p", "--output-format", "stream-json", "--verbose",
     "--model", o.model,
     ...(o.effort ? ["--effort", o.effort] : []),
     // Only the user source, whose directory is the per-run CLAUDE_CONFIG_DIR: it loads Leveret's standing
-    // CLAUDE.md there and nothing else of ours (no settings.json, hooks, skills, agents or commands).
+    // CLAUDE.md there and nothing else of ours (settings.json, rules, agents, skills and commands are pinned read-only in the container).
     "--setting-sources", "user",
     "--strict-mcp-config",
     `--mcp-config=${JSON.stringify(mcp)}`,
     "--no-session-persistence",
     "--permission-mode", "dontAsk",
-    `--tools=${[...(o.web === "off" ? CLAUDE_TOOLS.filter((tool) => !CLAUDE_WEB_TOOLS.includes(tool)) : CLAUDE_TOOLS), ...(contained ? ["Bash"] : [])].join(",")}`,
+    `--tools=${tools.join(",")}`,
     `--allowedTools=${[...allowRules(o, contained), "mcp__leveret__*"].join(",")}`,
-    // The login sits outside the working directory, but in the container the `Read` allow rule above covers
-    // every path; a path-scoped deny rule wins over it (and applies to Grep and Glob as well). /proc holds
-    // every process's environment and open files, and /dev/fd links to the reading process's open files.
+    // Path-scoped deny rules govern Claude's file-read built-ins (Read, Grep, Glob); inside the container, the container itself is the sandbox for Bash.
     `--disallowedTools=${[`Read(/${configDir}/**)`, "Read(//proc/**)", "Read(//dev/fd/**)"].join(",")}`,
     // `--settings` applies whatever the setting sources; the user source has no settings.json of ours.
     ...(o.reminder ? [`--settings=${JSON.stringify({ hooks: { Stop: [{ hooks: [{ type: "command", command: CLAUDE_STOP_HOOK }] }] } })}`] : []),

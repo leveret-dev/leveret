@@ -58,7 +58,7 @@ describe("GrokHarness", () => {
       "--no-memory", "--no-plan",
       "--permission-mode", "dontAsk",
       "--tools", "read_file,list_dir,grep,bash,task,web_search,web_fetch",
-      "--allow", "MCPTool(leveret__*)", "--allow", "Bash", "--allow", "WebFetch",
+      "--allow", "MCPTool(leveret__*)", "--allow", "Bash", "--allow", "Task", "--allow", "WebFetch",
       "--deny", "Edit",
       "--deny", "MCPTool([!l]*)", "--deny", "MCPTool(l[!e]*)", "--deny", "MCPTool(le[!v]*)", "--deny", "MCPTool(lev[!e]*)", "--deny", "MCPTool(leve[!r]*)",
       "--deny", "MCPTool(lever[!e]*)", "--deny", "MCPTool(levere[!t]*)", "--deny", "MCPTool(leveret[!_]*)", "--deny", "MCPTool(leveret_[!_]*)",

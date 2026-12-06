@@ -186,11 +186,14 @@ handlers["session/set_config_option"] = (m) => reply(m.id, { configOptions: m.pa
       { type: "terminal", status: "completed", usage: { input: 400, cachedInput: 600, cacheWrite: 0, output: 200, reasoning: 150 } },
     ]);
     await session.close();
+    // Inside a container, execute is allowed once (regardless of command), while writes stay rejected.
+    expect(permissionOutcome({ toolCall: { kind: "execute", title: "rm -rf /" }, options: [{ optionId: "yes", kind: "allow_once" }, { optionId: "no", kind: "reject_once" }] }, dir, [dir], true)).toEqual({ outcome: { outcome: "selected", optionId: "yes" } });
+    expect(permissionOutcome({ toolCall: { kind: "edit", title: "Edit AGENTS.md" }, options: [{ optionId: "yes", kind: "allow_once" }, { optionId: "no", kind: "reject_once" }] }, dir, [dir], true)).toEqual({ outcome: { outcome: "selected", optionId: "no" } });
   });
 });
 
 describe("AcpHarness permissions", () => {
-  it("allows Leveret's tools, execute and read-only kinds once, and rejects anything that writes", async () => {
+  it("allows Leveret's tools and read-only kinds once, rejects writes, and allows execute only in a container", async () => {
     const fake = fakeAgent(`
 const options = [
   { optionId: "yes-always", name: "Always", kind: "allow_always" },
@@ -199,7 +202,7 @@ const options = [
   { optionId: "never", name: "Never", kind: "reject_always" },
 ];
 const calls = [
-  { toolCallId: "1", kind: "execute", title: "git status" },
+  { toolCallId: "1", kind: "execute", title: "rm -rf /" },
   { toolCallId: "2", kind: "edit", title: "Edit AGENTS.md" },
   { toolCallId: "3", kind: "delete" },
   { toolCallId: "4", kind: "move" },
@@ -226,7 +229,8 @@ handlers["session/prompt"] = async (m) => {
     expect((await collect(session.runTurn("x", never))).at(-1)).toMatchObject({ status: "completed" });
     const answers = fake.record().messages.filter((m) => m.id !== undefined && m.id > 1000);
     expect(answers.map((m) => m.result?.outcome ?? (m as { error?: unknown }).error)).toEqual([
-      { outcome: "selected", optionId: "yes" },
+      // On the host (contained = false), execute stays rejected.
+      { outcome: "selected", optionId: "no" },
       { outcome: "selected", optionId: "no" },
       { outcome: "selected", optionId: "no" },
       { outcome: "selected", optionId: "no" },
@@ -252,6 +256,9 @@ handlers["session/prompt"] = async (m) => {
       { code: -32601, message: "fs/write_text_file is not supported" },
     ]);
     await session.close();
+    // Inside a container, execute is allowed once (regardless of command), while writes stay rejected.
+    expect(permissionOutcome({ toolCall: { kind: "execute", title: "rm -rf /" }, options: [{ optionId: "yes", kind: "allow_once" }, { optionId: "no", kind: "reject_once" }] }, dir, [dir], true)).toEqual({ outcome: { outcome: "selected", optionId: "yes" } });
+    expect(permissionOutcome({ toolCall: { kind: "edit", title: "Edit AGENTS.md" }, options: [{ optionId: "yes", kind: "allow_once" }, { optionId: "no", kind: "reject_once" }] }, dir, [dir], true)).toEqual({ outcome: { outcome: "selected", optionId: "no" } });
   });
 });
 

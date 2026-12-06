@@ -43,14 +43,13 @@ const mcpDenyRules = (prefix = `${MCP_SERVER}__`): string[] =>
 /**
  * The `grok -p` arguments of one turn; the prompt follows on stdin.
  *
- * The permission rules confine edits and sensitive paths. `--tools` offers the read-only built-ins plus `bash`
- * and `task` (subagents), while `--deny Edit` and `GROK_WRITE_FILE=0` refuse edits even if a Grok release
+ * The permission rules confine edits and sensitive file-read paths. `--tools` offers the read-only built-ins plus
+ * `bash` and `task` (subagents), while `--deny Edit` and `GROK_WRITE_FILE=0` refuse edits even if a Grok release
  * renames a tool. Under `dontAsk` Grok runs its read-only built-ins (`read_file`, `list_dir`, `grep`, `web_search`)
- * without an allow rule; the allow rules add Leveret's MCP tools, `Bash`, and `WebFetch`. Grok's reads have no
- * path allowlist, only deny rules: its login and settings in the per-run home, /proc (every process's
- * environment, the MCP token included) and /dev/fd. In the container its mounts are the read boundary; on
- * the host (`--sandbox=none`, only with LEVERET_SANDBOXED=1) Grok reads anything else the host user can.
- * Grok's own read-only sandbox needs bubblewrap, which the container refuses, so it runs on the host only.
+ * without an allow rule; the allow rules add Leveret's MCP tools, `Bash`, `Task`, and `WebFetch`. Grok's `Read`
+ * deny rules govern file-read tools for its home, /proc and /dev/fd; for `Bash`, the container's mounts (with
+ * `.grok/config.toml` and instruction directories pinned read-only) are the sandbox, and on the host
+ * (`--sandbox=none`, only with LEVERET_SANDBOXED=1) Grok runs under `--sandbox read-only`.
  * Grok loads the working directory's AGENTS.md only for a trusted folder, and no `--trust` is passed, so the
  * runner puts Leveret's standing instructions at the start of the turn prompt instead (`RunDir.turnPrompt`).
  */
@@ -65,6 +64,7 @@ export function grokArgs(o: HarnessOpenOptions, contained: boolean): string[] {
     "--tools", [...GROK_CORE_TOOLS, ...(web ? GROK_WEB_TOOLS : [])].join(","),
     "--allow", `MCPTool(${MCP_SERVER}__*)`,
     "--allow", "Bash",
+    "--allow", "Task",
     ...(web ? ["--allow", "WebFetch"] : []),
     "--deny", "Edit",
     ...mcpDenyRules().flatMap((rule) => ["--deny", rule]),

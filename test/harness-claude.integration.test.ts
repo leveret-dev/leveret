@@ -19,7 +19,7 @@ afterAll(async () => {
 });
 
 describe.skipIf(!installed)("Claude Code with --sandbox=none", () => {
-  it("reads the checkout but not host files outside it, and offers only the read-only built-ins", async () => {
+  it("reads the checkout but not host files outside it, and offers only read-only built-ins and Agent", async () => {
     const checkout = await mkdtemp(join(tmpdir(), "leveret-claude-checkout-"));
     const outside = await mkdtemp(join(tmpdir(), "leveret-claude-outside-"));
     cleanup.push(checkout, outside);

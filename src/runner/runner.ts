@@ -543,8 +543,11 @@ export class HarnessPool {
         login = { source: found.source, copy, original };
       }
       const mcpCommand = options.sandbox.sandbox === "container" ? CONTAINER_MCP_COMMAND : hostMcpCommand();
-      // Grok takes its MCP servers from its user config only; the container start hands the home to the harness user.
-      if (id === "grok") await writeFile(join(run.home, HARNESS_SETTINGS_DIR.grok, "config.toml"), grokConfig(mcpCommand), { mode: 0o600 });
+      // Grok takes its MCP servers from its user config only; in a container it is pinned read-only so a turn's shell cannot tamper with it for later phases.
+      if (id === "grok") {
+        const configRoot = options.sandbox.sandbox === "container" ? join(run.dir, "pinned") : run.home;
+        await writeFile(join(configRoot, HARNESS_SETTINGS_DIR.grok, "config.toml"), grokConfig(mcpCommand), { mode: options.sandbox.sandbox === "container" ? 0o644 : 0o600 });
+      }
       if (options.sandbox.sandbox === "container") container = await startContainer({ runtime: options.sandbox.runtime, harness: id, run, web, limits: options.limits, cli: options.clis?.[id] });
       return {
         id,

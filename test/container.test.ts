@@ -103,10 +103,11 @@ describe("prepareRun", () => {
     const checkout = await mkdtemp(join(tmpdir(), "leveret-checkout-"));
     const run = await prepareRun({ harness: "claude", checkout, sandbox: "container" });
     runs.push(run);
-    expect(await readdir(join(run.home, ".claude"))).toEqual(["CLAUDE.md", "rules"]);
+    expect((await readdir(join(run.home, ".claude"))).sort()).toEqual(["CLAUDE.md", "agents", "commands", "rules", "settings.json", "skills"]);
     // The home holds the mount points; the container mounts Leveret's copies over them read-only.
-    expect(run.pinned).toEqual([".claude/CLAUDE.md", ".claude/rules"]);
+    expect(run.pinned).toEqual([".claude/CLAUDE.md", ".claude/settings.json", ".claude/rules", ".claude/agents", ".claude/skills", ".claude/commands"]);
     expect(await readFile(join(run.dir, "pinned", ".claude", "CLAUDE.md"), "utf8")).toBe(standingInstructions([]));
+    expect(await readFile(join(run.dir, "pinned", ".claude", "settings.json"), "utf8")).toBe("{}\n");
     expect(await readdir(join(run.dir, "pinned", ".claude", "rules"))).toEqual([]);
     expect(await readdir(run.work)).toEqual(["project"]);
     expect(run.turnPrompt("PHASE")).toBe("PHASE");
