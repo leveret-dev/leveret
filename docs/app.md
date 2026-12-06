@@ -61,9 +61,10 @@ Servers that Serena runs from PyPI get a venv of their own on the volume.
 
 Each server is then proven to work the way a review runs it: in a container with no
 network and the volume read-only, it must index a small fixture project. Only
-servers that pass enter the manifest reviews read. The others, often because their
-toolchain is not installed (Ruby, Swift, Haskell, OCaml, Elixir, R, Perl and
-similar), are listed with the reason. Running the command again for some ids keeps
+servers that pass enter the manifest reviews read. The others (R, Terraform and a few
+more whose server fails to start offline) are listed with the reason. Servers whose
+toolchain Leveret does not install (Ruby, Swift, Haskell, OCaml, Elixir, Perl, Elm
+and similar) are optional: they are tried only when named. Running the command again for some ids keeps
 the servers verified earlier. Run one install at a time, while no review runs: an
 install reinstalls toolchains in place and rewrites the manifest. Optional servers (alternative backends such as
 `python_ty`, and servers that need something only you have, such as a running

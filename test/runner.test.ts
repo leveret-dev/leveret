@@ -702,6 +702,8 @@ describe("Serena headless and offline staging", () => {
     expect(defaults).toEqual(expect.arrayContaining(["typescript", "go", "python", "rust", "java", "php", "bash", "yaml", "json", "html"]));
     expect(defaults).not.toContain("python_ty");
     expect(defaults).not.toContain("gdscript");
+    // No toolchain for it in the image or the volume: tried only when named.
+    expect(defaults).not.toContain("ruby");
     expect(selectServers(SERENA_SERVERS, ["python_ty"]).map((server) => server.id)).toEqual(["python_ty"]);
     expect(() => selectServers(SERENA_SERVERS, ["nope"])).toThrow(/unknown Serena language server: nope/);
     for (const server of SERENA_SERVERS) expect(Object.keys(server.files).length, server.id).toBeGreaterThan(0);
