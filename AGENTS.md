@@ -25,3 +25,13 @@ Every review bot (Codex reads this section natively) applies these rules to a pu
     coverage theater and vacuous assertions.
   - **Shell:** scripts are POSIX `sh`; flag bash-isms.
   - **Noise:** do not flag formatting, whitespace, import order, or style choices.
+
+## Pull Requests and Merging
+
+- **Direct to `main`:** documentation-only and dev-only changes (such as `**/*.md`, `docs/**`,
+  `AGENTS.md`, and research notes) do not need a pull request; push them straight to `main`
+  (from a linked worktree, then fast-forward the primary checkout).
+- **Merge PRs when ready:** squash-merge pull requests automatically as soon as they are ready.
+  A PR is ready when CI is green, `pr-review-round` has been run and recorded, at least Codex
+  (and preferably CodeRabbit as well) has reviewed the current head, and all valid findings
+  have been addressed.
