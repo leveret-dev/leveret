@@ -255,10 +255,10 @@ describe("runPhase through a harness", () => {
 
     // Even if the model called leveret_submit_phase before the harness reported rateLimited (including after submitGraceMs), the phase still fails.
     let submittedTurns = 0;
+    let degradedReply: { isError: boolean; text: string } | undefined;
     const degraded = scripted(async (turn) => {
       submittedTurns++;
-      const reply = await turn.call("leveret_submit_phase", { ids: ["R1", "R2"] });
-      expect(reply.isError).toBe(false);
+      degradedReply = await turn.call("leveret_submit_phase", { ids: ["R1", "R2"] });
       await aborted(turn.signal);
     });
     const degradedHarness: Harness = {
@@ -277,12 +277,13 @@ describe("runPhase through a harness", () => {
       },
     };
     await expect(runPhase(phaseOptions(await scriptedRuntime(degradedHarness), { submitGraceMs: 20 }))).rejects.toThrow(/phase review hit an API rate limit: Claude API rate limit rejected/);
+    expect(degradedReply).toMatchObject({ isError: false });
     expect(submittedTurns).toBe(1);
 
     // Same when the phase deadline expires after submission but before the rate-limited terminal event arrives.
+    let deadlineReply: { isError: boolean; text: string } | undefined;
     const deadlineDegraded = scripted(async (turn) => {
-      const reply = await turn.call("leveret_submit_phase", { ids: ["R1", "R2"] });
-      expect(reply.isError).toBe(false);
+      deadlineReply = await turn.call("leveret_submit_phase", { ids: ["R1", "R2"] });
       await aborted(turn.signal);
     });
     const deadlineRateLimited: Harness = {
@@ -305,6 +306,7 @@ describe("runPhase through a harness", () => {
       },
     };
     await expect(runPhase(phaseOptions(await scriptedRuntime(deadlineRateLimited), { deadlineMs: 100, submitGraceMs: 5_000, terminalGraceMs: 500 }))).rejects.toThrow(/phase review hit an API rate limit: HTTP\/1\.1 429 Too Many Requests/);
+    expect(deadlineReply).toMatchObject({ isError: false });
   });
 
   it("retries a turn whose own error mentions a timeout: only the phase deadline stops the retry", async () => {

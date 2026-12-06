@@ -168,7 +168,7 @@ handlers["session/set_config_option"] = (m) => reply(m.id, { configOptions: m.pa
     await session.close();
   });
 
-  it("marks quota-exhausted model errors as rateLimited", async () => {
+  it("marks quota-exhausted model errors and stderr 429 crashes as rateLimited", async () => {
     const text = "\n⚠ agent executor error: Error 429, Status: RESOURCE_EXHAUSTED, Message: Quota exceeded.\n";
     const fake = fakeAgent(`handlers["session/prompt"] = (m) => { notify({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: ${JSON.stringify(text)} } }); reply(m.id, { stopReason: "end_turn" }); };`);
     const session = await new AntigravityHarness(fake.command).open(open);
@@ -177,6 +177,11 @@ handlers["session/set_config_option"] = (m) => reply(m.id, { configOptions: m.pa
       { type: "terminal", status: "failed", error: "Error 429, Status: RESOURCE_EXHAUSTED, Message: Quota exceeded.", rateLimited: true, usage: ZERO },
     ]);
     await session.close();
+
+    const crashed = fakeAgent(`handlers["session/prompt"] = () => { process.stderr.write("HTTP/1.1 429 Too Many Requests\\n"); setTimeout(() => process.exit(1), 20); };`);
+    const crashedSession = await new AntigravityHarness(crashed.command).open(open);
+    const crashedEvents = await collect(crashedSession.runTurn("x", never)).finally(() => crashedSession.close());
+    expect(crashedEvents.at(-1)).toMatchObject({ type: "terminal", status: "failed", rateLimited: true });
   });
 
   it("does not take a review that quotes the diagnostic for a failed turn", async () => {
