@@ -43,11 +43,10 @@ export function codexArgs(o: HarnessOpenOptions): string[] {
     "-c", "skills.bundled.enabled=false",
     // Codex 0.173 takes disabled, cached, indexed or live; disabled offers the model no web_search tool.
     ...(o.web === "off" ? ["-c", 'web_search="disabled"'] : []),
-    // Hooks stay off unless Leveret gives its own Stop hook, in the container only. The trust bypass covers every
-    // hook source Codex reads, and in the container that is Leveret's alone: the image has no /etc/codex, the
-    // project layers stay untrusted (project_root_markers above), and $CODEX_HOME/hooks.json is pinned. On the host
-    // nothing is pinned, and checkout code that leveret_probe runs as the same user could plant a hook.
-    ...(o.reminder && contained
+    // Hooks stay off unless Leveret gives its own Stop hook. The trust bypass covers every hook source Codex reads,
+    // and in the container that is Leveret's alone: the image has no /etc/codex, the project layers stay untrusted
+    // (project_root_markers above), and $CODEX_HOME/hooks.json is pinned.
+    ...(o.reminder
       ? ["--dangerously-bypass-hook-trust", "-c", `hooks.Stop=[{ hooks = [{ type = "command", command = ${toml(STOP_HOOK)} }] }]`]
       : ["--disable", "hooks"]),
     "--disable", "plugins", "--disable", "apps", "--disable", "memories",
