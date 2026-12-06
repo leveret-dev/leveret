@@ -191,14 +191,19 @@ describe.skipIf(skip !== undefined)("harness web access against a mock provider"
 
   it.skipIf(!grokCli)("grok resumes its session once with the reminder, unless the runner's submitted flag is there", async () => {
     const reminder = (requests: MockRequest[]) => requests.filter((request) => request.url.startsWith("/v1/messages") && request.body.includes("REMINDER_TEXT call the submission tool"));
-    const reminded = reminder((await turn("grok", await checkout({ "README.md": "hello\n" }), { submitted: false })).requests);
+    const remindedTurn = await turn("grok", await checkout({ "README.md": "hello\n" }), { submitted: false });
+    expect(remindedTurn.terminal).toMatchObject({ type: "terminal", status: "completed" });
+    const reminded = reminder(remindedTurn.requests);
     expect(reminded.length).toBeGreaterThan(0);
     // The same session, resumed: the reminder follows the turn's own prompt.
     for (const request of reminded) {
       expect(request.body.indexOf("MOCK_PROMPT_MARK")).toBeGreaterThanOrEqual(0);
       expect(request.body.indexOf("MOCK_PROMPT_MARK")).toBeLessThan(request.body.indexOf("REMINDER_TEXT"));
     }
-    expect(reminder((await turn("grok", await checkout({ "README.md": "hello\n" }), { submitted: true })).requests)).toEqual([]);
+    const submitted = await turn("grok", await checkout({ "README.md": "hello\n" }), { submitted: true });
+    expect(submitted.terminal).toMatchObject({ type: "terminal", status: "completed" });
+    expect(submitted.requests.some((request) => request.body.includes("MOCK_PROMPT_MARK"))).toBe(true);
+    expect(reminder(submitted.requests)).toEqual([]);
   });
 
   it("runs no hook planted in Codex's home, though Leveret's trusted Stop hook runs", async () => {

@@ -23,19 +23,21 @@ const never = new AbortController().signal;
 
 let scripts = 0;
 /** A fake `grok` that records its argv, env, cwd, pid and stdin, then runs `body` (JS with `out(event)` in scope). */
-function fakeGrok(body: string): { command: string; record: () => { argv: string[]; env: Record<string, string>; cwd: string; pid: number; stdin: string } } {
+type Run = { argv: string[]; env: Record<string, string>; cwd: string; pid: number; stdin: string };
+function fakeGrok(body: string): { command: string; record: () => Run; runs: () => Run[] } {
   const command = join(dir, `grok-${++scripts}.mjs`);
   const recordPath = `${command}.json`;
   writeFileSync(command, `#!${process.execPath}
-import { writeFileSync } from "node:fs";
+import { appendFileSync } from "node:fs";
 const out = (event) => process.stdout.write(JSON.stringify({ session_id: "s", ...event }) + "\\n");
 let stdin = "";
 for await (const chunk of process.stdin) stdin += chunk;
-writeFileSync(${JSON.stringify(recordPath)}, JSON.stringify({ argv: process.argv.slice(2), env: process.env, cwd: process.cwd(), pid: process.pid, stdin }));
+appendFileSync(${JSON.stringify(recordPath)}, JSON.stringify({ argv: process.argv.slice(2), env: process.env, cwd: process.cwd(), pid: process.pid, stdin }) + "\\n");
 ${body}
 `);
   chmodSync(command, 0o755);
-  return { command, record: () => JSON.parse(readFileSync(recordPath, "utf8")) };
+  const runs = () => readFileSync(recordPath, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line));
+  return { command, record: () => runs().at(-1), runs };
 }
 
 async function collect(events: AsyncIterable<HarnessEvent>): Promise<HarnessEvent[]> {
@@ -47,13 +49,15 @@ async function collect(events: AsyncIterable<HarnessEvent>): Promise<HarnessEven
 const result = `out({ type: "result", subtype: "success", is_error: false, result: "", usage: { inputTokens: 300, outputTokens: 50, cacheReadTokens: 600, cacheWriteTokens: 100, reasoningTokens: 20 } });`;
 const tool = (subtype: string, id: string, call: Record<string, unknown>) => `out({ type: "tool_call", subtype: "${subtype}", call_id: "${id}", tool_call: ${JSON.stringify(call)} });`;
 
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
 describe("GrokHarness", () => {
   it("runs grok -p with the permission flags, the prompt on stdin and only the given environment", async () => {
     const fake = fakeGrok(result);
     const events = await collect((await new GrokHarness(fake.command).open(open)).runTurn("review this", never));
     expect(events.at(-1)).toMatchObject({ type: "terminal", status: "completed" });
     const rec = fake.record();
-    expect(rec.argv.slice(0, 2)).toEqual(["--session-id", expect.stringMatching(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/)]);
+    expect(rec.argv.slice(0, 2)).toEqual(["--session-id", expect.stringMatching(UUID)]);
     expect(rec.argv.slice(2)).toEqual([
       "--no-memory", "--no-plan",
       "--always-approve",
@@ -126,9 +130,11 @@ ${result}`);
     const reminded = await collect((await new GrokHarness(fake.command).open({ ...open, reminder })).runTurn("x", never));
     // Both runs' usage.
     expect(reminded).toEqual([{ type: "terminal", status: "completed", usage: { input: 600, cachedInput: 1200, cacheWrite: 200, output: 100, reasoning: 40 } }]);
-    const second = fake.record();
-    expect(second.argv.slice(0, 2)).toEqual(["--resume", expect.stringMatching(/^[0-9a-f-]{36}$/)]);
-    expect(second.stdin).toBe(reminder.prompt);
+    const [first, second] = fake.runs();
+    expect(first!.argv.slice(0, 2)).toEqual(["--session-id", expect.stringMatching(UUID)]);
+    // The turn's own session, resumed.
+    expect(second!.argv.slice(0, 2)).toEqual(["--resume", first!.argv[1]]);
+    expect(second!.stdin).toBe(reminder.prompt);
     writeFileSync(flag, "");
     await collect((await new GrokHarness(fake.command).open({ ...open, reminder })).runTurn("x", never));
     expect(fake.record()).toMatchObject({ argv: expect.arrayContaining(["--session-id"]), stdin: "x" });

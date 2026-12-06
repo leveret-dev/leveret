@@ -216,12 +216,13 @@ export class GrokHarness implements Harness {
        */
       async *runTurn(prompt: string, signal: AbortSignal): AsyncIterable<HarnessEvent> {
         const session = randomUUID();
-        let first: HarnessEvent | undefined;
+        let first: Extract<HarnessEvent, { type: "terminal" }> | undefined;
         for await (const event of run(prompt, ["--session-id", session], signal)) {
           if (event.type === "terminal") first = event;
           else yield event;
         }
-        if (first?.type !== "terminal" || first.status !== "completed" || !options.reminder || signal.aborted || await submitted(options.reminder.flag)) {
+        // The abort is checked again after the flag: the deadline can fire while the check runs.
+        if (!first || first.status !== "completed" || !options.reminder || signal.aborted || await submitted(options.reminder.flag) || signal.aborted) {
           if (first) yield first;
           return;
         }
