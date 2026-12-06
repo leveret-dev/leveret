@@ -188,7 +188,7 @@ export class GrokHarness implements Harness {
         const turnUsage = usage ?? { ...ZERO_USAGE };
         const providerError = errors.join("\n");
         const rateLimited = providerError ? isRateLimitError(providerError) : isRateLimitError(stderr);
-        if (stopped && !isRateLimitError(providerError)) {
+        if (stopped && !rateLimited) {
           yield { type: "terminal", status: "interrupted", usage: turnUsage };
           return;
         }

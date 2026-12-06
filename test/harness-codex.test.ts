@@ -142,6 +142,19 @@ process.exitCode = 1;
     const [terminal] = await collect((await new CodexHarness(unrelated.command).open(open)).runTurn("x", new AbortController().signal));
     expect(terminal).toMatchObject({ type: "terminal", status: "failed" });
     expect((terminal as { rateLimited?: boolean }).rateLimited).toBeUndefined();
+
+    // A stderr-only rate limit is still preserved if the turn is aborted before exit.
+    const stderrAbort = fakeCodex(`process.stderr.write("HTTP/1.1 429 Too Many Requests\\n");
+out({ type: "item.started", item: { id: "c", type: "command_execution", command: "sleep", aggregated_output: "", exit_code: null, status: "in_progress" } });
+process.on("SIGTERM", () => {});
+setInterval(() => {}, 1000);`);
+    const abort = new AbortController();
+    const events: HarnessEvent[] = [];
+    for await (const event of (await new CodexHarness(stderrAbort.command, 100).open(open)).runTurn("x", abort.signal)) {
+      events.push(event);
+      if (event.type === "tool") abort.abort();
+    }
+    expect(events.at(-1)).toMatchObject({ type: "terminal", status: "failed", rateLimited: true });
   });
 
   it("reports a clean exit without turn.completed as failed", async () => {

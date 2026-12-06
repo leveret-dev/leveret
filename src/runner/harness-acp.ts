@@ -325,7 +325,7 @@ export class AcpHarness implements Harness {
       const usage = responseUsage ?? { ...ZERO_USAGE };
       const providerError = [current.error, error?.message].filter(Boolean).join("\n");
       const rateLimited = providerError ? isRateLimitError(providerError) : isRateLimitError(stderr);
-      if ((cancelled || stopReason === "cancelled") && !isRateLimitError(providerError)) {
+      if ((cancelled || stopReason === "cancelled") && !rateLimited) {
         push({ type: "terminal", status: "interrupted", usage });
       } else if (!error && !current.error && stopReason === "end_turn") {
         push({ type: "terminal", status: "completed", usage });

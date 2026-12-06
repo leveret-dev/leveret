@@ -709,6 +709,13 @@ export async function runPhase(options: RunPhaseOptions): Promise<unknown> {
     const deadline = new AbortController();
     let session: Awaited<ReturnType<Harness["open"]>> | undefined;
     let consumed: Promise<void> | undefined;
+    const drainTerminal = async () => {
+      if (!consumed || terminal) return;
+      // Aborted at the deadline: the turn's terminal event carries its usage and rate-limit status, so wait for it, but not forever.
+      let wait: ReturnType<typeof setTimeout> | undefined;
+      await Promise.race([consumed.catch(() => {}), new Promise<void>((resolve) => { wait = setTimeout(resolve, options.terminalGraceMs ?? TERMINAL_GRACE_MS); })]);
+      clearTimeout(wait);
+    };
     try {
       await options.audit?.record("prompts", "attempt_started", {
         prompt,
@@ -782,19 +789,18 @@ export async function runPhase(options: RunPhaseOptions): Promise<unknown> {
       await options.audit?.record("result", "attempt_submission_missing", { assistant_text: assistantText, status: terminal?.status, error: terminal?.error }, context);
       throw new Error(`phase ${options.phase} ended without calling ${PHASE_SUBMISSION_TOOL}${terminal?.error ? `: ${terminal.error}` : ""}`);
     } catch (error) {
+      failed = true;
+      await drainTerminal();
       // A result accepted before the deadline or a harness failure stands, unless the turn hit an API rate limit.
       if (submitted && !terminal?.rateLimited) return phaseResult;
-      failed = true;
-      await options.audit?.record("lifecycle", "attempt_failed", { error, assistant_text: assistantText, ...(terminal?.rateLimited ? { rate_limited: true } : {}) }, context);
-      if (options.signal?.aborted || error instanceof PhaseDeadlineError || terminal?.rateLimited || attempt === 2) throw error;
+      const reported = terminal?.rateLimited
+        ? new Error(`phase ${options.phase} hit an API rate limit${terminal.error ? `: ${terminal.error}` : ""}`)
+        : error;
+      await options.audit?.record("lifecycle", "attempt_failed", { error: reported, assistant_text: assistantText, ...(terminal?.rateLimited ? { rate_limited: true } : {}) }, context);
+      if (options.signal?.aborted || error instanceof PhaseDeadlineError || terminal?.rateLimited || attempt === 2) throw reported;
     } finally {
       clearTimeout(graceTimer);
-      if (consumed && !terminal) {
-        // Aborted at the deadline: the turn's terminal event carries its usage, so wait for it, but not forever.
-        let wait: ReturnType<typeof setTimeout> | undefined;
-        await Promise.race([consumed.catch(() => {}), new Promise<void>((resolve) => { wait = setTimeout(resolve, options.terminalGraceMs ?? TERMINAL_GRACE_MS); })]);
-        clearTimeout(wait);
-      }
+      await drainTerminal();
       await session?.close().catch(() => {});
       await mcp.close();
       const usage: Usage = terminal?.usage ?? { ...ZERO_USAGE };

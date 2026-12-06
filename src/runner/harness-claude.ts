@@ -214,7 +214,8 @@ export class ClaudeHarness implements Harness {
         }
         // No result arrives on abort or crash, so usage falls back to the API calls seen so far.
         const usage = [...callUsage.values()].reduce(addUsage, { ...ZERO });
-        if (rateLimitRejected) {
+        const stderrRateLimited = isRateLimitError(stderr);
+        if (rateLimitRejected || stderrRateLimited) {
           const failure = exit.error?.message ?? (exit.code !== 0 ? exitMessage("claude", exit.code, exit.signal) : undefined);
           const error = [rateLimitRejected, failure, stderr.trim()].filter(Boolean).join("\n");
           yield { type: "terminal", status: "failed", error, rateLimited: true, usage };
@@ -226,7 +227,7 @@ export class ClaudeHarness implements Harness {
         }
         const failure = exit.error?.message ?? (exit.code !== 0 ? exitMessage("claude", exit.code, exit.signal) : "Claude Code ended without a result");
         const error = [failure, stderr.trim()].filter(Boolean).join("\n");
-        yield { type: "terminal", status: "failed", error, ...(isRateLimitError(stderr) ? { rateLimited: true } : {}), usage };
+        yield { type: "terminal", status: "failed", error, usage };
       },
       async close() {
         for (const kill of running) kill();

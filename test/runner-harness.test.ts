@@ -278,6 +278,33 @@ describe("runPhase through a harness", () => {
     };
     await expect(runPhase(phaseOptions(await scriptedRuntime(degradedHarness), { submitGraceMs: 20 }))).rejects.toThrow(/phase review hit an API rate limit: Claude API rate limit rejected/);
     expect(submittedTurns).toBe(1);
+
+    // Same when the phase deadline expires after submission but before the rate-limited terminal event arrives.
+    const deadlineDegraded = scripted(async (turn) => {
+      const reply = await turn.call("leveret_submit_phase", { ids: ["R1", "R2"] });
+      expect(reply.isError).toBe(false);
+      await aborted(turn.signal);
+    });
+    const deadlineRateLimited: Harness = {
+      id: "claude",
+      async open(openOpts) {
+        const inner = await deadlineDegraded.open(openOpts);
+        return {
+          async *runTurn(prompt, signal) {
+            for await (const event of inner.runTurn(prompt, signal)) {
+              if (event.type === "terminal") {
+                await new Promise((resolve) => setTimeout(resolve, 40));
+                yield { ...event, status: "failed", error: "HTTP/1.1 429 Too Many Requests", rateLimited: true };
+              } else {
+                yield event;
+              }
+            }
+          },
+          close: () => inner.close(),
+        };
+      },
+    };
+    await expect(runPhase(phaseOptions(await scriptedRuntime(deadlineRateLimited), { deadlineMs: 100, submitGraceMs: 5_000, terminalGraceMs: 500 }))).rejects.toThrow(/phase review hit an API rate limit: HTTP\/1\.1 429 Too Many Requests/);
   });
 
   it("retries a turn whose own error mentions a timeout: only the phase deadline stops the retry", async () => {
