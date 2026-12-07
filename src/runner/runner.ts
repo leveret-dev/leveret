@@ -450,13 +450,13 @@ async function returnLogin(id: HarnessId, login: LoginCopy): Promise<void> {
   }
 }
 
-/** One harness's sandbox for the review: its run directory, its container and the adapter. */
 /** The active Claude token and the unused ones, in failover order (`CLAUDE_CODE_OAUTH_TOKEN_2`, `_3`). */
 export interface ClaudeAccounts {
   active: string;
   spare: string[];
 }
 
+/** One harness's sandbox for the review: its run directory, its container and the adapter. */
 export interface HarnessRuntime {
   id: HarnessId;
   harness: Harness;
@@ -827,8 +827,10 @@ export async function runPhase(options: RunPhaseOptions): Promise<unknown> {
         : error;
       await options.audit?.record("lifecycle", "attempt_failed", { error: reported, assistant_text: assistantText, ...(terminal?.rateLimited ? { rate_limited: true } : {}) }, context);
       const stopped = options.signal?.aborted || error instanceof PhaseDeadlineError;
+      const current = runtime.accounts?.active === account;
       if (!stopped && terminal?.rateLimited && nextAccount(runtime.accounts, account)) {
-        await options.audit?.record("lifecycle", "account_failover", { harness: runtime.id, spare_accounts: runtime.accounts?.spare.length ?? 0 }, context);
+        // A concurrent leg that already moved the review past `account` has recorded the failover.
+        if (current) await options.audit?.record("lifecycle", "account_failover", { harness: runtime.id, spare_accounts: runtime.accounts?.spare.length ?? 0 }, context);
         attempts++;
         continue;
       }
