@@ -86,10 +86,12 @@ rm -rf ${TOOLCHAIN_ROOT}/dotnet && mv ${TOOLCHAIN_ROOT}/dotnet.new ${TOOLCHAIN_R
     env: { DENO_NO_UPDATE_CHECK: "1" },
   },
   lean: {
-    // elan keeps every Lean release it resolved "stable" to: start from an empty folder; staging fetches the current one.
+    // elan keeps every Lean release it resolved "stable" to: install into an empty folder, with the toolchain fetched
+    // there (elan-init only records "stable"), and swap it in only once that worked.
     install: `curl -fsSLo /tmp/elan-init.sh https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh
 rm -rf ${TOOLCHAIN_ROOT}/elan.new
 ELAN_HOME=${TOOLCHAIN_ROOT}/elan.new sh /tmp/elan-init.sh -y --no-modify-path --default-toolchain stable || { rm -rf ${TOOLCHAIN_ROOT}/elan.new; exit 1; }
+ELAN_HOME=${TOOLCHAIN_ROOT}/elan.new ${TOOLCHAIN_ROOT}/elan.new/bin/elan toolchain install stable || { rm -rf ${TOOLCHAIN_ROOT}/elan.new; exit 1; }
 rm -rf ${TOOLCHAIN_ROOT}/elan && mv ${TOOLCHAIN_ROOT}/elan.new ${TOOLCHAIN_ROOT}/elan`,
     path: [`${TOOLCHAIN_ROOT}/elan/bin`],
     env: { ELAN_HOME: `${TOOLCHAIN_ROOT}/elan` },
