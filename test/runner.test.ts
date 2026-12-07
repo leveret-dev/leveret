@@ -26,9 +26,9 @@ import {
   SerenaStartError,
   prepareSerenaProject,
 } from "../src/runner/serena.js";
-import { describeServer, selectServers } from "../src/runner/serena-catalog.js";
+import { describeServer, selectServers, SERENA_VERSION } from "../src/runner/serena-catalog.js";
 import { SERENA_SERVERS } from "../src/runner/serena-servers.js";
-import { installLock, lostServers, parseInstallOutput, SERENA_SITECUSTOMIZE, serversToVerify } from "../src/runner/serena-install.js";
+import { installLock, lostServers, parseInstallOutput, SERENA_SITECUSTOMIZE, serversToStage, serversToVerify } from "../src/runner/serena-install.js";
 import { buildEvidenceTools } from "./evidence-tools.js";
 import { localLauncher, type ProcessLauncher } from "../src/runner/harness.js";
 import { buildLeveretTools } from "../src/runner/tools.js";
@@ -754,6 +754,14 @@ except OSError as error:
     expect(lostServers(["typescript"], ["go"], ["typescript", "go"])).toEqual([]);
     expect(lostServers(["typescript"], ["go"], ["typescript"])).toEqual(["go"]);
     expect(lostServers(["rust"], [], [])).toEqual(["rust"]);
+  });
+
+  it("restages every server verified before when Serena changed, since its old server downloads are dropped", () => {
+    const ids = (servers: { id: string }[]) => servers.map((server) => server.id).sort();
+    const typescript = selectServers(SERENA_SERVERS, ["typescript"]);
+    expect(ids(serversToStage(typescript, { serena_version: SERENA_VERSION, languages: ["go"] }))).toEqual(["typescript"]);
+    expect(ids(serversToStage(typescript, { languages: ["go"] }))).toEqual(["typescript"]);
+    expect(ids(serversToStage(typescript, { serena_version: "0.0.0", languages: ["go", "typescript", "gone-from-catalog"] }))).toEqual(["go", "typescript"]);
   });
 
   it("runs one install at a time on a host, and reports a lock whose owner is gone", async () => {

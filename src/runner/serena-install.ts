@@ -24,6 +24,19 @@ export function lostServers(requested: readonly string[], previous: readonly str
   return [...new Set([...requested, ...previous])].filter((id) => serverById.has(id) && !verified.includes(id));
 }
 
+/**
+ * The servers to stage: those requested and, when the volume holds another Serena version, every server verified
+ * before, since the install then drops the old version's server downloads (`LEVERET_FRESH_SERVERS`).
+ */
+export function serversToStage(selected: readonly SerenaServer[], previous: SerenaManifest): SerenaServer[] {
+  if (!serenaChanged(previous)) return [...selected];
+  return SERENA_SERVERS.filter((server) => selected.some((one) => one.id === server.id) || previous.languages.includes(server.id));
+}
+
+function serenaChanged(previous: SerenaManifest): boolean {
+  return previous.serena_version !== undefined && previous.serena_version !== SERENA_VERSION;
+}
+
 /** Writes the server's fixture project under `root/<id>`. */
 export async function writeFixture(root: string, server: SerenaServer): Promise<string> {
   const project = join(root, server.id);
@@ -43,9 +56,10 @@ export async function writeFixture(root: string, server: SerenaServer): Promise<
  */
 export const INSTALL_SCRIPT = `set -eu
 ARCH=$(uname -m)
-mkdir -p ${LSP_ROOT}/bin ${LSP_ROOT}/toolchains ${LSP_ROOT}/home/language_servers /tmp/home /tmp/fx
+mkdir -p ${LSP_ROOT}/bin ${LSP_ROOT}/toolchains /tmp/home /tmp/fx
 exec 9>${LSP_ROOT}/.install.lock
 flock 9
+mkdir -p ${LSP_ROOT}/home/language_servers
 [ -x ${LSP_ROOT}/bin/uv ] || curl -fsSL https://astral.sh/uv/install.sh | env UV_INSTALL_DIR=${LSP_ROOT}/bin UV_NO_MODIFY_PATH=1 sh >&2
 [ -x ${LSP_ROOT}/serena/bin/python ] || ${LSP_ROOT}/bin/uv venv -q --managed-python --python 3.13 ${LSP_ROOT}/serena >&2
 ${LSP_ROOT}/bin/uv pip install -q --python ${LSP_ROOT}/serena/bin/python "serena-agent==$LEVERET_SERENA_VERSION" >&2
@@ -65,6 +79,8 @@ set -a
 . /fixtures/.env
 set +a
 export SERENA_HOME=${LSP_ROOT}/home SERENA_USAGE_REPORTING=false HOME=/tmp/home
+# Each Serena version downloads its servers into folders of their own: once the new one is in, the old one's only take space.
+[ -z "\${LEVERET_FRESH_SERVERS:-}" ] || { rm -rf ${LSP_ROOT}/home/language_servers && mkdir -p ${LSP_ROOT}/home/language_servers; }
 for id; do
   echo "staging $id" >&2
   rm -rf "/tmp/fx/$id" && cp -r "/fixtures/$id" "/tmp/fx/$id"
@@ -76,6 +92,8 @@ for id; do
 done
 cp /fixtures/serena_config.yml ${LSP_ROOT}/home/serena_config.yml
 mkdir -p ${LSP_ROOT}/leveret && cp /fixtures/.sitecustomize.py ${LSP_ROOT}/leveret/sitecustomize.py
+# Reviews never run uv, and the venvs keep their files: the cache would only collect every version ever installed.
+${LSP_ROOT}/bin/uv cache clean -q >&2 || echo "uv cache clean failed" >&2
 chmod -R a+rX ${LSP_ROOT}
 `;
 
@@ -157,14 +175,18 @@ export async function installLock(path = join(tmpdir(), `${TOOLS_VOLUME}.install
  * manifest reviews read; the others are listed with their reason.
  */
 export async function installSerena(runtime: ContainerRuntime, requested: readonly string[] = [], log = (line: string) => console.error(line)): Promise<SerenaManifest> {
-  const servers = selectServers(SERENA_SERVERS, requested);
-  for (const server of servers) log(`will stage ${describeServer(server)}`);
-  // Go always: govulncheck is built and run with it.
-  const toolchains = [...new Set(["go", ...servers.flatMap((server) => server.toolchains ?? [])])];
-  const pypi = servers.filter((server) => PYPI_SERVERS[server.id]);
+  const selected = selectServers(SERENA_SERVERS, requested); // unknown ids fail before the lock wait
   const release = await installLock(undefined, log);
   const work = await mkdtemp(join(tmpdir(), "leveret-serena-install-"));
   try {
+    // The earlier install's servers: restaged after a Serena change, and verified again (their toolchain may be reinstalled).
+    const previous = await runtimeCall(runtime, ["run", "--rm", "--pull", "never", "--network", "none", "--mount", `type=volume,src=${TOOLS_VOLUME},dst=${LSP_ROOT},readonly`, LEVERET_IMAGE,
+      "sh", "-c", `cat ${TOOLS_MANIFEST} 2>/dev/null || echo '{"languages":[]}'`]).then(parseSerenaManifest);
+    const servers = serversToStage(selected, previous);
+    for (const server of servers) log(`will stage ${describeServer(server)}`);
+    // Go always: govulncheck is built and run with it.
+    const toolchains = [...new Set(["go", ...servers.flatMap((server) => server.toolchains ?? [])])];
+    const pypi = servers.filter((server) => PYPI_SERVERS[server.id]);
     const fixtures = join(work, "fixtures");
     for (const server of servers) await writeFixture(fixtures, server);
     await writeFile(join(fixtures, "serena_config.yml"), stringify(serenaReviewConfig()));
@@ -176,14 +198,11 @@ export async function installSerena(runtime: ContainerRuntime, requested: readon
     await writeFile(join(fixtures, ".env"), Object.entries(toolchainEnvironment()).map(([key, value]) => `${key}='${value}'\n`).join(""));
     const out = await runLive(runtime, [
       "run", "--rm", "--pull", "never", "-v", `${TOOLS_VOLUME}:${LSP_ROOT}`, "-v", `${fixtures}:/fixtures:ro`,
-      "-e", `LEVERET_SERENA_VERSION=${SERENA_VERSION}`, ...Object.entries(UV_ENV).flatMap(([key, value]) => ["-e", `${key}=${value}`]),
+      "-e", `LEVERET_SERENA_VERSION=${SERENA_VERSION}`, ...(serenaChanged(previous) ? ["-e", "LEVERET_FRESH_SERVERS=1"] : []), ...Object.entries(UV_ENV).flatMap(([key, value]) => ["-e", `${key}=${value}`]),
       LEVERET_IMAGE, "sh", "-c", INSTALL_SCRIPT, "sh", ...servers.filter((server) => !PYPI_SERVERS[server.id]).map((server) => server.id),
     ]);
     const { staged, unavailable } = parseInstallOutput(out);
     const manifest: Required<SerenaManifest> = { serena_version: SERENA_VERSION, languages: [], servers: {}, unavailable, engines: {} };
-    // Servers verified by an earlier install are checked again too: this one may have reinstalled their toolchain.
-    const previous = await runtimeCall(runtime, ["run", "--rm", "--pull", "never", "--network", "none", "--mount", `type=volume,src=${TOOLS_VOLUME},dst=${LSP_ROOT},readonly`, LEVERET_IMAGE,
-      "sh", "-c", `cat ${TOOLS_MANIFEST} 2>/dev/null || echo '{"languages":[]}'`]).then(parseSerenaManifest);
     // The same path a review takes: its own container, no network, the volume read-only.
     for (const id of serversToVerify(staged, previous.languages)) {
       const server = serverById.get(id)!;

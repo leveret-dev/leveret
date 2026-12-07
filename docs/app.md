@@ -64,6 +64,13 @@ semgrep's registry rule packs and osv-scanner's vulnerability databases; run the
 install again to refresh those. The install fails when any engine does not run
 offline from the volume afterwards.
 
+The volume keeps only what the current versions use. Each install clears uv's
+download cache and reinstalls .NET and Lean's elan from empty, since their
+installers keep every release side by side; the new copy replaces the old one only
+once it installed. When the pinned Serena version changes, the install drops
+the language servers the old version downloaded and stages again every server
+an earlier install verified.
+
 Each server is then proven to work the way a review runs it: in a container with no
 network and the volume read-only, it must index a small fixture project. Only
 servers that pass enter the manifest reviews read. The others (R, Terraform and a few
