@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { beforeAll, describe, expect, it } from "vitest";
 import { scan } from "../src/scan.js";
+import { engineIt } from "./engines-ready.js";
 
 // typos + jscpd engines, files-mode fixtures (no git needed).
 
@@ -18,7 +19,7 @@ beforeAll(() => {
 });
 
 describe("typos engine", () => {
-  it("flags misspellings with corrections in the message", async () => {
+  engineIt("flags misspellings with corrections in the message", async () => {
     const result = await scan({ repo, files: ["doc.md"], engines: ["typos"] });
     const teh = result.findings.find((f) => f.engine === "typos" && f.message.includes("Teh"));
     expect(teh).toMatchObject({ file: "doc.md", line: 1, severity: "info" });
@@ -32,7 +33,7 @@ describe("jscpd engine", () => {
     expect(result.engines).toEqual([expect.objectContaining({ engine: "jscpd", status: "not-applicable", selectedFiles: [], durationMs: expect.any(Number) })]);
   });
 
-  it("reports duplication touching a changed file, naming the other end", async () => {
+  engineIt("reports duplication touching a changed file, naming the other end", async () => {
     writeFileSync(
       join(repo, ".leveret.yml"),
       'engines:\n  jscpd:\n    corpus: ["**/*.py"]\n    minTokens: 20\n',

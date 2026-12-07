@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { parseSarif } from "../src/sarif.js";
 import { scan } from "../src/scan.js";
+import { engineIt } from "./engines-ready.js";
 
 // Delta-correctness fixes from the self-review round: duplicate-line multiplicity
 // (R4), rename tracking (R5), rule packs resolving against the head tree (R3),
@@ -33,7 +34,7 @@ const commit = (git: (a: string[]) => void, msg: string) => {
 };
 
 describe("duplicate-line multiplicity (R4)", () => {
-  it("introducing a copy of a known-bad line surfaces the copy as introduced", async () => {
+  engineIt("introducing a copy of a known-bad line surfaces the copy as introduced", async () => {
     const { repo, git } = mkrepo("lev-r4-");
     writeFileSync(join(repo, "bad.py"), "print(foo)\n");
     commit(git, "base");
@@ -48,7 +49,7 @@ describe("duplicate-line multiplicity (R4)", () => {
 });
 
 describe("rename tracking (R5)", () => {
-  it("a pure rename keeps its findings pre-existing", async () => {
+  engineIt("a pure rename keeps its findings pre-existing", async () => {
     const { repo, git } = mkrepo("lev-r5-");
     writeFileSync(join(repo, "a.py"), "print(foo)\n");
     commit(git, "base");
@@ -62,7 +63,7 @@ describe("rename tracking (R5)", () => {
 });
 
 describe("rule packs resolve against the head tree (R3)", () => {
-  it("a pack added by the change still classifies pre-existing matches as pre-existing", async () => {
+  engineIt("a pack added by the change still classifies pre-existing matches as pre-existing", async () => {
     const { repo, git } = mkrepo("lev-r3-");
     writeFileSync(join(repo, "app.py"), "x = eval('1')\n# base\n");
     commit(git, "base");
@@ -147,7 +148,7 @@ describe("pre-existing reminders", () => {
     return repo;
   }
 
-  it("a pre-existing defect adjacent to the change comes back as a reminder; a distant one stays dropped", async () => {
+  engineIt("a pre-existing defect adjacent to the change comes back as a reminder; a distant one stays dropped", async () => {
     const repo = await remindRepo();
     const r = await scan({ repo, base: "base", engines: ["ruff"] });
     expect(r.findings).toEqual([]); // nothing introduced
@@ -156,7 +157,7 @@ describe("pre-existing reminders", () => {
     expect(r.reminders[0]).toMatchObject({ rule: "F821", line: 1, provenance: "pre-existing" });
   });
 
-  it("reminders: false in the profile silences them (explicit user instruction)", async () => {
+  engineIt("reminders: false in the profile silences them (explicit user instruction)", async () => {
     const repo = await remindRepo();
     writeFileSync(join(repo, ".leveret.yml"), "reminders: false\n");
     const r = await scan({ repo, base: "base", engines: ["ruff"] });

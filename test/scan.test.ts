@@ -7,6 +7,7 @@ import { beforeAll, describe, expect, it } from "vitest";
 import { astSearch } from "../src/astsearch.js";
 import { memoryList, remember } from "../src/memory.js";
 import { scan } from "../src/scan.js";
+import { engineIt } from "./engines-ready.js";
 
 // Real-tool integration test: plants one known defect per engine in a scratch git
 // repo and asserts the normalized finding surfaces. Fails on regression in engine
@@ -55,7 +56,7 @@ beforeAll(() => {
 });
 
 describe("scan", () => {
-  it("surfaces one normalized finding per planted defect, diff-scoped from base", async () => {
+  engineIt("surfaces one normalized finding per planted defect, diff-scoped from base", async () => {
     const result = await scan({ repo, base: "base" });
     const rules = (engine: string) =>
       result.findings.filter((f) => f.engine === engine).map((f) => f.rule);
@@ -69,7 +70,7 @@ describe("scan", () => {
     expect(finding).toMatchObject({ engine: "shellcheck", file: "bad.sh", line: 3 });
   });
 
-  it("reports not-applicable engines and never fabricates findings for them", async () => {
+  engineIt("reports not-applicable engines and never fabricates findings for them", async () => {
     const result = await scan({ repo, files: ["base.txt"] });
     // typos applies to any text file and comes back clean; everything else has
     // nothing to select on a plain text file.
@@ -98,7 +99,7 @@ suppress:
     reason: fixture plants an undefined name on purpose
 `;
 
-  it("scopes engines by path and suppresses rules with a reported reason", async () => {
+  engineIt("scopes engines by path and suppresses rules with a reported reason", async () => {
     writeFileSync(join(repo, ".leveret.yml"), profile);
     const result = await scan({ repo, base: "base" });
     // bad.sh sits at the repo root, outside shellcheck's scoped paths
@@ -114,7 +115,7 @@ suppress:
     expect(result.findings.some((f) => f.engine === "gitleaks")).toBe(true);
   });
 
-  it("explicit profilePath overrides the in-repo default", async () => {
+  engineIt("explicit profilePath overrides the in-repo default", async () => {
     const alt = join(tmpdir(), `leveret-profile-${process.pid}.yml`);
     writeFileSync(alt, "suppress:\n  - rule: shellcheck/SC2086\n    reason: alt profile\n");
     const result = await scan({ repo, base: "base", profilePath: alt });
@@ -133,7 +134,7 @@ suppress:
 describe("memory", () => {
   // Runs after the profile suite: the last profile test left an INVALID .leveret.yml
   // in the fixture repo, so rewrite a benign one first.
-  it("a remembered class grade auto-applies on the next scan, tallied with its reason", async () => {
+  engineIt("a remembered class grade auto-applies on the next scan, tallied with its reason", async () => {
     writeFileSync(join(repo, ".leveret.yml"), "# empty profile\n");
     const before = await scan({ repo, base: "base", engines: ["shellcheck"] });
     expect(before.findings.some((f) => f.rule === "SC2086")).toBe(true);
@@ -151,7 +152,7 @@ describe("memory", () => {
     ).toMatchObject({ reason: "fixture: unquoted on purpose" });
   });
 
-  it("an anchored memory dies when its line changes; grade no longer auto-applies", async () => {
+  engineIt("an anchored memory dies when its line changes; grade no longer auto-applies", async () => {
     const memPath = join(repo, ".leveret", "memory.jsonl");
     rmSync(memPath, { force: true });
     const anchored = await scan({ repo, base: "base", engines: ["shellcheck"] });
@@ -180,14 +181,14 @@ describe("memory", () => {
     ).rejects.toThrow(/grade/);
   });
 
-  it("memoryList surfaces entries with lastApplied for hygiene", async () => {
+  engineIt("memoryList surfaces entries with lastApplied for hygiene", async () => {
     const entries = await memoryList({ repo });
     expect(entries.length).toBeGreaterThan(0);
     expect(entries[0]).toHaveProperty("fp");
     expect(entries[0]).toHaveProperty("reason");
   });
 
-  it("verdict file stays append-only: lastApplied lives in the sidecar, not memory.jsonl", async () => {
+  engineIt("verdict file stays append-only: lastApplied lives in the sidecar, not memory.jsonl", async () => {
     rmSync(join(repo, ".leveret"), { recursive: true, force: true });
     await remember({ repo, fp: "shellcheck/SC2086/**", grade: "priced-noise", reason: "fixture" });
     const before = readFileSync(join(repo, ".leveret", "memory.jsonl"), "utf8");
@@ -212,7 +213,7 @@ describe("memory", () => {
 });
 
 describe("P4 engines", () => {
-  it("zizmor flags the unpinned-credentials checkout in the workflow", async () => {
+  engineIt("zizmor flags the unpinned-credentials checkout in the workflow", async () => {
     writeFileSync(join(repo, ".leveret.yml"), "# empty profile\n");
     rmSync(join(repo, ".leveret"), { recursive: true, force: true });
     writeFileSync(
@@ -224,7 +225,7 @@ describe("P4 engines", () => {
     expect(finding).toMatchObject({ engine: "zizmor", file: ".github/workflows/ci.yml", line: 6 });
   });
 
-  it("osv-scanner reports known CVEs from a lockfile", async () => {
+  engineIt("osv-scanner reports known CVEs from a lockfile", async () => {
     writeFileSync(
       join(repo, "package-lock.json"),
       JSON.stringify({
@@ -272,7 +273,7 @@ describe("P4 engines", () => {
       writeFileSync(join(repo, "gosvc/testdata/broken/x.go"), 'package x\n\nimport _ "nope.invalid/x"\n');
     });
 
-    it("reports a reachable vulnerability at the nearest call site in the module", async () => {
+    engineIt("reports a reachable vulnerability at the nearest call site in the module", async () => {
       const result = await scan({
         repo,
         files: ["gosvc/cmd/main.go", "gosvc/testdata/broken/x.go"],
@@ -292,7 +293,7 @@ describe("P4 engines", () => {
       expect(result.findings.filter((f) => f.message.startsWith("stdlib@"))).toEqual([]);
     });
 
-    it("supersedes osv-scanner's go.mod finding for an advisory the code reaches", async () => {
+    engineIt("supersedes osv-scanner's go.mod finding for an advisory the code reaches", async () => {
       const result = await scan({
         repo,
         files: ["gosvc/go.mod", "gosvc/cmd/main.go"],
@@ -327,36 +328,36 @@ describe("P4 engines", () => {
     const git = (r: string, args: string[]) =>
       execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", ...args], { cwd: r });
 
-    it("never fetches the toolchain a reviewed go.mod asks for", async () => {
+    engineIt("never fetches the toolchain a reviewed go.mod asks for", async () => {
       const r = tree({ "go.mod": "module example.com/gonew\n\ngo 1.99\n", "x.go": "package x\n" });
       expect(await govuln(r, ["x.go"])).toMatchObject({ status: "error", detail: expect.stringContaining("GOTOOLCHAIN=local") });
     });
 
-    it("refuses a go.mod that is a symlink", async () => {
+    engineIt("refuses a go.mod that is a symlink", async () => {
       const outside = tree({ "go.mod": gomod("outside") });
       const r = tree({ "x.go": "package x\n" }, { "go.mod": join(outside, "go.mod") });
       expect(await govuln(r, ["x.go"])).toMatchObject({ status: "error", detail: expect.stringContaining("go.mod links outside the repository") });
     });
 
-    it("refuses a symlinked Go source anywhere in the checkout", async () => {
+    engineIt("refuses a symlinked Go source anywhere in the checkout", async () => {
       const outside = tree({ "x.go": "package lib\n" });
       const r = tree({ "go.mod": gomod("m"), "main.go": MAIN }, { "testdata/p/x.go": join(outside, "x.go") });
       expect(await govuln(r, ["main.go"])).toMatchObject({ status: "error", detail: expect.stringContaining("testdata/p/x.go links outside the repository") });
     });
 
-    it("refuses a symlinked directory leading outside the repository", async () => {
+    engineIt("refuses a symlinked directory leading outside the repository", async () => {
       const outside = tree({ "x.go": "package priv\n" });
       const r = tree({ "go.mod": gomod("m"), "main.go": 'package main\n\nimport _ "example.com/m/_priv"\n\nfunc main() {}\n' }, { _priv: outside });
       expect(await govuln(r, ["main.go"])).toMatchObject({ status: "error", detail: expect.stringContaining("_priv links outside the repository") });
     });
 
-    it("refuses a symlink behind a fake nested go.mod", async () => {
+    engineIt("refuses a symlink behind a fake nested go.mod", async () => {
       const outside = tree({ "x.go": "package p\n" });
       const r = tree({ "go.mod": gomod("m"), "main.go": MAIN, "p/go.mod/keep": "" }, { "p/x.go": join(outside, "x.go") });
       expect(await govuln(r, ["main.go"])).toMatchObject({ status: "error", detail: expect.stringContaining("p/x.go links outside the repository") });
     });
 
-    it("refuses a link outside the repository from a dot directory or a non-Go file", async () => {
+    engineIt("refuses a link outside the repository from a dot directory or a non-Go file", async () => {
       const outside = tree({ "go.mod": gomod("outside"), "modules.txt": "" });
       const dotted = tree({ ".ci/m/x.go": "package x\n" }, { ".ci/m/go.mod": join(outside, "go.mod") });
       expect(await govuln(dotted, [".ci/m/x.go"])).toMatchObject({ status: "error", detail: expect.stringContaining(".ci/m/go.mod links outside") });
@@ -364,7 +365,7 @@ describe("P4 engines", () => {
       expect(await govuln(vendored, ["main.go"])).toMatchObject({ status: "error", detail: expect.stringContaining("vendor/modules.txt links outside") });
     });
 
-    it("accepts links that stay inside the repository", async () => {
+    engineIt("accepts links that stay inside the repository", async () => {
       const r = tree(
         { "go.mod": gomod("m"), "main.go": MAIN, "AGENTS.md": "x\n", "web/pkg/index.js": "" },
         { "CLAUDE.md": "AGENTS.md", "web/node_modules/pkg": "../pkg", "web/node_modules/.bin/tsc": "../pkg/index.js", dangling: "nowhere" },
@@ -372,7 +373,7 @@ describe("P4 engines", () => {
       expect(await govuln(r, ["main.go"])).toMatchObject({ status: "clean" });
     });
 
-    it("refuses a local replace that points outside the repository", async () => {
+    engineIt("refuses a local replace that points outside the repository", async () => {
       const outside = tree({ "go.mod": gomod("z") });
       const r = tree({ "go.mod": gomod("m", `\nreplace example.com/z => ${outside}\n`), "main.go": MAIN });
       expect(await govuln(r, ["main.go"])).toMatchObject({ status: "error", detail: expect.stringContaining("outside the repository") });
@@ -384,7 +385,7 @@ describe("P4 engines", () => {
       expect(await govuln(tree({ "loose.go": "package loose\n" }), ["loose.go"])).toMatchObject({ status: "not-applicable" });
     });
 
-    it("ignores a go.work that does not list the module", async () => {
+    engineIt("ignores a go.work that does not list the module", async () => {
       const r = tree({ "go.work": "go 1.21\n\nuse ./other\n", "m/go.mod": gomod("m"), "m/main.go": MAIN });
       expect(await govuln(r, ["m/main.go"])).toMatchObject({ status: "clean" });
     });
@@ -406,7 +407,7 @@ describe("P4 engines", () => {
         return result;
       };
 
-      it("keeps a reachable vulnerability pre-existing when the change only adds Go files", async () => {
+      engineIt("keeps a reachable vulnerability pre-existing when the change only adds Go files", async () => {
         const result = await deltaScan({ "go.mod": gomod("svc", XTEXT), "go.sum": GO_SUM, "a.go": VULN }, (r) =>
           writeFileSync(join(r, "new.go"), "package svc\n"),
         );
@@ -414,7 +415,7 @@ describe("P4 engines", () => {
         expect(result.preExisting).toBeGreaterThan(0);
       });
 
-      it("scans the base module when the change splits a new module out of it", async () => {
+      engineIt("scans the base module when the change splits a new module out of it", async () => {
         const result = await deltaScan({ "go.mod": gomod("root", XTEXT), "go.sum": GO_SUM, "svc/a.go": VULN }, (r) => {
           writeFileSync(join(r, "svc/go.mod"), gomod("svc", XTEXT));
           writeFileSync(join(r, "svc/go.sum"), GO_SUM);
@@ -424,7 +425,7 @@ describe("P4 engines", () => {
         expect(result.preExisting).toBeGreaterThan(0);
       });
 
-      it("survives a path that is a file at base and a directory at head", async () => {
+      engineIt("survives a path that is a file at base and a directory at head", async () => {
         const result = await deltaScan({ "go.mod": gomod("m"), "main.go": MAIN, a: "x\n" }, (r) => {
           rmSync(join(r, "a"));
           mkdirSync(join(r, "a"));
@@ -433,7 +434,7 @@ describe("P4 engines", () => {
         expect(result.engines[0]).toMatchObject({ status: "clean" });
       });
 
-      it("reports an advisory the change newly reaches as introduced", async () => {
+      engineIt("reports an advisory the change newly reaches as introduced", async () => {
         const unused = 'package main\n\nimport "golang.org/x/text/language"\n\nfunc tag() string { return language.MustParse("en").String() }\n\nfunc main() {}\n';
         const result = await scan({
           repo: (() => {
@@ -454,7 +455,7 @@ describe("P4 engines", () => {
         expect(hits).toEqual([expect.objectContaining({ engine: "govulncheck", file: "main.go", line: 5, provenance: "introduced" })]);
       });
 
-      it("scans the base module when the change merges a nested module back", async () => {
+      engineIt("scans the base module when the change merges a nested module back", async () => {
         const result = await deltaScan(
           { "go.mod": gomod("root", XTEXT), "go.sum": GO_SUM, "a.go": VULN, "svc/go.mod": gomod("svc"), "svc/b.go": "package svc\n" },
           (r) => {
@@ -468,7 +469,7 @@ describe("P4 engines", () => {
     });
   });
 
-  it("profile-declared custom semgrep rules surface with their own rule id", async () => {
+  engineIt("profile-declared custom semgrep rules surface with their own rule id", async () => {
     mkdirSync(join(repo, "rules"), { recursive: true });
     writeFileSync(
       join(repo, "rules/no-eval.yml"),
@@ -481,7 +482,7 @@ describe("P4 engines", () => {
     expect(result.findings.map((f) => f.rule)).toEqual([expect.stringMatching(/(^|\.)rules\.leveret-no-eval$/)]);
   });
 
-  it("profile-declared ast-grep rule packs run as their own engine", async () => {
+  engineIt("profile-declared ast-grep rule packs run as their own engine", async () => {
     mkdirSync(join(repo, "sgrules"), { recursive: true });
     writeFileSync(
       join(repo, "sgrules/no-eval.yml"),
@@ -502,7 +503,7 @@ describe("P4 engines", () => {
 });
 
 describe("ast_search", () => {
-  it("matches structurally, 1-based lines", async () => {
+  engineIt("matches structurally, 1-based lines", async () => {
     const matches = await astSearch({ repo, pattern: "cat $F", lang: "bash", paths: ["bad.sh"] });
     expect(matches).toHaveLength(1);
     expect(matches[0]).toMatchObject({ file: "bad.sh", line: 3 });

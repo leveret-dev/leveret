@@ -10,6 +10,7 @@ import { ENGINES } from "../src/engines/registry.js";
 import { engineIdentity, engineMounts, engineSandbox, type EngineSandbox } from "../src/engines/sandbox.js";
 import { scan } from "../src/scan.js";
 import { engineTmp } from "./engine-tmp.js";
+import { engineIt } from "./engines-ready.js";
 
 describe("engine catalog", () => {
   it("pins every built-in engine and lizard, release binaries by SHA-256 for both architectures", () => {
@@ -101,7 +102,7 @@ describe("engine sandbox confinement", () => {
     return sandbox;
   };
 
-  it("gives a command no network, no capabilities and a read-only checkout and root", async () => {
+  engineIt("gives a command no network, no capabilities and a read-only checkout and root", async () => {
     const repo = engineTmp(join(tmpdir(), "leveret-confine-"));
     const sandbox = await open(repo);
     const probe = await sandbox.run("sh", ["-c", [
@@ -115,7 +116,7 @@ describe("engine sandbox confinement", () => {
     expect(probe.stdout.trim()).toBe("tmp-writable");
   });
 
-  it("runs under the spelling the caller used for a symlinked checkout", async () => {
+  engineIt("runs under the spelling the caller used for a symlinked checkout", async () => {
     const real = engineTmp(join(tmpdir(), "leveret-real-"));
     writeFileSync(join(real, "a.py"), "import os\n");
     const link = `${real}-link`;

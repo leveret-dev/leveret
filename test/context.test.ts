@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { beforeAll, describe, expect, it } from "vitest";
 import { context } from "../src/context.js";
+import { engineIt } from "./engines-ready.js";
 
 // context: prioritization signal for the review agent — complexity, churn, recency.
 
@@ -36,7 +37,7 @@ beforeAll(() => {
 });
 
 describe("context", () => {
-  it("returns per-function complexity plus churn and recency per file", async () => {
+  engineIt("returns per-function complexity plus churn and recency per file", async () => {
     const result = await context({ repo, files: ["m.py"] });
     expect(result).toHaveLength(1);
     const m = result[0]!;
@@ -48,7 +49,7 @@ describe("context", () => {
     expect(m.functions.map((fn) => fn.name)).toContain("g");
   });
 
-  it("a file unknown to git still reports functions, with zero churn", async () => {
+  engineIt("a file unknown to git still reports functions, with zero churn", async () => {
     writeFileSync(join(repo, "new.py"), "def h():\n    return 3\n");
     const result = await context({ repo, files: ["new.py"] });
     expect(result[0]).toMatchObject({ file: "new.py", churn: 0 });
