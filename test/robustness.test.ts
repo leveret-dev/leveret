@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { context } from "../src/context.js";
 import { run } from "../src/exec.js";
 import { scan } from "../src/scan.js";
+import { engineIt } from "./engines-ready.js";
 
 // exec-robustness bucket from the self-review: signal deaths, tmp collisions,
 // fail-open engines, and silent tool absence.
@@ -19,7 +20,7 @@ describe("run() (R6)", () => {
 });
 
 describe("typos engine failure (R10)", () => {
-  it("a crashed typos run surfaces as engine error, never clean", async () => {
+  engineIt("a crashed typos run surfaces as engine error, never clean", async () => {
     const repo = engineTmp(join(tmpdir(), "lev-typosfail-"));
     writeFileSync(join(repo, "doc.md"), "Teh accomodate typo\n");
     writeFileSync(join(repo, "_typos.toml"), "[default\nbroken = \n");

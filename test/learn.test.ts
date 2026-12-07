@@ -7,6 +7,7 @@ import { describe, expect, it } from "vitest";
 import { learn, memoryList } from "../src/memory.js";
 import { loadContract } from "../src/prompts.js";
 import { scan } from "../src/scan.js";
+import { engineIt } from "./engines-ready.js";
 
 // learn: human feedback becomes memory. Conventions are fingerprint-free teaching
 // text — injected into the agent prompts, able to both suppress and raise; they
@@ -42,7 +43,7 @@ describe("learn (conventions)", () => {
     await expect(learn({ repo, text: "rule", author: "" })).rejects.toThrow(/author/);
   });
 
-  it("conventions never participate in mechanical fingerprint suppression", async () => {
+  engineIt("conventions never participate in mechanical fingerprint suppression", async () => {
     const repo = pyRepo();
     await learn({ repo, text: "undefined names are fine here (not really)", author: "t" });
     const r = await scan({ repo, files: ["app.py"], engines: ["ruff"] });

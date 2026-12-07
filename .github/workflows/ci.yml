@@ -1,0 +1,36 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  # Every push to main keeps its own result.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      # The scan-engine and Java-inspector tests skip here: they need the tools volume and the built inspector.
+      - run: npm test
+      - name: shellspec
+        run: |
+          git clone -q --depth 1 --branch 0.28.1 https://github.com/shellspec/shellspec "$RUNNER_TEMP/shellspec"
+          test "$(git -C "$RUNNER_TEMP/shellspec" rev-parse HEAD)" = 90e48c950239f3b8a9fdfa3e869592872c77b981
+          "$RUNNER_TEMP/shellspec/shellspec"

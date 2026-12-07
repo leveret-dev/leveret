@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { beforeAll, describe, expect, it } from "vitest";
 import { scan } from "../src/scan.js";
+import { engineIt } from "./engines-ready.js";
 
 // Delta scanning: findings present at the base tree are pre-existing and dropped by
 // default (tallied, never silent); only findings introduced by the change surface.
@@ -37,7 +38,7 @@ beforeAll(() => {
 });
 
 describe("delta scan", () => {
-  it("drops pre-existing findings by default and tallies them", async () => {
+  engineIt("drops pre-existing findings by default and tallies them", async () => {
     const result = await scan({ repo, base: "base", engines: ["ruff"] });
     expect(result.findings).toHaveLength(1);
     expect(result.findings[0]).toMatchObject({
@@ -48,14 +49,14 @@ describe("delta scan", () => {
     expect(result.preExisting).toBe(1);
   });
 
-  it("delta:false keeps everything, tagged by provenance", async () => {
+  engineIt("delta:false keeps everything, tagged by provenance", async () => {
     const result = await scan({ repo, base: "base", engines: ["ruff"], delta: false });
     expect(result.findings).toHaveLength(2);
     expect(result.findings.map((f) => f.provenance)).toEqual(["pre-existing", "introduced"]);
     expect(result.preExisting).toBe(0);
   });
 
-  it("an engine whose findings were all filtered away reports 'filtered', not 'findings'", async () => {
+  engineIt("an engine whose findings were all filtered away reports 'filtered', not 'findings'", async () => {
     // base == head tree: every finding is pre-existing, delta drops them all.
     const result = await scan({ repo, files: ["app.py"], base: "HEAD", engines: ["ruff"] });
     expect(result.findings).toEqual([]);
@@ -65,12 +66,12 @@ describe("delta scan", () => {
     ]);
   });
 
-  it("kept/found counts surface on engines that keep findings", async () => {
+  engineIt("kept/found counts surface on engines that keep findings", async () => {
     const result = await scan({ repo, base: "base", engines: ["ruff"] });
     expect(result.engines).toEqual([expect.objectContaining({ engine: "ruff", status: "findings", found: 2, kept: 1, selectedFiles: ["app.py"], durationMs: expect.any(Number) })]);
   });
 
-  it("files-mode scans have no base to compare against: everything is introduced", async () => {
+  engineIt("files-mode scans have no base to compare against: everything is introduced", async () => {
     const result = await scan({ repo, files: ["app.py"], engines: ["ruff"] });
     expect(result.findings).toHaveLength(2);
     expect(result.findings.every((f) => f.provenance === "introduced")).toBe(true);

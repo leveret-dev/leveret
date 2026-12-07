@@ -8,6 +8,7 @@ import { ENGINES } from "../src/engines/registry.js";
 import { remember } from "../src/memory.js";
 import { loadContract } from "../src/prompts.js";
 import { scan } from "../src/scan.js";
+import { engineIt } from "./engines-ready.js";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -38,7 +39,7 @@ describe("memory store hardening (R9, R18)", () => {
 });
 
 describe("semgrep registry knob (R13)", () => {
-  it("registry packs keep their registry rule ids, though they load from the tools volume", async () => {
+  engineIt("registry packs keep their registry rule ids, though they load from the tools volume", async () => {
     const repo = engineTmp(join(tmpdir(), "lev-sgids-"));
     writeFileSync(join(repo, "a.py"), 'import subprocess\nsubprocess.call("ls " + x, shell=True)\n');
     const r = await scan({ repo, files: ["a.py"], engines: ["semgrep"] });
@@ -53,7 +54,7 @@ describe("semgrep registry knob (R13)", () => {
     expect(r.engines).toEqual([expect.objectContaining({ engine: "semgrep", status: "not-applicable", selectedFiles: [], durationMs: expect.any(Number) })]);
   });
 
-  it("registry: false with a local rule pack still runs the pack (offline path)", async () => {
+  engineIt("registry: false with a local rule pack still runs the pack (offline path)", async () => {
     const repo = engineTmp(join(tmpdir(), "lev-sgoff-"));
     writeFileSync(join(repo, "a.py"), "y = eval('1')\n");
     writeFileSync(

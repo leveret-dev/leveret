@@ -17,6 +17,9 @@ const repo = join(home, "repo");
 const main = join(repo, "src/main/java/example/Pricing.java");
 const test = join(repo, "src/test/java/example/PricingTest.java");
 const distribution = resolve("inspect/runtime/build/install/leveret-inspect");
+// Built by `./inspect/gradlew -p inspect installDist`; a checkout without it (a CI runner) skips this suite.
+const built = existsSync(join(distribution, "lib"));
+if (!built) console.warn("no built Java inspector (run `./inspect/gradlew -p inspect installDist`): Inspect Java tests skipped");
 const cachedArtifact = join(home, "cache/t/present/1/present-1.jar");
 const env = { ...process.env, GIT_AUTHOR_NAME: "Leveret", GIT_AUTHOR_EMAIL: "test@example.invalid", GIT_COMMITTER_NAME: "Leveret", GIT_COMMITTER_EMAIL: "test@example.invalid" };
 const git = (args: string[]) => execFileSync("git", args, { cwd: repo, env, encoding: "utf8" }).trim();
@@ -25,6 +28,7 @@ let configPath: string;
 let digest: string;
 
 beforeAll(async () => {
+  if (!built) return;
   mkdirSync(dirname(main), { recursive: true });
   mkdirSync(dirname(test), { recursive: true });
   git(["init", "-b", "main"]);
@@ -65,7 +69,7 @@ beforeAll(async () => {
 
 afterAll(() => rmSync(home, { recursive: true, force: true }));
 
-describe("Inspect Java boundary", () => {
+describe.skipIf(!built)("Inspect Java boundary", () => {
   it("retrieves the exact unchanged test caller through installed JVM and sandbox", async () => {
     const config = await loadInspectJavaConfig(repo, configPath, digest);
     const bridge = await openInspectJava(repo, manifest, config, join(home, "runs"));
