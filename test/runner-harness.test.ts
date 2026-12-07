@@ -78,11 +78,40 @@ function scripted(script: (turn: ScriptedTurn) => Promise<void>, usage?: Usage, 
 }
 
 /** A harness runtime with a fake container and a scripted harness in place of a real one. */
-async function scriptedRuntime(harness: Harness): Promise<HarnessRuntime> {
+function scriptedPool(harness: Harness, env: NodeJS.ProcessEnv = { PATH: "/usr/bin:/bin", CODEX_API_KEY: "test-key" }): HarnessPool {
   const checkout = scratch("leveret-runner-checkout-");
-  const pool = new HarnessPool({ checkout, docs: {}, runtime: "docker", startContainer: fakeStartContainer(), env: { PATH: "/usr/bin:/bin", CODEX_API_KEY: "test-key" }, factory: () => harness });
+  const pool = new HarnessPool({ checkout, docs: {}, runtime: "docker", startContainer: fakeStartContainer(), env, factory: () => harness });
   pools.push(pool);
-  return pool.get("codex");
+  return pool;
+}
+
+async function scriptedRuntime(harness: Harness): Promise<HarnessRuntime> {
+  return scriptedPool(harness).get("codex");
+}
+
+const CLAUDE_ACCOUNTS = { PATH: "/usr/bin:/bin", CLAUDE_CODE_OAUTH_TOKEN: "one", CLAUDE_CODE_OAUTH_TOKEN_2: "two", CLAUDE_CODE_OAUTH_TOKEN_3: "three" };
+
+/** A Claude harness that records the token each turn opens with and rate-limits the turn when `limited(token)`. */
+function accountHarness(limited: (token: string) => boolean, tokens: string[], delayMs = 0): Harness {
+  return {
+    id: "claude",
+    async open(openOpts) {
+      const token = openOpts.env.CLAUDE_CODE_OAUTH_TOKEN ?? "";
+      tokens.push(token);
+      const inner = await scripted(async (turn) => { await turn.call("leveret_submit_phase", { ids: ["R1", "R2"] }); }).open(openOpts);
+      return {
+        async *runTurn(prompt, signal) {
+          await new Promise((resolve) => setTimeout(resolve, delayMs));
+          if (limited(token)) {
+            yield { type: "terminal", status: "failed", error: "Claude API rate limit rejected (five_hour)", rateLimited: true, usage: { input: 0, cachedInput: 0, output: 0 } };
+            return;
+          }
+          yield* inner.runTurn(prompt, signal);
+        },
+        close: () => inner.close(),
+      };
+    },
+  };
 }
 
 const echo: LeveretTool = {
@@ -235,6 +264,50 @@ describe("runPhase through a harness", () => {
     await expect(runPhase(options)).rejects.toThrow(/phase exceeded \d+ms and was aborted/);
     expect(Date.now() - started).toBeLessThan(5_000);
     expect(harness.opened).toHaveLength(1);
+  });
+
+  it("moves to the next Claude account after a rate-limited turn and stays on it for later phases", async () => {
+    const tokens: string[] = [];
+    const runtime = await scriptedPool(accountHarness((token) => token !== "three", tokens), CLAUDE_ACCOUNTS).get("claude");
+    await expect(runPhase(phaseOptions(runtime))).resolves.toEqual({ ids: ["R1", "R2"] });
+    expect(tokens).toEqual(["one", "two", "three"]);
+    // A later phase starts on the account that worked.
+    await expect(runPhase(phaseOptions(runtime))).resolves.toEqual({ ids: ["R1", "R2"] });
+    expect(tokens).toEqual(["one", "two", "three", "three"]);
+  });
+
+  it("fails the phase once every Claude account is rate-limited", async () => {
+    const tokens: string[] = [];
+    const runtime = await scriptedPool(accountHarness(() => true, tokens), { PATH: "/usr/bin:/bin", CLAUDE_CODE_OAUTH_TOKEN: "one", CLAUDE_CODE_OAUTH_TOKEN_2: "two" }).get("claude");
+    await expect(runPhase(phaseOptions(runtime))).rejects.toThrow(/phase review hit an API rate limit: Claude API rate limit rejected \(five_hour\)/);
+    expect(tokens).toEqual(["one", "two"]);
+    // A later phase gets no spare either: it fails on its first turn.
+    await expect(runPhase(phaseOptions(runtime))).rejects.toThrow(/hit an API rate limit/);
+    expect(tokens).toEqual(["one", "two", "two"]);
+  });
+
+  it("moves concurrent legs together: two legs limited on one account use up one spare, not two", async () => {
+    const tokens: string[] = [];
+    const runtime = await scriptedPool(accountHarness((token) => token === "one", tokens, 20), CLAUDE_ACCOUNTS).get("claude");
+    await expect(Promise.all([runPhase(phaseOptions(runtime)), runPhase(phaseOptions(runtime))])).resolves.toEqual([{ ids: ["R1", "R2"] }, { ids: ["R1", "R2"] }]);
+    expect(tokens).toEqual(["one", "one", "two", "two"]);
+    expect(runtime.accounts).toEqual({ active: "two", spare: ["three"] });
+  });
+
+  it("shares the active Claude account between a review's web-on and web-off runtimes", async () => {
+    const tokens: string[] = [];
+    const pool = scriptedPool(accountHarness((token) => token === "one", tokens), CLAUDE_ACCOUNTS);
+    await expect(runPhase(phaseOptions(await pool.get("claude", "on")))).resolves.toEqual({ ids: ["R1", "R2"] });
+    await expect(runPhase(phaseOptions(await pool.get("claude", "off")))).resolves.toEqual({ ids: ["R1", "R2"] });
+    expect(tokens).toEqual(["one", "two", "two"]);
+  });
+
+  it("does not fail over when an API key is set, since Claude Code uses the key", async () => {
+    const tokens: string[] = [];
+    const runtime = await scriptedPool(accountHarness(() => true, tokens), { ...CLAUDE_ACCOUNTS, ANTHROPIC_API_KEY: "key" }).get("claude");
+    expect(runtime.accounts).toBeUndefined();
+    await expect(runPhase(phaseOptions(runtime))).rejects.toThrow(/hit an API rate limit/);
+    expect(tokens).toEqual(["one"]);
   });
 
   it("fails fast without retry on a rate-limited turn, even if a degraded submission arrived", async () => {
