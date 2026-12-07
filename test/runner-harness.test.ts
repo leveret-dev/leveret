@@ -237,6 +237,59 @@ describe("runPhase through a harness", () => {
     expect(harness.opened).toHaveLength(1);
   });
 
+  it("moves to the next Claude account after a rate-limited turn, for the rest of the review, until none is left", async () => {
+    const tokens: string[] = [];
+    const harness: Harness = {
+      id: "claude",
+      async open(openOpts) {
+        const token = openOpts.env.CLAUDE_CODE_OAUTH_TOKEN ?? "";
+        tokens.push(token);
+        const inner = await scripted(async (turn) => { await turn.call("leveret_submit_phase", { ids: ["R1", "R2"] }); }).open(openOpts);
+        return {
+          async *runTurn(prompt, signal) {
+            if (token !== "three") {
+              yield { type: "terminal", status: "failed", error: "Claude API rate limit rejected (five_hour)", rateLimited: true, usage: { input: 0, cachedInput: 0, output: 0 } };
+              return;
+            }
+            yield* inner.runTurn(prompt, signal);
+          },
+          close: () => inner.close(),
+        };
+      },
+    };
+    const env = { PATH: "/usr/bin:/bin", CLAUDE_CODE_OAUTH_TOKEN: "one", CLAUDE_CODE_OAUTH_TOKEN_2: "two", CLAUDE_CODE_OAUTH_TOKEN_3: "three" };
+    const pool = new HarnessPool({ checkout: scratch("leveret-runner-checkout-"), docs: {}, runtime: "docker", startContainer: fakeStartContainer(), env, factory: () => harness });
+    pools.push(pool);
+    const runtime = await pool.get("claude");
+    await expect(runPhase(phaseOptions(runtime))).resolves.toEqual({ ids: ["R1", "R2"] });
+    expect(tokens).toEqual(["one", "two", "three"]);
+    // A later phase starts on the account that worked; with no spare left, its rate limit fails the phase.
+    await expect(runPhase(phaseOptions(runtime))).resolves.toEqual({ ids: ["R1", "R2"] });
+    expect(tokens.at(-1)).toBe("three");
+    expect(runtime.spareAccounts).toEqual([]);
+  });
+
+  it("fails the phase once every Claude account is rate-limited", async () => {
+    const tokens: string[] = [];
+    const harness: Harness = {
+      id: "claude",
+      async open(openOpts) {
+        tokens.push(openOpts.env.CLAUDE_CODE_OAUTH_TOKEN ?? "");
+        return {
+          async *runTurn() {
+            yield { type: "terminal", status: "failed", error: "Claude API rate limit rejected (seven_day)", rateLimited: true, usage: { input: 0, cachedInput: 0, output: 0 } };
+          },
+          async close() {},
+        };
+      },
+    };
+    const env = { PATH: "/usr/bin:/bin", CLAUDE_CODE_OAUTH_TOKEN: "one", CLAUDE_CODE_OAUTH_TOKEN_2: "two" };
+    const pool = new HarnessPool({ checkout: scratch("leveret-runner-checkout-"), docs: {}, runtime: "docker", startContainer: fakeStartContainer(), env, factory: () => harness });
+    pools.push(pool);
+    await expect(runPhase(phaseOptions(await pool.get("claude")))).rejects.toThrow(/phase review hit an API rate limit: Claude API rate limit rejected \(seven_day\)/);
+    expect(tokens).toEqual(["one", "two"]);
+  });
+
   it("fails fast without retry on a rate-limited turn, even if a degraded submission arrived", async () => {
     let turns = 0;
     const rateLimitedHarness: Harness = {

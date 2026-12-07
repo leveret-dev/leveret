@@ -68,7 +68,7 @@ import {
   type SpecializedDiscoveryResult,
 } from "./discovery-legs.js";
 import { addUsage, HARNESS_IDS, ZERO_USAGE, type Harness, type HarnessEvent, type ProcessLauncher, type Usage } from "./harness.js";
-import { checkEffort, DEFAULT_HARNESS, DEFAULT_MODELS, HARNESS_LOGIN_VARS, HARNESS_PROVIDER_HOSTS, HARNESS_SETTINGS_DIR, harnessEnv, harnessTelemetry } from "./harness-env.js";
+import { checkEffort, claudeAccounts, DEFAULT_HARNESS, DEFAULT_MODELS, HARNESS_LOGIN_VARS, HARNESS_PROVIDER_HOSTS, HARNESS_SETTINGS_DIR, harnessEnv, harnessTelemetry } from "./harness-env.js";
 import { ClaudeHarness } from "./harness-claude.js";
 import { CodexHarness } from "./harness-codex.js";
 import { grokConfig, GrokHarness } from "./harness-grok.js";
@@ -462,6 +462,8 @@ export interface HarnessRuntime {
   login?: LoginCopy;
   /** The harness process's environment allowlist. */
   env: Record<string, string>;
+  /** Claude accounts still unused this review, in failover order (`CLAUDE_CODE_OAUTH_TOKEN_2`, `_3`). */
+  spareAccounts?: string[];
   /** Without web access, the container reaches only the egress proxy's allowlist and the harness's web tools are off. */
   web: Web;
 }
@@ -546,6 +548,7 @@ export class HarnessPool {
         harness: (options.factory ?? createHarness)(id, container.launcher),
         mcpCommand,
         env: { ...harnessEnv(id, env), ...(container.egress ? EGRESS_PROXY_ENV : {}) },
+        ...(id === "claude" && claudeAccounts(env).length > 1 ? { spareAccounts: claudeAccounts(env).slice(1) } : {}),
       };
     } catch (error) {
       await container?.stop();
@@ -666,6 +669,19 @@ function measuredTool(tool: LeveretTool, options: RunPhaseOptions, attempt: numb
  */
 let socketCount = 0;
 
+/**
+ * After a rate-limited turn on `used`, moves the runtime to the next spare Claude account, for this and every later
+ * phase. False when none is left; true without a move when a concurrent leg already moved past `used`.
+ */
+function nextAccount(runtime: HarnessRuntime, used: string | undefined): boolean {
+  if (!used) return false;
+  if (runtime.env.CLAUDE_CODE_OAUTH_TOKEN !== used) return true;
+  const next = runtime.spareAccounts?.shift();
+  if (!next) return false;
+  runtime.env = { ...runtime.env, CLAUDE_CODE_OAUTH_TOKEN: next };
+  return true;
+}
+
 export async function runPhase(options: RunPhaseOptions): Promise<unknown> {
   const phaseDeadline = Date.now() + options.deadlineMs;
   const { runtime, route } = options;
@@ -673,9 +689,11 @@ export async function runPhase(options: RunPhaseOptions): Promise<unknown> {
   // The turn prompt: the phase's instructions, then its input, after the standing instructions when work/ has no file for them.
   const prompt = runtime.run.turnPrompt(`${options.instructions}\n${options.prompt}`);
   const promptSha = sha256(prompt);
-  for (let attempt = 1; attempt <= 2; attempt++) {
+  let attempts = 2;
+  for (let attempt = 1; attempt <= attempts; attempt++) {
     if (options.attemptCounter) options.attemptCounter.count = attempt;
     const context = { phase: options.phase, attempt };
+    const account = runtime.env.CLAUDE_CODE_OAUTH_TOKEN;
     let submitted = false;
     /** Set once the attempt has failed: a later submission would be accepted and then discarded. */
     let failed = false;
@@ -797,7 +815,13 @@ export async function runPhase(options: RunPhaseOptions): Promise<unknown> {
         ? new Error(`phase ${options.phase} hit an API rate limit${terminal.error ? `: ${terminal.error}` : ""}`)
         : error;
       await options.audit?.record("lifecycle", "attempt_failed", { error: reported, assistant_text: assistantText, ...(terminal?.rateLimited ? { rate_limited: true } : {}) }, context);
-      if (options.signal?.aborted || error instanceof PhaseDeadlineError || terminal?.rateLimited || attempt === 2) throw reported;
+      const stopped = options.signal?.aborted || error instanceof PhaseDeadlineError;
+      if (!stopped && terminal?.rateLimited && nextAccount(runtime, account)) {
+        await options.audit?.record("lifecycle", "account_failover", { harness: runtime.id, spare_accounts: runtime.spareAccounts?.length ?? 0 }, context);
+        attempts++;
+        continue;
+      }
+      if (stopped || terminal?.rateLimited || attempt === attempts) throw reported;
     } finally {
       clearTimeout(graceTimer);
       await drainTerminal();

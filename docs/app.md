@@ -397,7 +397,12 @@ rotation is written back.
 API keys pass through to the harness from the server's environment:
 `ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN` (Claude Code), `CODEX_API_KEY` or
 `OPENAI_API_KEY` (Codex), `XAI_API_KEY` (Grok Build), `GEMINI_API_KEY`
-(Antigravity). Without any of the harness's variables, the runner gives the harness a
+(Antigravity). Up to two more Claude subscription accounts go in
+`CLAUDE_CODE_OAUTH_TOKEN_2` and `CLAUDE_CODE_OAUTH_TOKEN_3` (each from `claude setup-token`):
+the harness gets only the first; when a phase hits a usage or rate limit, the review
+retries that phase on the next account and stays on it for its remaining phases. Each
+review starts again on the first account. `ANTHROPIC_API_KEY` disables the failover.
+Without any of the harness's variables, the runner gives the harness a
 private copy of the host's subscription login file in its per-run home:
 
 | harness | login file | override |

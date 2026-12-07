@@ -29,6 +29,13 @@ describe("harnessEnv", () => {
     expect(harnessEnv("antigravity", host)).toEqual({ PATH: "/usr/bin", LANG: "C.UTF-8", TZ: "UTC", GEMINI_API_KEY: "m", LEVERET_ANTIGRAVITY_TELEMETRY: "on" });
   });
 
+  it("passes only the first Claude account's token, and none of the spare ones", () => {
+    const accounts = { CLAUDE_CODE_OAUTH_TOKEN_2: "two", CLAUDE_CODE_OAUTH_TOKEN_3: "three" };
+    expect(harnessEnv("claude", { CLAUDE_CODE_OAUTH_TOKEN: "one", ...accounts })).toEqual({ CLAUDE_CODE_OAUTH_TOKEN: "one" });
+    expect(harnessEnv("claude", accounts)).toEqual({ CLAUDE_CODE_OAUTH_TOKEN: "two" });
+    expect(harnessEnv("codex", { CLAUDE_CODE_OAUTH_TOKEN: "one", ...accounts })).toEqual({});
+  });
+
   it("leaves telemetry to the harness unless LEVERET_<HARNESS>_TELEMETRY forces it, and refuses any other value", () => {
     const quiet = { DISABLE_TELEMETRY: "1", DISABLE_ERROR_REPORTING: "1" };
     for (const off of ["off", "false", "0", "OFF"]) {
