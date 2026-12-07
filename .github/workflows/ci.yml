@@ -1,0 +1,45 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      LEVERET_CONTAINER_RUNTIME: docker
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26
+          cache: npm
+      # The inspector targets JVM 25; inspect-java.test.ts runs its built distribution.
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: 25
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+      - run: npm ci
+      - run: npm run build:all
+      # The engine tests run every scan engine from the tools volume, in the harness image, as reviews do.
+      - run: npm run container:build
+      - run: node dist/runner/serena-install.js install go
+      - run: npm test
+      - run: npm run test:inspect
+      - name: shellspec
+        run: |
+          git clone -q --depth 1 --branch 0.28.1 https://github.com/shellspec/shellspec "$RUNNER_TEMP/shellspec"
+          "$RUNNER_TEMP/shellspec/shellspec"
