@@ -34,6 +34,8 @@ describe("harnessEnv", () => {
     expect(harnessEnv("claude", { CLAUDE_CODE_OAUTH_TOKEN: "one", ...accounts })).toEqual({ CLAUDE_CODE_OAUTH_TOKEN: "one" });
     expect(harnessEnv("claude", accounts)).toEqual({ CLAUDE_CODE_OAUTH_TOKEN: "two" });
     expect(harnessEnv("codex", { CLAUDE_CODE_OAUTH_TOKEN: "one", ...accounts })).toEqual({});
+    // With an API key the spare tokens stay out: Claude Code uses the key.
+    expect(harnessEnv("claude", { ANTHROPIC_API_KEY: "a", ...accounts })).toEqual({ ANTHROPIC_API_KEY: "a" });
   });
 
   it("leaves telemetry to the harness unless LEVERET_<HARNESS>_TELEMETRY forces it, and refuses any other value", () => {
