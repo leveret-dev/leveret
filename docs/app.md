@@ -266,7 +266,7 @@ The pieces, top to bottom:
   harness's small model (Claude Code: `haiku`, Codex: `gpt-6-luna`); a harness with no known small model
   needs both pools. Each scout, lens and the selection run in a container of
   their own that the runner removes when the step is done, at most
-  `LEVERET_DISCOVERY_CONCURRENCY` at once (default 3, `bounded-concurrent/v1` by
+  `LEVERET_DISCOVERY_CONCURRENCY` at once (default 9, `bounded-concurrent/v1` by
   default); then one merge session (`merge` pool) and one probe session per twenty merged
   entries (`probe` pool), whose verdicts are the published findings (`confirmed`,
   `suspicious` and `cleanup` are reported). Without a `merge` or `probe` pool, that step
@@ -452,7 +452,7 @@ configuration file's `review.harness`, `review.model` and `review.effort` as the
 | `--discovery-mode` | `LEVERET_DISCOVERY_MODE` | `single` |
 | `--discovery-scheduler` | `LEVERET_DISCOVERY_SCHEDULER` | `serial/v1` |
 | `--discovery-scheduler` (`lenses/v1`) | `LEVERET_DISCOVERY_SCHEDULER` | `bounded-concurrent/v1` |
-| `--discovery-concurrency` | `LEVERET_DISCOVERY_CONCURRENCY` | `3` (1 to 16; `bounded-concurrent/v1` only). In `lenses/v1` it also caps the live lens containers: with `LEVERET_CONTAINER_MEMORY` each, plus the verifier's and Serena's, they must fit the host |
+| `--discovery-concurrency` | `LEVERET_DISCOVERY_CONCURRENCY` | `9` in `lenses/v1`, otherwise `3` (1 to 16; `bounded-concurrent/v1` only). In `lenses/v1` it also caps the live lens containers: with `LEVERET_CONTAINER_MEMORY` each, plus the verifier's and Serena's, they must fit the host |
 | `--docs name=path` | none | none; repeatable, mounts local documentation read-only |
 | `--web` | `LEVERET_WEB` | `on` for every agent (`off`: see [Web access](#web-access)) |
 | `--web-agent name=on\|off` | `LEVERET_WEB_AGENTS` (comma list, `verifier=off,correctness=off`) | none; repeatable, overrides `--web` for one agent |

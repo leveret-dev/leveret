@@ -218,8 +218,8 @@ export function runtimeConfig(params: RunnerParams, env: Record<string, string |
     effort: effort as ModelRoute["effort"],
     deadlineMs,
     discoveryMode: mode,
-    // lenses run side by side unless the host says otherwise
-    discoveryScheduler: discoveryScheduler(params.discoveryScheduler ?? env.LEVERET_DISCOVERY_SCHEDULER, params.discoveryConcurrency ?? env.LEVERET_DISCOVERY_CONCURRENCY, mode === LENS_DISCOVERY.id ? "bounded-concurrent/v1" : "serial/v1"),
+    // lenses run side by side unless the host says otherwise: 9 at a time runs the 17 lenses in at most two rounds
+    discoveryScheduler: discoveryScheduler(params.discoveryScheduler ?? env.LEVERET_DISCOVERY_SCHEDULER, params.discoveryConcurrency ?? env.LEVERET_DISCOVERY_CONCURRENCY ?? (mode === LENS_DISCOVERY.id ? "9" : undefined), mode === LENS_DISCOVERY.id ? "bounded-concurrent/v1" : "serial/v1"),
     ...(containerRuntime ? { containerRuntime } : {}),
     docs: parseDocs(params.docs ?? [], cwd),
     web: operatorWeb(params, env),

@@ -70,6 +70,8 @@ describe("specialized discovery", () => {
   it("keeps discovery and scheduling host-owned and separate", () => {
     expect(discoveryMode(undefined)).toBe("single");
     expect(runtimeConfig({}, {})).toMatchObject({ discoveryMode: "single", discoveryScheduler: { id: "serial/v1", concurrency_bound: 1 } });
+    expect(runtimeConfig({ discoveryMode: "lenses/v1" }, {})).toMatchObject({ discoveryScheduler: { id: "bounded-concurrent/v1", concurrency_bound: 9 } });
+    expect(runtimeConfig({ discoveryMode: "specialized/v1", discoveryScheduler: "bounded-concurrent/v1" }, {})).toMatchObject({ discoveryScheduler: { concurrency_bound: 3 } });
     expect(runtimeConfig({ discoveryMode: "specialized/v1", discoveryScheduler: "bounded-concurrent/v1", discoveryConcurrency: "2" }, {})).toMatchObject({ discoveryMode: "specialized/v1", discoveryScheduler: { id: "bounded-concurrent/v1", concurrency_bound: 2 } });
     expect(SPECIALIZED_DISCOVERY).toMatchObject({ requiredLegs: ["correctness", "test-honesty", "contract-operability"], verifier: { count: 1 } });
     expect(() => discoveryMode("from-pr")).toThrow(/invalid discovery mode/);
