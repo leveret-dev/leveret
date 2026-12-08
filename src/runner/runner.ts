@@ -207,7 +207,7 @@ export function runtimeConfig(params: RunnerParams, env: Record<string, string |
   // without one, the harness runs its own default model
   const model = params.model;
   if (model === "") throw new Error("--model needs a value: leave it out for the harness's default");
-  const effort = params.effort ?? "high";
+  const effort = params.effort ?? "medium";
   if (!EFFORT_LEVELS.includes(effort as Effort)) throw new Error(`--effort must be one of ${EFFORT_LEVELS.join(", ")}, not ${effort}`);
   for (const id of HARNESS_IDS) harnessTelemetry(id, env);
   const containerRuntime = params.containerRuntime ?? env.LEVERET_CONTAINER_RUNTIME;

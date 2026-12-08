@@ -80,7 +80,7 @@ describe("runner configuration and tools", () => {
   it("defaults to Codex on its own default model in a container, and takes the route from flags", () => {
     expect(runtimeConfig({}, {})).toMatchObject({
       harness: "codex",
-      effort: "high",
+      effort: "medium",
       deadlineMs: 30 * 60_000,
       docs: {},
       discoveryMode: "single",

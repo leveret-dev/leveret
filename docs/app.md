@@ -442,7 +442,7 @@ configuration file's `review.harness`, `review.model` and `review.effort` as the
 | --- | --- | --- |
 | `--harness` | none | `codex` (`claude`, `codex`, `grok`, `antigravity`) |
 | `--model` | none | the harness's own default model |
-| `--effort` | none | `high` (`off`, `minimal`, `low`, `medium`, `high`, `xhigh` or `max`, mapped to the harness's nearest level) |
+| `--effort` | none | `medium` (`off`, `minimal`, `low`, `medium`, `high`, `xhigh` or `max`, mapped to the harness's nearest level) |
 | `--max-time` | `LEVERET_RUNNER_MAX_TIME` | `30m` per phase |
 | `--container-runtime` | `LEVERET_CONTAINER_RUNTIME` | detected: `podman`, then `docker` |
 | none | `LEVERET_CLAUDE_AUTOUPDATE`, `LEVERET_CODEX_AUTOUPDATE`, `LEVERET_GROK_AUTOUPDATE`, `LEVERET_ANTIGRAVITY_AUTOUPDATE` | `never`; `hourly` or `daily` makes the App server run `leveret-harness install <harness>` on that interval (any other value refuses to start) |
