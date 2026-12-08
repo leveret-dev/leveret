@@ -1239,6 +1239,7 @@ export async function runReview(options: ReviewOptions): Promise<void> {
       });
       reviewOutput = parseReviewOutput(review);
     } else {
+      const changeFiles = new Set(evidence.manifest.files.map((file) => file.path));
       specialized = await runSpecializedDiscovery(
         // the legs are assigned only the files in scope; the whole change stays readable through the tools
         scope ? { ...evidence.manifest, files: evidence.manifest.files.filter((file) => scope.files.includes(file.path)) } : evidence.manifest,
@@ -1249,7 +1250,7 @@ export async function runReview(options: ReviewOptions): Promise<void> {
           const tools = selectPhaseTools(bundle!.tools, plan.definition.requiredTools, plan.definition.optionalTools);
           const submission: PhaseSubmission = {
             ...discoveryLegSubmission,
-            parse: (value) => parseDiscoveryLegOutput(plan, value),
+            parse: (value) => parseDiscoveryLegOutput(plan, value, scope ? changeFiles : undefined),
           };
           const toolIdentity = phaseToolIdentityWithSubmission(tools, submission);
           const legSystemPrompt = buildPhaseInstructions(toolIdentity.names, plan.definition.systemPrompt);

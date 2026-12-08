@@ -331,7 +331,11 @@ export function phaseToolIdentity(tools: LeveretTool[]): { names: string[]; sche
   return { names: inventory.map((item) => item.name), schema_sha256: hash(inventory) };
 }
 
-export function parseDiscoveryLegOutput(plan: DiscoveryLegPlan, output: unknown): LocalDiscoveryOutput {
+/**
+ * `inDiffFiles` is where an in-diff concern may point: the leg's own files by default; an incremental review passes
+ * the whole change, since a new edit can break an already-reviewed hunk outside the leg's assignment.
+ */
+export function parseDiscoveryLegOutput(plan: DiscoveryLegPlan, output: unknown, inDiffFiles: ReadonlySet<string> = new Set(plan.assignedFiles)): LocalDiscoveryOutput {
   let normalized: unknown = output;
   if (output && typeof output === "object" && !Array.isArray(output)) {
     const record = output as Record<string, unknown>;
@@ -370,7 +374,7 @@ export function parseDiscoveryLegOutput(plan: DiscoveryLegPlan, output: unknown)
   const assigned = new Set(plan.assignedFiles);
   for (const file of coverageFiles) if (!assigned.has(file)) throw new Error(`${plan.definition.id} leg returned foreign coverage file ${file}`);
   for (const concern of parsed.concerns) {
-    if (concern.scope === "in-diff" && !assigned.has(concern.file)) throw new Error(`${plan.definition.id} leg returned foreign in-diff concern file ${concern.file}`);
+    if (concern.scope === "in-diff" && !inDiffFiles.has(concern.file)) throw new Error(`${plan.definition.id} leg returned foreign in-diff concern file ${concern.file}`);
   }
   const covered = new Set(coverageFiles);
   for (const file of plan.assignedFiles) if (!covered.has(file)) throw new Error(`${plan.definition.id} leg omitted assigned file ${file}`);

@@ -110,6 +110,7 @@ export async function fetchReviewThreads(
               isResolved
               path
               line
+              originalLine
               comments(first: 1) { nodes { databaseId author { login } body } }
             }
           }

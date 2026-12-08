@@ -121,6 +121,11 @@ describe("specialized discovery", () => {
     expect(order).toEqual(["start:correctness", "end:correctness", "start:test-honesty", "end:test-honesty", "start:contract-operability", "end:contract-operability"]);
     const firstPlan = buildDiscoveryLegPlans(manifest, evidencePack, guidance, { mode: "diff-only", availability: "unavailable" })[0]!;
     expect(() => parseDiscoveryLegOutput(firstPlan, { leg_id: "foreign", concerns: [], coverage: disclosureFor(firstPlan) })).toThrow(/foreign leg ID/);
+    // an incremental review's legs may report an in-diff concern anywhere in the change, not only in their files
+    const elsewhere = { leg_id: firstPlan.definition.id, concerns: [{ id: "R1", file: "src/elsewhere.ts", range: { start: 1, end: 1 }, title: "x", claim: "x", impact: "x", evidence_hint: "x", scope: "in-diff", evidence_ids: [] }], coverage: disclosureFor(firstPlan) };
+    expect(() => parseDiscoveryLegOutput(firstPlan, elsewhere)).toThrow(/foreign in-diff concern file src\/elsewhere.ts/);
+    expect(parseDiscoveryLegOutput(firstPlan, elsewhere, new Set([...firstPlan.assignedFiles, "src/elsewhere.ts"])).concerns[0]!.file).toBe("src/elsewhere.ts");
+    expect(() => parseDiscoveryLegOutput(firstPlan, elsewhere, new Set(firstPlan.assignedFiles))).toThrow(/foreign in-diff concern/);
     expect(parseDiscoveryLegOutput(firstPlan, {
       leg_id: `${firstPlan.definition.id}/v${firstPlan.definition.version}`,
       concerns: [],

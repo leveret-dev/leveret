@@ -223,7 +223,13 @@ describe("scopeLifecycle", () => {
     expect(result.carried).toEqual([outside, inside]);
     expect(scopeLifecycle({ ...scope, mode: "full" }, lifecycle, [outside, inside])).toEqual({ lifecycle, carried: [] });
     // a thread the verifier resolved at a carried finding's location carries it as resolved, so a regression reopens
-    expect(scopeLifecycle(scope, lifecycle, [outside, inside], [{ file: "b.ts", line: 7 }]).carried)
+    expect(scopeLifecycle(scope, lifecycle, [outside, inside], [{ path: "b.ts", line: 7 }]).carried)
       .toEqual([outside, { finding: inside.finding, state: "resolved" }]);
+    // the thread moved with the code, or went outdated: the line it was opened at still names the finding
+    for (const line of [9, null]) {
+      expect(scopeLifecycle(scope, lifecycle, [outside, inside], [{ path: "b.ts", line, originalLine: 7 }]).carried)
+        .toEqual([outside, { finding: inside.finding, state: "resolved" }]);
+    }
+    expect(scopeLifecycle(scope, lifecycle, [outside, inside], [{ path: "b.ts", line: 9, originalLine: 8 }]).carried).toEqual([outside, inside]);
   });
 });

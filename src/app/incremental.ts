@@ -7,6 +7,8 @@ export interface PriorFinding {
   threadId: string;
   path: string;
   line: number | null;
+  /** the line the thread was opened at, which outdated threads keep */
+  originalLine?: number | null;
   excerpt: string;
   /** numeric id of the thread's first comment, for REST replies */
   commentId?: number;
@@ -22,6 +24,7 @@ interface ThreadsResponse {
             isResolved: boolean;
             path: string | null;
             line: number | null;
+            originalLine?: number | null;
             comments?: { nodes?: { databaseId?: number; author?: { login?: string } | null; body?: string }[] };
           }[];
         };
@@ -47,6 +50,7 @@ export function parsePriorThreads(res: ThreadsResponse, botLogin: string): Prior
       threadId: t.id,
       path: t.path ?? "",
       line: t.line,
+      originalLine: t.originalLine ?? null,
       excerpt: (first.body ?? "").slice(0, 400),
       ...(first.databaseId ? { commentId: first.databaseId } : {}),
     });

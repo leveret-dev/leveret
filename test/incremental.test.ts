@@ -51,7 +51,7 @@ describe("parsePriorThreads", () => {
   it("keeps only the bot's own unresolved threads", () => {
     const prior = parsePriorThreads(gql, "andrebrait-s-leveret[bot]");
     expect(prior).toHaveLength(1);
-    expect(prior[0]).toMatchObject({ threadId: "T1", path: "src/util/retry.ts", line: 11 });
+    expect(prior[0]).toMatchObject({ threadId: "T1", path: "src/util/retry.ts", line: 11, originalLine: null });
     expect(prior[0]!.excerpt).toContain("one extra invocation");
   });
 });
