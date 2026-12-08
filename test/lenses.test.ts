@@ -111,7 +111,7 @@ describe("merge and probe", () => {
     expect(() => parseMerge({ entries: [entries[1], entries[0]] }, reports)).toThrow("entry 1 must be M1, not M2");
     expect(() => parseMerge({ entries: [...entries, entry("M3", [{ lens: "cleanup", candidate: "C1" }])] }, reports)).toThrow("M3 cites unknown candidate cleanup/C1");
     // one candidate in two entries would publish it twice
-    expect(() => parseMerge({ entries: [...entries, entry("M3", [{ lens: "security", candidate: "C2" }])] }, reports)).toThrow("M3 cites security/C2, already in another entry");
+    expect(() => parseMerge({ entries: [...entries, entry("M3", [{ lens: "security", candidate: "C2" }])] }, reports)).toThrow("M3 cites security/C2, already merged");
   });
 
   it("accepts a probe that gives every entry of its slice a row, splitting allowed, and no other", () => {
@@ -123,7 +123,7 @@ describe("merge and probe", () => {
     expect(() => parseProbe({ rows: [row("M1"), row("M1"), row("M2")] }, slice)).toThrow("duplicate row M1");
     expect(() => parseProbe({ rows: [row("M1", "confirmed"), row("M2")] }, slice)).toThrow("impact");
     // a row for the whole entry and a row for a part of it would publish the finding twice
-    expect(() => parseProbe({ rows: [row("M1"), row("M2"), row("M2a")] }, slice)).toThrow("M2");
+    expect(() => parseProbe({ rows: [row("M1"), row("M2"), row("M2a")] }, slice)).toThrow("row M2a splits M2");
   });
 
   it("probes in slices of twenty", () => {
@@ -154,7 +154,8 @@ describe("merge and probe", () => {
       { file: "src/a.ts", verdict: "findings" },
       { file: "src/b.ts", verdict: "considered-fine" },
       { file: "src/elsewhere.ts", verdict: "findings" },
-    ]);    // a file whose findings were all priced is not called fine
+    ]);
+    // a file whose findings were all priced is not called fine
     expect(lensFindings(entries, [row("M1", "declinable", "src/b.ts"), row("M2", "disclosed", "src/a.ts"), row("M3", "confirmed", "src/a.ts", "Low")], ["src/a.ts", "src/b.ts"]).priced).toEqual(new Set(["src/b.ts"]));
   });
 });

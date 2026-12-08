@@ -981,6 +981,8 @@ export interface LensResult {
   coverage: Array<{ lens: string; outcome: string }>;
   runs: LensRun[];
   wall_duration_ms: number;
+  /** Selection, every scout and lens, the merge and every probe slice, end to end. */
+  summed_worker_compute_ms: number;
 }
 
 /**
@@ -1103,12 +1105,14 @@ export async function runLenses(options: LensOptions): Promise<LensResult> {
   const reports = new Map(selected.map((lens, index) => [lens.name, discovery.outputs[index]!]));
   const candidates = [...reports.values()].reduce((sum, report) => sum + report.candidates.length, 0);
   const mergeSubmission = zodPhaseSubmission(mergeSchema, (value) => parseMerge(value, reports));
+  const mergeStarted = performance.now();
   const entries = candidates === 0 ? [] : await options.run("merge", "verifier", {
     prompt: `${options.brief}\n\n## Lens reports\n${JSON.stringify(Object.fromEntries(reports), null, 1)}`,
     instructions: instructions(mergeSubmission, mergeRole(set)),
     tools,
     submission: mergeSubmission,
   }) as MergedEntry[];
+  const mergeMs = candidates === 0 ? 0 : Math.max(0, performance.now() - mergeStarted);
   const merged = JSON.stringify(entries, null, 1);
   const probed = await runScheduled(probeSlices(entries), options.scheduler, async (slice, _index, signal) => {
     const first = slice[0]!.id;
@@ -1160,6 +1164,7 @@ export async function runLenses(options: LensOptions): Promise<LensResult> {
     coverage,
     runs,
     wall_duration_ms: Math.max(0, performance.now() - started),
+    summed_worker_compute_ms: selection.duration_ms + discovery.summed_worker_compute_ms + mergeMs + probed.summed_worker_compute_ms,
   };
 }
 
@@ -1872,7 +1877,7 @@ export async function runReview(options: ReviewOptions): Promise<void> {
         publication_ms: null,
         wall_ms: Math.max(0, performance.now() - wallStartedAt),
         summed_worker_compute_ms: (specialized?.execution.summed_worker_compute_ms
-          ?? (lenses ? lenses.runs.reduce((sum, run) => sum + run.duration_ms + run.prewalk.duration_ms, lenses.selection.duration_ms) : discoveryDurationMs)) + verificationDurationMs,
+          ?? lenses?.summed_worker_compute_ms ?? discoveryDurationMs) + verificationDurationMs,
       },
     };
     out.post_walk_leads = {

@@ -109,7 +109,7 @@ export function parseMerge(value: unknown, reports: ReadonlyMap<string, LensRepo
     for (const { lens, candidate } of entry.sources) {
       const key = `${lens}/${candidate}`;
       if (!reports.get(lens)?.candidates.some((item) => item.id === candidate)) gaps.push(`${entry.id} cites unknown candidate ${key}`);
-      else if (cited.has(key)) gaps.push(`${entry.id} cites ${key}, already in another entry`);
+      else if (cited.has(key)) gaps.push(`${entry.id} cites ${key}, already merged`);
       cited.add(key);
       unmerged.delete(key);
     }

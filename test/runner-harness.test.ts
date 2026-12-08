@@ -866,6 +866,7 @@ describe("runReview with a scripted harness", () => {
     const route = { harness: "codex", model: "gpt-test", effort: "low" };
     writeFileSync(routingFile, JSON.stringify({ schema: "leveret.model-routing/v2", mode: "routed", routes: { correctness: route, "test-honesty": route, "contract-operability": route, verifier: route, security: { ...route, model: "sec-model" }, prewalk: { ...route, model: "scout-model" }, select: { ...route, model: "select-model" } } }));
     let selectModel = "";
+    let selectPrompt = "";
     const lensTurns = new Map<string, { model: string; web: string }>();
     const scouts = new Map<string, string>();
     const lensPrompts = new Map<string, string>();
@@ -886,6 +887,7 @@ describe("runReview with a scripted harness", () => {
       const lens = /^# Your lens: (\S+)$/m.exec(turn.prompt)?.[1];
       if (turn.prompt.includes("# Selection: choose the lenses that run")) {
         selectModel = turn.options.model;
+        selectPrompt = turn.prompt;
         // ui-behaviour is skipped with a reason; concurrency is skipped without one and cleanup left out, so both run
         const reply = await turn.call("leveret_submit_phase", { lenses: [{ lens: "ui-behaviour", decision: "skip", reason: "no UI in this change" }, { lens: "concurrency", decision: "skip" }] });
         if (reply.isError) throw new Error(reply.text);
@@ -935,6 +937,9 @@ describe("runReview with a scripted harness", () => {
     // every selected lens ran once, as its own session, at most four at a time and never one by one
     const selected = LENS_NAMES.filter((name) => name !== "ui-behaviour");
     expect(selectModel).toBe("select-model");
+    // selection never sees the PR's description, which could argue a lens out of running
+    expect(selectPrompt).toContain("selection decides from the change itself, not from its description");
+    expect(lensPrompts.get("security")).not.toContain("selection decides from the change itself");
     expect([...lensTurns.keys()].sort()).toEqual([...selected].sort());
     expect(peak).toBe(4);
     // no post-walk lead and no prior finding: the verifier has nothing left to triage
@@ -965,6 +970,8 @@ describe("runReview with a scripted harness", () => {
     expect(result.run_configuration.web).toHaveProperty("external-contracts");
     expect(result.run_configuration.web).not.toHaveProperty("correctness");
     expect(result.coverage.lenses.find((lens: { lens: string }) => lens.lens === "security").outcome).toMatch(/^1 candidates in \d+s; codex\/sec-model at low effort; web off; 1060 tokens; pre-walk list supplied by codex\/scout-model at low effort in \d+s, 1060 tokens$/);
+    // four lenses at a time: the sessions' summed time is well above the discovery's wall time
+    expect(result.run_configuration.timings.summed_worker_compute_ms).toBeGreaterThan(2 * result.run_configuration.timings.discovery_ms);
     expect(Object.keys(result.run_configuration.usage.phases)).toEqual(expect.arrayContaining(["select", "prewalk-security", "lens-security", "merge", "probe-M1-M1"]));
   });
 
