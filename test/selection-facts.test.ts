@@ -147,7 +147,8 @@ describe("selection facts", () => {
       { "script.sh": null, "guide.md": `${script}rm -rf /\n`, "test/a.spec.ts": null, "notes.md": "it('a', () => {});\n".repeat(4) },
     );
     expect(result.labels["guide.md"]).toBe("uncertain");
-    expect(result.labels["notes.md"]).toBe("uncertain");
+    expect(result.labels["notes.md"]).toBe("test");
+    expect(result.forced).toEqual(expect.arrayContaining(["test-honesty", "test-soundness"]));
     expect(result.forced).toContain("security");
   });
 
@@ -189,6 +190,14 @@ describe("selection facts", () => {
     const text = selectionFactsText(result);
     expect(text).toContain(`- "src/f0.js": vendored, no-diff (removed: generated)`);
     expect(text).toContain("- and 20 more");
+  });
+
+  it("lists every changed reading-material file", async () => {
+    const tree = Object.fromEntries(Array.from({ length: 101 }, (_, index) => [`vendor/f${index}.js`, `${index}\n`]));
+    const changed = Object.fromEntries(Object.keys(tree).map((path) => [path, "changed\n"]));
+    const text = selectionFactsText(await facts(tree, changed));
+    expect(text).toContain(`- "vendor/f100.js"`);
+    expect(text).not.toContain("more");
   });
 
   it("labels a file named __proto__", async () => {

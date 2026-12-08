@@ -141,8 +141,10 @@ export async function selectionFacts(repo: string, manifest: ChangeManifest): Pr
     if (added.length || removed.length) attributeChanges.push({ path, added, removed });
     if (!file) continue;
     const both = (mark: Mark) => before.has(mark) && after.has(mark);
-    // a rename keeps a sure label only when its old path had the same one: `script.sh` moved to `guide.md` is not docs
-    const named = file.status === "rename" && pathLabel(file.oldPath) !== pathLabel(path) ? "uncertain" : pathLabel(path);
+    // a rename keeps a sure label only when its old path had the same one: `script.sh` moved to `guide.md` is not docs,
+    // and a test moved anywhere keeps the test lenses
+    const [oldLabel, newLabel] = [file.status === "rename" ? pathLabel(file.oldPath) : pathLabel(path), pathLabel(path)];
+    const named: FileLabel = oldLabel === newLabel ? newLabel : oldLabel === "test" || newLabel === "test" ? "test" : "uncertain";
     // a file the change newly marks stays a target, whatever else marks it
     const label: FileLabel = added.length ? named
       // Git's own binary detection drops an asset only when it was one before too: text renamed to `.png` stays
@@ -162,13 +164,14 @@ export async function selectionFacts(repo: string, manifest: ChangeManifest): Pr
 /** At most `LIST_CAP` lines per list of files the change leaves alone, which a broad pattern can make every file of a large tree (the record keeps them all); changed files are listed in full, as the brief lists them anyway. */
 const LIST_CAP = 100;
 const capped = (lines: readonly string[]) => [...lines.slice(0, LIST_CAP), ...lines.length > LIST_CAP ? [`- and ${lines.length - LIST_CAP} more`] : []].join("\n");
-const list = (paths: readonly string[]) => capped(paths.map((path) => `- ${JSON.stringify(path)}`));
+const list = (paths: readonly string[]) => paths.map((path) => `- ${JSON.stringify(path)}`).join("\n");
 
 /** What every stage reads: which files are reading material, which are dropped, and what the change did to the attributes. */
 export function selectionFactsText(facts: SelectionFacts): string {
   const marked = facts.attributeChanges.filter((change) => change.added.length);
   const widened = facts.attributeChanges.filter((change) => !change.added.length);
   const outside = marked.filter((change) => !(change.path in facts.labels));
+  const widenedLine = (change: AttributeChange) => `- ${JSON.stringify(change.path)}: ${change.removed.join(", ")}`;
   const markLine = (change: AttributeChange) => `- ${JSON.stringify(change.path)}: ${change.added.join(", ")}${change.removed.length ? ` (removed: ${change.removed.join(", ")})` : ""}`;
   return [
     ...facts.readingMaterial.length ? [
@@ -188,7 +191,7 @@ export function selectionFactsText(facts: SelectionFacts): string {
         "For `security` and `project-rules`: each is a finding unless evidence clears it: a generator in the repository that produces this path, a \"generated, do not edit\" header that generator writes, or vendored content matching a known upstream version.",
       ] : [],
     ] : [],
-    ...widened.length ? ["\nMarks removed at head (noted only: they widen review):", capped(widened.map((change) => `- ${JSON.stringify(change.path)}: ${change.removed.join(", ")}`))] : [],
+    ...widened.length ? ["\nMarks removed at head (noted only: they widen review):", ...widened.filter((change) => change.path in facts.labels).map(widenedLine), capped(widened.filter((change) => !(change.path in facts.labels)).map(widenedLine))] : [],
   ].join("\n");
 }
 
