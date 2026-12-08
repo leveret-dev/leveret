@@ -175,7 +175,7 @@ describe("reviewScope", () => {
     expect(scope.interdiff).toContain('### "two\\nlines.ts" (new to the pull request)');
   });
 
-  it("truncates a large interdiff inside the file, not before it, and still names every file past the limit", async () => {
+  it("truncates a large interdiff inside the file, not before it, and still names every file past the limit, after the files that left the pull request", async () => {
     const base = git("rev-parse", "HEAD");
     git("switch", "-q", "-c", "pr");
     const old = await commit({ "zgone.ts": "gone\n" }, "empty");
@@ -187,7 +187,9 @@ describe("reviewScope", () => {
     expect(scope.interdiff).toContain("(interdiff truncated at 262144 bytes)");
     expect(scope.interdiff).toContain('### Files past the interdiff size limit');
     expect(scope.interdiff).toContain('- "small.ts" (new to the pull request)');
-    expect(scope.interdiff).toContain('- "zgone.ts" (no longer in the pull request)');
+    // a file that left the pull request comes first, where the limit cannot crowd its removed change out
+    expect(scope.interdiff.startsWith('### "zgone.ts" (no longer in the pull request)\n')).toBe(true);
+    expect(scope.interdiff).toContain("-+gone");
   });
 
   it("fetches the last reviewed head when the clone lacks it", async () => {

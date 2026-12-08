@@ -134,7 +134,8 @@ export async function reviewScope(
     from: last.head,
     head,
     files: differing,
-    interdiff: await interdiff(old, now, differing),
+    // a file that left the pull request has no current diff to read its removed change from, so it goes first
+    interdiff: await interdiff(old, now, [...differing.filter((path) => !now.has(path)), ...differing.filter((path) => now.has(path))]),
     reason: differing.length === 0 ? "the pull request's own change is unchanged since the last review" : "changes since the last review",
   };
 }
