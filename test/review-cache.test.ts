@@ -145,6 +145,15 @@ describe("host-owned review cache", () => {
     expect(await reopened.readLastCompleted()).toMatchObject({ head: fixture.base, change: { "a.ts": "diff --git a/a.ts b/a.ts" } });
   });
 
+  it("does not keep a reviewed change over the entry limit", async () => {
+    const fixture = repository();
+    const cache = await ReviewCache.open({ dataRoot: fixture.data, repoRoot: fixture.repo, repository: "owner/repo", pullRequest: 12, maxEntryBytes: 64 });
+    await cache.commitCompleted({ ...completed(fixture.base), change: { "a.ts": "x".repeat(100) } });
+    const value = await cache.readLastCompleted();
+    expect(value?.head).toBe(fixture.base);
+    expect(value).not.toHaveProperty("change");
+  });
+
   it("does not advance last-completed metadata for a discarded failed run", async () => {
     const fixture = repository();
     const boundary = await incrementalDependencyBoundary(fixture.repo, null, fixture.base);

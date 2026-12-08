@@ -17,7 +17,7 @@ import { engineIdentity, engineVersions } from "../engines/sandbox.js";
 import { projectFacts, type ProjectFacts } from "../project-facts.js";
 import { appAccess, fetchReviewThreads, makeApp, postComment, postReview, replyInThread, resolveThread, tokenAccess, updateComment, type GitHubAccess } from "./github.js";
 import { parsePriorThreads, resolvedReply, type PriorFinding } from "./incremental.js";
-import { inReviewScope, prChange, reviewScope } from "../review-scope.js";
+import { prChange, reviewScope, scopeLifecycle, unchangedSinceReview, type PrChange, type ReviewScope } from "../review-scope.js";
 import {
   convertManifestCode,
   loadCredentials,
@@ -50,7 +50,6 @@ import {
   projectFactsCacheSchema,
   scanResultCacheSchema,
   stableJson,
-  type FindingLifecycle,
   type LastCompleted,
 } from "../review-cache.js";
 
@@ -221,16 +220,25 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
       await audit?.record("repository", "cache_metadata", cache.lastCompletedDecision);
       const boundary = await incrementalDependencyBoundary(work, lastCompleted?.head ?? null, job.headSha);
       await audit?.record("repository", "incremental_range", boundary);
-      const change = await prChange(work, base, job.headSha);
-      const scope = await reviewScope(work, base, job.headSha, change, lastCompleted, (sha) =>
-        mustRun("git", ["fetch", "--quiet", "origin", sha], work, { env: gitEnv, timeoutMs: APP_CHILD_TIMEOUT_MS }));
+      // a scope that cannot be worked out costs a full review, never the review itself
+      let change: PrChange | undefined;
+      let scope: ReviewScope;
+      try {
+        change = await prChange(work, base, job.headSha);
+        scope = await reviewScope(work, base, job.headSha, change, lastCompleted, (sha) =>
+          mustRun("git", ["fetch", "--quiet", "origin", sha], work, { env: gitEnv, timeoutMs: APP_CHILD_TIMEOUT_MS }));
+      } catch (error) {
+        log.warn("review scope failed; reviewing the whole change", { err: error });
+        scope = { schema: "leveret.review-scope/v1", mode: "full", from: base, head: job.headSha, files: [], interdiff: "", reason: "the change since the last review could not be worked out" };
+      }
       await audit?.record("repository", "review_scope", scope);
-      if (scope.mode === "incremental" && scope.files.length === 0) {
+      if (unchangedSinceReview(scope)) {
         log.info("review skipped: no change since the last reviewed head", { from: scope.from });
         if (access) {
           try {
             if (ackId) await updateComment(access, job.repo, ackId, unchangedMessage(scope));
             else await postComment(access, job.repo, job.pr, unchangedMessage(scope));
+            await audit?.record("app", "publication_completed", { action: "unchanged-comment", comment_id: ackId ?? null });
           } catch (error) {
             await audit?.record("app", "publication_failed", { action: "unchanged-comment", error });
           }
@@ -484,11 +492,11 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
           grade,
         });
       });
-      const lifecycle: FindingLifecycle[] = reconcileFindings(snapshots, lastCompleted?.findings);
+      const { lifecycle, carried } = scopeLifecycle(scope, reconcileFindings(snapshots, lastCompleted?.findings), lastCompleted?.findings);
       const findingPublications = publicationDecisions(lifecycle);
       for (const publication of findingPublications) await audit?.record("app", "finding_publication_decision", publication);
       const publishedIds = new Set(findingPublications.filter((item) => item.publish).map((item) => item.id));
-      const publicationVerify: VerifyOutput = { ...verify, report: verify.report.filter((item) => publishedIds.has(item.id) && inReviewScope(scope, item)) };
+      const publicationVerify: VerifyOutput = { ...verify, report: verify.report.filter((item) => publishedIds.has(item.id)) };
       const runConfiguration = (verify.run_configuration ??= {}) as Record<string, unknown>;
       const cacheConfiguration = {
         schema: "leveret.review-cache-run/v1",
@@ -534,8 +542,8 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
         head: job.headSha,
         range: boundary.range ?? `${base}..${job.headSha}`,
         artifact_keys: {},
-        findings: lifecycle.map((item) => ({ finding: item.finding, state: item.state })),
-        change,
+        findings: [...lifecycle.map((item) => ({ finding: item.finding, state: item.state })), ...carried],
+        ...(change ? { change } : {}),
       };
       await audit?.writeResult(verify);
       const recordLeadPublication = async (published: boolean): Promise<void> => {

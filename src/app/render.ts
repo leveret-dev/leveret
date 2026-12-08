@@ -238,8 +238,8 @@ export function failMessage(err: unknown, runId?: string): string {
 export function unchangedMessage(scope: ReviewScope): string {
   return [
     `🐇 **Nothing new to review.** This push leaves the pull request's own change as it was at`,
-    `\`${scope.from.slice(0, 7)}\`, the last reviewed head (a rebase, an empty commit, or only dropped`,
-    `changes), so the previous review still stands.`,
+    `\`${scope.from.slice(0, 7)}\`, the last reviewed head (a rebase or an empty commit), so the previous`,
+    `review still stands.`,
   ].join("\n");
 }
 

@@ -1303,6 +1303,7 @@ export async function runReview(options: ReviewOptions): Promise<void> {
     const discoveryDurationMs = Math.max(0, performance.now() - discoveryStartedAt);
     const postWalkLeads = buildPostWalkLeadStream(evidencePack, guidance, {
       walkCompleted: true,
+      ...(scope ? { files: scope.files } : {}),
       evidencePackSha256: evidencePackFile.sha256,
       guidanceSha256: guidanceFile.sha256,
     });

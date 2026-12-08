@@ -559,10 +559,13 @@ export class ReviewCache {
       await atomicWrite(this.root, join(entryRoot, "current.json"), stableJson(pointer));
       artifactKeys[staged.key.artifact] = keySha256;
     }
+    // a reviewed change over the entry limit is not kept: the next review reads it from git or reviews in full
+    const { change, ...rest } = metadata;
+    const keep = change !== undefined && Buffer.byteLength(stableJson(change)) <= this.maxEntryBytes;
     const completed = lastCompletedSchema.parse({
       schema: "leveret.review-cache-last-completed/v1", version: REVIEW_CACHE_VERSION,
       repository_sha256: this.repositorySha256, pull_request: this.pullRequest,
-      ...metadata, artifact_keys: artifactKeys, completed_at: new Date().toISOString(),
+      ...rest, ...(keep ? { change } : {}), artifact_keys: artifactKeys, completed_at: new Date().toISOString(),
     });
     await atomicWrite(this.root, join(this.prRoot(), "last-completed.json"), stableJson(completed));
     this.staged.clear();

@@ -3,7 +3,8 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { inReviewScope, prChange, reviewScope } from "../src/review-scope.js";
+import { prChange, reviewScope, scopeLifecycle, unchangedSinceReview } from "../src/review-scope.js";
+import type { FindingLifecycle, FindingSnapshot } from "../src/review-cache.js";
 
 // #135: a reviewed pull request is re-reviewed only on what its own change gained since the last reviewed head.
 
@@ -40,7 +41,7 @@ describe("reviewScope", () => {
     git("switch", "-q", "-c", "pr");
     const head = await commit({ "a.ts": lines(40, { 3: "changed" }) }, "pr");
     const scope = await reviewScope(repo, base, head, await prChange(repo, base, head), null, noFetch);
-    expect(scope).toMatchObject({ mode: "full", from: base, head, files: [], reason: "first review of this pull request" });
+    expect(scope).toMatchObject({ mode: "full", from: base, head, files: ["a.ts"], reason: "no earlier completed review on record" });
   });
 
   it("scopes a plain push to the files it touched", async () => {
@@ -50,7 +51,7 @@ describe("reviewScope", () => {
     const head = await commit({ "b.ts": lines(40, { 5: "changed", 20: "fixed" }) }, "fix");
     const scope = await scopeOf(base, old, head, true);
     expect(scope).toMatchObject({ mode: "incremental", from: old, head, files: ["b.ts"] });
-    expect(scope.interdiff).toContain("### b.ts (changed)");
+    expect(scope.interdiff).toContain('### "b.ts" (changed)');
     expect(scope.interdiff).toContain("+fixed");
     expect(scope.interdiff).not.toContain("a.ts");
   });
@@ -60,13 +61,14 @@ describe("reviewScope", () => {
     const old = await commit({ "a.ts": lines(40, { 3: "changed" }) }, "pr");
     git("switch", "-q", "main");
     // the base moves next to the PR's lines and in another file
-    const base = await commit({ "a.ts": lines(40, { 6: "upstream" }), "c.ts": lines(40, { 1: "upstream" }) }, "upstream");
+    const base = await commit({ "a.ts": `inserted upstream\n${lines(40, { 6: "upstream" })}`, "c.ts": lines(40, { 1: "upstream" }) }, "upstream");
     git("switch", "-q", "pr");
     git("rebase", "-q", "main");
     const head = git("rev-parse", "HEAD");
     expect(head).not.toBe(old);
     const scope = await scopeOf(base, old, head, true);
     expect(scope).toMatchObject({ mode: "incremental", files: [], interdiff: "" });
+    expect(unchangedSinceReview(scope)).toBe(true);
   });
 
   it("scopes a rebase that also changes the PR to that change only", async () => {
@@ -79,7 +81,7 @@ describe("reviewScope", () => {
     const head = await commit({ "a.ts": lines(40, { 3: "changed again" }), "b.ts": lines(40, { 9: "new" }) }, "more");
     const scope = await scopeOf(base, old, head, true);
     expect(scope).toMatchObject({ mode: "incremental", files: ["a.ts", "b.ts"] });
-    expect(scope.interdiff).toContain("### b.ts (new to the pull request)");
+    expect(scope.interdiff).toContain('### "b.ts" (new to the pull request)');
     expect(scope.interdiff).toContain("+changed again");
     expect(scope.interdiff).not.toContain("c.ts");
   });
@@ -110,12 +112,106 @@ describe("reviewScope", () => {
     expect(await scopeOf(base, old, head, false)).toMatchObject({ mode: "incremental", files: ["c.ts"] });
   });
 
-  it("keeps in-diff findings of an incremental review to the files in scope", () => {
-    const scope = { schema: "leveret.review-scope/v1", mode: "incremental", from: "a", head: "b", files: ["b.ts"], interdiff: "", reason: "" } as const;
-    expect(inReviewScope(scope, { file: "b.ts", scope: "in-diff" })).toBe(true);
-    expect(inReviewScope(scope, { file: "a.ts", scope: "in-diff" })).toBe(false);
-    expect(inReviewScope(scope, { file: "a.ts" })).toBe(false);
-    expect(inReviewScope(scope, { file: "z.ts", scope: "out-of-diff" })).toBe(true);
-    expect(inReviewScope({ ...scope, mode: "full" }, { file: "a.ts", scope: "in-diff" })).toBe(true);
+  it("reads a type change, and an edit moved to another function", async () => {
+    const base = await commit({ "f.ts": "function first() {\n  allow();\n}\n\nfunction second() {\n  allow();\n}\n" }, "functions");
+    git("switch", "-q", "-c", "pr");
+    await rm(join(repo, "c.ts"));
+    execFileSync("ln", ["-s", "a.ts", "c.ts"], { cwd: repo });
+    const old = await commit({ "f.ts": "function first() {\n  deny();\n}\n\nfunction second() {\n  allow();\n}\n" }, "deny first");
+    expect(Object.keys(await prChange(repo, base, old)).sort()).toEqual(["c.ts", "f.ts"]);
+    const head = await commit({ "f.ts": "function first() {\n  allow();\n}\n\nfunction second() {\n  deny();\n}\n" }, "deny second");
+    expect(await scopeOf(base, old, head, true)).toMatchObject({ mode: "incremental", files: ["f.ts"] });
+  });
+
+  it("finds nothing to review after a rebase of a renamed file", async () => {
+    await commit({ "e.ts": lines(8) }, "short file");
+    git("switch", "-q", "-c", "pr");
+    git("mv", "e.ts", "d.ts");
+    const old = await commit({ "d.ts": lines(8, { 3: "changed" }) }, "rename");
+    git("switch", "-q", "main");
+    // the similarity score of the rename changes with the base, the PR's change does not
+    const base = await commit({ "e.ts": lines(16) }, "upstream append");
+    git("switch", "-q", "pr");
+    git("rebase", "-q", "main");
+    expect(await scopeOf(base, old, git("rev-parse", "HEAD"), true)).toMatchObject({ files: [], interdiff: "" });
+  });
+
+  it("finds nothing to review after a rebase that changes the source of a copied file", async () => {
+    git("switch", "-q", "-c", "pr");
+    const old = await commit({ "y.ts": `${lines(40)}extra\n` }, "copy a to y");
+    git("switch", "-q", "main");
+    const base = await commit({ "a.ts": lines(40, { 20: "upstream" }) }, "upstream");
+    git("switch", "-q", "pr");
+    git("rebase", "-q", "main");
+    expect(await scopeOf(base, old, git("rev-parse", "HEAD"), true)).toMatchObject({ files: [], interdiff: "" });
+  });
+
+  it("reviews a push that only drops a file from the change", async () => {
+    const base = git("rev-parse", "HEAD");
+    git("switch", "-q", "-c", "pr");
+    const old = await commit({ "a.ts": lines(40, { 3: "changed" }), "b.ts": lines(40, { 4: "uses a" }) }, "pr");
+    const head = await commit({ "a.ts": lines(40) }, "revert a");
+    const scope = await scopeOf(base, old, head, true);
+    expect(scope).toMatchObject({ mode: "incremental", files: ["a.ts"] });
+    expect(scope.interdiff).toContain('### "a.ts" (no longer in the pull request)');
+    expect(unchangedSinceReview(scope)).toBe(false);
+  });
+
+  it("keeps file names that are object keys, and quotes names in the interdiff", async () => {
+    const base = git("rev-parse", "HEAD");
+    git("switch", "-q", "-c", "pr");
+    const head = await commit({ ["__proto__"]: "x\n", "constructor": "y\n", "two\nlines.ts": "z\n" }, "odd names");
+    const scope = await reviewScope(repo, base, head, await prChange(repo, base, head), { head: base, change: {} }, noFetch);
+    expect(scope.files).toEqual(["__proto__", "constructor", "two\nlines.ts"]);
+    expect(scope.interdiff).toContain('### "two\\nlines.ts" (new to the pull request)');
+  });
+
+  it("truncates a large interdiff inside the file, not before it", async () => {
+    const base = git("rev-parse", "HEAD");
+    git("switch", "-q", "-c", "pr");
+    const old = await commit({}, "empty");
+    const head = await commit({ "big.ts": `${"x".repeat(100)}\n`.repeat(4000) }, "big");
+    const scope = await scopeOf(base, old, head, true);
+    expect(scope.interdiff).toContain('### "big.ts" (new to the pull request)');
+    expect(scope.interdiff).toContain("+x");
+    expect(scope.interdiff).toContain("(interdiff truncated at 262144 bytes");
+  });
+
+  it("fetches the last reviewed head when the clone lacks it", async () => {
+    const base = git("rev-parse", "HEAD");
+    git("switch", "-q", "-c", "pr");
+    const old = await commit({ "a.ts": lines(40, { 3: "changed" }) }, "pr");
+    const clone = await mkdtemp(join(tmpdir(), "leveret-scope-clone-"));
+    try {
+      git("switch", "-q", "main");
+      execFileSync("git", ["clone", "-q", "--no-local", "--single-branch", "-b", "main", repo, clone]);
+      execFileSync("git", ["-c", "user.email=t@example.invalid", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "head"], { cwd: clone });
+      const head = execFileSync("git", ["rev-parse", "HEAD"], { cwd: clone, encoding: "utf8" }).trim();
+      const fetched: string[] = [];
+      const fetch = async (sha: string): Promise<void> => { fetched.push(sha); execFileSync("git", ["fetch", "-q", "origin", "pr"], { cwd: clone }); };
+      const scope = await reviewScope(clone, base, head, await prChange(clone, base, head), { head: old }, fetch);
+      expect(fetched).toEqual([old]);
+      expect(scope).toMatchObject({ mode: "incremental", from: old, files: ["a.ts"] });
+    } finally {
+      await rm(clone, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("scopeLifecycle", () => {
+  const snapshot = (id: string, file: string) => ({ id, file }) as unknown as FindingSnapshot;
+  const scope = { schema: "leveret.review-scope/v1", mode: "incremental", from: "a", head: "b", files: ["b.ts"], interdiff: "x", reason: "" } as const;
+
+  it("carries prior findings outside an incremental scope over instead of resolving them", () => {
+    const outside = { finding: snapshot("F1", "a.ts"), state: "new" as const };
+    const inside = { finding: snapshot("F2", "b.ts"), state: "new" as const };
+    const lifecycle: FindingLifecycle[] = [
+      { finding: outside.finding, state: "resolved", previousId: "F1", reason: "" },
+      { finding: inside.finding, state: "resolved", previousId: "F2", reason: "" },
+    ];
+    const result = scopeLifecycle(scope, lifecycle, [outside, inside]);
+    expect(result.lifecycle.map((item) => item.finding.id)).toEqual(["F2"]);
+    expect(result.carried).toEqual([outside]);
+    expect(scopeLifecycle({ ...scope, mode: "full" }, lifecycle, [outside, inside])).toEqual({ lifecycle, carried: [] });
   });
 });
