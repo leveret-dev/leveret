@@ -1,10 +1,10 @@
 // Replay historical PRs through the deterministic layer (DESIGN.md "Replay mechanics").
 // Usage: npx tsx bench/replay-scan.mts <repo> <profile|-> <pr...>
 // Writes bench/results/pr<N>.json: {pr, head, base, files, result}.
-// Read-only against <repo> except fetch + throwaway detached worktrees under /tmp.
+// Read-only against <repo> except fetch + throwaway detached clones under /tmp.
 import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync, rmSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { scan, changedFiles } from "../src/scan.js";
 
@@ -20,22 +20,16 @@ mkdirSync(outDir, { recursive: true });
 const git = (cwd: string, ...args: string[]) =>
   execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
 
-git(repo, "worktree", "prune"); // clear stale registrations from crashed runs
-
 for (const pr of prs) {
   const wt = `/tmp/leveret-bench-${pr}`;
   git(repo, "fetch", "-q", "origin", `pull/${pr}/head`);
   const head = git(repo, "rev-parse", "FETCH_HEAD");
   const base = git(repo, "merge-base", head, "origin/devel");
-  // A leftover worktree must be unregistered through git; rmSync alone orphans
-  // the registration and the next add fails "missing but already registered".
-  try {
-    git(repo, "worktree", "remove", "--force", wt);
-  } catch {
-    rmSync(wt, { recursive: true, force: true });
-    git(repo, "worktree", "prune");
-  }
-  git(repo, "worktree", "add", "-q", "--detach", wt, head);
+  // A clone, not a linked worktree: the engine sandbox mounts only the checkout, and gitleaks needs its objects.
+  rmSync(wt, { recursive: true, force: true });
+  // absolute: git runs in <repo>, so a relative <repo> would name a path under itself
+  git(repo, "clone", "-q", "--no-checkout", resolve(repo), wt);
+  git(wt, "checkout", "-q", "--detach", head);
   try {
     const files = await changedFiles(wt, base);
     const result = await scan({ repo: wt, base, profilePath });
@@ -46,6 +40,6 @@ for (const pr of prs) {
         result.engines.map((e) => `${e.engine}:${e.status}`).join(" "),
     );
   } finally {
-    git(repo, "worktree", "remove", "--force", wt);
+    rmSync(wt, { recursive: true, force: true });
   }
 }

@@ -274,7 +274,11 @@ export async function runTrial(plan: TrialPlan, rows: CorpusRow[], options: RunT
   let cache: ReviewCache | undefined;
   let cacheCompletion: Omit<LastCompleted, "schema" | "version" | "repository_sha256" | "pull_request" | "completed_at"> | undefined;
   try {
-    await git(repo, ["worktree", "add", "--quiet", "--detach", checkout, plan.head]);
+    // A clone of its own, not a linked worktree: sandboxes that mount only the checkout must find its objects in its
+    // `.git` directory. A plain local clone hardlinks the object store (copying it across filesystems); `--shared`
+    // would leave the objects behind an alternates path outside the checkout.
+    await git(repo, ["clone", "--quiet", "--no-checkout", repo, checkout]);
+    await git(checkout, ["checkout", "--quiet", "--detach", plan.head]);
     const actualHead = await git(checkout, ["rev-parse", "HEAD"]);
     if (actualHead !== plan.head) return invalid(plan, "preparation", "head-mismatch", `detached HEAD is ${actualHead}`);
     const actualBase = await git(checkout, ["merge-base", plan.base, "HEAD"]);
@@ -542,7 +546,6 @@ export async function runTrial(plan: TrialPlan, rows: CorpusRow[], options: RunT
     return invalid(plan, "preparation", "orchestration-failure", error instanceof Error ? error.message : String(error), preconditions, auditRunDir);
   } finally {
     if (trusted) await trusted.close().catch(() => {});
-    try { await git(repo, ["worktree", "remove", "--force", checkout]); } catch { /* not registered */ }
     await rm(root, { recursive: true, force: true });
   }
 }

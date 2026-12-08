@@ -70,13 +70,14 @@ async function runEngines(
   headRepo: string,
   reports?: EngineReport[],
   runtime?: ContainerRuntime,
+  followGitFile?: boolean,
 ): Promise<Finding[]> {
   const findings: Finding[] = [];
   // Opened once per tree, on first use: a scan whose built-in engines all deselect starts no container.
   let sandbox: Promise<EngineSandbox | { missing: string }> | undefined;
   // The rules root whole: an ast-grep config names rule directories beside it. A rule outside it brings its own directory.
   const ruleDirs = wanted.flatMap((engine) => profile.engines[engine.id]?.rules?.map((r) => dirname(resolve(headRepo, r))) ?? []).filter((dir) => !pathIsInside(headRepo, dir));
-  const openSandbox = () => sandbox ??= engineSandbox([ctx.repo, headRepo, ...ruleDirs], runtime);
+  const openSandbox = () => sandbox ??= engineSandbox([ctx.repo, headRepo, ...ruleDirs], runtime, followGitFile);
   await Promise.all(
     wanted.map(async (engine) => {
       const startedAt = Date.now();
@@ -156,6 +157,8 @@ export async function scan(opts: {
   delta?: boolean;
   /** The container runtime the engines run under (default: `LEVERET_CONTAINER_RUNTIME`, else podman, else docker). */
   runtime?: ContainerRuntime;
+  /** `repo` is the operator's own working tree, not a reviewed checkout: engines may follow its `.git` file (a linked worktree). */
+  followGitFile?: boolean;
 }): Promise<ScanResult> {
   let manifest = opts.manifest;
   let base = opts.base;
@@ -205,6 +208,7 @@ export async function scan(opts: {
     opts.rulesRoot ?? opts.repo,
     reports,
     opts.runtime,
+    opts.followGitFile,
   );
 
   // osv-scanner reports a Go advisory at go.mod:1 whether or not the code calls it. When
@@ -245,6 +249,7 @@ export async function scan(opts: {
         opts.rulesRoot ?? opts.repo,
         baseReports,
         opts.runtime,
+        opts.followGitFile,
       ),
     );
     baseErrors = baseScan.errors;
