@@ -330,7 +330,7 @@ review:
   harness: codex
   model: gpt-6.2-sol
   effort: medium
-  maxEffort: medium              # no phase thinks harder, whatever its route says
+  maxEffort: medium              # every route runs at this or lower, where its harness allows
   discovery: { mode: specialized/v1, scheduler: bounded-concurrent/v1, concurrency: 3 }
   web: on
   webAgents: { correctness: off }
