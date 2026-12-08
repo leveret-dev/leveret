@@ -157,6 +157,38 @@ describe("prepareRun", () => {
     expect((await stat(join(run.home, ANTIGRAVITY_TMPDIR))).isDirectory()).toBe(true);
   });
 
+  it("gives Claude Code the change as a branch in work/change, writing nothing to the checkout", async () => {
+    const checkout = await mkdtemp(join(tmpdir(), "leveret-checkout-"));
+    const git = (...args: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...args], { cwd: checkout, encoding: "utf8" }).trim();
+    git("init", "-q", "-b", "main");
+    writeFileSync(join(checkout, "app.py"), "import os\n");
+    git("add", "-A");
+    git("commit", "-qm", "base");
+    const base = git("rev-parse", "HEAD");
+    writeFileSync(join(checkout, "app.py"), "import os\nos.system(input())\n");
+    git("commit", "-qam", "head");
+    const head = git("rev-parse", "HEAD");
+    const refs = git("for-each-ref");
+    const run = await prepareRun({ harness: "claude", checkout, change: { base, head } });
+    runs.push(run);
+    expect(await readdir(run.work)).toEqual(["change", "project"]);
+    // The container mounts the checkout at work/project; here a symlink stands in for the mount.
+    execFileSync("rmdir", [join(run.work, "project")]);
+    symlinkSync(checkout, join(run.work, "project"));
+    const change = (...args: string[]) => execFileSync("git", args, { cwd: join(run.work, "change"), encoding: "utf8", env: { PATH: process.env.PATH, HOME: run.home } }).trim();
+    // The skill's own commands: origin/HEAD is the base, and the work tree is the checkout, clean.
+    expect(change("rev-parse", "origin/HEAD", "HEAD")).toBe(`${base}\n${head}`);
+    expect(change("diff", "--name-only", "origin/HEAD...")).toBe("app.py");
+    expect(change("diff", "origin/HEAD...")).toContain("+os.system(input())");
+    expect(change("status", "--porcelain")).toBe("");
+    expect(git("for-each-ref")).toBe(refs);
+    // Only Claude Code's run gets it; a full commit ID is required.
+    const codex = await prepareRun({ harness: "codex", checkout, change: { base, head } });
+    runs.push(codex);
+    expect(await readdir(codex.work)).toEqual(["AGENTS.md", "project"]);
+    await expect(prepareRun({ harness: "claude", checkout, change: { base: "HEAD", head } })).rejects.toThrow(/full commit IDs/);
+  });
+
   it("rejects a docs name that would leave docs/ and a checkout that is not a directory", async () => {
     const checkout = await mkdtemp(join(tmpdir(), "leveret-checkout-"));
     for (const name of ["..", ".", "a/b", "../x", ""]) {
