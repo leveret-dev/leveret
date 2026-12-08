@@ -261,6 +261,23 @@ describe("runPhase through a harness", () => {
     expect(options.usage[0]).toMatchObject({ status: "interrupted", cachedInput: 900 });
   });
 
+  it("records the route's effort and the level the harness ran at in the audit's request metadata", async () => {
+    const data = scratch("leveret-runner-audit-");
+    const audit = (await createAuditRun(auditConfig(data, { LEVERET_TRACE_ROOT: join(data, "traces"), LEVERET_TRACE_SINKS: "private" }), "run-effort"))!;
+    const harness = scripted(async (turn) => { await turn.call("leveret_submit_phase", { ids: ["R1", "R2"] }); });
+    const runtime = await scriptedRuntime(harness);
+    const options = phaseOptions(runtime, {
+      audit,
+      pool: { pool: onePool({ harness: "codex", model: "gpt-test", effort: "max" }), selector: new PoolSelector(), open: async () => ({ runtime, env: runtime.env }), maxEffort: "high" },
+    });
+    await runPhase(options);
+    const { runDir } = await audit.finalize("complete");
+    const request = readFileSync(join(runDir!, "app.ndjson"), "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line)).find((event) => JSON.stringify(event).includes("request_metadata"));
+    expect(JSON.stringify(request)).toContain('"effort":"max"');
+    expect(JSON.stringify(request)).toContain('"effective_effort":"high"');
+    expect(harness.opened[0]!.effort).toBe("high");
+  });
+
   it("retries a turn that ends without a submission once, then fails and keeps the assistant text in the audit", async () => {
     const data = scratch("leveret-runner-audit-");
     const audit = (await createAuditRun(auditConfig(data, { LEVERET_TRACE_ROOT: join(data, "traces"), LEVERET_TRACE_SINKS: "private" }), "run-missing"))!;
@@ -1706,28 +1723,34 @@ describe("runReview with a scripted harness", () => {
         container: fakeReviewContainer().container,
         write: (text) => { output += text; },
       });
-      const attempts = JSON.parse(output).run_configuration.usage.attempts as PhaseUsage[];
-      return { opened: harness.opened.map((opened) => opened.effort), recorded: attempts.map(({ effort, effectiveEffort }) => [effort, effectiveEffort]) };
+      const configuration = JSON.parse(output).run_configuration;
+      const attempts = configuration.usage.attempts as PhaseUsage[];
+      return { opened: harness.opened.map((opened) => opened.effort), recorded: attempts.map(({ effort, effectiveEffort }) => [effort, effectiveEffort]), thinking: configuration.thinking };
     };
-    expect(await review({ LEVERET_MAX_EFFORT: "medium" }, ["--effort", "high"])).toEqual({ opened: ["medium", "medium"], recorded: [["high", "medium"], ["high", "medium"]] });
+    // the published summary says what the harness ran at; the attempts keep the request beside it
+    expect(await review({ LEVERET_MAX_EFFORT: "medium" }, ["--effort", "high"])).toEqual({ opened: ["medium", "medium"], recorded: [["high", "medium"], ["high", "medium"]], thinking: "medium" });
     // Codex takes no max: its nearest level below
-    expect(await review({}, ["--effort", "max"])).toEqual({ opened: ["xhigh", "xhigh"], recorded: [["max", "xhigh"], ["max", "xhigh"]] });
+    expect(await review({}, ["--effort", "max"])).toEqual({ opened: ["xhigh", "xhigh"], recorded: [["max", "xhigh"], ["max", "xhigh"]], thinking: "xhigh" });
   });
 
   it("caps every member of a pool at the host's maximum effort, not only its first", async () => {
     const { repo, base } = fixtureRepo();
     const routing = join(scratch("leveret-pool-"), "routing.json");
-    const body = JSON.stringify({ schema: "leveret.model-routing/v3", mode: "fixed", route: { strategy: "failover", routes: [{ harness: "codex", model: "m", effort: "high" }, { harness: "codex", model: "m", effort: "high" }] } });
+    // round-robin, so the review's two phases run on both members
+    const body = JSON.stringify({ schema: "leveret.model-routing/v3", mode: "fixed", route: { strategy: "round-robin", routes: [{ harness: "codex", model: "m0", effort: "high" }, { harness: "codex", model: "m1", effort: "xhigh" }] } });
     writeFileSync(routing, body);
     const harness = scripted(reviewer);
+    let output = "";
     await runReview({
       runtimeDir: scratch("leveret-runner-runtime-"),
-      env: { PATH: process.env.PATH, LEVERET_REPO: repo, LEVERET_BASE: base, CODEX_API_KEY: "test-key", LEVERET_MAX_EFFORT: "medium", LEVERET_MODEL_ROUTING: routing, LEVERET_MODEL_ROUTING_SHA256: createHash("sha256").update(body).digest("hex") },
+      env: { PATH: process.env.PATH, LEVERET_REPO: repo, LEVERET_BASE: base, CODEX_API_KEY: "test-key", LEVERET_MAX_EFFORT: "medium", LEVERET_MODEL_ROUTING: routing, LEVERET_MODEL_ROUTING_SHA256: createHash("sha256").update(body).digest("hex"), LEVERET_POOL_STATE: join(scratch("leveret-pool-state-"), "pool-state.json") },
       argv: ["--model", "m", "--effort", "low"],
       factory: () => harness,
       container: fakeReviewContainer().container,
-      write: () => {},
+      write: (text) => { output += text; },
     });
+    const attempts = JSON.parse(output).run_configuration.usage.attempts as PhaseUsage[];
+    expect(attempts.map(({ member, effort, effectiveEffort }) => [member, effort, effectiveEffort])).toEqual([[0, "high", "medium"], [1, "xhigh", "medium"]]);
     expect(harness.opened.map((opened) => opened.effort)).toEqual(["medium", "medium"]);
   });
 

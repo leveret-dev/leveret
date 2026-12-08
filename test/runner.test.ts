@@ -115,7 +115,7 @@ describe("runner configuration and tools", () => {
     expect(runtimeConfig({ harness: "claude", effort: "minimal" }, {}).effort).toBe("minimal");
     expect(runtimeConfig({ harness: "codex", effort: "off" }, {}).effort).toBe("off");
     expect(runtimeConfig({ harness: "grok", model: "g", effort: "max" }, {}).effort).toBe("max");
-    // A routing file names each route's harness and effort, checked there (loadModelRouting), not against the default harness.
+    // A routing file names each route's harness and effort; any level on the scale loads.
     expect(runtimeConfig({ effort: "max" }, { LEVERET_MODEL_ROUTING: "/etc/leveret/claude-only.json" }).effort).toBe("max");
     expect(() => cliParams(["--sandbox", "none"])).toThrow(/--sandbox was removed/);
     expect(() => runtimeConfig({}, { LEVERET_SANDBOX: "none" })).toThrow(/LEVERET_SANDBOX was removed/);

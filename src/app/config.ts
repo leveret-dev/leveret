@@ -4,12 +4,12 @@ import { join } from "node:path";
 import { parse } from "yaml";
 import { z } from "zod";
 import { HARNESS_IDS } from "../runner/harness.js";
+import { EFFORT_LEVELS } from "../runner/harness-env.js";
 import {
   accountIssues,
   accountSchema,
   discoveryAgents,
   effortCap,
-  EFFORT_LEVELS,
   LEG_PHASES,
   LENS_STEPS,
   MODEL_ROUTING_SCHEMA,

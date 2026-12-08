@@ -566,6 +566,8 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
         model: typeof runConfiguration.model === "string" ? runConfiguration.model : route.model,
         // per-phase routes; a configuration without them keeps earlier keys
         ...(config.routing ? { routing: config.routing.sha256 } : {}),
+        // the runner caps every route at the host's maximum effort; unset keeps earlier keys
+        ...(env.LEVERET_MAX_EFFORT ? { max_effort: env.LEVERET_MAX_EFFORT } : {}),
         // A result reviewed with other web access is not this one; unset settings keep earlier keys.
         ...(env.LEVERET_WEB || env.LEVERET_WEB_AGENTS ? { web: runnerWeb(env) } : {}),
         system_prompt: JSON.parse(stableJson(runConfiguration.system_prompt ?? null)),

@@ -95,8 +95,6 @@ export function discoveryAgents(mode: string): readonly RoutedPhase[] {
 }
 export type ModelRoutingConfig = z.infer<typeof routingSchema>;
 
-export { EFFORT_LEVELS };
-
 /** The host's effort cap (`LEVERET_MAX_EFFORT`), which every route is held to at launch (`harnessEffort`). */
 export function effortCap(cap: string | undefined): Effort | undefined {
   // unset is no cap; a blank value is a typo, refused like any other unknown level

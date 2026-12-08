@@ -59,7 +59,6 @@ import {
   type RoutePool,
   effortCap,
   discoveryAgents,
-  EFFORT_LEVELS,
   LEG_PHASES,
   LENS_STEPS,
   runScheduled,
@@ -115,7 +114,7 @@ import {
   type SpecializedDiscoveryResult,
 } from "./discovery-legs.js";
 import { addUsage, HARNESS_IDS, ZERO_USAGE, type Harness, type HarnessEvent, type ProcessLauncher, type Usage } from "./harness.js";
-import { DEFAULT_HARNESS, type Effort, harnessEffort, modelLabel, HARNESS_LOGIN_VARS, HARNESS_PROVIDER_HOSTS, HARNESS_SETTINGS_DIR, harnessEnv, harnessTelemetry } from "./harness-env.js";
+import { DEFAULT_HARNESS, EFFORT_LEVELS, type Effort, harnessEffort, modelLabel, HARNESS_LOGIN_VARS, HARNESS_PROVIDER_HOSTS, HARNESS_SETTINGS_DIR, harnessEnv, harnessTelemetry } from "./harness-env.js";
 import { ClaudeHarness } from "./harness-claude.js";
 import { CodexHarness } from "./harness-codex.js";
 import { grokConfig, GrokHarness } from "./harness-grok.js";
@@ -209,7 +208,7 @@ export function runtimeConfig(params: RunnerParams, env: Record<string, string |
   const model = params.model;
   if (model === "") throw new Error("--model needs a value: leave it out for the harness's default");
   const effort = params.effort ?? "high";
-  if (!EFFORT_LEVELS.includes(effort as ModelRoute["effort"])) throw new Error(`--effort must be one of ${EFFORT_LEVELS.join(", ")}, not ${effort}`);
+  if (!EFFORT_LEVELS.includes(effort as Effort)) throw new Error(`--effort must be one of ${EFFORT_LEVELS.join(", ")}, not ${effort}`);
   for (const id of HARNESS_IDS) harnessTelemetry(id, env);
   const containerRuntime = params.containerRuntime ?? env.LEVERET_CONTAINER_RUNTIME;
   const mode = discoveryMode(params.discoveryMode ?? env.LEVERET_DISCOVERY_MODE);
@@ -286,7 +285,7 @@ export interface PhaseUsage extends Usage {
   harness: HarnessId;
   model: string;
   /** The route's effort, and the level the harness ran at after the host's cap and the harness's map (`harnessEffort`). */
-  effort: ModelRoute["effort"];
+  effort: Effort;
   effectiveEffort: Effort;
   status: "completed" | "interrupted" | "failed" | "missing";
   /** The pool member the attempt ran on: its pool's strategy, its index and account name. */
@@ -1244,7 +1243,7 @@ export async function runLenses(options: LensOptions): Promise<LensResult> {
   runs.sort((a, b) => order.indexOf(a.lens) - order.indexOf(b.lens));
   const tokens = (usage: Usage) => usage.input + usage.cachedInput + (usage.cacheWrite ?? 0) + usage.output;
   const seconds = (ms: number) => `${Math.round(ms / 1000)}s`;
-  const by = (route: ModelRoute) => `${route.harness}/${route.model ?? "harness default"} at ${route.effort} effort`;
+  const by = (route: StepRecord["route"]) => `${route.harness}/${route.model ?? "harness default"} at ${route.effectiveEffort ?? route.effort} effort`;
   const coverage = [
     {
       lens: "selection",
@@ -1912,7 +1911,7 @@ export async function runReview(options: ReviewOptions): Promise<void> {
       process: { pid: process.pid, hostname: hostname(), wall_time: new Date().toISOString(), monotonic_time_origin_ms: performance.timeOrigin },
       client: "leveret-runner",
       model: `${verifierRoute.harness}/${modelLabel(verifierRoute.model, clis[verifierRoute.harness])}`,
-      thinking: verifierRoute.effort,
+      thinking: verifierRoute.effectiveEffort ?? verifierRoute.effort,
       phase_deadline_ms: runtime.deadlineMs,
       system_prompt: { version: PHASE_INSTRUCTIONS_VERSION, sha256: verifierSystemPromptSha256, role: "targeted-verifier" },
       identities: configurationIdentities,
