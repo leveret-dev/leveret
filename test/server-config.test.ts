@@ -140,6 +140,7 @@ describe("checkEffortCap", () => {
     expect(() => checkEffortCap({ a: route("high") }, undefined)).not.toThrow();
     expect(() => checkEffortCap({ b: route("high") }, "medium")).toThrow("b effort high is above");
     expect(() => checkEffortCap({}, "extreme")).toThrow("LEVERET_MAX_EFFORT must be one of");
+    expect(() => checkEffortCap({}, "")).toThrow("LEVERET_MAX_EFFORT must be one of");
   });
 });
 

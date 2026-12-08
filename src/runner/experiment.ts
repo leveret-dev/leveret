@@ -34,7 +34,8 @@ export const EFFORT_LEVELS = effort.options;
 
 /** The host's effort cap (`LEVERET_MAX_EFFORT`): no route may think harder than it. */
 export function checkEffortCap(routes: Record<string, ModelRoute>, cap: string | undefined): void {
-  if (!cap) return;
+  // unset is no cap; a blank value is a typo, refused like any other unknown level
+  if (cap === undefined) return;
   const limit = EFFORT_LEVELS.indexOf(cap as ModelRoute["effort"]);
   if (limit < 0) throw new Error(`LEVERET_MAX_EFFORT must be one of ${EFFORT_LEVELS.join(", ")}, not ${cap}`);
   for (const [phase, route] of Object.entries(routes)) {
