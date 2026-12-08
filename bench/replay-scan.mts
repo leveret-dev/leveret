@@ -4,7 +4,7 @@
 // Read-only against <repo> except fetch + throwaway detached clones under /tmp.
 import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync, rmSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { scan, changedFiles } from "../src/scan.js";
 
@@ -27,7 +27,8 @@ for (const pr of prs) {
   const base = git(repo, "merge-base", head, "origin/devel");
   // A clone, not a linked worktree: the engine sandbox mounts only the checkout, and gitleaks needs its objects.
   rmSync(wt, { recursive: true, force: true });
-  git(repo, "clone", "-q", "--no-checkout", repo, wt);
+  // absolute: git runs in <repo>, so a relative <repo> would name a path under itself
+  git(repo, "clone", "-q", "--no-checkout", resolve(repo), wt);
   git(wt, "checkout", "-q", "--detach", head);
   try {
     const files = await changedFiles(wt, base);
