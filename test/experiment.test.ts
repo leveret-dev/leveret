@@ -66,7 +66,8 @@ describe("experiment scheduler and routing", () => {
   it("loads only an outside-checkout hash-pinned host route naming a harness per route", async () => {
     const root = mkdtempSync(join(tmpdir(), "leveret-routing-"));
     const path = join(root, "routing.json");
-    const config = { schema: "leveret.model-routing/v2", mode: "fixed", route };
+    const one = (member: object) => ({ strategy: "failover", routes: [member] });
+    const config = { schema: "leveret.model-routing/v3", mode: "fixed", route: one(route) };
     const bytes = Buffer.from(JSON.stringify(config));
     writeFileSync(path, bytes);
     try {
@@ -74,17 +75,37 @@ describe("experiment scheduler and routing", () => {
       expect(loaded).toMatchObject({ source: "host-file", routes: { correctness: route, verifier: route } });
       await expect(loadModelRouting(process.cwd(), path, "0".repeat(64), route)).rejects.toThrow(/SHA-256 mismatch/);
       await expect(loadModelRouting(process.cwd(), path, undefined, route)).rejects.toThrow(/supplied together/);
-      expect(await loadModelRouting(process.cwd(), undefined, undefined, route)).toMatchObject({ source: "runner-default", config: { schema: "leveret.model-routing/v2", mode: "fixed", route } });
+      expect(await loadModelRouting(process.cwd(), undefined, undefined, route)).toMatchObject({ source: "runner-default", config: { schema: "leveret.model-routing/v3", mode: "fixed", route: one(route) } });
 
-      const routed = { schema: "leveret.model-routing/v2", mode: "routed", routes: { correctness: { ...route, harness: "claude", model: "opus" }, "test-honesty": route, "contract-operability": { ...route, harness: "grok", model: "grok-code" }, verifier: route } };
+      const routed = { schema: "leveret.model-routing/v3", mode: "routed", routes: { correctness: one({ ...route, harness: "claude", model: "opus" }), "test-honesty": one(route), "contract-operability": one({ ...route, harness: "grok", model: "grok-code" }), verifier: one(route) } };
       const routedBytes = Buffer.from(JSON.stringify(routed));
       writeFileSync(path, routedBytes);
       expect((await loadModelRouting(process.cwd(), path, hash(routedBytes), route)).routes.correctness.harness).toBe("claude");
+      // a phase on a pool starts on its first member
+      const pool = { strategy: "round-robin", routes: [{ ...route, model: "first", account: "a" }, route] };
+      const pooled = { ...routed, routes: { ...routed.routes, verifier: pool }, accounts: { a: { harness: "codex", login: "/srv/codex.json" } } };
+      const pooledBytes = Buffer.from(JSON.stringify(pooled));
+      writeFileSync(path, pooledBytes);
+      expect(await loadModelRouting(process.cwd(), path, hash(pooledBytes), route)).toMatchObject({
+        routes: { verifier: { ...route, model: "first" } },
+        pools: { verifier: pool, "test-honesty": { strategy: "failover", routes: [route] } },
+        accounts: pooled.accounts,
+      });
       for (const [bad, message] of [
-        [{ ...config, route: { ...route, harness: "pi" } }, /harness/],
-        [{ ...routed, routes: { ...routed.routes, verifier: { harness: "claude", model: "opus", effort: "minimal" } } }, /verifier: claude takes effort low, medium, high, xhigh or max, not minimal/],
-        [{ ...config, route: { provider: "openai", model: "m", effort: "high" } }, /./],
-        [{ schema: "leveret.model-routing/v1", mode: "fixed", route: { provider: "openai", model: "m", effort: "high" } }, /rewrite it as leveret.model-routing\/v2/],
+        [{ ...config, route: one({ ...route, harness: "pi" }) }, /harness/],
+        [{ ...routed, routes: { ...routed.routes, verifier: one({ harness: "claude", model: "opus", effort: "minimal" }) } }, /verifier: claude takes effort low, medium, high, xhigh or max, not minimal/],
+        [{ ...config, route: one({ provider: "openai", model: "m", effort: "high" }) }, /./],
+        // no single-route shorthand: every entry is a pool
+        [{ ...config, route }, /./],
+        [{ schema: "leveret.model-routing/v1", mode: "fixed", route: { provider: "openai", model: "m", effort: "high" } }, /rewrite it as leveret.model-routing\/v3/],
+        [{ schema: "leveret.model-routing/v2", mode: "fixed", route }, /rewrite it as leveret.model-routing\/v3, with every entry a pool/],
+        [{ ...config, route: { strategy: "failover", routes: [] } }, /./],
+        [{ ...config, route: { strategy: "least-recently-limited", routes: [route] } }, /./],
+        [{ ...config, route: { strategy: "failover", routes: [{ ...route, account: "absent" }] } }, /account absent is not defined/],
+        [{ ...config, route: { strategy: "failover", routes: [{ ...route, account: "a" }] }, accounts: { a: { harness: "claude", variable: "CLAUDE_CODE_OAUTH_TOKEN", env: "A" } } }, /account a is a claude account, not codex/],
+        [{ ...config, route: { strategy: "failover", routes: [{ ...route, account: "a" }] }, accounts: { a: { harness: "codex", variable: "PATH", env: "A" } } }, /codex reads CODEX_API_KEY or OPENAI_API_KEY, not PATH/],
+        [{ ...config, route: { strategy: "failover", routes: [{ ...route, account: "a" }] }, accounts: { a: { harness: "codex", login: "relative.json" } } }, /an absolute path/],
+        [{ ...config, route: { strategy: "failover", routes: [route, { ...route, harness: "claude", effort: "minimal" }] } }, /claude takes effort/],
       ] as const) {
         const badBytes = Buffer.from(JSON.stringify(bad));
         writeFileSync(path, badBytes);
@@ -101,7 +122,7 @@ describe("experiment scheduler and routing", () => {
       context_mode: "diff-only" as const,
       discovery_mode: "specialized/v1" as const,
       scheduler: { id: "serial/v1" as const, concurrency_bound: 1 },
-      routing: { schema: "leveret.model-routing/v2" as const, sha256: "1".repeat(64) },
+      routing: { schema: "leveret.model-routing/v3" as const, sha256: "1".repeat(64) },
       identities: { prompt_sha256: "2".repeat(64), tool_sha256: "3".repeat(64), policy_sha256: "4".repeat(64), card_sha256: "5".repeat(64), rule_sha256: "6".repeat(64), cache_sha256: "7".repeat(64) },
       reference_hardware: "fixture",
       trial_ids: ["t1", "t2", "t3", "t4", "t5"],

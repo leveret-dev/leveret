@@ -292,8 +292,10 @@ deadlines, the metrics and the output contract. The earlier Pi-based runner is
 removed, with its loading of host skills, prompt templates and OMP extensions.
 
 `--harness claude|codex|grok|antigravity` picks the harness (Codex by default). Model
-routing (`leveret.model-routing/v2`) names a harness, model and effort per discovery
-leg and for the verifier, so one review can mix harnesses. The caller chooses harness,
+routing (`leveret.model-routing/v3`) gives each discovery leg and the verifier a pool: a
+strategy (`failover`, `round-robin` or `load-balance`) and members, each a harness, model,
+effort and optional account, so one review can mix harnesses. A v2 file, whose entries may
+be single routes, is refused with the v3 shape to rewrite it in. The caller chooses harness,
 model, effort and per-phase deadline; no raw harness passthrough exists. The effort is
 checked against the harness at startup: Codex takes `minimal` through `xhigh` (`off` is
 sent as its `none`), Claude Code `low` through `max`.

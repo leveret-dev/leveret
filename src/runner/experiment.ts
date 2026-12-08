@@ -1,10 +1,10 @@
 import { createHash } from "node:crypto";
 import { readFile, realpath } from "node:fs/promises";
-import { resolve } from "node:path";
+import { isAbsolute, resolve } from "node:path";
 import { z } from "zod";
 import { pathIsInside } from "../path.js";
 import { HARNESS_IDS } from "./harness.js";
-import { checkEffort, SMALL_MODELS } from "./harness-env.js";
+import { checkEffort, HARNESS_LOGIN_VARS, SMALL_MODELS } from "./harness-env.js";
 import { LENS_NAMES } from "./lenses.js";
 
 export const DISCOVERY_SCHEDULERS = ["serial/v1", "bounded-concurrent/v1"] as const;
@@ -18,7 +18,52 @@ const effort = z.enum(["off", "minimal", "low", "medium", "high", "xhigh", "max"
 
 /** A route names the harness that runs the phase; the harness implies the model provider. */
 export const routeSchema = z.object({ harness: z.enum(HARNESS_IDS), model: z.string().min(1), effort }).strict();
-export const MODEL_ROUTING_SCHEMA = "leveret.model-routing/v2";
+
+/**
+ * An account names where a harness's secret lives, never the secret: a variable of the host environment or a file
+ * readable by its owner only, handed to the harness as one of its login variables, or a subscription login file
+ * the harness gets a copy of (Claude Code has none: it takes a token).
+ */
+// absolute: the server checks the path from its directory, the runner reads it from its own
+const hostPath = z.string().refine(isAbsolute, "an absolute path");
+export const accountSchema = z.union([
+  z.object({ harness: z.enum(HARNESS_IDS), variable: z.string().min(1), env: z.string().min(1) }).strict(),
+  z.object({ harness: z.enum(HARNESS_IDS), variable: z.string().min(1), file: hostPath }).strict(),
+  z.object({ harness: z.enum(HARNESS_IDS).exclude(["claude"]), login: hostPath }).strict(),
+]).superRefine((account, ctx) => {
+  if ("variable" in account && !HARNESS_LOGIN_VARS[account.harness].includes(account.variable)) {
+    ctx.addIssue({ code: "custom", path: ["variable"], message: `${account.harness} reads ${HARNESS_LOGIN_VARS[account.harness].join(" or ")}, not ${account.variable}` });
+  }
+});
+export type Account = z.infer<typeof accountSchema>;
+/** A pool member: a route, run on an account (or, without one, on the host's default login for its harness). */
+export const poolMemberSchema = routeSchema.extend({ account: z.string().min(1).optional() }).strict();
+export type PoolMember = z.infer<typeof poolMemberSchema>;
+/**
+ * How a pool picks the member for each session, skipping members a rate limit (or a failed start) took out:
+ * `failover` the first, `round-robin` the next in turn, `load-balance` the one with the fewest sessions in flight.
+ */
+export const POOL_STRATEGIES = ["failover", "round-robin", "load-balance"] as const;
+/** Every route is a pool: a strategy and at least one member. */
+export const poolSchema = z.object({ strategy: z.enum(POOL_STRATEGIES), routes: z.array(poolMemberSchema).min(1) }).strict();
+export type RoutePool = z.infer<typeof poolSchema>;
+/** A route without a member's account. */
+export const routeOf = ({ harness, model, effort }: ModelRoute): ModelRoute => ({ harness, model, effort });
+/** A single route as the one-member pool it stands for. */
+export const onePool = (route: ModelRoute): RoutePool => ({ strategy: "failover", routes: [routeOf(route)] });
+
+/** The accounts pool members name that are missing or of another harness. */
+export function accountIssues(pools: RoutePool[], accounts: Record<string, Account>): string[] {
+  return pools.flatMap((pool) => pool.routes.flatMap(({ account: id, harness }) => {
+    if (id === undefined) return [];
+    const account = accounts[id];
+    return !account ? [`account ${id} is not defined`] : account.harness !== harness ? [`account ${id} is a ${account.harness} account, not ${harness}`] : [];
+  }));
+}
+
+export const MODEL_ROUTING_SCHEMA = "leveret.model-routing/v3";
+const entrySchema = poolSchema;
+const accountsField = { accounts: z.record(z.string().min(1), accountSchema).optional() };
 /** The phases of single and specialized/v1 discovery, which a routed file must all name. */
 export const LEG_PHASES = ["correctness", "test-honesty", "contract-operability", "verifier"] as const;
 /** The steps of lens discovery before each lens: selection, then a pre-walk scout per lens. */
@@ -27,18 +72,22 @@ export const LENS_STEPS = ["select", "prewalk"] as const;
 export const ROUTED_PHASES: readonly string[] = [...new Set([...LEG_PHASES, ...LENS_STEPS, ...LENS_NAMES])];
 export type RoutedPhase = string;
 const routingSchema = z.discriminatedUnion("mode", [
-  z.object({ schema: z.literal(MODEL_ROUTING_SCHEMA), mode: z.literal("fixed"), route: routeSchema }).strict(),
+  z.object({ schema: z.literal(MODEL_ROUTING_SCHEMA), mode: z.literal("fixed"), route: entrySchema, ...accountsField }).strict(),
   z.object({
     schema: z.literal(MODEL_ROUTING_SCHEMA),
     mode: z.literal("routed"),
     // a lens without a route runs on the runner's default route
-    routes: z.object({ correctness: routeSchema, "test-honesty": routeSchema, "contract-operability": routeSchema, verifier: routeSchema })
-      .catchall(routeSchema)
+    routes: z.object({ correctness: entrySchema, "test-honesty": entrySchema, "contract-operability": entrySchema, verifier: entrySchema })
+      .catchall(entrySchema)
       .superRefine((routes, ctx) => {
         for (const name of Object.keys(routes)) if (!ROUTED_PHASES.includes(name)) ctx.addIssue({ code: "custom", path: [name], message: `unknown agent ${name}` });
       }),
+    ...accountsField,
   }).strict(),
-]);
+]).superRefine((config, ctx) => {
+  const entries = config.mode === "fixed" ? [config.route] : Object.values(config.routes);
+  for (const message of accountIssues(entries, config.accounts ?? {})) ctx.addIssue({ code: "custom", path: ["accounts"], message });
+});
 export type ModelRoute = z.infer<typeof routeSchema>;
 /** The agents a discovery mode launches: single discovery runs its review phase as the verifier. */
 export function discoveryAgents(mode: string): readonly RoutedPhase[] {
@@ -119,7 +168,16 @@ export interface LoadedRouting {
   config: ModelRoutingConfig;
   sha256: string;
   source: "runner-default" | "host-file";
+  /** The route each agent starts on when no member is limited: its pool's first member. */
   routes: Record<RoutedPhase, ModelRoute>;
+  /** Each agent's pool; a lens step has none when its harness has no small model Leveret knows and no pool names it. */
+  pools: Partial<Record<RoutedPhase, RoutePool>>;
+  accounts: Record<string, Account>;
+}
+
+/** Every route a phase may run on: its pool's members. */
+export function phaseRoutes(routing: Pick<LoadedRouting, "pools">, phase: RoutedPhase): ModelRoute[] {
+  return routing.pools[phase]?.routes.map(routeOf) ?? [];
 }
 
 /** A step's route when none is given: its harness's small model, at low effort; none when Leveret knows no small model for the harness. */
@@ -149,27 +207,32 @@ export async function loadModelRouting(
     if (actualSha256 !== expectedSha256) throw new Error("model routing config SHA-256 mismatch");
     const parsed = JSON.parse(bytes.toString("utf8")) as { schema?: unknown };
     if (parsed?.schema === "leveret.model-routing/v1") throw new Error(`model routing config uses leveret.model-routing/v1, whose routes name a Pi provider; rewrite it as ${MODEL_ROUTING_SCHEMA} with a harness per route`);
+    if (parsed?.schema === "leveret.model-routing/v2") throw new Error(`model routing config uses leveret.model-routing/v2, whose entries may be single routes; rewrite it as ${MODEL_ROUTING_SCHEMA}, with every entry a pool: { "strategy": "failover", "routes": [{ "harness", "model", "effort" }] }`);
     config = routingSchema.parse(parsed);
     source = "host-file";
   } else {
-    config = { schema: MODEL_ROUTING_SCHEMA, mode: "fixed", route: fallback };
+    config = { schema: MODEL_ROUTING_SCHEMA, mode: "fixed", route: onePool(fallback) };
     actualSha256 = digest(stable(config));
     source = "runner-default";
   }
   const steps: readonly string[] = LENS_STEPS;
-  const routes: Record<RoutedPhase, ModelRoute> = Object.fromEntries(ROUTED_PHASES.filter((phase) => !steps.includes(phase)).map((phase) => [phase,
-    config.mode === "fixed" ? config.route : config.routes[phase] ?? fallback]));
-  // Selection and the scouts run on their own routes, or else on the small model of the harness every other agent
-  // runs on by default (a fixed route's, or the runner's); never on a lens's route.
-  const small = stepDefault(config.mode === "fixed" ? config.route.harness : fallback.harness);
+  const pools: Partial<Record<RoutedPhase, RoutePool>> = Object.fromEntries(ROUTED_PHASES.filter((phase) => !steps.includes(phase)).map((phase) => [phase,
+    config.mode === "fixed" ? config.route : config.routes[phase] ?? onePool(fallback)]));
+  // Selection and the scouts run on their own pools, or else on the small model of the harness every other agent
+  // runs on by default (a fixed pool's first member's, or the runner's); never on a lens's pool.
+  const small = stepDefault(config.mode === "fixed" ? config.route.routes[0]!.harness : fallback.harness);
   for (const step of LENS_STEPS) {
-    const route = (config.mode === "routed" ? config.routes[step] : undefined) ?? small;
-    if (route) routes[step] = route;
+    const pool = (config.mode === "routed" ? config.routes[step] : undefined) ?? (small && onePool(small));
+    if (pool) pools[step] = pool;
   }
-  for (const [phase, route] of Object.entries(routes).filter(([phase]) => agents.includes(phase))) {
-    try { checkEffort(route.harness, route.effort); } catch (error) { throw new Error(`model routing route ${phase}: ${(error as Error).message}`); }
+  const routes = Object.fromEntries(Object.entries(pools).map(([phase, pool]) => [phase, routeOf(pool!.routes[0]!)])) as Record<RoutedPhase, ModelRoute>;
+  const loaded = { config, sha256: actualSha256, source, routes, pools, accounts: config.accounts ?? {} };
+  for (const phase of agents) {
+    for (const route of phaseRoutes(loaded, phase)) {
+      try { checkEffort(route.harness, route.effort); } catch (error) { throw new Error(`model routing route ${phase}: ${(error as Error).message}`); }
+    }
   }
-  return { config, sha256: actualSha256, source, routes };
+  return loaded;
 }
 
 const identitiesSchema = z.object({
