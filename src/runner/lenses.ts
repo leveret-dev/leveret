@@ -23,8 +23,8 @@ export const ENGINE_LENS = "static-analysis";
 /** Selection's one host fact about the engines, which it cannot run: how many reports the host's own scan made. */
 export const engineReportsText = (pack: { leads: { totalAfterSuppression: number; deduplicated: number } }): string =>
   `## Engine reports (the host's own scan of the whole change)\n\n${pack.leads.totalAfterSuppression - pack.leads.deduplicated} reports: the inventory of the \`${ENGINE_LENS}\` lens.`;
-/** Merge and probe run as the verifier, selection as `select` and the pre-walk scouts as `prewalk`: no lens may take those names. */
-const RESERVED = new Set(["verifier", "select", "prewalk"]);
+/** Selection, the pre-walk scouts, the merge and the probe are agents of their own, as is the verifier: no lens may take their names. */
+const RESERVED = new Set(["verifier", "select", "prewalk", "merge", "probe"]);
 
 export const LENS_DISCOVERY = { id: "lenses/v1", version: 1, method: "v6", probe_slice: 20 } as const;
 

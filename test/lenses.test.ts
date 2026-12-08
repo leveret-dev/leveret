@@ -26,7 +26,7 @@ describe("the lens set", () => {
     expect(set.lenses.map((lens) => lens.name)).toEqual(["architecture", "zeta"]);
     expect(set.merge).toBe("merge");
     expect(loadLensSet(lensDir({ "zeta.md": "changed", "architecture.md": "a" })).sha256).not.toBe(set.sha256);
-    for (const reserved of ["verifier", "select", "prewalk"]) expect(() => loadLensSet(lensDir({ [`${reserved}.md`]: "v" }))).toThrow(`invalid lens file name: ${reserved}.md`);
+    for (const reserved of ["verifier", "select", "prewalk", "merge", "probe"]) expect(() => loadLensSet(lensDir({ [`${reserved}.md`]: "v" }))).toThrow(`invalid lens file name: ${reserved}.md`);
     expect(() => loadLensSet(lensDir({ "Bad Name.md": "v" }))).toThrow("invalid lens file name");
     expect(() => loadLensSet(lensDir({}))).toThrow("no lens files");
   });
@@ -65,6 +65,26 @@ describe("the pre-walk", () => {
     // a misspelt lens would otherwise run silently on the default route
     const legs = Object.fromEntries(["correctness", "test-honesty", "contract-operability", "verifier"].map((leg) => [leg, pool(claude)]));
     await expect(file({ mode: "routed", routes: { ...legs, secuirty: pool(claude) } })).rejects.toThrow("unknown agent secuirty");
+  });
+
+  it("routes the merge and the probe on their own pools, else on the verifier's", async () => {
+    const pool = (model: string) => ({ strategy: "failover", routes: [{ harness: "codex", model, effort: "high" }] });
+    const file = async (routes: object) => {
+      const path = join(mkdtempSync(join(tmpdir(), "leveret-routing-")), "routing.json");
+      const body = JSON.stringify({ schema: "leveret.model-routing/v3", mode: "routed", routes: { correctness: pool("leg"), "test-honesty": pool("leg"), "contract-operability": pool("leg"), verifier: pool("verifier"), ...routes } });
+      writeFileSync(path, body);
+      return loadModelRouting(process.cwd(), path, createHash("sha256").update(body).digest("hex"), { harness: "codex", model: "default", effort: "low" });
+    };
+    const unset = await file({});
+    expect(unset.pools.merge).toEqual(pool("verifier"));
+    expect(unset.pools.probe).toEqual(pool("verifier"));
+    const own = await file({ merge: pool("merge"), probe: pool("probe") });
+    expect(own.pools.merge).toEqual(pool("merge"));
+    expect(own.routes.probe).toEqual({ harness: "codex", model: "probe", effort: "high" });
+    // a fixed route serves the merge and the probe like every other agent
+    const fixed = await loadModelRouting(process.cwd(), undefined, undefined, { harness: "codex", model: "default", effort: "low" });
+    expect(fixed.routes.merge).toEqual({ harness: "codex", model: "default", effort: "low" });
+    expect(fixed.routes.probe).toEqual(fixed.routes.verifier);
   });
 });
 

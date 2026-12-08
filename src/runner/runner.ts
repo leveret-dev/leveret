@@ -1078,7 +1078,7 @@ export interface LensResult {
 /**
  * Lens discovery (`lenses/v1`, RUN.md of the lens research): one session per lens, each in a container of its own
  * that goes when the lens is done, at most `scheduler.concurrency_bound` at once; then one merge session and one
- * probe session per twenty merged entries, both as the verifier. Any failed session fails the review: a
+ * probe session per twenty merged entries, on the `merge` and `probe` routes. Any failed session fails the review: a
  * degraded run is never reported as complete.
  */
 export async function runLenses(options: LensOptions): Promise<LensResult> {
@@ -1206,7 +1206,7 @@ export async function runLenses(options: LensOptions): Promise<LensResult> {
   for (const [lens, report] of reports) for (const file of report.not_checked ?? []) unexamined.set(file, [...unexamined.get(file) ?? [], lens]);
   const mergeSubmission = zodPhaseSubmission(mergeSchema, (value) => parseMerge(value, reports));
   const mergeStarted = performance.now();
-  const entries = candidates === 0 ? [] : await options.run("merge", "verifier", {
+  const entries = candidates === 0 ? [] : await options.run("merge", "merge", {
     prompt: `${options.brief}\n\n## Lens reports\n${JSON.stringify(Object.fromEntries(reports), null, 1)}`,
     instructions: instructions(mergeSubmission, mergeRole(set)),
     tools,
@@ -1214,12 +1214,14 @@ export async function runLenses(options: LensOptions): Promise<LensResult> {
   }) as MergedEntry[];
   const mergeMs = candidates === 0 ? 0 : Math.max(0, performance.now() - mergeStarted);
   const merged = JSON.stringify(entries, null, 1);
-  const probed = await runScheduled(probeSlices(entries), options.scheduler, async (slice, _index, signal) => {
+  const slices = probeSlices(entries);
+  const probePhases = slices.map((slice) => `probe-${slice[0]!.id}-${slice.at(-1)!.id}`);
+  const probed = await runScheduled(slices, options.scheduler, async (slice, index, signal) => {
     const first = slice[0]!.id;
     const last = slice.at(-1)!.id;
     const cited = new Set(slice.flatMap((entry) => entry.sources.map((source) => source.lens)));
     const submission = zodPhaseSubmission(probeSchema, (value) => parseProbe(value, slice));
-    return await options.run(`probe-${first}-${last}`, "verifier", {
+    return await options.run(probePhases[index]!, "probe", {
       prompt: [
         options.brief,
         "\n## Merged list\n",
@@ -1239,6 +1241,7 @@ export async function runLenses(options: LensOptions): Promise<LensResult> {
     }) as ProbeRow[];
   });
   const rows = probed.outputs.flat();
+  const probeUsage = usageSummary(options.usage.filter((item) => probePhases.includes(item.phase))).total;
   const order = set.lenses.map((lens) => lens.name);
   runs.sort((a, b) => order.indexOf(a.lens) - order.indexOf(b.lens));
   const tokens = (usage: Usage) => usage.input + usage.cachedInput + (usage.cacheWrite ?? 0) + usage.output;
@@ -1259,6 +1262,16 @@ export async function runLenses(options: LensOptions): Promise<LensResult> {
           + `; pre-walk list ${prewalk.supplied ? "supplied" : "not supplied"} by ${by(prewalk.route)} in ${seconds(prewalk.duration_ms)}, ${tokens(prewalk.usage)} tokens`,
       };
     }),
+    {
+      lens: "merge",
+      outcome: candidates === 0 ? "skipped: no candidates"
+        : `${entries.length} entries from ${candidates} candidates in ${seconds(mergeMs)}; ${by(served("merge", "merge"))}; web ${options.web("merge").web}; ${tokens(total("merge"))} tokens`,
+    },
+    {
+      lens: "probe",
+      outcome: entries.length === 0 ? "skipped: no entries"
+        : `${rows.length} rows in ${probed.outputs.length} sessions, ${seconds(probed.wall_duration_ms)}; ${by(served(probePhases.at(-1)!, "probe"))}; web ${options.web("probe").web}; ${tokens(probeUsage)} tokens`,
+    },
   ];
   return {
     selection,
