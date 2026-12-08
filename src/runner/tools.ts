@@ -36,7 +36,7 @@ function presentProbeOutput(value: string): { text: string; truncated: boolean }
 
 function presentReport({ path, content, bytes }: { path: string; content: string; bytes: number }) {
   const shown = presentProbeOutput(content);
-  return { path, content: shown.text, truncated: shown.truncated || bytes > PROBE_PRESENTATION_MAX_BYTES };
+  return { path, bytes, content: shown.text, truncated: shown.truncated || bytes > PROBE_PRESENTATION_MAX_BYTES };
 }
 
 async function jailedPath(root: string, requested = "."): Promise<string> {

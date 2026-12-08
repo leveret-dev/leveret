@@ -156,12 +156,15 @@ describe.skipIf(!runtime)("leveret_probe in the project container", () => {
   });
 
   it("removes the container when the call is aborted", async () => {
+    // other reviews' probes share the name prefix: only a container this call added counts
+    const projectContainers = () => new Set(execFileSync(runtime!, ["ps", "-aq", "--filter", "name=leveret-project-"]).toString().split("\n").filter(Boolean));
+    const before = projectContainers();
     const controller = new AbortController();
     setTimeout(() => controller.abort(), 1_000);
     const started = Date.now();
     await expect(runProjectCommand(repo, { command: "sleep", args: ["60"], cwd: "", timeoutMs: 60_000, maxBuffer: 1 << 20, reportMaxBytes: 1, signal: controller.signal }, runtime)).rejects.toThrow(/aborted/);
     expect(Date.now() - started).toBeLessThan(20_000);
-    expect(execFileSync(runtime!, ["ps", "-q", "--filter", "name=leveret-project-"]).toString().trim()).toBe("");
+    expect([...projectContainers()].filter((id) => !before.has(id))).toEqual([]);
   });
 
   it("returns exit, timeout and bounded output as evidence, and the report the command wrote", async () => {
@@ -170,7 +173,7 @@ describe.skipIf(!runtime)("leveret_probe in the project container", () => {
     expect(payload(failed)).toMatchObject({
       outcome: "exited", code: 1, stdout: "out\n", stderr: "err\n", timed_out: false,
       truncated: { stdout: false, stderr: false },
-      report: { path: "r/junit.xml", content: "<testsuite failures=\"1\"/>\n", truncated: false },
+      report: { path: "r/junit.xml", bytes: 26, content: "<testsuite failures=\"1\"/>\n", truncated: false },
     });
     expect(outcomes.get("fail")).toEqual({ timedOut: false, nonzeroExit: true });
     const long = payload(await probe("long", { command: "sh", args: ["-c", "yes x | head -c 70000 > big.xml"], report: "big.xml" }));
