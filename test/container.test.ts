@@ -197,6 +197,11 @@ describe("prepareRun", () => {
     runs.push(codex);
     expect((await readdir(codex.work)).sort()).toEqual(["AGENTS.md", "project"]);
     await expect(prepareRun({ harness: "claude", checkout, change: { base: "HEAD", head } })).rejects.toThrow(/full commit IDs/);
+    await expect(prepareRun({ harness: "claude", checkout, change: { base, head: "b".repeat(64) } })).rejects.toThrow(/full commit IDs/);
+    // a head the checkout lacks leaves the run without work/change, not without a harness
+    const missing = await prepareRun({ harness: "claude", checkout, change: { base, head: "b".repeat(40) } });
+    runs.push(missing);
+    expect(await readdir(missing.work)).toEqual(["project"]);
   });
 
   it("builds work/change for a SHA-256 or split-index checkout, and copies no symlink from its .git", async () => {

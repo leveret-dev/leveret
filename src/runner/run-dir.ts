@@ -59,13 +59,13 @@ export const CHANGE_REPO = "change";
  * its working directory against `origin/HEAD`, which the read-only checkout need not have, nor at the base. So
  * `work/change/.git` is a repository of Leveret's own (read-only in the container, owned by the harness user, so git's
  * ownership check passes even where the checkout's fails): HEAD at the head, `origin/HEAD` at the base, the checkout's
- * objects through `alternates` and its shallow list, an index of the head built here, and the checkout as its work
+ * objects through `alternates` and its shallow list, an index of the head's tree, and the checkout as its work
  * tree. Nothing is written to the checkout, and no file of its `.git` is copied but a regular `shallow`. A checkout
  * whose `.git` is not a directory (a linked worktree) keeps its objects outside the mount, so it gets none: the
  * skill then fails and the lens says so.
  */
 async function changeRepo(work: string, checkout: string, change: { base: string; head: string }): Promise<void> {
-  if (![change.base, change.head].every((sha) => /^[0-9a-f]{40}([0-9a-f]{24})?$/.test(sha))) throw new Error("the change's base and head must be full commit IDs");
+  if (![change.base, change.head].every((sha) => /^[0-9a-f]{40}([0-9a-f]{24})?$/.test(sha)) || change.base.length !== change.head.length) throw new Error("the change's base and head must be full commit IDs");
   const source = join(checkout, ".git");
   if (!(await lstat(source).catch(() => undefined))?.isDirectory()) return;
   const git = join(work, CHANGE_REPO, ".git");
@@ -79,14 +79,14 @@ async function changeRepo(work: string, checkout: string, change: { base: string
   await writeFile(join(git, "refs", "remotes", "origin", "HEAD"), `${change.base}\n`);
   const shallow = join(source, "shallow");
   if ((await lstat(shallow).catch(() => undefined))?.isFile()) await copyFile(shallow, join(git, "shallow"));
-  // The head's tree as the index, its stat data refreshed from the checkout (the container sees the same files), so
-  // the skill's `git status` shows the checkout as it is. On the host the alternate is the checkout's own objects.
-  const env = { ...safeChildEnvironment(), GIT_ALTERNATE_OBJECT_DIRECTORIES: join(source, "objects") };
-  const gitRun = (...args: string[]) => run("git", ["--git-dir", git, "--work-tree", checkout, ...args], checkout, { timeoutMs: 120_000, env });
-  const read = await gitRun("read-tree", change.head);
-  if (read.code !== 0) throw new Error(`cannot index the head for work/${CHANGE_REPO}: ${read.stderr.slice(0, 500)}`);
-  // exits 1 when the checkout differs from the head, which status then shows
-  await gitRun("update-index", "-q", "--refresh");
+  // The head's tree as the index, so the skill's `git status` shows the checkout as it is. It has no stat data: git in
+  // the container hashes the files when it compares them, under no config but this repository's (no filter runs).
+  // The host's git reads only objects, under no config of the host's either; on the host the alternate is the
+  // checkout's own objects.
+  const env = { ...safeChildEnvironment(), GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_ALTERNATE_OBJECT_DIRECTORIES: join(source, "objects") };
+  const read = await run("git", ["--git-dir", git, "read-tree", change.head], work, { timeoutMs: 120_000, env });
+  // the lens says so when the skill fails; the other phases need no work/change
+  if (read.code !== 0) await rm(join(work, CHANGE_REPO), { recursive: true, force: true });
 }
 
 /** The command an agent runs for a toolchain `availableToolchains` names. */
