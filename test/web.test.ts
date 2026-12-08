@@ -28,7 +28,7 @@ describe("web policy", () => {
   });
 
   it("rejects unknown agents and values, naming the valid ones", () => {
-    expect(() => operatorWeb({ webAgents: ["review=off"] }, {})).toThrow(/--web-agent: unknown agent review \(correctness, test-honesty, contract-operability, verifier, select, prewalk, claims-vs-code, .* or ui-behaviour\)/);
+    expect(() => operatorWeb({ webAgents: ["review=off"] }, {})).toThrow(/--web-agent: unknown agent review \(correctness, test-honesty, contract-operability, verifier, select, prewalk, architecture, claims-vs-code, .* or ui-behaviour\)/);
     expect(() => operatorWeb({}, { LEVERET_WEB_AGENTS: "no-such-lens=off" })).toThrow(/LEVERET_WEB_AGENTS: unknown agent no-such-lens/);
     // each lens is an agent of its own
     expect(operatorWeb({}, { LEVERET_WEB_AGENTS: "external-contracts=off" })["external-contracts"]).toEqual({ web: "off", source: "env" });

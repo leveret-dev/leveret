@@ -17,7 +17,8 @@ The lens sets are prompt files that were run by hand through agent sessions. The
 Leveret engine or runner.
 
 The [architecture trial](lenses/v8/RUN.md#architecture-trial-on-prs) adds a standalone lens to manual PR
-reviews and records how its findings compare with the other lenses over successive changes.
+reviews and records how its findings compare with the other lenses over successive changes. The lens also
+ships in `lenses/v1` (`agents/lenses/architecture.md`) while the trial runs.
 
 ## External review
 
@@ -643,7 +644,8 @@ and similar tooling). None of the lens experiments has given reviewers that outp
 make it the only lens that interacts with those tools: it takes the tools' reports as its inventory, reads the
 code behind each one, and files what holds up. Reasons to prefer this over sharing tool output with all lenses:
 the survey's finding that reviewers treat tool output as assurance, and that it keeps the other lenses
-independent of what the tools happened to flag. Not designed or tested yet.
+independent of what the tools happened to flag. Shipped in `lenses/v1` as `agents/lenses/static-analysis.md`
+(the only lens session given `leveret_scan`), not yet trialled.
 
 ## Open questions
 
