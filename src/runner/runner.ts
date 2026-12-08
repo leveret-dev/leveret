@@ -13,6 +13,7 @@ import { changeManifestSha256, createEvidencePack, loadEvidencePack, writeEviden
 import { loadInspectJavaConfig, openInspectJava, type InspectJavaBridge } from "../inspect-java.js";
 import { createGuidanceResult, loadGuidanceResult, writeGuidanceResult, type GuidanceResult } from "../semantic-checks.js";
 import { loadContract } from "../prompts.js";
+import { rulingsText } from "../memory.js";
 import { projectFacts } from "../project-facts.js";
 import { loadProfile } from "../profile.js";
 import { scan } from "../scan.js";
@@ -1461,8 +1462,8 @@ export async function runReview(options: ReviewOptions): Promise<void> {
         discovery: runtime.discoveryMode === "specialized/v1"
           ? SPECIALIZED_DISCOVERY
           : lensMode
-          // the step routes the runner picks itself (a small model) are outside the routing file's digest
-          ? { ...LENS_DISCOVERY, lens_set_sha256: LENS_SET.sha256, system_prompt_version: PHASE_INSTRUCTIONS_VERSION, steps: Object.fromEntries(LENS_STEPS.map((step) => [step, routing.routes[step]])) }
+          // every route a lens session runs on: the runner's default and small-model routes are outside the routing file's digest
+          ? { ...LENS_DISCOVERY, lens_set_sha256: LENS_SET.sha256, system_prompt_version: PHASE_INSTRUCTIONS_VERSION, routes: Object.fromEntries(discoveryAgents(runtime.discoveryMode).map((agent) => [agent, routing.routes[agent]])) }
           : { id: "single/v1", system_prompt_version: PHASE_INSTRUCTIONS_VERSION },
         mechanism_checklist_set_sha256: MECHANISM_CHECKLIST_SET_SHA256,
         verifier: { id: "targeted-verifier/v1", system_prompt_version: PHASE_INSTRUCTIONS_VERSION },
@@ -1563,12 +1564,15 @@ export async function runReview(options: ReviewOptions): Promise<void> {
       });
       reviewOutput = parseReviewOutput(review);
     } else if (lensMode) {
+      // the rulings come from the trusted state, as the review and verify contracts' do: never from the checkout
+      const rulings = await rulingsText(trusted.root);
       const brief = (workItem: unknown) => lensBrief({
         base: pinnedBase,
         head: evidence.manifest.head,
         files: scopedFiles ?? evidence.manifest.files.map((file) => file.path),
         workItem,
         scopeText: `${javaContext}${scopeText}`,
+        rulings,
       });
       lenses = await runLenses({
         brief: brief(workItemContext.mode === "review-context" ? workItemContext.workItem : { context_mode: "diff-only", availability: "unavailable" }),

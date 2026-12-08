@@ -975,6 +975,45 @@ describe("runReview with a scripted harness", () => {
     expect(Object.keys(result.run_configuration.usage.phases)).toEqual(expect.arrayContaining(["select", "prewalk-security", "lens-security", "merge", "probe-M1-M1"]));
   });
 
+  it("gives the lenses the trusted rulings, and pins every lens's effective route in the run identity", async () => {
+    const { repo, base } = fixtureRepo();
+    const dir = scratch("leveret-lens-identity-");
+    const memory = `${JSON.stringify({ kind: "convention", text: "an unchecked loop bound in src/app.js is intended", author: "owner", created: "2026-12-01" })}\n`;
+    writeFileSync(join(dir, "memory.jsonl"), memory);
+    const route = { harness: "codex", model: "gpt-routed", effort: "low" };
+    const routingFile = join(dir, "routing.json");
+    writeFileSync(routingFile, JSON.stringify({ schema: "leveret.model-routing/v2", mode: "routed", routes: { correctness: route, "test-honesty": route, "contract-operability": route, verifier: route, select: route, prewalk: route } }));
+    const sha = (path: string) => createHash("sha256").update(readFileSync(path)).digest("hex");
+    const lensPrompts: string[] = [];
+    const harness = scripted(async (turn) => {
+      let value: unknown;
+      if (turn.prompt.includes("# Selection: choose the lenses that run")) value = { lenses: LENS_NAMES.map((lens) => ({ lens, decision: "skip", reason: "nothing to find" })) };
+      else if (/^# The lens file you scout for: /m.test(turn.prompt)) value = { list: "- src/app.js" };
+      else { lensPrompts.push(turn.prompt); value = { candidates: [], report: "nothing found" }; }
+      const reply = await turn.call("leveret_submit_phase", value);
+      if (reply.isError) throw new Error(reply.text);
+    });
+    const run = async (model: string) => {
+      let output = "";
+      await runReview({
+        runtimeDir: scratch("leveret-runner-runtime-"),
+        env: { PATH: process.env.PATH, LEVERET_REPO: repo, LEVERET_BASE: base, CODEX_API_KEY: "test-key", LEVERET_MODEL_ROUTING: routingFile, LEVERET_MODEL_ROUTING_SHA256: sha(routingFile), LEVERET_TRUSTED_MEMORY: join(dir, "memory.jsonl"), LEVERET_TRUSTED_MEMORY_SHA256: sha(join(dir, "memory.jsonl")) },
+        argv: ["--discovery-mode", "lenses/v1", "--model", model, "--effort", "low"],
+        factory: () => harness,
+        container: fakeReviewContainer().container,
+        write: (text) => { output += text; },
+      });
+      return JSON.parse(output).run_configuration;
+    };
+    const [a, b] = [await run("gpt-a"), await run("gpt-b")];
+    // the host's taught convention reaches every lens session, as it reaches the review and verify contracts
+    expect(lensPrompts.length).toBeGreaterThan(0);
+    for (const prompt of lensPrompts) expect(prompt).toContain("an unchecked loop bound in src/app.js is intended");
+    // the same routing file, but the unrouted lenses ran on another default model: a pinned experiment must see it
+    expect(a.model_routing.sha256).toBe(b.model_routing.sha256);
+    expect(a.identities.prompt_sha256).not.toBe(b.identities.prompt_sha256);
+  });
+
   it("skips merge and probe when no lens reports a candidate, and still has the verifier judge prior findings", async () => {
     const { repo, base } = fixtureRepo();
     const priorFile = join(scratch("leveret-prior-"), "prior.json");
