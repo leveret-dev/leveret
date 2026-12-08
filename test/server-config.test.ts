@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CONFIG_VARIABLES, configReloader, loadServerConfig, routingOverlay, runnerArgv } from "../src/app/config.js";
 import { loadProfile } from "../src/profile.js";
-import { checkEffortCap, loadModelRouting } from "../src/runner/experiment.js";
+import { effortCap, loadModelRouting } from "../src/runner/experiment.js";
 
 // #137: one host-owned file for the server and runner settings, applied over the environment.
 
@@ -128,10 +128,10 @@ review:
     // a lens without a route is left to the runner's default, so a file that routes no lens keeps its digest
     expect(loaded.routing?.routes).not.toHaveProperty("cleanup");
     await expect(load("schema: leveret.server-config/v1\nreview: { discovery: { mode: lenses/v1, concurrency: 17 } }\n")).rejects.toThrow("from 1 through 16");
-    // selection and the pre-walk scouts have pools of their own, held to the maximum effort like any other
+    // selection and the pre-walk scouts have pools of their own
     const steps = await load("schema: leveret.server-config/v1\nreview:\n  discovery: { mode: lenses/v1 }\n  routes: { select: { strategy: failover, routes: [{ harness: codex, model: luna, effort: low }] }, prewalk: { strategy: failover, routes: [{ harness: claude, model: haiku, effort: low }] } }\n");
     expect(steps.routing?.routes).toMatchObject({ select: { strategy: "failover", routes: [{ harness: "codex", model: "luna", effort: "low" }] }, prewalk: { strategy: "failover", routes: [{ harness: "claude", model: "haiku", effort: "low" }] } });
-    await expect(load("schema: leveret.server-config/v1\nreview:\n  effort: low\n  maxEffort: medium\n  discovery: { mode: lenses/v1 }\n  routes: { select: { strategy: failover, routes: [{ harness: codex, model: luna, effort: low }] }, prewalk: { strategy: failover, routes: [{ harness: claude, model: haiku, effort: low }, { harness: claude, model: haiku, effort: high }] } }\n")).rejects.toThrow("prewalk route 2 effort high is above the host's maximum effort medium");
+    await expect(load("schema: leveret.server-config/v1\nreview:\n  effort: low\n  maxEffort: medium\n  discovery: { mode: lenses/v1 }\n  routes: { select: { strategy: failover, routes: [{ harness: codex, model: luna, effort: low }] }, prewalk: { strategy: failover, routes: [{ harness: claude, model: haiku, effort: low }, { harness: claude, model: haiku, effort: high }] } }\n")).resolves.toBeDefined();
     // without step pools, the steps take the harness's small model; a harness with none loads only when they are routed
     await expect(load("schema: leveret.server-config/v1\nreview:\n  harness: claude\n  model: claude-opus-5-5\n  discovery: { mode: lenses/v1 }\n")).resolves.toBeDefined();
     await expect(load("schema: leveret.server-config/v1\nreview:\n  harness: grok\n  discovery: { mode: lenses/v1 }\n  routes: { select: { strategy: failover, routes: [{ harness: codex, model: luna, effort: low }] } }\n")).rejects.toThrow("lenses/v1 needs review.routes for prewalk: grok has no small model");
@@ -174,9 +174,11 @@ review:
   it("refuses unknown keys and values the runner would refuse", async () => {
     await expect(load("schema: leveret.server-config/v1\nreview: { efort: low }\n")).rejects.toThrow(/efort/);
     await expect(load("schema: leveret.server-config/v1\nreview: { discovery: { scheduler: fastest/v9 } }\n")).rejects.toThrow("invalid discovery scheduler");
-    await expect(load("schema: leveret.server-config/v1\nreview: { harness: claude, effort: minimal }\n")).rejects.toThrow("claude takes effort");
+    await expect(load("schema: leveret.server-config/v1\nreview: { effort: extreme }\n")).rejects.toThrow(/extreme|effort/);
+    // a level the harness does not take loads: the runner maps it to the nearest one it does
+    await expect(load("schema: leveret.server-config/v1\nreview: { harness: claude, effort: minimal }\n")).resolves.toBeDefined();
     await expect(load("schema: leveret.server-config/v1\nreview:\n  routes: { correctness: { strategy: failover, routes: [{ harness: codex, model: m, effort: low }] } }\n")).rejects.toThrow("needs review.discovery.mode specialized/v1 or lenses/v1");
-    await expect(load("schema: leveret.server-config/v1\nreview:\n  discovery: { mode: specialized/v1 }\n  routes: { verifier: { strategy: failover, routes: [{ harness: claude, model: m, effort: minimal }] } }\n")).rejects.toThrow("review.routes.verifier: claude takes effort");
+    await expect(load("schema: leveret.server-config/v1\nreview:\n  discovery: { mode: specialized/v1 }\n  routes: { verifier: { strategy: failover, routes: [{ harness: claude, model: m, effort: minimal }] } }\n")).resolves.toBeDefined();
     // no single-route shorthand, no empty pool, no other strategy
     await expect(load("schema: leveret.server-config/v1\nreview:\n  discovery: { mode: specialized/v1 }\n  routes: { verifier: { harness: codex, model: m, effort: low } }\n")).rejects.toThrow(/strategy/);
     await expect(load("schema: leveret.server-config/v1\nreview:\n  discovery: { mode: specialized/v1 }\n  routes: { verifier: { strategy: failover, routes: [] } }\n")).rejects.toThrow(/routes/);
@@ -190,27 +192,10 @@ review:
     await expect(load("schema: leveret.server-config/v1\nreview: { bad: [\n")).rejects.toThrow(path);
   });
 
-  it("holds every phase to the maximum effort, from the file or the environment", async () => {
-    await expect(load("schema: leveret.server-config/v1\nreview: { harness: codex, model: gpt-6.2-sol, effort: high, maxEffort: medium }\n"))
-      .rejects.toThrow("effort high is above the host's maximum effort medium");
-    await expect(load(`
-schema: leveret.server-config/v1
-review:
-  harness: codex
-  model: gpt-6.2-sol
-  effort: low
-  maxEffort: medium
-  discovery: { mode: specialized/v1 }
-  routes: { verifier: { strategy: failover, routes: [{ harness: codex, model: gpt-6.2-sol, effort: xhigh }] } }
-`)).rejects.toThrow("verifier effort xhigh is above the host's maximum effort medium");
-    // only the agents the mode runs: lenses left on the default route do not hold back a review whose legs are all routed
-    const leg = "{ strategy: failover, routes: [{ harness: codex, model: gpt-6.2-sol, effort: medium }] }";
-    await expect(load(`schema: leveret.server-config/v1\nreview:\n  harness: codex\n  model: gpt-6.2-sol\n  effort: high\n  maxEffort: medium\n  discovery: { mode: specialized/v1 }\n  routes: { correctness: ${leg}, test-honesty: ${leg}, contract-operability: ${leg}, verifier: ${leg} }\n`)).resolves.toBeDefined();
-    // in lens mode the legs other than the verifier never run: their default route is not held to the cap
-    const lensRoutes = [...LENS_NAMES, "select", "prewalk", "verifier"].map((agent) => `${agent}: ${leg}`).join(", ");
-    await expect(load(`schema: leveret.server-config/v1\nreview:\n  harness: codex\n  model: gpt-6.2-sol\n  effort: high\n  maxEffort: medium\n  discovery: { mode: lenses/v1 }\n  routes: { ${lensRoutes} }\n`)).resolves.toBeDefined();
-    // the default effort is held to it too, the runner's own default included
-    await expect(load("schema: leveret.server-config/v1\nreview: { maxEffort: low }\n")).rejects.toThrow("above the host's maximum effort low");
+  it("loads routes above the maximum effort, which the runner caps at launch, and refuses an unknown cap", async () => {
+    await expect(load("schema: leveret.server-config/v1\nreview: { harness: codex, model: gpt-6.2-sol, effort: high, maxEffort: medium }\n")).resolves.toBeDefined();
+    await expect(load("schema: leveret.server-config/v1\nreview: { maxEffort: extreme }\n")).rejects.toThrow(/extreme|maxEffort/);
+    await expect(load("schema: leveret.server-config/v1\n", { LEVERET_MAX_EFFORT: "extreme" })).rejects.toThrow("LEVERET_MAX_EFFORT must be one of");
   });
 
   it("lists every variable the file can set", () => {
@@ -272,22 +257,20 @@ accounts:
     await chmod(join(dir, "work.token"), 0o600);
     await expect(load(pools().replace("account: codex-main", "account: claude-work"), { BRAIT_TOKEN: "s" })).rejects.toThrow("account claude-work is a claude account, not codex");
     await expect(load(pools().replace("account: codex-main", "account: nobody"), { BRAIT_TOKEN: "s" })).rejects.toThrow("account nobody is not defined");
-    await expect(load(pools().replace("model: opus, effort: high, account: claude-work", "model: opus, effort: minimal, account: claude-work"), { BRAIT_TOKEN: "s" })).rejects.toThrow("review.routes.verifier: claude takes effort");
-    await expect(load(pools().replace("  effort: low\n", "  effort: low\n  maxEffort: medium\n"), { BRAIT_TOKEN: "s" })).rejects.toThrow("correctness route 1 effort high is above the host's maximum effort medium");
+    await expect(load(pools().replace("model: opus, effort: high, account: claude-work", "model: opus, effort: minimal, account: claude-work"), { BRAIT_TOKEN: "s" })).resolves.toBeDefined();
+    await expect(load(pools().replace("  effort: low\n", "  effort: low\n  maxEffort: medium\n"), { BRAIT_TOKEN: "s" })).resolves.toBeDefined();
     // paths are absolute (the runner reads them from another directory), and a login is a file
     await expect(load(pools().replace(join(dir, "codex.json"), "codex.json"), { BRAIT_TOKEN: "s" })).rejects.toThrow("an absolute path");
     await expect(load(pools().replace(join(dir, "codex.json"), dir), { BRAIT_TOKEN: "s" })).rejects.toThrow(`${dir} is not a file`);
   });
 });
 
-describe("checkEffortCap", () => {
-  it("passes routes at or below the cap and names the first above it", () => {
-    const route = (effort: "low" | "medium" | "high") => ({ harness: "codex" as const, model: "m", effort });
-    expect(() => checkEffortCap({ a: route("low"), b: route("medium") }, "medium")).not.toThrow();
-    expect(() => checkEffortCap({ a: route("high") }, undefined)).not.toThrow();
-    expect(() => checkEffortCap({ b: route("high") }, "medium")).toThrow("b effort high is above");
-    expect(() => checkEffortCap({}, "extreme")).toThrow("LEVERET_MAX_EFFORT must be one of");
-    expect(() => checkEffortCap({}, "")).toThrow("LEVERET_MAX_EFFORT must be one of");
+describe("effortCap", () => {
+  it("returns the host's cap, none when unset, and refuses a word off Leveret's scale", () => {
+    expect(effortCap("medium")).toBe("medium");
+    expect(effortCap(undefined)).toBeUndefined();
+    expect(() => effortCap("extreme")).toThrow("LEVERET_MAX_EFFORT must be one of");
+    expect(() => effortCap("")).toThrow("LEVERET_MAX_EFFORT must be one of");
   });
 });
 

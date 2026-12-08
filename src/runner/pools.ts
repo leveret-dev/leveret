@@ -21,7 +21,7 @@ export const memberKey = ({ harness, account }: PoolMember): string => JSON.stri
  * for one model alone, and what `load-balance` counts sessions in flight on.
  */
 export const memberId = ({ harness, account, model, effort }: PoolMember): string => JSON.stringify([harness, account ?? null, model, effort]);
-/** A pool's identity, for its round-robin turn: its strategy and members, whatever effort cap trims them to. */
+/** A pool's identity, for its round-robin turn: its strategy and members, whatever their efforts. */
 export const poolKey = ({ strategy, routes }: RoutePool): string => JSON.stringify([strategy, routes.map(({ harness, model, account }) => [harness, model, account ?? null])]);
 
 /**

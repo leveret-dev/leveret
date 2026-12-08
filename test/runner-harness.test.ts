@@ -226,7 +226,7 @@ describe("runPhase through a harness", () => {
     expect(options.metrics[0]).toMatchObject({ phase: "review", toolName: "leveret_echo", isError: false, outcome: "success", server: "leveret" });
     expect(replies[0]!.text).toContain(options.metrics[0]!.toolCallId);
     expect(options.harnessTools).toEqual({ review: { Read: { calls: 1, failed: 0 }, "leveret.leveret_echo": { calls: 1, failed: 0 }, "leveret.leveret_submit_phase": { calls: 3, failed: 2 } } });
-    expect(options.usage).toEqual([{ phase: "review", attempt: 1, harness: "codex", model: "gpt-test", effort: "low", status: "completed", strategy: "failover", member: 0, input: 100, cachedInput: 900, cacheWrite: 10, output: 50, reasoning: 20 }]);
+    expect(options.usage).toEqual([{ phase: "review", attempt: 1, harness: "codex", model: "gpt-test", effort: "low", effectiveEffort: "low", status: "completed", strategy: "failover", member: 0, input: 100, cachedInput: 900, cacheWrite: 10, output: 50, reasoning: 20 }]);
     // The phase's socket is gone once the phase ends.
     expect(existsSync(join(runtime.run.mcpDir, basename(socket)))).toBe(false);
   });
@@ -259,6 +259,22 @@ describe("runPhase through a harness", () => {
     expect(Date.now() - started).toBeLessThan(5_000);
     expect(stopped).toBe(true);
     expect(options.usage[0]).toMatchObject({ status: "interrupted", cachedInput: 900 });
+  });
+
+  it("records the route's effort and the level the harness ran at in the audit's request metadata", async () => {
+    const data = scratch("leveret-runner-audit-");
+    const audit = (await createAuditRun(auditConfig(data, { LEVERET_TRACE_ROOT: join(data, "traces"), LEVERET_TRACE_SINKS: "private" }), "run-effort"))!;
+    const harness = scripted(async (turn) => { await turn.call("leveret_submit_phase", { ids: ["R1", "R2"] }); });
+    const runtime = await scriptedRuntime(harness);
+    const options = phaseOptions(runtime, {
+      audit,
+      pool: { pool: onePool({ harness: "codex", model: "gpt-test", effort: "max" }), selector: new PoolSelector(), open: async () => ({ runtime, env: runtime.env }), maxEffort: "high" },
+    });
+    await runPhase(options);
+    const { runDir } = await audit.finalize("complete");
+    const request = readFileSync(join(runDir!, "app.ndjson"), "utf8").trim().split("\n").map((line) => JSON.parse(line)).find((record) => record.event === "request_metadata");
+    expect(request.payload).toMatchObject({ harness: "codex", effort: "max", effective_effort: "high" });
+    expect(harness.opened[0]!.effort).toBe("high");
   });
 
   it("retries a turn that ends without a submission once, then fails and keeps the assistant text in the audit", async () => {
@@ -831,7 +847,7 @@ for (let i = 0; i < 200; i++) selector.take({ strategy: "round-robin", routes: [
     const options = phaseOptions(await scriptedRuntime(harness), { deadlineMs: 100 });
     await expect(runPhase(options)).rejects.toThrow(/phase exceeded \d+ms and was aborted/);
     expect(closed).toBe(true);
-    expect(options.usage).toEqual([{ phase: "review", attempt: 1, harness: "codex", model: "gpt-test", effort: "low", status: "interrupted", strategy: "failover", member: 0, ...usage }]);
+    expect(options.usage).toEqual([{ phase: "review", attempt: 1, harness: "codex", model: "gpt-test", effort: "low", effectiveEffort: "low", status: "interrupted", strategy: "failover", member: 0, ...usage }]);
   });
 
   it("stops at once when the caller aborts, as the scheduler does after a failed leg", async () => {
@@ -845,7 +861,7 @@ for (let i = 0; i < 200; i++) selector.take({ strategy: "round-robin", routes: [
   });
 
   it("sums usage per phase and over the review", () => {
-    const item = (phase: string, cachedInput: number): PhaseUsage => ({ phase, attempt: 1, harness: "codex", model: "m", effort: "low", status: "completed", strategy: "failover", member: 0, input: 1, cachedInput, cacheWrite: 0, output: 2, reasoning: 1 });
+    const item = (phase: string, cachedInput: number): PhaseUsage => ({ phase, attempt: 1, harness: "codex", model: "m", effort: "low", effectiveEffort: "low", status: "completed", strategy: "failover", member: 0, input: 1, cachedInput, cacheWrite: 0, output: 2, reasoning: 1 });
     expect(usageSummary([item("a", 10), item("a", 5), item("b", 1)])).toEqual({
       phases: { a: { input: 2, cachedInput: 15, cacheWrite: 0, output: 4, reasoning: 2 }, b: { input: 1, cachedInput: 1, cacheWrite: 0, output: 2, reasoning: 1 } },
       total: { input: 3, cachedInput: 16, cacheWrite: 0, output: 6, reasoning: 3 },
@@ -1496,7 +1512,7 @@ describe("runReview with a scripted harness", () => {
     expect(harness.opened).toHaveLength(2 + 2 * LENS_NAMES.length + 1);
     // without select and prewalk routes both steps run on the default harness's small model, not on a lens's route
     expect(harness.opened.filter((options) => options.model === "haiku")).toHaveLength(2 + LENS_NAMES.length);
-    expect(result.run_configuration.discovery.lenses[0].prewalk.route).toEqual({ harness: "claude", model: "haiku", effort: "low", strategy: "failover", member: 0 });
+    expect(result.run_configuration.discovery.lenses[0].prewalk.route).toEqual({ harness: "claude", model: "haiku", effort: "low", effectiveEffort: "low", strategy: "failover", member: 0 });
     expect(result.run_configuration.discovery.selection).toMatchObject({ status: "failed", route: { model: "haiku" }, error: expect.stringContaining("selection crashed") });
     expect(result.run_configuration.discovery.lenses).toHaveLength(LENS_NAMES.length);
     expect(result.report).toEqual([]);
@@ -1664,7 +1680,7 @@ describe("runReview with a scripted harness", () => {
     expect(JSON.parse(readFileSync(state, "utf8"))).toEqual({ limited: { [JSON.stringify(["codex", "main"])]: expect.any(Number) }, turns: {}, inFlight: {} });
     // the summaries name the member that served each phase, not the pool's first
     expect(configuration.model).toBe("codex/gpt-test");
-    expect(configuration.discovery.route).toEqual({ harness: "codex", model: "gpt-test", effort: "low", strategy: "failover", member: 1 });
+    expect(configuration.discovery.route).toEqual({ harness: "codex", model: "gpt-test", effort: "low", effectiveEffort: "low", strategy: "failover", member: 1 });
   });
 
   it("rotates a round-robin pool across reviews: each runner starts where the host's last review left off", async () => {
@@ -1693,34 +1709,61 @@ describe("runReview with a scripted harness", () => {
     expect(await review()).toEqual([2, 0]);
   });
 
-  it("refuses a route above the host's maximum effort before any harness starts", async () => {
+  it("caps a route at the host's maximum effort, then maps it to the harness's nearest level, recording both", async () => {
+    const review = async (env: Record<string, string>, argv: string[]) => {
+      const { repo, base } = fixtureRepo();
+      const harness = scripted(reviewer);
+      let output = "";
+      await runReview({
+        runtimeDir: scratch("leveret-runner-runtime-"),
+        env: { PATH: process.env.PATH!, LEVERET_REPO: repo, LEVERET_BASE: base, CODEX_API_KEY: "test-key", ...env },
+        argv: ["--model", "gpt-test", ...argv],
+        factory: () => harness,
+        container: fakeReviewContainer().container,
+        write: (text) => { output += text; },
+      });
+      const configuration = JSON.parse(output).run_configuration;
+      const attempts = configuration.usage.attempts as PhaseUsage[];
+      return { opened: harness.opened.map((opened) => opened.effort), recorded: attempts.map(({ effort, effectiveEffort }) => [effort, effectiveEffort]), thinking: configuration.thinking };
+    };
+    // the published summary says what the harness ran at; the attempts keep the request beside it
+    expect(await review({ LEVERET_MAX_EFFORT: "medium" }, ["--effort", "high"])).toEqual({ opened: ["medium", "medium"], recorded: [["high", "medium"], ["high", "medium"]], thinking: "medium" });
+    // Codex takes no max: its nearest level below
+    expect(await review({}, ["--effort", "max"])).toEqual({ opened: ["xhigh", "xhigh"], recorded: [["max", "xhigh"], ["max", "xhigh"]], thinking: "xhigh" });
+  });
+
+  it("caps every member of a pool at the host's maximum effort, not only its first", async () => {
+    const { repo, base } = fixtureRepo();
+    const routing = join(scratch("leveret-pool-"), "routing.json");
+    // round-robin, so the review's two phases run on both members
+    const body = JSON.stringify({ schema: "leveret.model-routing/v3", mode: "fixed", route: { strategy: "round-robin", routes: [{ harness: "codex", model: "m0", effort: "high" }, { harness: "codex", model: "m1", effort: "xhigh" }] } });
+    writeFileSync(routing, body);
+    const harness = scripted(reviewer);
+    let output = "";
+    await runReview({
+      runtimeDir: scratch("leveret-runner-runtime-"),
+      env: { PATH: process.env.PATH, LEVERET_REPO: repo, LEVERET_BASE: base, CODEX_API_KEY: "test-key", LEVERET_MAX_EFFORT: "medium", LEVERET_MODEL_ROUTING: routing, LEVERET_MODEL_ROUTING_SHA256: createHash("sha256").update(body).digest("hex"), LEVERET_POOL_STATE: join(scratch("leveret-pool-state-"), "pool-state.json") },
+      argv: ["--model", "m", "--effort", "low"],
+      factory: () => harness,
+      container: fakeReviewContainer().container,
+      write: (text) => { output += text; },
+    });
+    const attempts = JSON.parse(output).run_configuration.usage.attempts as PhaseUsage[];
+    expect(attempts.map(({ member, effort, effectiveEffort }) => [member, effort, effectiveEffort])).toEqual([[0, "high", "medium"], [1, "xhigh", "medium"]]);
+    expect(harness.opened.map((opened) => opened.effort)).toEqual(["medium", "medium"]);
+  });
+
+  it("refuses a maximum effort off Leveret's scale before any harness starts", async () => {
     const { repo, base } = fixtureRepo();
     const harness = scripted(reviewer);
     await expect(runReview({
       runtimeDir: scratch("leveret-runner-runtime-"),
-      env: { PATH: process.env.PATH, LEVERET_REPO: repo, LEVERET_BASE: base, CODEX_API_KEY: "test-key", LEVERET_MAX_EFFORT: "medium" },
+      env: { PATH: process.env.PATH, LEVERET_REPO: repo, LEVERET_BASE: base, CODEX_API_KEY: "test-key", LEVERET_MAX_EFFORT: "extreme" },
       argv: ["--model", "gpt-test", "--effort", "high"],
       factory: () => harness,
       container: fakeReviewContainer().container,
       write: () => {},
-    })).rejects.toThrow("effort high is above the host's maximum effort medium");
-    expect(harness.opened).toHaveLength(0);
-  });
-
-  it("holds every member of a pool to the host's maximum effort, not only its first", async () => {
-    const { repo, base } = fixtureRepo();
-    const routing = join(scratch("leveret-pool-"), "routing.json");
-    const body = JSON.stringify({ schema: "leveret.model-routing/v3", mode: "fixed", route: { strategy: "failover", routes: [{ harness: "codex", model: "m", effort: "low" }, { harness: "codex", model: "m", effort: "high" }] } });
-    writeFileSync(routing, body);
-    const harness = scripted(reviewer);
-    await expect(runReview({
-      runtimeDir: scratch("leveret-runner-runtime-"),
-      env: { PATH: process.env.PATH, LEVERET_REPO: repo, LEVERET_BASE: base, CODEX_API_KEY: "test-key", LEVERET_MAX_EFFORT: "medium", LEVERET_MODEL_ROUTING: routing, LEVERET_MODEL_ROUTING_SHA256: createHash("sha256").update(body).digest("hex") },
-      argv: ["--model", "m", "--effort", "low"],
-      factory: () => harness,
-      container: fakeReviewContainer().container,
-      write: () => {},
-    })).rejects.toThrow("effort high is above the host's maximum effort medium");
+    })).rejects.toThrow("LEVERET_MAX_EFFORT must be one of");
     expect(harness.opened).toHaveLength(0);
   });
 
