@@ -129,6 +129,8 @@ export async function loadModelRouting(
   path: string | undefined,
   expectedSha256: string | undefined,
   fallback: ModelRoute,
+  /** The agents the discovery mode launches: only their routes are checked, so an unused fallback never fails a review. */
+  agents: readonly string[] = ROUTED_PHASES,
 ): Promise<LoadedRouting> {
   if (Boolean(path) !== Boolean(expectedSha256)) throw new Error("model routing path and SHA-256 must be supplied together");
   let config: ModelRoutingConfig;
@@ -160,7 +162,7 @@ export async function loadModelRouting(
     const route = (config.mode === "routed" ? config.routes[step] : undefined) ?? small;
     if (route) routes[step] = route;
   }
-  for (const [phase, route] of Object.entries(routes)) {
+  for (const [phase, route] of Object.entries(routes).filter(([phase]) => (LEG_PHASES as readonly string[]).includes(phase) || agents.includes(phase))) {
     try { checkEffort(route.harness, route.effort); } catch (error) { throw new Error(`model routing route ${phase}: ${(error as Error).message}`); }
   }
   return { config, sha256: actualSha256, source, routes };

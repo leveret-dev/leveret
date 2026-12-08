@@ -921,13 +921,19 @@ describe("runReview with a scripted harness", () => {
         if (reply.isError) throw new Error(reply.text);
       } else {
         stages.push("verify");
-        await reviewer(turn);
+        verifyPrompt = turn.prompt;
+        const reply = await turn.call("leveret_submit_phase", { decisions: [], lenses, resolutions: [{ threadId: "T1", status: "resolved", note: "fixed" }] });
+        if (reply.isError) throw new Error(reply.text);
       }
     });
+    // a prior finding to judge: the verifier runs, and must see what the lenses already publish
+    const priorFile = join(scratch("leveret-prior-"), "prior.json");
+    writeFileSync(priorFile, JSON.stringify([{ threadId: "T1", file: "src/app.js", line: 9, title: "Stale comment" }]));
+    let verifyPrompt = "";
     let output = "";
     await runReview({
       runtimeDir: scratch("leveret-runner-runtime-"),
-      env: { PATH: process.env.PATH, LEVERET_REPO: repo, LEVERET_BASE: base, CODEX_API_KEY: "test-key", LEVERET_WEB_AGENTS: "security=off", LEVERET_MODEL_ROUTING: routingFile, LEVERET_MODEL_ROUTING_SHA256: createHash("sha256").update(readFileSync(routingFile)).digest("hex") },
+      env: { PATH: process.env.PATH, LEVERET_REPO: repo, LEVERET_BASE: base, CODEX_API_KEY: "test-key", LEVERET_PRIOR: priorFile, LEVERET_WEB_AGENTS: "security=off", LEVERET_MODEL_ROUTING: routingFile, LEVERET_MODEL_ROUTING_SHA256: createHash("sha256").update(readFileSync(routingFile)).digest("hex") },
       argv: ["--discovery-mode", "lenses/v1", "--discovery-concurrency", "4", "--model", "gpt-test", "--effort", "low"],
       factory: () => harness,
       container: fake.container,
@@ -942,8 +948,10 @@ describe("runReview with a scripted harness", () => {
     expect(lensPrompts.get("security")).not.toContain("selection decides from the change itself");
     expect([...lensTurns.keys()].sort()).toEqual([...selected].sort());
     expect(peak).toBe(4);
-    // no post-walk lead and no prior finding: the verifier has nothing left to triage
-    expect(stages).toEqual(["merge", "probe"]);
+    expect(stages).toEqual(["merge", "probe", "verify"]);
+    // a lead for a defect a lens confirmed is dropped against it, not published a second time
+    expect(verifyPrompt).toContain("## Findings the lens probe already confirmed");
+    expect(verifyPrompt).toMatch(/"id": "M1",\s*"file": "src\/app.js",\s*"line": 3,\s*"title": "Off by one"/);
     // the security lens ran on its own route and without the web; the others on the default route, with it
     expect(lensTurns.get("security")).toEqual({ model: "sec-model", web: "off" });
     expect(lensTurns.get("local-logic")).toEqual({ model: "gpt-test", web: "on" });
@@ -1012,6 +1020,8 @@ describe("runReview with a scripted harness", () => {
     expect(lensPrompts.length).toBeGreaterThan(0);
     for (const prompt of [...lensPrompts, ...stepPrompts]) expect(prompt).toContain("an unchecked loop bound in src/app.js is intended");
     expect(stepPrompts.length).toBeGreaterThan(0);
+    // no lead and no prior finding: the verifier has nothing to triage
+    expect(stepPrompts.some((prompt) => prompt.includes("## Bounded routed post-walk lead stream"))).toBe(false);
     // the same routing file, but the unrouted lenses ran on another default model: a pinned experiment must see it
     expect(a.model_routing.sha256).toBe(b.model_routing.sha256);
     expect(a.identities.prompt_sha256).not.toBe(b.identities.prompt_sha256);

@@ -1228,6 +1228,7 @@ export async function runReview(options: ReviewOptions): Promise<void> {
     env.LEVERET_MODEL_ROUTING,
     env.LEVERET_MODEL_ROUTING_SHA256,
     { harness: runtime.harness, model: runtime.model, effort: runtime.effort },
+    discoveryAgents(runtime.discoveryMode),
   );
   if (runtime.discoveryMode === "single" && routing.config.mode === "routed") throw new Error("per-phase model routing requires specialized/v1 or lenses/v1 discovery");
   const unrouted = runtime.discoveryMode === LENS_DISCOVERY.id ? LENS_STEPS.filter((step) => !routing.routes[step]) : [];
@@ -1712,6 +1713,14 @@ export async function runReview(options: ReviewOptions): Promise<void> {
       "\n## Bounded routed post-walk lead stream\n",
       "Discovery is complete. Triage every supplied.items lead exactly once. Overflow IDs were not supplied and require no verdict. An actionable unmatched lead must use its lead ID as its report ID.",
       JSON.stringify(postWalkHandoff, null, 1),
+      // the lens findings are published as the probe left them; a lead for the same defect must not post it twice
+      ...(lenses?.findings.report.length
+        ? [
+            "\n## Findings the lens probe already confirmed (published as they are; do not judge them)\n",
+            "A lead that is the same defect as one of these gets grade `dropped`, with a reason naming that finding's ID.",
+            JSON.stringify(lenses.findings.report.map(({ id, file, line, title }) => ({ id, file, line, title })), null, 1),
+          ]
+        : []),
       javaContext,
       ...(prior ? ["\n## Previously posted findings on this PR (judge each and emit resolutions)\n", prior] : []),
     ].join("\n");
