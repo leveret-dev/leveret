@@ -1470,12 +1470,12 @@ describe("runReview with a scripted harness", () => {
     // a harness with no small model Leveret knows needs a prewalk route
     await expect(runReview({
       runtimeDir: scratch("leveret-runner-runtime-"),
-      env: { PATH: process.env.PATH, LEVERET_REPO: repo, LEVERET_BASE: base, CODEX_API_KEY: "test-key" },
-      argv: ["--discovery-mode", "lenses/v1", "--model", "gpt-test", "--effort", "low"],
+      env: { PATH: process.env.PATH, LEVERET_REPO: repo, LEVERET_BASE: base, XAI_API_KEY: "test-key" },
+      argv: ["--discovery-mode", "lenses/v1", "--harness", "grok", "--model", "grok-test", "--effort", "low"],
       factory: () => harness,
       container: fakeReviewContainer().container,
       write: () => {},
-    })).rejects.toThrow("lenses/v1 needs a route for select and prewalk: codex has no small model");
+    })).rejects.toThrow("lenses/v1 needs a route for select and prewalk: grok has no small model");
   });
 
   it("narrows discovery to an incremental scope while the whole change stays context", async () => {

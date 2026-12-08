@@ -51,9 +51,8 @@ describe("the pre-walk", () => {
     const { routes, pools } = await loadModelRouting(process.cwd(), undefined, undefined, claude);
     for (const step of ["select", "prewalk"]) expect(routes[step]).toEqual({ harness: "claude", model: "haiku", effort: "low" });
     expect(pools.select).toEqual({ strategy: "failover", routes: [{ harness: "claude", model: "haiku", effort: "low" }] });
-    // no small model is known for Codex: no route, which lenses/v1 refuses
     const codex = await loadModelRouting(process.cwd(), undefined, undefined, { harness: "codex", model: "m", effort: "low" });
-    expect([codex.routes.select, codex.routes.prewalk]).toEqual([undefined, undefined]);
+    for (const step of ["select", "prewalk"]) expect(codex.routes[step]).toEqual({ harness: "codex", model: "gpt-6-luna", effort: "low" });
     const file = async (config: unknown) => {
       const path = join(mkdtempSync(join(tmpdir(), "leveret-routing-")), "routing.json");
       const body = JSON.stringify({ schema: "leveret.model-routing/v3", ...config as object });

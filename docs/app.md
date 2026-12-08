@@ -241,7 +241,7 @@ The pieces, top to bottom:
   lens. Each chosen lens then gets a pre-walk scout (`prewalk` pool) whose file list
   is a head start for that lens, and its own session; a failed scout leaves its lens
   without a list. Without a `select` or `prewalk` pool, that step runs on the default
-  harness's small model (Claude Code: `haiku`); a harness with no known small model
+  harness's small model (Claude Code: `haiku`, Codex: `gpt-6-luna`); a harness with no known small model
   needs both pools. Each scout, lens and the selection run in a container of
   their own that the runner removes when the step is done, at most
   `LEVERET_DISCOVERY_CONCURRENCY` at once (default 3, `bounded-concurrent/v1` by
