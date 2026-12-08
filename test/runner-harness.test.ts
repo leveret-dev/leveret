@@ -949,7 +949,7 @@ describe("runReview with a scripted harness", () => {
     expect([...lensTurns.keys()].sort()).toEqual([...selected].sort());
     expect(peak).toBe(4);
     expect(stages).toEqual(["merge", "probe", "verify"]);
-    // a lead for a defect a lens confirmed is dropped against it, not published a second time
+    // the verifier sees what the lenses already publish, so it can drop a lead for the same defect
     expect(verifyPrompt).toContain("## Findings the lens probe already confirmed");
     expect(verifyPrompt).toMatch(/"id": "M1",\s*"file": "src\/app.js",\s*"line": 3,\s*"title": "Off by one"/);
     // the security lens ran on its own route and without the web; the others on the default route, with it
