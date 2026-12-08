@@ -151,6 +151,7 @@ export async function loadServerConfig(path: string, processEnv: NodeJS.ProcessE
     body = await readFile(path, "utf8");
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    checkRunnerCommand(path, processEnv.LEVERET_RUNNER);
     return empty(path);
   }
   let parsed;
@@ -168,9 +169,7 @@ export async function loadServerConfig(path: string, processEnv: NodeJS.ProcessE
   // the checks a review would make, made now: a file that loads is a file every review accepts
   const effective = { ...processEnv, ...env };
   const route: Partial<ModelRoute> = { harness: config.review?.harness, model: config.review?.model, effort: config.review?.effort };
-  // one source for the route: flags in the runner command would silently lose to the file's, or stand in for it
-  const inline = effective.LEVERET_RUNNER?.split(" ").find((arg) => /^--(harness|model|effort)(=|$)/.test(arg));
-  if (inline) throw new Error(`${path}: the runner command sets ${inline.split("=")[0]}: set review.${inline.slice(2).split("=")[0]} in the file instead`);
+  checkRunnerCommand(path, effective.LEVERET_RUNNER);
   const runtime = runtimeConfig(route, effective);
   if (env.LEVERET_CONTAINER_RUNTIME) resolveSandbox({ runtime: env.LEVERET_CONTAINER_RUNTIME });
   // single discovery runs every phase on the verifier's route, so only that one may be named
@@ -226,6 +225,12 @@ export async function loadServerConfig(path: string, processEnv: NodeJS.ProcessE
   const all = checkedAgents(runtime.discoveryMode).flatMap((phase) => (pools[phase]?.routes ?? []).map((member, index, list) => [list.length > 1 ? `${phase} route ${index + 1}` : phase, member] as const));
   checkEffortCap(Object.fromEntries(all), effective.LEVERET_MAX_EFFORT);
   return { path, sha256: createHash("sha256").update(body).digest("hex"), env, route, routing };
+}
+
+/** One source for the route: flags in the runner command would silently lose to the file's, or stand in for it. */
+function checkRunnerCommand(path: string, command: string | undefined): void {
+  const inline = command?.split(" ").find((arg) => /^--(harness|model|effort)(=|$)/.test(arg));
+  if (inline) throw new Error(`${path}: the runner command sets ${inline.split("=")[0]}: set review.${inline.slice(2).split("=")[0]} in the file instead`);
 }
 
 /** Checks that every account's secret is where the account says: a set variable, a 0600 regular file, a login file. */

@@ -166,6 +166,8 @@ review:
   it("refuses route flags in the runner command, from the file or the environment: the file names the route", async () => {
     await expect(load("schema: leveret.server-config/v1\nrunner: { command: node runner.js --model=gpt-x }\n")).rejects.toThrow("the runner command sets --model: set review.model in the file instead");
     await expect(load("schema: leveret.server-config/v1\n", { LEVERET_RUNNER: "node runner.js --harness claude" })).rejects.toThrow("sets --harness: set review.harness");
+    // without a file as well
+    await expect(loadServerConfig(path, { LEVERET_RUNNER: "node runner.js --effort low" })).rejects.toThrow("sets --effort: set review.effort");
     await expect(load("schema: leveret.server-config/v1\n", { LEVERET_RUNNER: "node runner.js --max-time 20m --docs node=/d" })).resolves.toBeDefined();
   });
 
