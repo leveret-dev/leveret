@@ -227,6 +227,7 @@ describe("container argv", () => {
     expect(on.PATH).toContain("/lsp/toolchains/go/bin");
     expect(on).toMatchObject({ JAVA_HOME: "/lsp/toolchains/java", GOROOT: "/lsp/toolchains/go", CARGO_HOME: "/home/leveret/.cargo", GOFLAGS: "-modcacherw" });
     expect(on).not.toHaveProperty("GOPROXY");
+    expect(on).not.toHaveProperty("GOTOOLCHAIN");
     expect(on).not.toHaveProperty("CARGO_NET_OFFLINE");
     expect(harnessToolsEnvironment("off")).toMatchObject({ GOPROXY: "off", CARGO_NET_OFFLINE: "true", CARGO_HOME: "/home/leveret/.cargo" });
   });

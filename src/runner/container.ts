@@ -273,12 +273,13 @@ export function runArgs(spec: ContainerSpec): string[] {
 /**
  * A harness container's environment for the tools volume's toolchains (`toolchainEnvironment`): their PATH after
  * the harness CLIs', cargo's registry in the writable home, and the offline switches only without web access, so
- * a project's tests can fetch their dependencies when the web is on.
+ * a project's tests can fetch their dependencies (and Go the toolchain its module asks for) when the web is on.
  */
 export function harnessToolsEnvironment(web: "on" | "off"): Record<string, string> {
   const env = toolchainEnvironment();
   if (web === "on") {
     delete env.GOPROXY;
+    delete env.GOTOOLCHAIN;
     delete env.CARGO_NET_OFFLINE;
   }
   // Go makes its module cache read-only, which would stop the run directory's removal.
