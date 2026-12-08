@@ -21,12 +21,12 @@ Describe 'container/build.sh runtime'
 
   It 'prefers podman'
     When run build_default "$fake/both"
-    The output should start with 'podman build -t leveret-harness:3'
+    The output should start with 'podman build -t leveret-harness:4'
   End
 
   It 'falls back to docker'
     When run build_default "$fake/docker"
-    The output should start with 'docker build -t leveret-harness:3'
+    The output should start with 'docker build -t leveret-harness:4'
   End
 
   It 'honours LEVERET_CONTAINER_RUNTIME'

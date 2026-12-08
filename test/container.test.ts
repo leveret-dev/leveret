@@ -101,16 +101,16 @@ describe("prepareRun", () => {
 
   it("names the runtimes on PATH for analysis only, never running the project's code, and says when registries are out of reach", async () => {
     const text = standingInstructions([], "on", ["go", "java", "python", "uv"]);
-    expect(text).toContain("Runtimes on PATH: `node`, `go`, `java`, `python3`, `uv`.");
+    expect(text).toContain("Runtimes on PATH: `node`, `python3`, `go`, `java`, `uv`.");
     expect(text).toMatch(/Never run the project's tests, builds or scripts/);
     expect(text).not.toMatch(/may (build|run)/);
     expect(text).not.toMatch(/registries/);
-    expect(standingInstructions([])).toContain("Runtimes on PATH: `node`.");
+    expect(standingInstructions([])).toContain("Runtimes on PATH: `node`, `python3`.");
     expect(standingInstructions([], "off", ["python"])).toMatch(/Package registries are out of reach/);
     const checkout = await mkdtemp(join(tmpdir(), "leveret-checkout-"));
     const run = await prepareRun({ harness: "codex", checkout, toolchains: ["rust"] });
     runs.push(run);
-    expect(await readFile(join(run.work, "AGENTS.md"), "utf8")).toContain("Runtimes on PATH: `node`, `cargo`.");
+    expect(await readFile(join(run.work, "AGENTS.md"), "utf8")).toContain("Runtimes on PATH: `node`, `python3`, `cargo`.");
   });
 
   it("tells an agent without web access so, and points it at the docs instead", async () => {
@@ -543,8 +543,8 @@ esac
 
   it("says to build a missing image, but reports any other runtime failure as it is", async () => {
     const run = await newRun();
-    process.env.FAKE_IMAGE_ERROR = "Error: No such image: leveret-harness:3";
-    await expect(startContainer({ runtime: "docker", harness: "codex", run, packageDir: pkg })).rejects.toThrow(/leveret-harness:3 not found: build it with `npm run container:build`/);
+    process.env.FAKE_IMAGE_ERROR = "Error: No such image: leveret-harness:4";
+    await expect(startContainer({ runtime: "docker", harness: "codex", run, packageDir: pkg })).rejects.toThrow(/leveret-harness:4 not found: build it with `npm run container:build`/);
     process.env.FAKE_IMAGE_ERROR = "Cannot connect to the Docker daemon at unix:///var/run/docker.sock";
     await expect(startContainer({ runtime: "docker", harness: "codex", run, packageDir: pkg })).rejects.toThrow(/docker image failed: Cannot connect to the Docker daemon/);
   });
