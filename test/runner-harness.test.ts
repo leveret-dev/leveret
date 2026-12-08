@@ -885,6 +885,19 @@ describe("runReview with a scripted harness", () => {
         expect([...new Set(legs.flatMap((leg) => leg.assigned))]).toEqual(["src/app.js"]);
       }
     }
+    // a file that left the pull request can break callers anywhere: the legs then get the whole remaining change
+    writeFileSync(scopeFile, JSON.stringify({ schema: "leveret.review-scope/v1", mode: "incremental", from: "a".repeat(40), head: "b".repeat(40), files: ["src/app.js", "src/gone.js"], interdiff: "### src/gone.js (no longer in the pull request)\n-+gone", reason: "changes since the last review" }));
+    let output = "";
+    await runReview({
+      runtimeDir: scratch("leveret-runner-runtime-"),
+      env: { PATH: process.env.PATH, LEVERET_REPO: repo, LEVERET_BASE: base, CODEX_API_KEY: "test-key", LEVERET_SCOPE: scopeFile },
+      argv: ["--discovery-mode", "specialized/v1", "--model", "gpt-test", "--effort", "low"],
+      factory: () => scripted(reviewer),
+      container: fakeReviewContainer().container,
+      write: (text) => { output += text; },
+    });
+    const legs = JSON.parse(output).coverage.discovery_legs as Array<{ assigned: string[] }>;
+    expect([...new Set(legs.flatMap((leg) => leg.assigned))].sort()).toEqual(["src/app.js", "src/other.js"]);
   });
 
   it("runs each agent under its own web policy, records it with its source, and lets the base .leveret.yml narrow it", async () => {

@@ -1125,6 +1125,10 @@ export async function runReview(options: ReviewOptions): Promise<void> {
     const scope = env.LEVERET_SCOPE ? JSON.parse(await readFile(env.LEVERET_SCOPE, "utf8")) as ReviewScope : undefined;
     if (scope && (scope.mode !== "incremental" || !Array.isArray(scope.files))) throw new Error("LEVERET_SCOPE must hold an incremental review scope");
     const scopeText = scope ? incrementalScopeText(scope) : "";
+    // the files discovery is assigned: those in scope, unless one left the pull request, whose removal can break
+    // callers anywhere in what remains; then the whole remaining change
+    const changePaths = new Set(evidence.manifest.files.map((file) => file.path));
+    const scopedFiles = scope?.files.every((path) => changePaths.has(path)) ? scope.files : undefined;
     const identityDiscoveryTools = runtime.discoveryMode === "single"
       ? phaseToolIdentityWithSubmission(bundle.tools.filter((tool) => tool.name !== "leveret_scan"), reviewSubmission)
       : SPECIALIZED_LEG_DEFINITIONS.map((definition) => ({
@@ -1244,7 +1248,7 @@ export async function runReview(options: ReviewOptions): Promise<void> {
       const inDiffFiles = scope ? new Set(evidence.manifest.files.map((file) => file.path)) : undefined;
       specialized = await runSpecializedDiscovery(
         // the legs are assigned only the files in scope; the whole change stays readable through the tools
-        scope ? { ...evidence.manifest, files: evidence.manifest.files.filter((file) => scope.files.includes(file.path)) } : evidence.manifest,
+        scopedFiles ? { ...evidence.manifest, files: evidence.manifest.files.filter((file) => scopedFiles.includes(file.path)) } : evidence.manifest,
         evidencePack,
         guidance,
         workItemContext,
@@ -1307,7 +1311,7 @@ export async function runReview(options: ReviewOptions): Promise<void> {
     const discoveryDurationMs = Math.max(0, performance.now() - discoveryStartedAt);
     const postWalkLeads = buildPostWalkLeadStream(evidencePack, guidance, {
       walkCompleted: true,
-      ...(scope ? { files: scope.files } : {}),
+      ...(scopedFiles ? { files: scopedFiles } : {}),
       evidencePackSha256: evidencePackFile.sha256,
       guidanceSha256: guidanceFile.sha256,
     });
