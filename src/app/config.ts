@@ -5,7 +5,7 @@ import { parse } from "yaml";
 import { z } from "zod";
 import { HARNESS_IDS } from "../runner/harness.js";
 import { checkEffort } from "../runner/harness-env.js";
-import { checkEffortCap, EFFORT_LEVELS, MODEL_ROUTING_SCHEMA, ROUTED_PHASES, routeSchema, type ModelRoute, type RoutedPhase } from "../runner/experiment.js";
+import { checkedAgents, checkEffortCap, discoveryAgents, EFFORT_LEVELS, LEG_PHASES, LENS_STEPS, MODEL_ROUTING_SCHEMA, ROUTED_PHASES, routeSchema, stepDefault, type ModelRoute, type RoutedPhase } from "../runner/experiment.js";
 import { resolveSandbox } from "../runner/container.js";
 import { parseDuration, runtimeConfig } from "../runner/runner.js";
 
@@ -19,6 +19,7 @@ const SERVER_CONFIG_SCHEMA = "leveret.server-config/v1";
 const onOff = z.enum(["on", "off"]);
 const duration = z.string().refine((value) => (parseDuration(value) ?? 0) > 0, "a duration above zero, such as 30m, 2h or 90");
 const effort = z.enum(EFFORT_LEVELS);
+const agent = z.enum(ROUTED_PHASES as [string, ...string[]]);
 
 const configSchema = z.object({
   schema: z.literal(SERVER_CONFIG_SCHEMA),
@@ -50,9 +51,9 @@ const configSchema = z.object({
       concurrency: z.number().int().positive().optional(),
     }).strict().optional(),
     web: onOff.optional(),
-    webAgents: z.partialRecord(z.enum(ROUTED_PHASES), onOff).optional(),
-    /** Per-phase routes; a phase without one runs on the default harness, model and effort. */
-    routes: z.partialRecord(z.enum(ROUTED_PHASES), routeSchema).optional(),
+    webAgents: z.partialRecord(agent, onOff).optional(),
+    /** Per-phase (and per-lens) routes; a phase without one runs on the default harness, model and effort. */
+    routes: z.partialRecord(agent, routeSchema).optional(),
     cache: z.boolean().optional(),
   }).strict().optional(),
 }).strict();
@@ -134,26 +135,34 @@ export async function loadServerConfig(path: string, processEnv: NodeJS.ProcessE
   const fallback: ModelRoute = { harness: runtime.harness, model: runtime.model, effort: runtime.effort };
   let routing: LoadedConfig["routing"] = null;
   if (routes) {
-    if (runtime.discoveryMode !== "specialized/v1") throw new Error(`${path}: review.routes needs review.discovery.mode specialized/v1`);
+    if (runtime.discoveryMode === "single") throw new Error(`${path}: review.routes needs review.discovery.mode specialized/v1 or lenses/v1`);
     for (const [phase, route] of Object.entries(routes)) {
       try {
-        checkEffort(route.harness, route.effort);
+        checkEffort(route!.harness, route!.effort);
       } catch (error) {
         throw new Error(`${path}: review.routes.${phase}: ${(error as Error).message}`);
       }
     }
-    const all = Object.fromEntries(ROUTED_PHASES.map((phase) => [phase, routes[phase] ?? fallback])) as Record<RoutedPhase, ModelRoute>;
-    const routingBody = `${JSON.stringify({ schema: MODEL_ROUTING_SCHEMA, mode: "routed", routes: all })}\n`;
-    routing = { body: routingBody, sha256: createHash("sha256").update(routingBody).digest("hex"), routes: all };
+    // a routed file names every leg; a lens without a route runs on the default one, as the runner does
+    const named = { ...Object.fromEntries(LEG_PHASES.map((phase) => [phase, fallback])), ...routes } as Record<RoutedPhase, ModelRoute>;
+    const routingBody = `${JSON.stringify({ schema: MODEL_ROUTING_SCHEMA, mode: "routed", routes: named })}\n`;
+    routing = { body: routingBody, sha256: createHash("sha256").update(routingBody).digest("hex"), routes: named };
   }
-  const phases = routing?.routes ?? Object.fromEntries(ROUTED_PHASES.map((phase) => [phase, fallback])) as Record<RoutedPhase, ModelRoute>;
+  const phases = Object.fromEntries(ROUTED_PHASES.map((phase) => [phase, routing?.routes[phase] ?? fallback])) as Record<RoutedPhase, ModelRoute>;
+  if (runtime.discoveryMode === "lenses/v1" && !processEnv.LEVERET_MODEL_ROUTING) {
+    // the steps' default is the harness's small model, as at each review; a harness without one needs them routed
+    const unrouted = LENS_STEPS.filter((step) => !routing?.routes[step]);
+    const small = stepDefault(runtime.harness);
+    if (unrouted.length && !small) throw new Error(`${path}: lenses/v1 needs review.routes for ${unrouted.join(" and ")}: ${runtime.harness} has no small model Leveret knows for them`);
+    for (const step of unrouted) phases[step] = small!;
+  }
   // Antigravity keeps its web tools whatever the policy: the runner refuses it for an agent without web access.
   // A routing file from the environment carries its own routes, which the runner checks at each review.
-  const active = runtime.discoveryMode === "single" ? (["verifier"] as const) : ROUTED_PHASES;
+  const active = discoveryAgents(runtime.discoveryMode);
   const webless = processEnv.LEVERET_MODEL_ROUTING ? undefined : active.find((phase) => runtime.web[phase].web === "off" && phases[phase].harness === "antigravity");
   if (webless) throw new Error(`${path}: ${webless} runs on antigravity, which cannot run without web access`);
   // a routing file from the environment carries its own routes, which the runner holds to the cap at each review
-  if (!processEnv.LEVERET_MODEL_ROUTING) checkEffortCap(phases, effective.LEVERET_MAX_EFFORT);
+  if (!processEnv.LEVERET_MODEL_ROUTING) checkEffortCap(Object.fromEntries(checkedAgents(runtime.discoveryMode).map((phase) => [phase, phases[phase]!])), effective.LEVERET_MAX_EFFORT);
   return { path, sha256: createHash("sha256").update(body).digest("hex"), env, routing };
 }
 

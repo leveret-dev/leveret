@@ -4,11 +4,14 @@ import { resolve } from "node:path";
 import { z } from "zod";
 import { pathIsInside } from "../path.js";
 import { HARNESS_IDS } from "./harness.js";
-import { checkEffort } from "./harness-env.js";
+import { checkEffort, SMALL_MODELS } from "./harness-env.js";
+import { LENS_NAMES } from "./lenses.js";
 
 export const DISCOVERY_SCHEDULERS = ["serial/v1", "bounded-concurrent/v1"] as const;
 export type DiscoverySchedulerId = typeof DISCOVERY_SCHEDULERS[number];
 export interface DiscoveryScheduler { id: DiscoverySchedulerId; concurrency_bound: number }
+/** The host's cap on concurrent discovery sessions, and so on live lens containers. */
+export const MAX_DISCOVERY_CONCURRENCY = 16;
 
 const sha256 = z.string().regex(/^[a-f0-9]{64}$/);
 const effort = z.enum(["off", "minimal", "low", "medium", "high", "xhigh", "max"]);
@@ -16,18 +19,36 @@ const effort = z.enum(["off", "minimal", "low", "medium", "high", "xhigh", "max"
 /** A route names the harness that runs the phase; the harness implies the model provider. */
 export const routeSchema = z.object({ harness: z.enum(HARNESS_IDS), model: z.string().min(1), effort }).strict();
 export const MODEL_ROUTING_SCHEMA = "leveret.model-routing/v2";
+/** The phases of single and specialized/v1 discovery, which a routed file must all name. */
+export const LEG_PHASES = ["correctness", "test-honesty", "contract-operability", "verifier"] as const;
+/** The steps of lens discovery before each lens: selection, then a pre-walk scout per lens. */
+export const LENS_STEPS = ["select", "prewalk"] as const;
+/** Every agent a route or a web policy can name: the legs, the verifier, the lens steps and each lens (a lens may share a leg's name). */
+export const ROUTED_PHASES: readonly string[] = [...new Set([...LEG_PHASES, ...LENS_STEPS, ...LENS_NAMES])];
+export type RoutedPhase = string;
 const routingSchema = z.discriminatedUnion("mode", [
   z.object({ schema: z.literal(MODEL_ROUTING_SCHEMA), mode: z.literal("fixed"), route: routeSchema }).strict(),
   z.object({
     schema: z.literal(MODEL_ROUTING_SCHEMA),
     mode: z.literal("routed"),
-    routes: z.object({ correctness: routeSchema, "test-honesty": routeSchema, "contract-operability": routeSchema, verifier: routeSchema }).strict(),
+    // a lens without a route runs on the runner's default route
+    routes: z.object({ correctness: routeSchema, "test-honesty": routeSchema, "contract-operability": routeSchema, verifier: routeSchema })
+      .catchall(routeSchema)
+      .superRefine((routes, ctx) => {
+        for (const name of Object.keys(routes)) if (!ROUTED_PHASES.includes(name)) ctx.addIssue({ code: "custom", path: [name], message: `unknown agent ${name}` });
+      }),
   }).strict(),
 ]);
 export type ModelRoute = z.infer<typeof routeSchema>;
+/** The agents a discovery mode launches: single discovery runs its review phase as the verifier. */
+export function discoveryAgents(mode: string): readonly RoutedPhase[] {
+  return mode === "single" ? ["verifier"] : mode === "lenses/v1" ? [...LENS_NAMES, ...LENS_STEPS, "verifier"] : LEG_PHASES;
+}
+/** The agents whose routes a review holds to the harness's efforts and the host's cap: the legs as before, but in lens mode only what it launches. */
+export function checkedAgents(mode: string): readonly RoutedPhase[] {
+  return mode === "lenses/v1" ? discoveryAgents(mode) : LEG_PHASES;
+}
 export type ModelRoutingConfig = z.infer<typeof routingSchema>;
-export const ROUTED_PHASES = ["correctness", "test-honesty", "contract-operability", "verifier"] as const;
-export type RoutedPhase = typeof ROUTED_PHASES[number];
 
 /** Effort levels, least first. */
 export const EFFORT_LEVELS = effort.options;
@@ -43,11 +64,11 @@ export function checkEffortCap(routes: Record<string, ModelRoute>, cap: string |
   }
 }
 
-export function discoveryScheduler(value: string | undefined, boundValue: string | undefined): DiscoveryScheduler {
-  const id = value ?? "serial/v1";
+export function discoveryScheduler(value: string | undefined, boundValue: string | undefined, fallback: DiscoverySchedulerId = "serial/v1"): DiscoveryScheduler {
+  const id = value ?? fallback;
   if (!DISCOVERY_SCHEDULERS.includes(id as DiscoverySchedulerId)) throw new Error(`invalid discovery scheduler: ${id}`);
   const bound = id === "serial/v1" ? 1 : Number(boundValue ?? "3");
-  if (!Number.isSafeInteger(bound) || bound < 1 || bound > 3) throw new Error("discovery concurrency bound must be an integer from 1 through 3");
+  if (!Number.isSafeInteger(bound) || bound < 1 || bound > MAX_DISCOVERY_CONCURRENCY) throw new Error(`discovery concurrency bound must be an integer from 1 through ${MAX_DISCOVERY_CONCURRENCY}`);
   return { id: id as DiscoverySchedulerId, concurrency_bound: bound };
 }
 
@@ -101,11 +122,19 @@ export interface LoadedRouting {
   routes: Record<RoutedPhase, ModelRoute>;
 }
 
+/** A step's route when none is given: its harness's small model, at low effort; none when Leveret knows no small model for the harness. */
+export function stepDefault(harness: ModelRoute["harness"]): ModelRoute | undefined {
+  const small = SMALL_MODELS[harness];
+  return small ? { harness, model: small, effort: "low" } : undefined;
+}
+
 export async function loadModelRouting(
   repo: string,
   path: string | undefined,
   expectedSha256: string | undefined,
   fallback: ModelRoute,
+  /** The agents the discovery mode launches: only their routes are checked, so an unused fallback never fails a review. */
+  agents: readonly string[] = ROUTED_PHASES,
 ): Promise<LoadedRouting> {
   if (Boolean(path) !== Boolean(expectedSha256)) throw new Error("model routing path and SHA-256 must be supplied together");
   let config: ModelRoutingConfig;
@@ -127,10 +156,17 @@ export async function loadModelRouting(
     actualSha256 = digest(stable(config));
     source = "runner-default";
   }
-  const routes = config.mode === "fixed"
-    ? { correctness: config.route, "test-honesty": config.route, "contract-operability": config.route, verifier: config.route }
-    : config.routes;
-  for (const [phase, route] of Object.entries(routes)) {
+  const steps: readonly string[] = LENS_STEPS;
+  const routes: Record<RoutedPhase, ModelRoute> = Object.fromEntries(ROUTED_PHASES.filter((phase) => !steps.includes(phase)).map((phase) => [phase,
+    config.mode === "fixed" ? config.route : config.routes[phase] ?? fallback]));
+  // Selection and the scouts run on their own routes, or else on the small model of the harness every other agent
+  // runs on by default (a fixed route's, or the runner's); never on a lens's route.
+  const small = stepDefault(config.mode === "fixed" ? config.route.harness : fallback.harness);
+  for (const step of LENS_STEPS) {
+    const route = (config.mode === "routed" ? config.routes[step] : undefined) ?? small;
+    if (route) routes[step] = route;
+  }
+  for (const [phase, route] of Object.entries(routes).filter(([phase]) => agents.includes(phase))) {
     try { checkEffort(route.harness, route.effort); } catch (error) { throw new Error(`model routing route ${phase}: ${(error as Error).message}`); }
   }
   return { config, sha256: actualSha256, source, routes };
@@ -148,8 +184,8 @@ const experimentConfigurationSchema = z.object({
   id: z.string().min(1),
   configuration_sha256: sha256,
   context_mode: z.enum(["diff-only", "review-context"]),
-  discovery_mode: z.enum(["single", "specialized/v1"]),
-  scheduler: z.object({ id: z.enum(DISCOVERY_SCHEDULERS), concurrency_bound: z.number().int().min(1).max(3) }).strict(),
+  discovery_mode: z.enum(["single", "specialized/v1", "lenses/v1"]),
+  scheduler: z.object({ id: z.enum(DISCOVERY_SCHEDULERS), concurrency_bound: z.number().int().min(1).max(MAX_DISCOVERY_CONCURRENCY) }).strict(),
   routing: z.object({ schema: z.literal(MODEL_ROUTING_SCHEMA), sha256 }).strict(),
   identities: identitiesSchema,
   reference_hardware: z.string().min(1),

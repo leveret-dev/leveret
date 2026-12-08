@@ -6,12 +6,14 @@ import { homedir, hostname, tmpdir } from "node:os";
 import { basename, dirname, join, posix, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { fileURLToPath } from "node:url";
+import { z } from "zod";
 import { auditConfig, openRunnerAudit, withAuditTrace, type AuditWriter } from "../audit.js";
 import { ensureChangeEvidence } from "../change-evidence.js";
 import { changeManifestSha256, createEvidencePack, loadEvidencePack, writeEvidencePack, type EvidencePack } from "../evidence-pack.js";
 import { loadInspectJavaConfig, openInspectJava, type InspectJavaBridge } from "../inspect-java.js";
 import { createGuidanceResult, loadGuidanceResult, writeGuidanceResult, type GuidanceResult } from "../semantic-checks.js";
 import { loadContract } from "../prompts.js";
+import { rulingsText } from "../memory.js";
 import { projectFacts } from "../project-facts.js";
 import { loadProfile } from "../profile.js";
 import { scan } from "../scan.js";
@@ -50,9 +52,43 @@ import {
   type ModelRoute,
   type RoutedPhase,
   checkEffortCap,
+  discoveryAgents,
   EFFORT_LEVELS,
+  LEG_PHASES,
+  checkedAgents,
+  LENS_STEPS,
+  runScheduled,
 } from "./experiment.js";
-import { narrowWeb, operatorWeb, WEB_AGENTS, type Web, type WebPolicy } from "./web.js";
+import {
+  LENS_DISCOVERY,
+  LENS_SET,
+  lensBrief,
+  lensFindings,
+  lensReportSchema,
+  lensRole,
+  mergeRole,
+  ALWAYS_RUN,
+  LENS_STAGE_SCHEMAS,
+  parseSelection,
+  prewalkList,
+  prewalkRole,
+  prewalkSchema,
+  selectionRole,
+  selectionSchema,
+  type LensDecision,
+  mergeSchema,
+  parseLensReport,
+  parseMerge,
+  parseProbe,
+  probeRole,
+  probeSchema,
+  probeSlices,
+  type Lens,
+  type LensReport,
+  type MergedEntry,
+  type ProbeRow,
+} from "./lenses.js";
+import { narrowWeb, operatorWeb, type Web, type WebPolicy } from "./web.js";
 import {
   SPECIALIZED_DISCOVERY,
   SPECIALIZED_LEG_DEFINITIONS,
@@ -164,13 +200,15 @@ export function runtimeConfig(params: RunnerParams, env: Record<string, string |
   if (!env.LEVERET_MODEL_ROUTING) checkEffort(harness as HarnessId, effort);
   for (const id of HARNESS_IDS) harnessTelemetry(id, env);
   const containerRuntime = params.containerRuntime ?? env.LEVERET_CONTAINER_RUNTIME;
+  const mode = discoveryMode(params.discoveryMode ?? env.LEVERET_DISCOVERY_MODE);
   return {
     harness: harness as HarnessId,
     model,
     effort: effort as ModelRoute["effort"],
     deadlineMs,
-    discoveryMode: discoveryMode(params.discoveryMode ?? env.LEVERET_DISCOVERY_MODE),
-    discoveryScheduler: discoveryScheduler(params.discoveryScheduler ?? env.LEVERET_DISCOVERY_SCHEDULER, params.discoveryConcurrency ?? env.LEVERET_DISCOVERY_CONCURRENCY),
+    discoveryMode: mode,
+    // lenses run side by side unless the host says otherwise
+    discoveryScheduler: discoveryScheduler(params.discoveryScheduler ?? env.LEVERET_DISCOVERY_SCHEDULER, params.discoveryConcurrency ?? env.LEVERET_DISCOVERY_CONCURRENCY, mode === LENS_DISCOVERY.id ? "bounded-concurrent/v1" : "serial/v1"),
     ...(containerRuntime ? { containerRuntime } : {}),
     docs: parseDocs(params.docs ?? [], cwd),
     web: operatorWeb(params, env),
@@ -514,9 +552,9 @@ export class HarnessPool {
   private unhookSignals?: () => void;
   constructor(private readonly options: HarnessPoolOptions) {}
 
-  get(id: HarnessId, web: Web = "on"): Promise<HarnessRuntime> {
+  /** `key` names the container: by default one per harness and web policy; a lens passes its own. */
+  get(id: HarnessId, web: Web = "on", key = `${id}/${web}`): Promise<HarnessRuntime> {
     if (this.closed) return Promise.reject(new Error("harness pool is closed"));
-    const key = `${id}/${web}`;
     let runtime = this.started.get(key);
     if (!runtime) {
       this.unhookSignals ??= onSignal(() => this.close());
@@ -570,6 +608,20 @@ export class HarnessPool {
     }
   }
 
+  /** Stops one container before the review ends, as a lens's when the lens is done; `close` stops the rest. */
+  release(key: string): Promise<void> {
+    const runtime = this.started.get(key);
+    // after close, close owns every runtime
+    if (!runtime || this.closed) return this.closing ?? Promise.resolve();
+    this.started.delete(key);
+    const releasing = runtime.then((started) => this.stop([started]), () => {});
+    // close waits for it: a signal must not end the process before its login write-back and directory removal
+    this.releasing.add(releasing);
+    return releasing.finally(() => this.releasing.delete(releasing));
+  }
+
+  private readonly releasing = new Set<Promise<void>>();
+
   /** Stops everything once; a second call (the signal's and the review's) waits for the first. */
   close(): Promise<void> {
     return this.closing ??= this.stopAll();
@@ -578,17 +630,27 @@ export class HarnessPool {
   private async stopAll(): Promise<void> {
     this.closed = true;
     this.unhookSignals?.();
-    const runtimes = (await Promise.allSettled(this.started.values())).flatMap((result) => result.status === "fulfilled" ? [result.value] : []);
+    await this.stop((await Promise.allSettled(this.started.values())).flatMap((result) => result.status === "fulfilled" ? [result.value] : []));
+    await Promise.allSettled(this.releasing);
+  }
+
+  private writeBacks: Promise<void> = Promise.resolve();
+
+  private async stop(runtimes: HarnessRuntime[]): Promise<void> {
     await Promise.allSettled(runtimes.map((runtime) => runtime.container.stop()));
-    // One at a time: mixed web policies give a harness two copies of one login, and each write-back checks that
-    // the host file is still the one copied, so the second copy never overwrites the first one's rotation.
-    for (const { id, login, run } of runtimes) {
-      try {
-        if (login) await returnLogin(id, login).catch(() => {});
-      } finally {
-        await run.remove().catch(() => {});
+    // One at a time, across releases too: several containers of a harness hold copies of one login, and each
+    // write-back checks that the host file is still the one copied, so a later copy never overwrites an earlier one's rotation.
+    const done = this.writeBacks.then(async () => {
+      for (const { id, login, run } of runtimes) {
+        try {
+          if (login) await returnLogin(id, login).catch(() => {});
+        } finally {
+          await run.remove().catch(() => {});
+        }
       }
-    }
+    });
+    this.writeBacks = done.catch(() => {});
+    await done;
   }
 }
 
@@ -868,6 +930,256 @@ export async function runPhase(options: RunPhaseOptions): Promise<unknown> {
   throw new Error("phase failed without an error");
 }
 
+/** Runs a phase as an agent, in its route's runtime or in container `key` (`runReview`'s `phaseRun`). */
+export type AgentPhaseRunner = (
+  phase: string,
+  agent: RoutedPhase,
+  extra: Omit<RunPhaseOptions, "phase" | "route" | "runtime" | "metrics" | "usage" | "harnessTools" | "deadlineMs" | "audit">,
+  key?: string,
+) => Promise<unknown>;
+
+export interface LensOptions {
+  brief: string;
+  /** Selection's brief: the change without its description, which an author could write to talk a lens out of running. */
+  selectionBrief: string;
+  tools: LeveretTool[];
+  scheduler: DiscoveryScheduler;
+  /** The review's usage ledger, which `run` appends to. */
+  usage: PhaseUsage[];
+  audit?: AuditWriter;
+  route(lens: string): ModelRoute;
+  web(lens: string): { web: Web; source: string };
+  run: AgentPhaseRunner;
+  /** Stops a lens's container. */
+  release(key: string): Promise<void>;
+  changedFiles: readonly string[];
+  /** The files the lenses were assigned, when a later push narrows the review; default: every changed file. */
+  reviewedFiles?: readonly string[];
+  /** Head-side changed lines per file: only a finding on one of them can anchor inline. */
+  hunks: ReadonlyMap<string, ReadonlyArray<readonly [number, number]>>;
+  /** The PR's still-open review threads (`LEVERET_PRIOR`), which the probe must not post again. */
+  prior: string;
+}
+
+/** One step's record: its route and web policy, and how long and how much it took. */
+interface StepRecord {
+  route: ModelRoute;
+  web: { web: Web; source: string };
+  duration_ms: number;
+  usage: Usage;
+  error?: string;
+}
+
+export interface LensRun extends StepRecord {
+  lens: string;
+  sha256: string;
+  status: "completed" | "failed";
+  attempts: number;
+  candidates?: number;
+  prewalk: StepRecord & { supplied: boolean };
+}
+
+export interface LensResult {
+  selection: StepRecord & { status: "completed" | "failed"; decisions: LensDecision[] };
+  entries: MergedEntry[];
+  rows: ProbeRow[];
+  findings: ReturnType<typeof lensFindings>;
+  coverage: Array<{ lens: string; outcome: string }>;
+  runs: LensRun[];
+  wall_duration_ms: number;
+  /** Selection, every scout and lens, the merge and every probe slice, end to end. */
+  summed_worker_compute_ms: number;
+}
+
+/**
+ * Lens discovery (`lenses/v1`, RUN.md of the lens research): one session per lens, each in a container of its own
+ * that goes when the lens is done, at most `scheduler.concurrency_bound` at once; then one merge session and one
+ * probe session per twenty merged entries, both as the verifier. Any failed session fails the review: a
+ * degraded run is never reported as complete.
+ */
+export async function runLenses(options: LensOptions): Promise<LensResult> {
+  const set = LENS_SET;
+  const started = performance.now();
+  const { tools } = options;
+  const instructions = (submission: PhaseSubmission, role: string) => buildPhaseInstructions(phaseToolIdentityWithSubmission(tools, submission).names, role);
+  const total = (phase: string) => usageSummary(options.usage.filter((item) => item.phase === phase)).total;
+  const lensSubmission = zodPhaseSubmission(lensReportSchema, parseLensReport);
+  const prewalkSubmission = zodPhaseSubmission(prewalkSchema, prewalkList);
+  const runs: LensResult["runs"] = [];
+  /**
+   * The pre-walk scout of one lens, on the `prewalk` route in a container of its own. Its list is a head start, so a
+   * scout that fails leaves the lens without one, recorded, rather than failing the review; an abort still stops it.
+   */
+  const scout = async (lens: Lens, signal: AbortSignal) => {
+    const phase = `prewalk-${lens.name}`;
+    const key = `lens/${lens.name}/prewalk`;
+    const startedAt = performance.now();
+    let list: string | undefined;
+    let error: string | undefined;
+    try {
+      list = await options.run(phase, "prewalk", {
+        prompt: options.brief,
+        instructions: instructions(prewalkSubmission, prewalkRole(set, lens)),
+        tools,
+        submission: prewalkSubmission,
+        signal,
+      }, key) as string;
+    } catch (failure) {
+      if (signal.aborted) throw failure;
+      error = String(failure);
+    } finally {
+      await options.release(key);
+    }
+    const record: LensRun["prewalk"] = {
+      route: options.route("prewalk"),
+      web: options.web("prewalk"),
+      supplied: list !== undefined,
+      duration_ms: Math.max(0, performance.now() - startedAt),
+      usage: total(phase),
+      ...(error ? { error } : {}),
+    };
+    await options.audit?.record("lifecycle", "prewalk_completed", { lens: lens.name, ...record }, { phase });
+    return { list, record };
+  };
+  const names = set.lenses.map((lens) => lens.name);
+  // Selection (#104 section 1): one session, in a container of its own, that chooses the lenses. It only narrows the
+  // review: when it fails or its selection is refused, every lens runs.
+  const selectionStarted = performance.now();
+  const selectionSubmission = zodPhaseSubmission(selectionSchema, (value) => parseSelection(value, names, ALWAYS_RUN));
+  let chosen: LensDecision[] | undefined;
+  let selectionError: string | undefined;
+  try {
+    chosen = await options.run("select", "select", {
+      prompt: options.selectionBrief,
+      instructions: instructions(selectionSubmission, selectionRole(set)),
+      tools,
+      submission: selectionSubmission,
+    }, "select") as LensDecision[];
+  } catch (failure) {
+    selectionError = String(failure);
+  } finally {
+    await options.release("select");
+  }
+  const decisions = chosen ?? names.map((lens) => ({ lens, run: true, reason: "selection failed: every lens runs" }));
+  const selection: LensResult["selection"] = {
+    route: options.route("select"),
+    web: options.web("select"),
+    status: chosen ? "completed" : "failed",
+    duration_ms: Math.max(0, performance.now() - selectionStarted),
+    usage: total("select"),
+    ...(selectionError ? { error: selectionError } : {}),
+    decisions,
+  };
+  await options.audit?.record("lifecycle", "lens_selection", selection, { phase: "select" });
+  const selected = set.lenses.filter((lens) => decisions.find((decision) => decision.lens === lens.name)!.run);
+  const discovery = await runScheduled(selected, options.scheduler, async (lens, _index, signal) => {
+    const phase = `lens-${lens.name}`;
+    const key = `lens/${lens.name}`;
+    const prewalk = await scout(lens, signal);
+    const attempts = { count: 0 };
+    const startedAt = performance.now();
+    let report: LensReport | undefined;
+    try {
+      report = await options.run(phase, lens.name, {
+        prompt: prewalk.list ? `${options.brief}\n\n## Pre-walk file\n\n${prewalk.list}` : options.brief,
+        instructions: instructions(lensSubmission, lensRole(set, lens)),
+        tools,
+        submission: lensSubmission,
+        signal,
+        attemptCounter: attempts,
+      }, key) as LensReport;
+      return report;
+    } finally {
+      // Gone as soon as its lens is done, so the concurrency bound also bounds the live lens containers.
+      await options.release(key);
+      const run: LensRun = {
+        lens: lens.name,
+        sha256: lens.sha256,
+        route: options.route(lens.name),
+        web: options.web(lens.name),
+        status: report ? "completed" : "failed",
+        attempts: attempts.count,
+        duration_ms: Math.max(0, performance.now() - startedAt),
+        usage: total(phase),
+        ...(report ? { candidates: report.candidates.length } : {}),
+        prewalk: prewalk.record,
+      };
+      runs.push(run);
+      await options.audit?.record("lifecycle", "lens_completed", run, { phase });
+    }
+  });
+  const reports = new Map(selected.map((lens, index) => [lens.name, discovery.outputs[index]!]));
+  const candidates = [...reports.values()].reduce((sum, report) => sum + report.candidates.length, 0);
+  const unexamined = new Map<string, string[]>();
+  for (const [lens, report] of reports) for (const file of report.not_checked ?? []) unexamined.set(file, [...unexamined.get(file) ?? [], lens]);
+  const mergeSubmission = zodPhaseSubmission(mergeSchema, (value) => parseMerge(value, reports));
+  const mergeStarted = performance.now();
+  const entries = candidates === 0 ? [] : await options.run("merge", "verifier", {
+    prompt: `${options.brief}\n\n## Lens reports\n${JSON.stringify(Object.fromEntries(reports), null, 1)}`,
+    instructions: instructions(mergeSubmission, mergeRole(set)),
+    tools,
+    submission: mergeSubmission,
+  }) as MergedEntry[];
+  const mergeMs = candidates === 0 ? 0 : Math.max(0, performance.now() - mergeStarted);
+  const merged = JSON.stringify(entries, null, 1);
+  const probed = await runScheduled(probeSlices(entries), options.scheduler, async (slice, _index, signal) => {
+    const first = slice[0]!.id;
+    const last = slice.at(-1)!.id;
+    const cited = new Set(slice.flatMap((entry) => entry.sources.map((source) => source.lens)));
+    const submission = zodPhaseSubmission(probeSchema, (value) => parseProbe(value, slice));
+    return await options.run(`probe-${first}-${last}`, "verifier", {
+      prompt: [
+        options.brief,
+        "\n## Merged list\n",
+        merged,
+        `\n## Your entries: ${first} to ${last}\n`,
+        // the probe is the lenses' publication gate: a defect already posted in an open thread is not posted again
+        ...(options.prior
+          ? ["## Already posted on this PR (open review threads)\n", "An entry that is the same defect as one of these threads, still present, gets the verdict `disclosed`, with evidence naming the thread's `threadId`.", options.prior]
+          : []),
+        "## Lens reports for detail\n",
+        JSON.stringify(Object.fromEntries([...reports].filter(([lens]) => cited.has(lens))), null, 1),
+      ].join("\n"),
+      instructions: instructions(submission, probeRole(set)),
+      tools,
+      submission,
+      signal,
+    }) as ProbeRow[];
+  });
+  const rows = probed.outputs.flat();
+  const order = set.lenses.map((lens) => lens.name);
+  runs.sort((a, b) => order.indexOf(a.lens) - order.indexOf(b.lens));
+  const tokens = (usage: Usage) => usage.input + usage.cachedInput + (usage.cacheWrite ?? 0) + usage.output;
+  const seconds = (ms: number) => `${Math.round(ms / 1000)}s`;
+  const by = (route: ModelRoute) => `${route.harness}/${route.model} at ${route.effort} effort`;
+  const coverage = [
+    {
+      lens: "selection",
+      outcome: `${chosen ? `chose ${selected.length} of ${names.length} lenses` : "failed, so every lens ran"} in ${seconds(selection.duration_ms)}; ${by(selection.route)}; ${tokens(selection.usage)} tokens`,
+    },
+    ...names.map((name) => {
+      const run = runs.find((item) => item.lens === name);
+      if (!run) return { lens: name, outcome: `skipped by selection: ${decisions.find((decision) => decision.lens === name)!.reason}` };
+      const { prewalk } = run;
+      return {
+        lens: name,
+        outcome: `${run.candidates} candidates in ${seconds(run.duration_ms)}; ${by(run.route)}; web ${run.web.web}; ${tokens(run.usage)} tokens`
+          + `; pre-walk list ${prewalk.supplied ? "supplied" : "not supplied"} by ${by(prewalk.route)} in ${seconds(prewalk.duration_ms)}, ${tokens(prewalk.usage)} tokens`,
+      };
+    }),
+  ];
+  return {
+    selection,
+    entries,
+    rows,
+    findings: lensFindings(entries, rows, options.hunks, options.changedFiles, options.reviewedFiles, unexamined),
+    coverage,
+    runs,
+    wall_duration_ms: Math.max(0, performance.now() - started),
+    summed_worker_compute_ms: selection.duration_ms + discovery.summed_worker_compute_ms + mergeMs + probed.summed_worker_compute_ms,
+  };
+}
+
 export function cliParams(argv: string[]): RunnerParams {
   const params: RunnerParams = {};
   const flags: Record<string, keyof Omit<RunnerParams, "docs" | "webAgents">> = {
@@ -927,9 +1239,15 @@ export async function runReview(options: ReviewOptions): Promise<void> {
     env.LEVERET_MODEL_ROUTING,
     env.LEVERET_MODEL_ROUTING_SHA256,
     { harness: runtime.harness, model: runtime.model, effort: runtime.effort },
+    checkedAgents(runtime.discoveryMode),
   );
-  if (runtime.discoveryMode === "single" && routing.config.mode === "routed") throw new Error("per-phase model routing requires specialized/v1 discovery");
-  checkEffortCap(routing.routes, env.LEVERET_MAX_EFFORT);
+  if (runtime.discoveryMode === "single" && routing.config.mode === "routed") throw new Error("per-phase model routing requires specialized/v1 or lenses/v1 discovery");
+  const unrouted = runtime.discoveryMode === LENS_DISCOVERY.id ? LENS_STEPS.filter((step) => !routing.routes[step]) : [];
+  if (unrouted.length) {
+    throw new Error(`lenses/v1 needs a route for ${unrouted.join(" and ")}: ${runtime.harness} has no small model Leveret knows for them; route them in the model routing file or review.routes`);
+  }
+  // the routes the mode can launch, and the legs' as before: a lens's default route never holds a leg review back
+  checkEffortCap(Object.fromEntries(checkedAgents(runtime.discoveryMode).map((agent) => [agent, routing.routes[agent]!])), env.LEVERET_MAX_EFFORT);
   const containerRuntime = options.container?.runtime ?? resolveSandbox({ runtime: runtime.containerRuntime }, (name) => onPath(name, env.PATH));
 
   const evidencePath = env.LEVERET_CHANGE_MANIFEST ?? join(runtimeDir, "change-evidence.v1.json");
@@ -960,7 +1278,11 @@ export async function runReview(options: ReviewOptions): Promise<void> {
     // The trusted base commit's .leveret.yml may turn web access off, never on.
     const web = narrowWeb(runtime.web, (await loadProfile(trusted.profilePath)).review);
     // Single discovery launches only the verifier's route (review and verify); the other agents never run.
-    const active = WEB_AGENTS.filter((agent) => runtime.discoveryMode !== "single" || agent === "verifier");
+    const active = discoveryAgents(runtime.discoveryMode);
+    const lensMode = runtime.discoveryMode === LENS_DISCOVERY.id;
+    // The agents whose routes and web policy the record shows: the legs and the verifier, or the lenses and the verifier.
+    const recorded = lensMode ? active : LEG_PHASES;
+    const pick = <T>(record: Record<string, T>) => Object.fromEntries(recorded.map((agent) => [agent, record[agent]!]));
     const webOff = active.some((agent) => web[agent].web === "off");
     if (Boolean(env.LEVERET_EVIDENCE_PACK) !== Boolean(env.LEVERET_EVIDENCE_PACK_SHA256)) {
       throw new Error("LEVERET_EVIDENCE_PACK and LEVERET_EVIDENCE_PACK_SHA256 must be supplied together");
@@ -1075,7 +1397,7 @@ export async function runReview(options: ReviewOptions): Promise<void> {
     // Antigravity has no switch for its web tools: without web access it would keep them, and they may run at the provider.
     const webless = active.find((agent) => web[agent].web === "off" && routing.routes[agent].harness === "antigravity");
     if (webless) throw new Error(`${webless} runs on Antigravity, whose web tools cannot be turned off: give it web access or route it to another harness`);
-    const harnesses = [...new Set(Object.values(routing.routes).map((route) => route.harness))].sort();
+    const harnesses = [...new Set(recorded.map((agent) => routing.routes[agent]!.harness))].sort();
     // Picked once: an update during the review stores a newer version, which this review never mixes in.
     const clis = await (options.container?.clis ?? latestClis)(containerRuntime, [...new Set(active.map((agent) => routing.routes[agent].harness))].sort());
     // What a container without web access may reach, per harness that runs one.
@@ -1096,8 +1418,8 @@ export async function runReview(options: ReviewOptions): Promise<void> {
         returned_text_and_reasoning: "assistant-text-only",
         hidden_provider_reasoning: "unavailable",
       }])),
-      model_routing: { schema: routing.config.schema, mode: routing.config.mode, sha256: routing.sha256, source: routing.source, routes: routing.routes },
-      web,
+      model_routing: { schema: routing.config.schema, mode: routing.config.mode, sha256: routing.sha256, source: routing.source, routes: pick(routing.routes) },
+      web: pick(web),
       sandbox: sandboxIdentity,
       resources: {
         reviewed_checkout: "material-under-work/project",
@@ -1129,8 +1451,13 @@ export async function runReview(options: ReviewOptions): Promise<void> {
     // callers anywhere in what remains; then the whole remaining change
     const changePaths = new Set(evidence.manifest.files.map((file) => file.path));
     const scopedFiles = scope?.files.every((path) => changePaths.has(path)) ? scope.files : undefined;
+    // Lens, merge and probe sessions get the single review's tools: every lens reads the whole change.
+    const lensTools = bundle.tools.filter((tool) => tool.name !== "leveret_scan");
+    const lensSubmissions = Object.fromEntries(Object.entries(LENS_STAGE_SCHEMAS).map(([stage, schema]) => [stage, zodPhaseSubmission<unknown>(schema as z.ZodType)]));
     const identityDiscoveryTools = runtime.discoveryMode === "single"
       ? phaseToolIdentityWithSubmission(bundle.tools.filter((tool) => tool.name !== "leveret_scan"), reviewSubmission)
+      : lensMode
+      ? Object.fromEntries(Object.entries(lensSubmissions).map(([stage, submission]) => [stage, phaseToolIdentityWithSubmission(lensTools, submission)]))
       : SPECIALIZED_LEG_DEFINITIONS.map((definition) => ({
           id: definition.id,
           tools: phaseToolIdentityWithSubmission(
@@ -1146,6 +1473,9 @@ export async function runReview(options: ReviewOptions): Promise<void> {
       prompt_sha256: stableSha256({
         discovery: runtime.discoveryMode === "specialized/v1"
           ? SPECIALIZED_DISCOVERY
+          : lensMode
+          // every route a lens session runs on: the runner's default and small-model routes are outside the routing file's digest
+          ? { ...LENS_DISCOVERY, lens_set_sha256: LENS_SET.sha256, system_prompt_version: PHASE_INSTRUCTIONS_VERSION, routes: Object.fromEntries(discoveryAgents(runtime.discoveryMode).map((agent) => [agent, routing.routes[agent]])) }
           : { id: "single/v1", system_prompt_version: PHASE_INSTRUCTIONS_VERSION },
         mechanism_checklist_set_sha256: MECHANISM_CHECKLIST_SET_SHA256,
         verifier: { id: "targeted-verifier/v1", system_prompt_version: PHASE_INSTRUCTIONS_VERSION },
@@ -1158,7 +1488,7 @@ export async function runReview(options: ReviewOptions): Promise<void> {
       }),
       policy_sha256: stableSha256({
         system_prompt_version: PHASE_INSTRUCTIONS_VERSION,
-        discovery_contract: runtime.discoveryMode === "specialized/v1" ? SPECIALIZED_DISCOVERY : "single",
+        discovery_contract: runtime.discoveryMode === "specialized/v1" ? SPECIALIZED_DISCOVERY : lensMode ? LENS_DISCOVERY : "single",
         verifier_role: "targeted-verifier",
         // The model sees it when it stops without a result.
         submission_reminder_sha256: sha256(SUBMISSION_REMINDER),
@@ -1166,7 +1496,7 @@ export async function runReview(options: ReviewOptions): Promise<void> {
         sandbox: "container",
         harness_image: LEVERET_IMAGE,
         harness_clis: clis,
-        web: Object.fromEntries(WEB_AGENTS.map((agent) => [agent, web[agent].web])),
+        web: Object.fromEntries(recorded.map((agent) => [agent, web[agent]!.web])),
         egress_allowlist: egressAllowlist ?? null,
         docs: docNames,
         profile_config_sha256: evidencePack.provenance.profileConfigSha256,
@@ -1193,11 +1523,11 @@ export async function runReview(options: ReviewOptions): Promise<void> {
       return;
     }
     pool = new HarnessPool({ checkout: repo, docs: runtime.docs, runtime: containerRuntime, env, factory: options.factory, startContainer: options.container?.start, limits, clis });
-    /** Runs a phase as `agent`: on its route, in the runtime of its route's harness and its web policy. */
-    const phaseRun = async (phase: string, agent: RoutedPhase, extra: Omit<RunPhaseOptions, "phase" | "route" | "runtime" | "metrics" | "usage" | "harnessTools" | "deadlineMs" | "audit">) => runPhase({
+    /** Runs a phase as `agent`: on its route, in the runtime of its route's harness and its web policy, or in container `key`. */
+    const phaseRun = async (phase: string, agent: RoutedPhase, extra: Omit<RunPhaseOptions, "phase" | "route" | "runtime" | "metrics" | "usage" | "harnessTools" | "deadlineMs" | "audit">, key?: string) => runPhase({
       phase,
-      route: routing.routes[agent],
-      runtime: await pool!.get(routing.routes[agent].harness, web[agent].web),
+      route: routing.routes[agent]!,
+      runtime: await pool!.get(routing.routes[agent]!.harness, web[agent]!.web, key),
       metrics,
       usage,
       harnessTools,
@@ -1205,8 +1535,10 @@ export async function runReview(options: ReviewOptions): Promise<void> {
       audit,
       ...extra,
     });
+    const prior = env.LEVERET_PRIOR ? await readFile(env.LEVERET_PRIOR, "utf8") : "";
     const changedFiles = runtime.discoveryMode === "single" ? evidencePack.files.map((file) => file.path) : evidence.manifest.files.map((file) => file.path);
     let specialized: SpecializedDiscoveryResult | undefined;
+    let lenses: LensResult | undefined;
     const legRuns: Array<Record<string, unknown>> = [];
     const discoveryStartedAt = performance.now();
     let reviewOutput: ReviewOutput;
@@ -1244,6 +1576,35 @@ export async function runReview(options: ReviewOptions): Promise<void> {
         submission: reviewSubmission,
       });
       reviewOutput = parseReviewOutput(review);
+    } else if (lensMode) {
+      // the rulings come from the trusted state, as the review and verify contracts' do: never from the checkout
+      const rulings = await rulingsText(trusted.root);
+      const brief = (workItem: unknown) => lensBrief({
+        base: pinnedBase,
+        head: evidence.manifest.head,
+        files: scopedFiles ?? evidence.manifest.files.map((file) => file.path),
+        workItem,
+        scopeText: `${javaContext}${scopeText}`,
+        rulings,
+      });
+      lenses = await runLenses({
+        brief: brief(workItemContext.mode === "review-context" ? workItemContext.workItem : { context_mode: "diff-only", availability: "unavailable" }),
+        selectionBrief: brief({ withheld: "selection decides from the change itself, not from its description" }),
+        tools: lensTools,
+        scheduler: runtime.discoveryScheduler,
+        usage,
+        audit,
+        route: (lens) => routing.routes[lens]!,
+        web: (lens) => web[lens]!,
+        run: phaseRun,
+        release: (key) => pool!.release(key),
+        changedFiles: evidence.manifest.files.map((file) => file.path),
+        reviewedFiles: scopedFiles,
+        hunks: new Map(evidence.manifest.files.map((file) => [file.path, file.hunks.map((hunk) => [hunk.newStart, hunk.newStart + Math.max(hunk.newLines, 1) - 1] as const)])),
+        prior,
+      });
+      // the lenses examined the whole change; files the probe left findings on say so
+      reviewOutput = { concerns: [], coverage: { lenses: lenses.coverage, files: lenses.findings.files } };
     } else {
       const inDiffFiles = scope ? new Set(evidence.manifest.files.map((file) => file.path)) : undefined;
       specialized = await runSpecializedDiscovery(
@@ -1330,7 +1691,6 @@ export async function runReview(options: ReviewOptions): Promise<void> {
     });
     await audit?.record("result", "post_walk_leads_overflow", postWalkLeads.overflow);
     const concerns = JSON.stringify(reviewOutput.concerns, null, 1);
-    const prior = env.LEVERET_PRIOR ? await readFile(env.LEVERET_PRIOR, "utf8") : "";
     const priorValues = prior ? JSON.parse(prior) as { threadId?: unknown }[] : [];
     if (!Array.isArray(priorValues)) throw new Error("LEVERET_PRIOR must contain an array");
     const priorThreadIds = priorValues.map((item, index) => {
@@ -1366,6 +1726,14 @@ export async function runReview(options: ReviewOptions): Promise<void> {
       "\n## Bounded routed post-walk lead stream\n",
       "Discovery is complete. Triage every supplied.items lead exactly once. Overflow IDs were not supplied and require no verdict. An actionable unmatched lead must use its lead ID as its report ID.",
       JSON.stringify(postWalkHandoff, null, 1),
+      // the lens findings are published as the probe left them; a lead for the same defect must not post it twice
+      ...(lenses?.findings.report.length
+        ? [
+            "\n## Findings the lens probe already confirmed (published as they are; do not judge them)\n",
+            "A lead that is the same defect as one of these gets grade `dropped`, with a reason naming that finding's ID.",
+            JSON.stringify(lenses.findings.report.map(({ id, file, line, title }) => ({ id, file, line, title })), null, 1),
+          ]
+        : []),
       javaContext,
       ...(prior ? ["\n## Previously posted findings on this PR (judge each and emit resolutions)\n", prior] : []),
     ].join("\n");
@@ -1383,16 +1751,26 @@ export async function runReview(options: ReviewOptions): Promise<void> {
       return assembled;
     });
     const verificationStartedAt = performance.now();
-    let verify = await phaseRun("verify", "verifier", {
-      prompt: verifyPrompt,
-      instructions: verifierSystemPrompt,
-      tools: verifierTools,
-      submission: verifierSubmission,
-    });
-    const mergedVerify = completeVerificationCoverage(
+    // The lenses' findings come from their probe; the verifier still triages the post-walk leads and the prior findings, when there are any.
+    let verify = lensMode && leadExpectations.length === 0 && priorThreadIds.length === 0
+      ? { report: [], verdicts: [], coverage: { lenses: [], files: [] } }
+      : await phaseRun("verify", "verifier", {
+          prompt: verifyPrompt,
+          instructions: verifierSystemPrompt,
+          tools: verifierTools,
+          submission: verifierSubmission,
+        });
+    let mergedVerify = completeVerificationCoverage(
       mergeVerificationCoverage(reviewOutput, verify, leadExpectations),
       changedFiles,
     );
+    if (lenses) {
+      const { report, verdicts, priced } = lenses.findings;
+      const files = mergedVerify.coverage.files.map((file) => file.verdict === "considered-fine" && priced.has(file.file)
+        ? { file: file.file, verdict: "findings-priced" as const, note: "every lens finding here was priced as declinable or disclosed" }
+        : file);
+      mergedVerify = { ...mergedVerify, report: [...report, ...mergedVerify.report], verdicts: [...verdicts, ...mergedVerify.verdicts], coverage: { ...mergedVerify.coverage, files } };
+    }
     verify = mergedVerify;
     const postWalkAccounting: PostWalkLeadAccounting = accountPostWalkLeads(postWalkLeads, mergedVerify);
     await audit?.record("result", "post_walk_verifier_dispositions", {
@@ -1465,16 +1843,28 @@ export async function runReview(options: ReviewOptions): Promise<void> {
         mode: routing.config.mode,
         sha256: routing.sha256,
         source: routing.source,
-        routes: routing.routes,
+        routes: pick(routing.routes),
       },
-      web,
+      web: pick(web),
       experiment_variables: {
         discovery_mode: runtime.discoveryMode,
         scheduler: runtime.discoveryMode === "single" ? null : runtime.discoveryScheduler,
         routing_sha256: routing.sha256,
         identity_sha256: experimentVariableIdentity(runtime.discoveryMode, runtime.discoveryScheduler, routing.sha256),
       },
-      discovery: specialized
+      discovery: lenses
+        ? {
+            mode: runtime.discoveryMode,
+            contract: LENS_DISCOVERY,
+            lens_set_sha256: LENS_SET.sha256,
+            scheduler: runtime.discoveryScheduler,
+            selection: lenses.selection,
+            lenses: lenses.runs,
+            merged: lenses.entries,
+            probe: lenses.rows,
+            wall_duration_ms: lenses.wall_duration_ms,
+          }
+        : specialized
         ? {
             mode: runtime.discoveryMode,
             contract: SPECIALIZED_DISCOVERY,
@@ -1512,7 +1902,8 @@ export async function runReview(options: ReviewOptions): Promise<void> {
         verification_ms: verificationDurationMs,
         publication_ms: null,
         wall_ms: Math.max(0, performance.now() - wallStartedAt),
-        summed_worker_compute_ms: (specialized?.execution.summed_worker_compute_ms ?? discoveryDurationMs) + verificationDurationMs,
+        summed_worker_compute_ms: (specialized?.execution.summed_worker_compute_ms
+          ?? lenses?.summed_worker_compute_ms ?? discoveryDurationMs) + verificationDurationMs,
       },
     };
     out.post_walk_leads = {

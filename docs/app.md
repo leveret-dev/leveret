@@ -232,7 +232,23 @@ The pieces, top to bottom:
   Codex, Grok Build or Antigravity) in a container of its own, and defaults to the
   production `single`
   discovery phase (five lenses and cross-file blast radius). The opt-in
-  `specialized/v1` mode runs exactly three packaged discovery legs. Its scheduler
+  `specialized/v1` mode runs exactly three packaged discovery legs. The opt-in
+  `lenses/v1` mode runs the review lenses of the lens research (one file each under
+  `agents/lenses/`, fifteen today). A selection session (`select` route) first chooses
+  the lenses: it errs toward running, so a lens it leaves out or skips without a reason
+  runs, `claims-vs-code` and `project-rules` always run (and `security` when the change
+  touches `.gitattributes` or `.github/linguist.yml`), and a failed selection runs every
+  lens. Each chosen lens then gets a pre-walk scout (`prewalk` route) whose file list
+  is a head start for that lens, and its own session; a failed scout leaves its lens
+  without a list. Without a `select` or `prewalk` route, that step runs on the default
+  harness's small model (Claude Code: `haiku`); a harness with no known small model
+  needs both routes. Each scout, lens and the selection run in a container of
+  their own that the runner removes when the step is done, at most
+  `LEVERET_DISCOVERY_CONCURRENCY` at once (default 3, `bounded-concurrent/v1` by
+  default); then one merge session and one probe session per twenty merged entries,
+  both on the verifier's route, whose verdicts are the published findings
+  (`confirmed`, `suspicious` and `cleanup` are reported). The verifier then runs only
+  when post-walk leads or prior findings need it. Its scheduler
   is a separate host-owned variable: `serial/v1` remains the default and
   `bounded-concurrent/v1` changes only when the same three inputs start. Model
   routing is independently hash-pinned outside the checkout and changes only the
@@ -296,7 +312,8 @@ server:
   publicUrl: https://leveret.example.ts.net
 runner:
   command: node /opt/leveret/dist/runner/runner.js
-  timeout: 100m                  # the whole runner (LEVERET_RUNNER_TIMEOUT_MS)
+  timeout: 100m                  # the whole runner (LEVERET_RUNNER_TIMEOUT_MS); raise it for lenses/v1,
+                                 # which runs a scout and a session per lens, `concurrency` at a time
   phaseMaxTime: 30m              # each phase (LEVERET_RUNNER_MAX_TIME)
   containerRuntime: docker
   containerMemory: 8g
@@ -310,7 +327,7 @@ review:
   discovery: { mode: specialized/v1, scheduler: bounded-concurrent/v1, concurrency: 3 }
   web: on
   webAgents: { correctness: off }
-  routes:                        # specialized/v1 only; unlisted phases use the default route
+  routes:                        # specialized/v1 or lenses/v1 (a lens is a route name); unlisted phases use the default route
     verifier: { harness: claude, model: claude-opus-5-5, effort: medium }
   cache: true
 ```
@@ -325,10 +342,11 @@ review:
   the server warns about each setting still made in the environment; move it into the file.
   Secrets (provider tokens, the App key) stay in the environment or their own files, never in
   this one.
-- **Maximum effort.** `review.maxEffort` (`LEVERET_MAX_EFFORT`) caps every phase's effort, the
-  default and every route alike, so it must be at or above `review.effort` (or the runner's
-  default, `high`, when that is unset). A file that breaks the cap does not load, and the runner
-  also refuses a review that would exceed it.
+- **Maximum effort.** `review.maxEffort` (`LEVERET_MAX_EFFORT`) caps the effort of every agent
+  the discovery mode runs, on its own route or the default one: the four legs in `single` and
+  `specialized/v1`; every lens, `select`, `prewalk` and the verifier in `lenses/v1`. A route for
+  an agent the mode never runs is not held to it. A file that breaks the cap does not load, and
+  the runner also refuses a review that would exceed it.
 - **Audit.** Each review records the file's path and SHA-256 in its effective configuration.
 
 ### Runner reference
@@ -348,7 +366,8 @@ review:
 | none | `LEVERET_CONTAINER_CPUS` | `2`, or the container runtime's CPU count when lower, per harness container; unbounded under rootless Docker or Podman, whose `cpu` cgroup controller is not delegated by default (setting it there needs that controller delegated to the user) |
 | `--discovery-mode` | `LEVERET_DISCOVERY_MODE` | `single` |
 | `--discovery-scheduler` | `LEVERET_DISCOVERY_SCHEDULER` | `serial/v1` |
-| `--discovery-concurrency` | `LEVERET_DISCOVERY_CONCURRENCY` | `3` (1 to 3; `bounded-concurrent/v1` only) |
+| `--discovery-scheduler` (`lenses/v1`) | `LEVERET_DISCOVERY_SCHEDULER` | `bounded-concurrent/v1` |
+| `--discovery-concurrency` | `LEVERET_DISCOVERY_CONCURRENCY` | `3` (1 to 16; `bounded-concurrent/v1` only). In `lenses/v1` it also caps the live lens containers: with `LEVERET_CONTAINER_MEMORY` each, plus the verifier's and Serena's, they must fit the host |
 | `--docs name=path` | none | none; repeatable, mounts local documentation read-only |
 | `--web` | `LEVERET_WEB` | `on` for every agent (`off`: see [Web access](#web-access)) |
 | `--web-agent name=on\|off` | `LEVERET_WEB_AGENTS` (comma list, `verifier=off,correctness=off`) | none; repeatable, overrides `--web` for one agent |
@@ -372,7 +391,10 @@ has the full isolation model.
 
 Web access is set per agent. An agent is one harness launch, named as the model
 routing file names its route: `correctness`, `test-honesty` and
-`contract-operability` (the discovery legs) and `verifier`. Single discovery runs its
+`contract-operability` (the discovery legs), `verifier`, `select` and `prewalk`, and each lens of `lenses/v1`
+(named after its file in `agents/lenses/`, such as `external-contracts`; the lens
+`test-honesty` shares the leg's name and setting). Merge and probe run as the
+verifier. Single discovery runs its
 review phase on the verifier's route, so under the verifier's setting. An unknown
 name is refused with the valid list. For each agent the runner takes, in order,
 `--web-agent`, `LEVERET_WEB_AGENTS`, `--web`, `LEVERET_WEB`, then `on`. The App passes
@@ -490,9 +512,9 @@ A custom
 `LEVERET_PRIOR`, `LEVERET_TRACE_DIR`, and `LEVERET_RUN_ID`, and must print the
 verify-output JSON (see `agents/verify.md`).
 
-Discovery mode is host-owned: only `single` and opt-in `specialized/v1` are
-accepted. Scheduling is separately host-owned: `serial/v1` is the specialized
-default; `bounded-concurrent/v1` uses a bound from one through three and invokes
+Discovery mode is host-owned: only `single` and opt-in `specialized/v1` and
+`lenses/v1` are accepted. Scheduling is separately host-owned: `serial/v1` is the specialized
+default, `bounded-concurrent/v1` the lenses default; `bounded-concurrent/v1` uses a bound from one through sixteen and invokes
 the same required legs once with stable output order. Routing config must remain
 outside the reviewed checkout, match its declared SHA-256, and name a known
 harness, model and effort for every route before any call. Repository or
