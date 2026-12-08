@@ -240,7 +240,7 @@ export function runArgs(spec: ContainerSpec): string[] {
     ...(spec.keepId ? ["--userns", "keep-id"] : []),
     // A hostile checkout can make the harness fork, fill /tmp or read without end (a file linked to /dev/zero): the
     // processes, /tmp and memory (with no swap past it) are bounded, so the host's are not exhausted. /tmp is
-    // executable, as the home is: test runners (`go test` among them) build and run their binaries there.
+    // executable, as the home is: analysis tools installed there (a Python virtual environment) must run.
     "--read-only", "--tmpfs", "/tmp:size=1g,exec", "--pids-limit", "1024",
     "--memory", spec.limits.memory, "--memory-swap", spec.limits.memory,
     ...(spec.limits.cpus ? ["--cpus", spec.limits.cpus] : []),

@@ -99,17 +99,18 @@ describe("prepareRun", () => {
     expect(text).not.toMatch(/web access is off/i);
   });
 
-  it("names the runtimes on PATH and lets the agent run the project's tests, saying when registries are out of reach", async () => {
+  it("names the runtimes on PATH for analysis only, never running the project's code, and says when registries are out of reach", async () => {
     const text = standingInstructions([], "on", ["go", "java", "python", "uv"]);
     expect(text).toContain("Runtimes on PATH: `node`, `go`, `java`, `python3`, `uv`.");
-    expect(text).toMatch(/may build the project and run its tests/);
+    expect(text).toMatch(/Never run the project's tests, builds or scripts/);
+    expect(text).not.toMatch(/may (build|run)/);
     expect(text).not.toMatch(/registries/);
     expect(standingInstructions([])).toContain("Runtimes on PATH: `node`.");
     expect(standingInstructions([], "off", ["python"])).toMatch(/Package registries are out of reach/);
     const checkout = await mkdtemp(join(tmpdir(), "leveret-checkout-"));
     const run = await prepareRun({ harness: "codex", checkout, toolchains: ["rust"] });
     runs.push(run);
-    expect(await readFile(join(run.work, "AGENTS.md"), "utf8")).toContain("`node`, `cargo` (no C linker: `cargo check` works, builds and tests do not).");
+    expect(await readFile(join(run.work, "AGENTS.md"), "utf8")).toContain("Runtimes on PATH: `node`, `cargo`.");
   });
 
   it("tells an agent without web access so, and points it at the docs instead", async () => {

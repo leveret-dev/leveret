@@ -44,8 +44,6 @@ export interface Toolchain {
   path: string[];
   /** The command in the first `path` directory whose presence shows the toolchain installed. */
   command: string;
-  /** What a harness container cannot do with it, for the standing instructions. */
-  limit?: string;
   /** Environment it needs at run time. */
   env?: Record<string, string>;
 }
@@ -70,7 +68,6 @@ GOBIN=${TOOLCHAIN_ROOT}/go/bin GOPATH=/tmp/gopath GOTOOLCHAIN=local ${TOOLCHAIN_
     install: `curl -fsSL https://sh.rustup.rs | RUSTUP_HOME=${TOOLCHAIN_ROOT}/rustup CARGO_HOME=${TOOLCHAIN_ROOT}/cargo sh -s -- -y --no-modify-path --profile minimal --component rust-analyzer,rust-src`,
     path: [`${TOOLCHAIN_ROOT}/cargo/bin`],
     command: "cargo",
-    limit: "no C linker: `cargo check` works, builds and tests do not",
     env: { RUSTUP_HOME: `${TOOLCHAIN_ROOT}/rustup`, CARGO_HOME: `${TOOLCHAIN_ROOT}/cargo`, CARGO_NET_OFFLINE: "true" },
   },
   java: {

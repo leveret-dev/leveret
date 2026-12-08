@@ -410,10 +410,13 @@ read-only root, and only the run directory, the checkout, the docs mounts,
 Leveret's package (`dist/`, `node_modules/` and `package.json`, read-only) and, when
 it exists, the `leveret-tools` volume (read-only) mounted. The volume's toolchains
 (Python 3.13 with uv, Go, Rust, JDK 21, .NET, Deno, Lean) are on the harness's `PATH`
-with their environment, so reviewers may run the project's tests in the container;
-what they install goes to the writable home or an executable `/tmp`, and the
-toolchains found are recorded in the sandbox identity and named in the standing
-instructions. A missing volume or toolchain only leaves it out. The
+with their environment, for analysis that runs none of the checkout's code (type
+checks, `go vet`). The standing instructions name the toolchains found and forbid
+running the project's tests, builds or scripts: checkout code would run beside the
+harness's credentials, so tests are to run in a credential-free container of their
+own (#155). What agents write goes to the writable home or an executable `/tmp`; the
+toolchains found are recorded in the sandbox identity. A missing volume or toolchain
+only leaves it out. The
 harness runs as the host user, mapped to the same uid under rootless Podman; as `0:0`
 under rootless Docker, where container root is the host user; and as the fixed
 non-root uid 10001 when Leveret runs as root, which the run's home, `work/` and socket
