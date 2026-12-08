@@ -1,7 +1,7 @@
 import type { SerenaBridge } from "../src/runner/serena.js";
-import { createHash } from "node:crypto";
 import { execFileSync, spawn } from "node:child_process";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -10,6 +10,8 @@ import { Type } from "typebox";
 import { auditConfig, createAuditRun } from "../src/audit.js";
 import { SPECIALIZED_LEG_DEFINITIONS } from "../src/runner/discovery-legs.js";
 import { LENS_NAMES } from "../src/runner/lenses.js";
+import { onePool, type Account, type LoadedRouting, type RoutedPhase, type RoutePool } from "../src/runner/experiment.js";
+import { accountVariables, LIMIT_COOLDOWN_MS, memberId, PoolSelector, reviewPools, type PoolData } from "../src/runner/pools.js";
 import { HarnessPool, loginFile, main, runPhase, SUBMISSION_REMINDER, type HarnessId, runReview, usageSummary, type HarnessRuntime, type PhaseUsage, type RunPhaseOptions, type ToolMetric } from "../src/runner/runner.js";
 import { EGRESS_PROXY_ENV, type Container, type startContainer } from "../src/runner/container.js";
 import { localLauncher, type Harness, type Usage } from "../src/runner/harness.js";
@@ -80,15 +82,40 @@ function scripted(script: (turn: ScriptedTurn) => Promise<void>, usage?: Usage, 
 }
 
 /** A harness runtime with a fake container and a scripted harness in place of a real one. */
-function scriptedPool(harness: Harness, env: NodeJS.ProcessEnv = { PATH: "/usr/bin:/bin", CODEX_API_KEY: "test-key" }): HarnessPool {
+function scriptedPool(harness: Harness, env: NodeJS.ProcessEnv = { PATH: "/usr/bin:/bin", CODEX_API_KEY: "test-key" }, accounts?: Record<string, Account>, runs?: string[]): HarnessPool {
   const checkout = scratch("leveret-runner-checkout-");
-  const pool = new HarnessPool({ checkout, docs: {}, runtime: "docker", startContainer: fakeStartContainer(), env, factory: () => harness });
+  const pool = new HarnessPool({ checkout, docs: {}, runtime: "docker", startContainer: fakeStartContainer(runs), env, factory: () => harness, accounts });
   pools.push(pool);
   return pool;
 }
 
 async function scriptedRuntime(harness: Harness): Promise<HarnessRuntime> {
   return scriptedPool(harness).get("codex");
+}
+
+const CLAUDE_ROUTE = { harness: "claude", model: "opus", effort: "high" } as const;
+const ALL_CLAUDE = Object.fromEntries(["correctness", "test-honesty", "contract-operability", "verifier"].map((phase) => [phase, onePool(CLAUDE_ROUTE)])) as Record<RoutedPhase, RoutePool>;
+
+/** A review's pools (`reviewPools`) and selector over a scripted harness pool: `on(phase, web)` runs a phase on its pool. */
+function reviewPool(harness: Harness, env: NodeJS.ProcessEnv, routing: Pick<LoadedRouting, "pools" | "accounts"> = { pools: ALL_CLAUDE, accounts: {} }, runs?: string[], selector = new PoolSelector()) {
+  const { pools, accounts } = reviewPools(routing, env);
+  const harnesses = scriptedPool(harness, env, accounts, runs);
+  const on = (phase: RoutedPhase = "verifier", web: "on" | "off" = "on"): Partial<RunPhaseOptions> => ({ pool: { pool: pools[phase], selector, open: (member) => harnesses.member(member, web) } });
+  return { pools, on, selector };
+}
+
+/** A host pool state file, starting from `seed`. */
+function poolState(seed: Partial<PoolData> = {}): string {
+  const file = join(scratch("leveret-pool-state-"), "pool-state.json");
+  writeFileSync(file, JSON.stringify(seed));
+  return file;
+}
+const readPoolState = (file: string): PoolData => JSON.parse(readFileSync(file, "utf8")) as PoolData;
+/** The member a selector's next session would run on: a session taken and ended at once. */
+function peek(selector: PoolSelector, pool: RoutePool): number | undefined {
+  const taken = selector.take(pool);
+  taken?.end();
+  return taken?.index;
 }
 
 const CLAUDE_ACCOUNTS = { PATH: "/usr/bin:/bin", CLAUDE_CODE_OAUTH_TOKEN: "one", CLAUDE_CODE_OAUTH_TOKEN_2: "two", CLAUDE_CODE_OAUTH_TOKEN_3: "three" };
@@ -140,8 +167,7 @@ function phaseOptions(runtime: HarnessRuntime, overrides: Partial<RunPhaseOption
   return {
     phase: "review",
     prompt: "review the change",
-    route: { harness: "codex", model: "gpt-test", effort: "low" },
-    runtime,
+    pool: { pool: onePool({ harness: "codex", model: "gpt-test", effort: "low" }), selector: new PoolSelector(), open: async () => ({ runtime, env: runtime.env }) },
     instructions: "PHASE INSTRUCTIONS",
     tools: [echo],
     submission: ledger,
@@ -200,7 +226,7 @@ describe("runPhase through a harness", () => {
     expect(options.metrics[0]).toMatchObject({ phase: "review", toolName: "leveret_echo", isError: false, outcome: "success", server: "leveret" });
     expect(replies[0]!.text).toContain(options.metrics[0]!.toolCallId);
     expect(options.harnessTools).toEqual({ review: { Read: { calls: 1, failed: 0 }, "leveret.leveret_echo": { calls: 1, failed: 0 }, "leveret.leveret_submit_phase": { calls: 3, failed: 2 } } });
-    expect(options.usage).toEqual([{ phase: "review", attempt: 1, harness: "codex", model: "gpt-test", status: "completed", input: 100, cachedInput: 900, cacheWrite: 10, output: 50, reasoning: 20 }]);
+    expect(options.usage).toEqual([{ phase: "review", attempt: 1, harness: "codex", model: "gpt-test", effort: "low", status: "completed", strategy: "failover", member: 0, input: 100, cachedInput: 900, cacheWrite: 10, output: 50, reasoning: 20 }]);
     // The phase's socket is gone once the phase ends.
     expect(existsSync(join(runtime.run.mcpDir, basename(socket)))).toBe(false);
   });
@@ -270,46 +296,387 @@ describe("runPhase through a harness", () => {
 
   it("moves to the next Claude account after a rate-limited turn and stays on it for later phases", async () => {
     const tokens: string[] = [];
-    const runtime = await scriptedPool(accountHarness((token) => token !== "three", tokens), CLAUDE_ACCOUNTS).get("claude");
-    await expect(runPhase(phaseOptions(runtime))).resolves.toEqual({ ids: ["R1", "R2"] });
+    const { on } = reviewPool(accountHarness((token) => token !== "three", tokens), CLAUDE_ACCOUNTS);
+    const options = phaseOptions(undefined!, on());
+    await expect(runPhase(options)).resolves.toEqual({ ids: ["R1", "R2"] });
     expect(tokens).toEqual(["one", "two", "three"]);
-    // A later phase starts on the account that worked.
-    await expect(runPhase(phaseOptions(runtime))).resolves.toEqual({ ids: ["R1", "R2"] });
+    // each attempt records the strategy and the member it ran on, by account name
+    expect(options.usage.map(({ strategy, member, account }) => ({ strategy, member, account }))).toEqual([
+      { strategy: "failover", member: 0, account: "env:CLAUDE_CODE_OAUTH_TOKEN" },
+      { strategy: "failover", member: 1, account: "env:CLAUDE_CODE_OAUTH_TOKEN_2" },
+      { strategy: "failover", member: 2, account: "env:CLAUDE_CODE_OAUTH_TOKEN_3" },
+    ]);
+    // A later phase, on another agent's route, starts on the account that worked.
+    await expect(runPhase(phaseOptions(undefined!, on("correctness")))).resolves.toEqual({ ids: ["R1", "R2"] });
     expect(tokens).toEqual(["one", "two", "three", "three"]);
   });
 
-  it("fails the phase once every Claude account is rate-limited", async () => {
+  it("fails the phase once every Claude account is rate-limited, and gives a later phase one try, on the account limited longest ago", async () => {
     const tokens: string[] = [];
-    const runtime = await scriptedPool(accountHarness(() => true, tokens), { PATH: "/usr/bin:/bin", CLAUDE_CODE_OAUTH_TOKEN: "one", CLAUDE_CODE_OAUTH_TOKEN_2: "two" }).get("claude");
-    await expect(runPhase(phaseOptions(runtime))).rejects.toThrow(/phase review hit an API rate limit: Claude API rate limit rejected \(five_hour\)/);
+    const state = poolState();
+    const selector = new PoolSelector(state);
+    const { on } = reviewPool(accountHarness(() => true, tokens), { PATH: "/usr/bin:/bin", CLAUDE_CODE_OAUTH_TOKEN: "one", CLAUDE_CODE_OAUTH_TOKEN_2: "two" }, undefined, undefined, selector);
+    await expect(runPhase(phaseOptions(undefined!, on()))).rejects.toThrow(/phase review hit an API rate limit: Claude API rate limit rejected \(five_hour\)/);
     expect(tokens).toEqual(["one", "two"]);
-    // A later phase gets no spare either: it fails on its first turn.
-    await expect(runPhase(phaseOptions(runtime))).rejects.toThrow(/hit an API rate limit/);
-    expect(tokens).toEqual(["one", "two", "two"]);
+    // every account is out: the one limited longest ago gets one try, not a turn on each
+    await expect(runPhase(phaseOptions(undefined!, on()))).rejects.toThrow(/hit an API rate limit/);
+    expect(tokens).toEqual(["one", "two", "one"]);
+    // each limit is in the host's state, by credential: no token
+    const key = (name: string) => JSON.stringify(["claude", `env:${name}`]);
+    expect(readPoolState(state)).toEqual({ limited: { [key("CLAUDE_CODE_OAUTH_TOKEN")]: expect.any(Number), [key("CLAUDE_CODE_OAUTH_TOKEN_2")]: expect.any(Number) }, turns: {}, inFlight: {} });
   });
 
-  it("moves concurrent legs together: two legs limited on one account use up one spare, not two", async () => {
+  it("moves concurrent legs together: two legs limited on one account both land on the next", async () => {
     const tokens: string[] = [];
-    const runtime = await scriptedPool(accountHarness((token) => token === "one", tokens, 20), CLAUDE_ACCOUNTS).get("claude");
-    await expect(Promise.all([runPhase(phaseOptions(runtime)), runPhase(phaseOptions(runtime))])).resolves.toEqual([{ ids: ["R1", "R2"] }, { ids: ["R1", "R2"] }]);
+    const { on } = reviewPool(accountHarness((token) => token === "one", tokens, 20), CLAUDE_ACCOUNTS);
+    await expect(Promise.all([runPhase(phaseOptions(undefined!, on("correctness"))), runPhase(phaseOptions(undefined!, on("test-honesty")))])).resolves.toEqual([{ ids: ["R1", "R2"] }, { ids: ["R1", "R2"] }]);
     expect(tokens).toEqual(["one", "one", "two", "two"]);
-    expect(runtime.accounts).toEqual({ active: "two", spare: ["three"] });
   });
 
-  it("shares the active Claude account between a review's web-on and web-off runtimes", async () => {
+  it("takes a rate-limited member out even when its phase stopped on that turn", async () => {
     const tokens: string[] = [];
-    const pool = scriptedPool(accountHarness((token) => token === "one", tokens), CLAUDE_ACCOUNTS);
-    await expect(runPhase(phaseOptions(await pool.get("claude", "on")))).resolves.toEqual({ ids: ["R1", "R2"] });
-    await expect(runPhase(phaseOptions(await pool.get("claude", "off")))).resolves.toEqual({ ids: ["R1", "R2"] });
+    const controller = new AbortController();
+    const limited = (token: string) => {
+      if (token !== "one") return false;
+      controller.abort(new Error("sibling leg failed"));
+      return true;
+    };
+    const { on } = reviewPool(accountHarness(limited, tokens), CLAUDE_ACCOUNTS);
+    await expect(runPhase(phaseOptions(undefined!, { ...on(), signal: controller.signal }))).rejects.toThrow();
+    await expect(runPhase(phaseOptions(undefined!, on("correctness")))).resolves.toEqual({ ids: ["R1", "R2"] });
+    expect(tokens).toEqual(["one", "two"]);
+  });
+
+  it("balances a load-balance pool's concurrent sessions across its members", async () => {
+    const tokens: string[] = [];
+    const accounts = { a: { harness: "claude", variable: "CLAUDE_CODE_OAUTH_TOKEN", env: "A" }, b: { harness: "claude", variable: "CLAUDE_CODE_OAUTH_TOKEN", env: "B" } } as const;
+    const balanced: RoutePool = { strategy: "load-balance", routes: [{ ...CLAUDE_ROUTE, account: "a" }, { ...CLAUDE_ROUTE, account: "b" }] };
+    const pools = Object.fromEntries(Object.keys(ALL_CLAUDE).map((phase) => [phase, balanced])) as Record<RoutedPhase, RoutePool>;
+    const { on } = reviewPool(accountHarness(() => false, tokens, 20), { PATH: "/usr/bin:/bin", A: "ta", B: "tb" }, { pools, accounts });
+    await expect(Promise.all([runPhase(phaseOptions(undefined!, on("correctness"))), runPhase(phaseOptions(undefined!, on("test-honesty")))])).resolves.toEqual([{ ids: ["R1", "R2"] }, { ids: ["R1", "R2"] }]);
+    expect(tokens.sort()).toEqual(["ta", "tb"]);
+  });
+
+  it("shares the Claude accounts' limits between a review's web-on and web-off runtimes", async () => {
+    const tokens: string[] = [];
+    const { on } = reviewPool(accountHarness((token) => token === "one", tokens), CLAUDE_ACCOUNTS);
+    await expect(runPhase(phaseOptions(undefined!, on("correctness", "on")))).resolves.toEqual({ ids: ["R1", "R2"] });
+    await expect(runPhase(phaseOptions(undefined!, on("verifier", "off")))).resolves.toEqual({ ids: ["R1", "R2"] });
     expect(tokens).toEqual(["one", "two", "two"]);
   });
 
   it("does not fail over when an API key is set, since Claude Code uses the key", async () => {
+    expect(reviewPools({ pools: ALL_CLAUDE, accounts: {} }, { ...CLAUDE_ACCOUNTS, ANTHROPIC_API_KEY: "key" }).pools).toEqual(ALL_CLAUDE);
+    // nor for one distinct token, or for a phase on another harness
+    expect(reviewPools({ pools: ALL_CLAUDE, accounts: {} }, { CLAUDE_CODE_OAUTH_TOKEN: "one", CLAUDE_CODE_OAUTH_TOKEN_2: "one" }).pools).toEqual(ALL_CLAUDE);
+    const codex = onePool({ harness: "codex", model: "m", effort: "low" });
+    expect(reviewPools({ pools: { ...ALL_CLAUDE, verifier: codex }, accounts: {} }, CLAUDE_ACCOUNTS).pools.verifier).toEqual(codex);
+    // nor for a pool the configuration gave another strategy
+    const rotated: RoutePool = { ...ALL_CLAUDE.verifier, strategy: "round-robin" };
+    expect(reviewPools({ pools: { ...ALL_CLAUDE, verifier: rotated }, accounts: {} }, CLAUDE_ACCOUNTS).pools.verifier).toEqual(rotated);
+    // nor for a member that names its own account
+    const named = { pools: { ...ALL_CLAUDE, verifier: { strategy: "failover", routes: [{ ...CLAUDE_ROUTE, account: "mine" }] } as RoutePool }, accounts: { mine: { harness: "claude", variable: "CLAUDE_CODE_OAUTH_TOKEN", env: "MINE" } } } as const;
+    expect(reviewPools(named, CLAUDE_ACCOUNTS).pools.verifier).toEqual(named.pools.verifier);
+  });
+
+  it("returns a failover pool to an earlier member once its limit cools down", async () => {
+    let now = 0;
     const tokens: string[] = [];
-    const runtime = await scriptedPool(accountHarness(() => true, tokens), { ...CLAUDE_ACCOUNTS, ANTHROPIC_API_KEY: "key" }).get("claude");
-    expect(runtime.accounts).toBeUndefined();
-    await expect(runPhase(phaseOptions(runtime))).rejects.toThrow(/hit an API rate limit/);
+    let limitedNow = true;
+    const selector = new PoolSelector(undefined, () => now);
+    const { on } = reviewPool(accountHarness((token) => token === "one" && limitedNow, tokens), CLAUDE_ACCOUNTS, undefined, undefined, selector);
+    await runPhase(phaseOptions(undefined!, on()));
+    now = LIMIT_COOLDOWN_MS - 1;
+    limitedNow = false;
+    await runPhase(phaseOptions(undefined!, on()));
+    now = LIMIT_COOLDOWN_MS;
+    await runPhase(phaseOptions(undefined!, on()));
+    expect(tokens).toEqual(["one", "two", "two", "one"]);
+  });
+
+  it("starts from the host's pool state: a member still cooling down is skipped", async () => {
+    const tokens: string[] = [];
+    const selector = new PoolSelector(poolState({ limited: { [JSON.stringify(["claude", "env:CLAUDE_CODE_OAUTH_TOKEN"])]: Date.now() } }));
+    const { on } = reviewPool(accountHarness(() => false, tokens), CLAUDE_ACCOUNTS, undefined, undefined, selector);
+    await runPhase(phaseOptions(undefined!, on()));
+    expect(tokens).toEqual(["two"]);
+  });
+
+  it("still tries a one-member pool a limit took out: a review is never refused without a try", async () => {
+    const tokens: string[] = [];
+    const selector = new PoolSelector(poolState({ limited: { [JSON.stringify(["claude", null])]: Date.now() } }));
+    const { on } = reviewPool(accountHarness(() => false, tokens), { PATH: "/usr/bin:/bin", CLAUDE_CODE_OAUTH_TOKEN: "one" }, undefined, undefined, selector);
+    await expect(runPhase(phaseOptions(undefined!, on()))).resolves.toEqual({ ids: ["R1", "R2"] });
     expect(tokens).toEqual(["one"]);
+  });
+
+  it("rotates a round-robin pool's sessions, skipping a limited member, and keeps its turn in the host's state", async () => {
+    const tokens: string[] = [];
+    const state = poolState();
+    const selector = new PoolSelector(state);
+    const members = ["a", "b", "c"].map((account) => ({ ...CLAUDE_ROUTE, account }));
+    const pool: RoutePool = { strategy: "round-robin", routes: members };
+    const accounts = Object.fromEntries(["a", "b", "c"].map((account) => [account, { harness: "claude", variable: "CLAUDE_CODE_OAUTH_TOKEN", env: account.toUpperCase() } as const]));
+    const { on } = reviewPool(accountHarness((token) => token === "tb", tokens), { PATH: "/usr/bin:/bin", A: "ta", B: "tb", C: "tc" }, { pools: { ...ALL_CLAUDE, verifier: pool }, accounts }, undefined, selector);
+    for (let i = 0; i < 4; i++) await runPhase(phaseOptions(undefined!, on()));
+    // a, then b (limited) moves on to c; then a; then c again, since b is still out
+    expect(tokens).toEqual(["ta", "tb", "tc", "ta", "tc"]);
+    expect(Object.values(readPoolState(state).turns)).toEqual([3]);
+  });
+
+  it("balances load across the host: a session goes to the member with the fewest in flight in any review", () => {
+    const state = poolState();
+    const selector = new PoolSelector(state);
+    const pool: RoutePool = { strategy: "load-balance", routes: [{ ...CLAUDE_ROUTE, account: "a" }, { ...CLAUDE_ROUTE, account: "b" }] };
+    const first = selector.take(pool)!;
+    // another review's selector on the same host sees that session
+    const second = new PoolSelector(state).take(pool)!;
+    expect([first.index, second.index]).toEqual([0, 1]);
+    first.end();
+    expect(peek(selector, pool)).toBe(0);
+    const third = selector.take(pool)!;
+    second.end();
+    expect(peek(selector, pool)).toBe(1);
+    selector.limit(pool.routes[1]!, "rate_limited");
+    expect(peek(selector, pool)).toBe(0);
+    third.end();
+    expect(readPoolState(state).inFlight).toEqual({});
+  });
+
+  it("shares the host's state between runner processes under its lock: every session is counted and released", async () => {
+    const state = poolState();
+    const worker = join(dirname(state), "worker.mts");
+    writeFileSync(worker, `import { PoolSelector } from ${JSON.stringify(pathToFileURL(join(process.cwd(), "src/runner/pools.ts")).href)};
+const selector = new PoolSelector(process.argv[2]);
+// a pool of its own per session: an update lost to a race loses that pool's turn
+for (let i = 0; i < 200; i++) selector.take({ strategy: "round-robin", routes: [{ harness: "claude", model: \`\${process.pid}-\${i}\`, effort: "high" }] }).end();
+`);
+    const run = () => new Promise<{ code: number | null; stderr: string }>((resolve) => {
+      const child = spawn(process.execPath, ["--import", "tsx", worker, state], { stdio: ["ignore", "ignore", "pipe"] });
+      let stderr = "";
+      child.stderr.on("data", (chunk) => { stderr += chunk; });
+      child.on("close", (code) => resolve({ code, stderr }));
+    });
+    // no process falls back to its own state: every update went through the lock
+    expect(await Promise.all([run(), run(), run()])).toEqual(Array(3).fill({ code: 0, stderr: "" }));
+    // every one of the 600 sessions' turns is there, and none is left in flight
+    const host = readPoolState(state);
+    expect(Object.keys(host.turns)).toHaveLength(600);
+    expect(host.inFlight).toEqual({});
+  }, 60_000);
+
+  it("takes over a lock its holder left behind, even one without a pid", () => {
+    const pool: RoutePool = { strategy: "round-robin", routes: [{ ...CLAUDE_ROUTE, account: "a" }, { ...CLAUDE_ROUTE, account: "b" }] };
+    const state = poolState();
+    writeFileSync(`${state}.lock`, "");
+    const old = new Date(Date.now() - 60_000);
+    utimesSync(`${state}.lock`, old, old);
+    const started = Date.now();
+    expect(peek(new PoolSelector(state), pool)).toBe(0);
+    expect(Date.now() - started).toBeLessThan(1_000);
+    expect(Object.values(readPoolState(state).turns)).toEqual([1]);
+  });
+
+  it("keeps a review going on its own state when the host's state file cannot be used", () => {
+    const pool: RoutePool = { strategy: "round-robin", routes: [{ ...CLAUDE_ROUTE, account: "a" }, { ...CLAUDE_ROUTE, account: "b" }] };
+    const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    try {
+      const selector = new PoolSelector(join(scratch("leveret-pool-state-"), "missing", "pool-state.json"));
+      expect([peek(selector, pool), peek(selector, pool), peek(selector, pool)]).toEqual([0, 1, 0]);
+      expect(stderr).toHaveBeenCalledTimes(1);
+    } finally {
+      stderr.mockRestore();
+    }
+    // and a file that holds no state object starts over
+    const state = poolState();
+    writeFileSync(state, "null");
+    expect(peek(new PoolSelector(state), pool)).toBe(0);
+    expect(Object.values(readPoolState(state).turns)).toEqual([1]);
+  });
+
+  it("balances load across members on one credential by model: each model counts its own sessions", () => {
+    const pool: RoutePool = { strategy: "load-balance", routes: [CLAUDE_ROUTE, { ...CLAUDE_ROUTE, model: "sonnet" }] };
+    const selector = new PoolSelector(poolState());
+    const first = selector.take(pool)!;
+    expect([first.index, peek(selector, pool)]).toEqual([0, 1]);
+  });
+
+  it("moves on to another model on the same account when one model fails to start", async () => {
+    const tokens: string[] = [];
+    const inner = accountHarness(() => false, tokens);
+    const harness: Harness = { id: "claude", open: async (openOpts) => {
+      if (openOpts.model === "retired") throw new Error("claude: model retired");
+      return inner.open(openOpts);
+    } };
+    const pool: RoutePool = { strategy: "failover", routes: [{ ...CLAUDE_ROUTE, model: "retired" }, CLAUDE_ROUTE] };
+    const options = phaseOptions(undefined!, reviewPool(harness, { PATH: "/usr/bin:/bin", CLAUDE_CODE_OAUTH_TOKEN: "one" }, { pools: { ...ALL_CLAUDE, verifier: pool }, accounts: {} }).on());
+    await expect(runPhase(options)).resolves.toEqual({ ids: ["R1", "R2"] });
+    expect(options.usage.map(({ member }) => member)).toEqual([0, 1]);
+  });
+
+  it("drops the in-flight sessions of a process that is gone", () => {
+    const pool: RoutePool = { strategy: "load-balance", routes: [{ ...CLAUDE_ROUTE, account: "a" }, { ...CLAUDE_ROUTE, account: "b" }] };
+    const gone = execFileSync(process.execPath, ["-e", "process.stdout.write(String(process.pid))"], { encoding: "utf8" });
+    const state = poolState({ inFlight: { [memberId(pool.routes[0]!)]: [Number(gone)] } });
+    expect(peek(new PoolSelector(state), pool)).toBe(0);
+    expect(readPoolState(state).inFlight).toEqual({});
+    // and an older file's sessions, counted by credential, are dropped rather than misread
+    const old = poolState({ inFlight: { [JSON.stringify(["claude", "a"])]: [process.pid] } });
+    expect(peek(new PoolSelector(old), pool)).toBe(0);
+    expect(readPoolState(old).inFlight).toEqual({});
+  });
+
+  it("moves on when a member fails to start, as after a rate limit", async () => {
+    const tokens: string[] = [];
+    const members = [{ ...CLAUDE_ROUTE, account: "gone" }, { ...CLAUDE_ROUTE, account: "ok" }];
+    const accounts = { gone: { harness: "claude", variable: "CLAUDE_CODE_OAUTH_TOKEN", env: "UNSET" }, ok: { harness: "claude", variable: "CLAUDE_CODE_OAUTH_TOKEN", env: "OK" } } as const;
+    const state = poolState();
+    const selector = new PoolSelector(state);
+    const { on } = reviewPool(accountHarness(() => false, tokens), { PATH: "/usr/bin:/bin", OK: "tok" }, { pools: { ...ALL_CLAUDE, verifier: { strategy: "failover", routes: members } }, accounts }, undefined, selector);
+    const options = phaseOptions(undefined!, on());
+    await expect(runPhase(options)).resolves.toEqual({ ids: ["R1", "R2"] });
+    expect(tokens).toEqual(["tok"]);
+    // a failed start stays in the review: it may be the host's fault, not the member's
+    expect(readPoolState(state).limited).toEqual({});
+  });
+
+  it("moves on when a member's harness fails to open, before its turn starts", async () => {
+    const tokens: string[] = [];
+    const inner = accountHarness(() => false, tokens);
+    const harness: Harness = { id: "claude", open: async (openOpts) => {
+      if (openOpts.env.CLAUDE_CODE_OAUTH_TOKEN === "ta") throw new Error("claude: not logged in");
+      return inner.open(openOpts);
+    } };
+    const members = [{ ...CLAUDE_ROUTE, account: "a" }, { ...CLAUDE_ROUTE, account: "b" }];
+    const accounts = { a: { harness: "claude", variable: "CLAUDE_CODE_OAUTH_TOKEN", env: "A" }, b: { harness: "claude", variable: "CLAUDE_CODE_OAUTH_TOKEN", env: "B" } } as const;
+    const { on } = reviewPool(harness, { PATH: "/usr/bin:/bin", A: "ta", B: "tb" }, { pools: { ...ALL_CLAUDE, verifier: { strategy: "failover", routes: members } }, accounts });
+    const options = phaseOptions(undefined!, on());
+    await expect(runPhase(options)).resolves.toEqual({ ids: ["R1", "R2"] });
+    expect(tokens).toEqual(["tb"]);
+    expect(options.usage.map(({ member }) => member)).toEqual([0, 1]);
+  });
+
+  it("moves on when a member's CLI fails on the turn before any event, as a failed launch or login does", async () => {
+    const tokens: string[] = [];
+    const inner = accountHarness(() => false, tokens);
+    const harness: Harness = { id: "claude", open: async (openOpts) => {
+      const session = await inner.open(openOpts);
+      if (openOpts.env.CLAUDE_CODE_OAUTH_TOKEN !== "ta") return session;
+      return { async *runTurn() { yield { type: "terminal", status: "failed", error: "Invalid API key · Please run /login", usage: { input: 0, cachedInput: 0, output: 0 } }; }, close: () => session.close() };
+    } };
+    const accounts = { a: { harness: "claude", variable: "CLAUDE_CODE_OAUTH_TOKEN", env: "A" }, b: { harness: "claude", variable: "CLAUDE_CODE_OAUTH_TOKEN", env: "B" } } as const;
+    const env = { PATH: "/usr/bin:/bin", A: "ta", B: "tb" };
+    const two: RoutePool = { strategy: "failover", routes: [{ ...CLAUDE_ROUTE, account: "a" }, { ...CLAUDE_ROUTE, account: "b" }] };
+    const options = phaseOptions(undefined!, reviewPool(harness, env, { pools: { ...ALL_CLAUDE, verifier: two }, accounts }).on());
+    await expect(runPhase(options)).resolves.toEqual({ ids: ["R1", "R2"] });
+    expect(options.usage.map(({ member }) => member)).toEqual([0, 1]);
+    // a one-member pool keeps the phase's one retry on its member
+    const one: RoutePool = { strategy: "failover", routes: [{ ...CLAUDE_ROUTE, account: "a" }] };
+    const alone = phaseOptions(undefined!, reviewPool(harness, env, { pools: { ...ALL_CLAUDE, verifier: one }, accounts }).on());
+    await expect(runPhase(alone)).rejects.toThrow(/Invalid API key/);
+    expect(alone.usage.map(({ attempt, member }) => [attempt, member])).toEqual([[1, 0], [2, 0]]);
+  });
+
+  it("retries a member whose CLI failed before any event when no other member is left to move on to", async () => {
+    let failures = 1;
+    const tokens: string[] = [];
+    const inner = accountHarness(() => false, tokens);
+    const harness: Harness = { id: "claude", open: async (openOpts) => {
+      const session = await inner.open(openOpts);
+      if (openOpts.env.CLAUDE_CODE_OAUTH_TOKEN !== "tb" || failures-- <= 0) return session;
+      return { async *runTurn() { yield { type: "terminal", status: "failed", error: "overloaded", usage: { input: 0, cachedInput: 0, output: 0 } }; }, close: () => session.close() };
+    } };
+    const accounts = { a: { harness: "claude", variable: "CLAUDE_CODE_OAUTH_TOKEN", env: "A" }, b: { harness: "claude", variable: "CLAUDE_CODE_OAUTH_TOKEN", env: "B" } } as const;
+    const two: RoutePool = { strategy: "failover", routes: [{ ...CLAUDE_ROUTE, account: "a" }, { ...CLAUDE_ROUTE, account: "b" }] };
+    const selector = new PoolSelector();
+    // member a failed to start earlier in this review
+    selector.limit(two.routes[0]!, "start_failed");
+    const options = phaseOptions(undefined!, reviewPool(harness, { PATH: "/usr/bin:/bin", A: "ta", B: "tb" }, { pools: { ...ALL_CLAUDE, verifier: two }, accounts }, undefined, selector).on());
+    await expect(runPhase(options)).resolves.toEqual({ ids: ["R1", "R2"] });
+    expect(options.usage.map(({ attempt, member }) => [attempt, member])).toEqual([[1, 1], [2, 1]]);
+  });
+
+  it("fails a pool over across harnesses, models and accounts: env, 0600 file and login file", async () => {
+    const dir = scratch("leveret-accounts-");
+    const secret = join(dir, "claude-work.token");
+    writeFileSync(secret, "file-token\n", { mode: 0o600 });
+    const codexLogin = join(dir, "codex-main.json");
+    writeFileSync(codexLogin, '{"tokens":{}}');
+    const opened: Array<{ model: string; env: Record<string, string> }> = [];
+    const harness: Harness = {
+      id: "claude",
+      async open(openOpts) {
+        opened.push({ model: openOpts.model, env: openOpts.env });
+        const inner = await scripted(async (turn) => { await turn.call("leveret_submit_phase", { ids: ["R1", "R2"] }); }).open(openOpts);
+        return {
+          async *runTurn(prompt, signal) {
+            if (openOpts.model !== "gpt-last") {
+              yield { type: "terminal", status: "failed", error: "429 Too Many Requests", rateLimited: true, usage: { input: 0, cachedInput: 0, output: 0 } };
+              return;
+            }
+            yield* inner.runTurn(prompt, signal);
+          },
+          close: () => inner.close(),
+        };
+      },
+    };
+    const members = [
+      { harness: "claude", model: "opus", effort: "high", account: "claude-brait" },
+      { harness: "claude", model: "sonnet", effort: "high", account: "claude-work" },
+      { harness: "codex", model: "gpt-last", effort: "low", account: "codex-main" },
+    ] as const;
+    const runs: string[] = [];
+    const { on } = reviewPool(harness, { PATH: "/usr/bin:/bin", ANTHROPIC_API_KEY: "host-key", BRAIT: "env-token", CODEX_API_KEY: "host-codex" }, {
+      pools: { ...ALL_CLAUDE, verifier: { strategy: "failover", routes: [...members] } },
+      accounts: {
+        "claude-brait": { harness: "claude", variable: "CLAUDE_CODE_OAUTH_TOKEN", env: "BRAIT" },
+        "claude-work": { harness: "claude", variable: "CLAUDE_CODE_OAUTH_TOKEN", file: secret },
+        "codex-main": { harness: "codex", login: codexLogin },
+      },
+    }, runs);
+    const options = phaseOptions(undefined!, on());
+    await expect(runPhase(options)).resolves.toEqual({ ids: ["R1", "R2"] });
+    expect(opened.map(({ model }) => model)).toEqual(["opus", "sonnet", "gpt-last"]);
+    // the account's secret replaces the host's login variables for its harness
+    expect(opened[0]!.env).toMatchObject({ CLAUDE_CODE_OAUTH_TOKEN: "env-token" });
+    expect(opened[0]!.env.ANTHROPIC_API_KEY).toBeUndefined();
+    expect(opened[1]!.env).toMatchObject({ CLAUDE_CODE_OAUTH_TOKEN: "file-token" });
+    // a login file account gets its own runtime with that login, and none of the host's codex keys
+    expect(runs).toHaveLength(2);
+    expect(readFileSync(join(runs[1]!, "home", ".codex", "auth.json"), "utf8")).toBe('{"tokens":{}}');
+    expect(existsSync(join(runs[0]!, "home", ".codex", "auth.json"))).toBe(false);
+    expect(opened[2]!.env.CODEX_API_KEY).toBeUndefined();
+    expect(options.usage.map(({ harness: id, model, member, account }) => [id, model, member, account])).toEqual([
+      ["claude", "opus", 0, "claude-brait"],
+      ["claude", "sonnet", 1, "claude-work"],
+      ["codex", "gpt-last", 2, "codex-main"],
+    ]);
+  });
+
+  it("keeps the host's login file away from a member whose account is a variable, even for the same harness", async () => {
+    const dir = scratch("leveret-accounts-");
+    const hostLogin = join(dir, "host-auth.json");
+    writeFileSync(hostLogin, '{"tokens":{}}');
+    const runs: string[] = [];
+    const opened: Array<Record<string, string>> = [];
+    const harness = scripted(async (turn) => { opened.push(turn.options.env); await turn.call("leveret_submit_phase", { ids: ["R1", "R2"] }); }, undefined, "codex");
+    const member = { harness: "codex", model: "m", effort: "low", account: "key" } as const;
+    const { on } = reviewPool(harness, { PATH: "/usr/bin:/bin", LEVERET_CODEX_AUTH: hostLogin, KEY: "named-key" }, {
+      pools: { ...ALL_CLAUDE, verifier: { strategy: "failover", routes: [member] } },
+      accounts: { key: { harness: "codex", variable: "CODEX_API_KEY", env: "KEY" } },
+    }, runs);
+    await expect(runPhase(phaseOptions(undefined!, on()))).resolves.toEqual({ ids: ["R1", "R2"] });
+    expect(opened[0]).toMatchObject({ CODEX_API_KEY: "named-key" });
+    expect(runs).toHaveLength(1);
+    expect(existsSync(join(runs[0]!, "home", ".codex", "auth.json"))).toBe(false);
+  });
+
+  it("refuses an account secret file others can read, and a missing secret, naming the account only", async () => {
+    const dir = scratch("leveret-accounts-");
+    const secret = join(dir, "open.token");
+    writeFileSync(secret, "s3cret", { mode: 0o644 });
+    await expect(accountVariables("open", { harness: "claude", variable: "CLAUDE_CODE_OAUTH_TOKEN", file: secret }, {})).rejects.toThrow(/account open: .* must be readable by its owner only/);
+    await expect(accountVariables("unset", { harness: "claude", variable: "CLAUDE_CODE_OAUTH_TOKEN", env: "NOPE" }, {})).rejects.toThrow("account unset: NOPE is not set");
   });
 
   it("fails fast without retry on a rate-limited turn, even if a degraded submission arrived", async () => {
@@ -464,7 +831,7 @@ describe("runPhase through a harness", () => {
     const options = phaseOptions(await scriptedRuntime(harness), { deadlineMs: 100 });
     await expect(runPhase(options)).rejects.toThrow(/phase exceeded \d+ms and was aborted/);
     expect(closed).toBe(true);
-    expect(options.usage).toEqual([{ phase: "review", attempt: 1, harness: "codex", model: "gpt-test", status: "interrupted", ...usage }]);
+    expect(options.usage).toEqual([{ phase: "review", attempt: 1, harness: "codex", model: "gpt-test", effort: "low", status: "interrupted", strategy: "failover", member: 0, ...usage }]);
   });
 
   it("stops at once when the caller aborts, as the scheduler does after a failed leg", async () => {
@@ -478,7 +845,7 @@ describe("runPhase through a harness", () => {
   });
 
   it("sums usage per phase and over the review", () => {
-    const item = (phase: string, cachedInput: number): PhaseUsage => ({ phase, attempt: 1, harness: "codex", model: "m", status: "completed", input: 1, cachedInput, cacheWrite: 0, output: 2, reasoning: 1 });
+    const item = (phase: string, cachedInput: number): PhaseUsage => ({ phase, attempt: 1, harness: "codex", model: "m", effort: "low", status: "completed", strategy: "failover", member: 0, input: 1, cachedInput, cacheWrite: 0, output: 2, reasoning: 1 });
     expect(usageSummary([item("a", 10), item("a", 5), item("b", 1)])).toEqual({
       phases: { a: { input: 2, cachedInput: 15, cacheWrite: 0, output: 4, reasoning: 2 }, b: { input: 1, cachedInput: 1, cacheWrite: 0, output: 2, reasoning: 1 } },
       total: { input: 3, cachedInput: 16, cacheWrite: 0, output: 6, reasoning: 3 },
@@ -534,6 +901,18 @@ describe("harness pool and logins", () => {
     expect(existsSync(first.run.dir)).toBe(false);
     expect(existsSync(claude.run.dir)).toBe(false);
     await expect(pool.get("codex")).rejects.toThrow(/closed/);
+  });
+
+  it("does not keep a runtime whose start failed: the next caller starts it again", async () => {
+    let fail = true;
+    const start = fakeStartContainer();
+    const pool = new HarnessPool({
+      checkout: scratch("leveret-runner-checkout-"), docs: {}, runtime: "docker", env: { PATH: "/usr/bin:/bin", CODEX_API_KEY: "k" }, factory: () => scripted(async () => {}),
+      startContainer: async (options) => { if (fail) { fail = false; throw new Error("daemon restarting"); } return start(options); },
+    });
+    pools.push(pool);
+    await expect(pool.get("codex")).rejects.toThrow("daemon restarting");
+    await expect(pool.get("codex")).resolves.toMatchObject({ id: "codex" });
   });
 
   it("keeps one runtime per harness and web policy: a review with mixed policies runs that harness twice", async () => {
@@ -844,7 +1223,7 @@ describe("runReview with a scripted harness", () => {
         sandbox: { level: "container", runtime: "docker" },
         model: "codex/gpt-test",
         thinking: "low",
-        model_routing: { schema: "leveret.model-routing/v2", routes: { verifier: { harness: "codex", model: "gpt-test", effort: "low" } } },
+        model_routing: { schema: "leveret.model-routing/v3", routes: { verifier: { harness: "codex", model: "gpt-test", effort: "low" } } },
         discovery: { mode },
       });
       expect(Object.keys(configuration.tools).sort()).toEqual([...phases].sort());
@@ -864,7 +1243,8 @@ describe("runReview with a scripted harness", () => {
     const fake = fakeReviewContainer();
     const routingFile = join(scratch("leveret-routing-"), "routing.json");
     const route = { harness: "codex", model: "gpt-test", effort: "low" };
-    writeFileSync(routingFile, JSON.stringify({ schema: "leveret.model-routing/v2", mode: "routed", routes: { correctness: route, "test-honesty": route, "contract-operability": route, verifier: route, security: { ...route, model: "sec-model" }, prewalk: { ...route, model: "scout-model" }, select: { ...route, model: "select-model" } } }));
+    const pool = (member: object) => ({ strategy: "failover", routes: [member] });
+    writeFileSync(routingFile, JSON.stringify({ schema: "leveret.model-routing/v3", mode: "routed", routes: { correctness: pool(route), "test-honesty": pool(route), "contract-operability": pool(route), verifier: pool(route), security: pool({ ...route, model: "sec-model" }), prewalk: pool({ ...route, model: "scout-model" }), select: pool({ ...route, model: "select-model" }) } }));
     let selectModel = "";
     let selectPrompt = "";
     const lensTurns = new Map<string, { model: string; web: string }>();
@@ -999,7 +1379,8 @@ describe("runReview with a scripted harness", () => {
     writeFileSync(join(dir, "memory.jsonl"), memory);
     const route = { harness: "codex", model: "gpt-routed", effort: "low" };
     const routingFile = join(dir, "routing.json");
-    writeFileSync(routingFile, JSON.stringify({ schema: "leveret.model-routing/v2", mode: "routed", routes: { correctness: route, "test-honesty": route, "contract-operability": route, verifier: route, select: route, prewalk: route } }));
+    const pool = { strategy: "failover", routes: [route] };
+    writeFileSync(routingFile, JSON.stringify({ schema: "leveret.model-routing/v3", mode: "routed", routes: { correctness: pool, "test-honesty": pool, "contract-operability": pool, verifier: pool, select: pool, prewalk: pool } }));
     const sha = (path: string) => createHash("sha256").update(readFileSync(path)).digest("hex");
     const lensPrompts: string[] = [];
     const stepPrompts: string[] = [];
@@ -1079,7 +1460,7 @@ describe("runReview with a scripted harness", () => {
     expect(harness.opened).toHaveLength(2 + 2 * LENS_NAMES.length + 1);
     // without select and prewalk routes both steps run on the default harness's small model, not on a lens's route
     expect(harness.opened.filter((options) => options.model === "haiku")).toHaveLength(2 + LENS_NAMES.length);
-    expect(result.run_configuration.discovery.lenses[0].prewalk.route).toEqual({ harness: "claude", model: "haiku", effort: "low" });
+    expect(result.run_configuration.discovery.lenses[0].prewalk.route).toEqual({ harness: "claude", model: "haiku", effort: "low", strategy: "failover", member: 0 });
     expect(result.run_configuration.discovery.selection).toMatchObject({ status: "failed", route: { model: "haiku" }, error: expect.stringContaining("selection crashed") });
     expect(result.run_configuration.discovery.lenses).toHaveLength(LENS_NAMES.length);
     expect(result.report).toEqual([]);
@@ -1182,6 +1563,81 @@ describe("runReview with a scripted harness", () => {
     expect(Object.values(fromHead.result.run_configuration.web)).toEqual(Array(4).fill({ web: "on", source: "default" }));
   });
 
+  it("runs a phase on a pool from the routing file, records the member that served it and reports the limited one", async () => {
+    const { repo, base } = fixtureRepo();
+    const dir = scratch("leveret-pool-");
+    const routing = join(dir, "routing.json");
+    const body = JSON.stringify({
+      schema: "leveret.model-routing/v3",
+      mode: "fixed",
+      route: { strategy: "failover", routes: [{ harness: "codex", model: "gpt-busy", effort: "low", account: "main" }, { harness: "codex", model: "gpt-test", effort: "low" }] },
+      accounts: { main: { harness: "codex", variable: "CODEX_API_KEY", env: "MAIN_KEY" } },
+    });
+    writeFileSync(routing, body);
+    const state = join(dir, "pool-state.json");
+    const inner = scripted(reviewer);
+    const harness: Harness = {
+      id: "codex",
+      async open(openOpts) {
+        const session = await inner.open(openOpts);
+        return openOpts.model === "gpt-busy"
+          ? { async *runTurn() { yield { type: "terminal", status: "failed", error: "429", rateLimited: true, usage: { input: 0, cachedInput: 0, output: 0 } }; }, close: () => session.close() }
+          : session;
+      },
+    };
+    let output = "";
+    await runReview({
+      runtimeDir: scratch("leveret-runner-runtime-"),
+      env: {
+        PATH: process.env.PATH, LEVERET_REPO: repo, LEVERET_BASE: base, CODEX_API_KEY: "test-key", MAIN_KEY: "secret-main",
+        LEVERET_MODEL_ROUTING: routing, LEVERET_MODEL_ROUTING_SHA256: createHash("sha256").update(body).digest("hex"), LEVERET_POOL_STATE: state,
+      },
+      argv: ["--model", "gpt-test", "--effort", "low"],
+      factory: () => harness,
+      container: fakeReviewContainer().container,
+      write: (text) => { output += text; },
+    });
+    const configuration = JSON.parse(output).run_configuration;
+    expect(configuration.model_routing.pools.verifier).toEqual({ strategy: "failover", routes: [{ harness: "codex", model: "gpt-busy", effort: "low", account: "main" }, { harness: "codex", model: "gpt-test", effort: "low" }] });
+    expect(configuration.usage.attempts.map(({ phase, model, strategy, member }: PhaseUsage) => [phase, model, strategy, member])).toEqual([
+      ["review", "gpt-busy", "failover", 0],
+      ["review", "gpt-test", "failover", 1],
+      ["verify", "gpt-test", "failover", 1],
+    ]);
+    expect(output).not.toContain("secret-main");
+    // the limit is in the host's state for every later review, by credential, and no session is left in flight
+    expect(JSON.parse(readFileSync(state, "utf8"))).toEqual({ limited: { [JSON.stringify(["codex", "main"])]: expect.any(Number) }, turns: {}, inFlight: {} });
+    // the summaries name the member that served each phase, not the pool's first
+    expect(configuration.model).toBe("codex/gpt-test");
+    expect(configuration.discovery.route).toEqual({ harness: "codex", model: "gpt-test", effort: "low", strategy: "failover", member: 1 });
+  });
+
+  it("rotates a round-robin pool across reviews: each runner starts where the host's last review left off", async () => {
+    const { repo, base } = fixtureRepo();
+    const dir = scratch("leveret-pool-");
+    const routing = join(dir, "routing.json");
+    const member = (model: string) => ({ harness: "codex", model, effort: "low" });
+    const body = JSON.stringify({ schema: "leveret.model-routing/v3", mode: "fixed", route: { strategy: "round-robin", routes: [member("m0"), member("m1"), member("m2")] } });
+    writeFileSync(routing, body);
+    const review = async () => {
+      let output = "";
+      await runReview({
+        runtimeDir: scratch("leveret-runner-runtime-"),
+        env: {
+          PATH: process.env.PATH, LEVERET_REPO: repo, LEVERET_BASE: base, CODEX_API_KEY: "test-key",
+          LEVERET_MODEL_ROUTING: routing, LEVERET_MODEL_ROUTING_SHA256: createHash("sha256").update(body).digest("hex"), LEVERET_POOL_STATE: join(dir, "pool-state.json"),
+        },
+        argv: ["--model", "gpt-test", "--effort", "low"],
+        factory: () => scripted(reviewer),
+        container: fakeReviewContainer().container,
+        write: (text) => { output += text; },
+      });
+      return JSON.parse(output).run_configuration.usage.attempts.map(({ member }: PhaseUsage) => member);
+    };
+    expect(await review()).toEqual([0, 1]);
+    expect(await review()).toEqual([2, 0]);
+  });
+
   it("refuses a route above the host's maximum effort before any harness starts", async () => {
     const { repo, base } = fixtureRepo();
     const harness = scripted(reviewer);
@@ -1189,6 +1645,23 @@ describe("runReview with a scripted harness", () => {
       runtimeDir: scratch("leveret-runner-runtime-"),
       env: { PATH: process.env.PATH, LEVERET_REPO: repo, LEVERET_BASE: base, CODEX_API_KEY: "test-key", LEVERET_MAX_EFFORT: "medium" },
       argv: ["--model", "gpt-test", "--effort", "high"],
+      factory: () => harness,
+      container: fakeReviewContainer().container,
+      write: () => {},
+    })).rejects.toThrow("effort high is above the host's maximum effort medium");
+    expect(harness.opened).toHaveLength(0);
+  });
+
+  it("holds every member of a pool to the host's maximum effort, not only its first", async () => {
+    const { repo, base } = fixtureRepo();
+    const routing = join(scratch("leveret-pool-"), "routing.json");
+    const body = JSON.stringify({ schema: "leveret.model-routing/v3", mode: "fixed", route: { strategy: "failover", routes: [{ harness: "codex", model: "m", effort: "low" }, { harness: "codex", model: "m", effort: "high" }] } });
+    writeFileSync(routing, body);
+    const harness = scripted(reviewer);
+    await expect(runReview({
+      runtimeDir: scratch("leveret-runner-runtime-"),
+      env: { PATH: process.env.PATH, LEVERET_REPO: repo, LEVERET_BASE: base, CODEX_API_KEY: "test-key", LEVERET_MAX_EFFORT: "medium", LEVERET_MODEL_ROUTING: routing, LEVERET_MODEL_ROUTING_SHA256: createHash("sha256").update(body).digest("hex") },
+      argv: ["--model", "m", "--effort", "low"],
       factory: () => harness,
       container: fakeReviewContainer().container,
       write: () => {},

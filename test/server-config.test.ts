@@ -1,9 +1,10 @@
 import { LENS_NAMES } from "../src/runner/lenses.js";
-import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CONFIG_VARIABLES, configReloader, loadServerConfig, routingOverlay } from "../src/app/config.js";
+import { loadProfile } from "../src/profile.js";
 import { checkEffortCap, loadModelRouting } from "../src/runner/experiment.js";
 
 // #137: one host-owned file for the server and runner settings, applied over the environment.
@@ -80,21 +81,22 @@ review:
   effort: medium
   discovery: { mode: specialized/v1 }
   routes:
-    verifier: { harness: claude, model: claude-opus-5-5, effort: high }
+    verifier: { strategy: failover, routes: [{ harness: claude, model: claude-opus-5-5, effort: high }] }
 `);
+    const fallback = { strategy: "failover", routes: [{ harness: "codex", model: "gpt-6.2-sol", effort: "medium" }] };
     expect(loaded.routing?.routes).toEqual({
-        correctness: { harness: "codex", model: "gpt-6.2-sol", effort: "medium" },
-        "test-honesty": { harness: "codex", model: "gpt-6.2-sol", effort: "medium" },
-        "contract-operability": { harness: "codex", model: "gpt-6.2-sol", effort: "medium" },
-        verifier: { harness: "claude", model: "claude-opus-5-5", effort: "high" },
+        correctness: fallback,
+        "test-honesty": fallback,
+        "contract-operability": fallback,
+        verifier: { strategy: "failover", routes: [{ harness: "claude", model: "claude-opus-5-5", effort: "high" }] },
     });
     // the runner accepts the file the App hands it, under the digest it is handed
     const handed = await routingOverlay(loaded, dir);
-    const fallback = { harness: "codex" as const, model: "gpt-6.2-sol", effort: "medium" as const };
-    const routing = await loadModelRouting(process.cwd(), handed.LEVERET_MODEL_ROUTING, handed.LEVERET_MODEL_ROUTING_SHA256, fallback);
-    expect(routing.routes).toMatchObject(loaded.routing!.routes);
+    const defaults = { harness: "codex" as const, model: "gpt-6.2-sol", effort: "medium" as const };
+    const routing = await loadModelRouting(process.cwd(), handed.LEVERET_MODEL_ROUTING, handed.LEVERET_MODEL_ROUTING_SHA256, defaults);
+    expect(routing.pools).toMatchObject(loaded.routing!.routes);
     // a lens without a route runs on the runner's default route, the same as the file's default
-    expect(routing.routes.security).toEqual(fallback);
+    expect(routing.pools.security).toEqual({ strategy: "failover", routes: [defaults] });
   });
 
   it("routes each lens and sets its web access, and caps the concurrent lenses", async () => {
@@ -107,32 +109,34 @@ review:
   discovery: { mode: lenses/v1, concurrency: 8 }
   webAgents: { external-contracts: on, security: off }
   routes:
-    security: { harness: claude, model: claude-opus-5-5, effort: high }
-    select: { harness: claude, model: haiku, effort: low }
-    prewalk: { harness: claude, model: haiku, effort: low }
+    security: { strategy: failover, routes: [{ harness: claude, model: claude-opus-5-5, effort: high }] }
+    select: { strategy: failover, routes: [{ harness: claude, model: haiku, effort: low }] }
+    prewalk: { strategy: failover, routes: [{ harness: claude, model: haiku, effort: low }] }
 `);
     expect(loaded.env).toMatchObject({ LEVERET_DISCOVERY_MODE: "lenses/v1", LEVERET_DISCOVERY_CONCURRENCY: "8", LEVERET_WEB_AGENTS: "external-contracts=on,security=off" });
-    expect(loaded.routing?.routes.security).toEqual({ harness: "claude", model: "claude-opus-5-5", effort: "high" });
+    expect(loaded.routing?.routes.security).toEqual({ strategy: "failover", routes: [{ harness: "claude", model: "claude-opus-5-5", effort: "high" }] });
     // a lens without a route is left to the runner's default, so a file that routes no lens keeps its digest
     expect(loaded.routing?.routes).not.toHaveProperty("cleanup");
     await expect(load("schema: leveret.server-config/v1\nreview: { discovery: { mode: lenses/v1, concurrency: 17 } }\n")).rejects.toThrow("from 1 through 16");
-    // selection and the pre-walk scouts have routes of their own, held to the maximum effort like any other
-    const steps = await load("schema: leveret.server-config/v1\nreview:\n  discovery: { mode: lenses/v1 }\n  routes: { select: { harness: codex, model: luna, effort: low }, prewalk: { harness: claude, model: haiku, effort: low } }\n");
-    expect(steps.routing?.routes).toMatchObject({ select: { harness: "codex", model: "luna", effort: "low" }, prewalk: { harness: "claude", model: "haiku", effort: "low" } });
-    await expect(load("schema: leveret.server-config/v1\nreview:\n  effort: low\n  maxEffort: medium\n  discovery: { mode: lenses/v1 }\n  routes: { select: { harness: codex, model: luna, effort: low }, prewalk: { harness: claude, model: haiku, effort: high } }\n")).rejects.toThrow("prewalk effort high is above the host's maximum effort medium");
-    // without step routes, the steps take the harness's small model; a harness with none loads only when they are routed
+    // selection and the pre-walk scouts have pools of their own, held to the maximum effort like any other
+    const steps = await load("schema: leveret.server-config/v1\nreview:\n  discovery: { mode: lenses/v1 }\n  routes: { select: { strategy: failover, routes: [{ harness: codex, model: luna, effort: low }] }, prewalk: { strategy: failover, routes: [{ harness: claude, model: haiku, effort: low }] } }\n");
+    expect(steps.routing?.routes).toMatchObject({ select: { strategy: "failover", routes: [{ harness: "codex", model: "luna", effort: "low" }] }, prewalk: { strategy: "failover", routes: [{ harness: "claude", model: "haiku", effort: "low" }] } });
+    await expect(load("schema: leveret.server-config/v1\nreview:\n  effort: low\n  maxEffort: medium\n  discovery: { mode: lenses/v1 }\n  routes: { select: { strategy: failover, routes: [{ harness: codex, model: luna, effort: low }] }, prewalk: { strategy: failover, routes: [{ harness: claude, model: haiku, effort: low }, { harness: claude, model: haiku, effort: high }] } }\n")).rejects.toThrow("prewalk route 2 effort high is above the host's maximum effort medium");
+    // without step pools, the steps take the harness's small model; a harness with none loads only when they are routed
     await expect(load("schema: leveret.server-config/v1\nreview:\n  harness: claude\n  model: claude-opus-5-5\n  discovery: { mode: lenses/v1 }\n")).resolves.toBeDefined();
-    await expect(load("schema: leveret.server-config/v1\nreview:\n  harness: codex\n  discovery: { mode: lenses/v1 }\n  routes: { select: { harness: codex, model: luna, effort: low } }\n")).rejects.toThrow("lenses/v1 needs review.routes for prewalk: codex has no small model");
-    await expect(load("schema: leveret.server-config/v1\nreview:\n  discovery: { mode: lenses/v1 }\n  routes: { no-such-lens: { harness: codex, model: m, effort: low } }\n")).rejects.toThrow(/no-such-lens/);
+    await expect(load("schema: leveret.server-config/v1\nreview:\n  harness: codex\n  discovery: { mode: lenses/v1 }\n  routes: { select: { strategy: failover, routes: [{ harness: codex, model: luna, effort: low }] } }\n")).rejects.toThrow("lenses/v1 needs review.routes for prewalk: codex has no small model");
+    await expect(load("schema: leveret.server-config/v1\nreview:\n  discovery: { mode: lenses/v1 }\n  routes: { no-such-lens: { strategy: failover, routes: [{ harness: codex, model: m, effort: low }] } }\n")).rejects.toThrow(/no-such-lens/);
+    // a bare route is not a pool, for a lens or a step as for any other phase
+    await expect(load("schema: leveret.server-config/v1\nreview:\n  discovery: { mode: lenses/v1 }\n  routes: { select: { harness: codex, model: luna, effort: low } }\n")).rejects.toThrow(/strategy/);
     // a lens on Antigravity needs the web, as any agent there does; a lens that does not run in the mode is not held to it
-    await expect(load("schema: leveret.server-config/v1\nreview:\n  discovery: { mode: lenses/v1 }\n  webAgents: { security: off }\n  routes: { security: { harness: antigravity, model: m, effort: high }, select: { harness: claude, model: haiku, effort: low }, prewalk: { harness: claude, model: haiku, effort: low } }\n")).rejects.toThrow("security runs on antigravity");
-    await expect(load("schema: leveret.server-config/v1\nreview:\n  discovery: { mode: specialized/v1 }\n  webAgents: { security: off }\n  routes: { security: { harness: antigravity, model: m, effort: high } }\n")).resolves.toBeDefined();
+    await expect(load("schema: leveret.server-config/v1\nreview:\n  discovery: { mode: lenses/v1 }\n  webAgents: { security: off }\n  routes: { security: { strategy: failover, routes: [{ harness: antigravity, model: m, effort: high }] }, select: { strategy: failover, routes: [{ harness: claude, model: haiku, effort: low }] }, prewalk: { strategy: failover, routes: [{ harness: claude, model: haiku, effort: low }] } }\n")).rejects.toThrow("security runs on antigravity");
+    await expect(load("schema: leveret.server-config/v1\nreview:\n  discovery: { mode: specialized/v1 }\n  webAgents: { security: off }\n  routes: { security: { strategy: failover, routes: [{ harness: antigravity, model: m, effort: high }] } }\n")).resolves.toBeDefined();
   });
 
   it("refuses a setting the environment also makes", async () => {
     await expect(load("schema: leveret.server-config/v1\nreview: { effort: low }\n", { LEVERET_RUNNER_EFFORT: "medium" }))
       .rejects.toThrow("both set LEVERET_RUNNER_EFFORT: keep one");
-    await expect(load("schema: leveret.server-config/v1\nreview:\n  discovery: { mode: specialized/v1 }\n  routes: { verifier: { harness: codex, model: m, effort: low } }\n", { LEVERET_MODEL_ROUTING: "/x.json" }))
+    await expect(load("schema: leveret.server-config/v1\nreview:\n  discovery: { mode: specialized/v1 }\n  routes: { verifier: { strategy: failover, routes: [{ harness: codex, model: m, effort: low }] } }\n", { LEVERET_MODEL_ROUTING: "/x.json" }))
       .rejects.toThrow("both set LEVERET_MODEL_ROUTING");
   });
 
@@ -140,12 +144,18 @@ review:
     await expect(load("schema: leveret.server-config/v1\nreview: { efort: low }\n")).rejects.toThrow(/efort/);
     await expect(load("schema: leveret.server-config/v1\nreview: { discovery: { scheduler: fastest/v9 } }\n")).rejects.toThrow("invalid discovery scheduler");
     await expect(load("schema: leveret.server-config/v1\nreview: { harness: claude, effort: minimal }\n")).rejects.toThrow("claude takes effort");
-    await expect(load("schema: leveret.server-config/v1\nreview:\n  routes: { verifier: { harness: codex, model: m, effort: low } }\n")).rejects.toThrow("needs review.discovery.mode specialized/v1 or lenses/v1");
-    await expect(load("schema: leveret.server-config/v1\nreview:\n  discovery: { mode: specialized/v1 }\n  routes: { verifier: { harness: claude, model: m, effort: minimal } }\n")).rejects.toThrow("review.routes.verifier: claude takes effort");
+    await expect(load("schema: leveret.server-config/v1\nreview:\n  routes: { correctness: { strategy: failover, routes: [{ harness: codex, model: m, effort: low }] } }\n")).rejects.toThrow("needs review.discovery.mode specialized/v1 or lenses/v1");
+    await expect(load("schema: leveret.server-config/v1\nreview:\n  discovery: { mode: specialized/v1 }\n  routes: { verifier: { strategy: failover, routes: [{ harness: claude, model: m, effort: minimal }] } }\n")).rejects.toThrow("review.routes.verifier: claude takes effort");
+    // no single-route shorthand, no empty pool, no other strategy
+    await expect(load("schema: leveret.server-config/v1\nreview:\n  discovery: { mode: specialized/v1 }\n  routes: { verifier: { harness: codex, model: m, effort: low } }\n")).rejects.toThrow(/strategy/);
+    await expect(load("schema: leveret.server-config/v1\nreview:\n  discovery: { mode: specialized/v1 }\n  routes: { verifier: { strategy: failover, routes: [] } }\n")).rejects.toThrow(/routes/);
+    await expect(load("schema: leveret.server-config/v1\nreview:\n  discovery: { mode: specialized/v1 }\n  routes: { verifier: { strategy: least-recently-limited, routes: [{ harness: codex, model: m, effort: low }] } }\n")).rejects.toThrow(/strategy/);
     await expect(load("schema: leveret.server-config/v1\nrunner: { timeout: 0m }\n")).rejects.toThrow(/timeout/);
     await expect(load("schema: leveret.server-config/v1\nrunner: { command: '  ' }\n")).rejects.toThrow(/command/);
     await expect(load("schema: leveret.server-config/v1\nrunner: { containerRuntime: dokcer }\n")).rejects.toThrow(/dokcer|docker/);
     await expect(load("schema: leveret.server-config/v1\nreview: { harness: antigravity, model: m, effort: high, web: off }\n")).rejects.toThrow("cannot run without web access");
+    // on any member of a pool, not only its first
+    await expect(load("schema: leveret.server-config/v1\nreview:\n  web: off\n  routes: { verifier: { strategy: failover, routes: [{ harness: codex, model: m, effort: low }, { harness: antigravity, model: m, effort: high }] } }\n")).rejects.toThrow("cannot run without web access");
     await expect(load("schema: leveret.server-config/v1\nreview: { bad: [\n")).rejects.toThrow(path);
   });
 
@@ -160,10 +170,10 @@ review:
   effort: low
   maxEffort: medium
   discovery: { mode: specialized/v1 }
-  routes: { verifier: { harness: codex, model: gpt-6.2-sol, effort: xhigh } }
+  routes: { verifier: { strategy: failover, routes: [{ harness: codex, model: gpt-6.2-sol, effort: xhigh }] } }
 `)).rejects.toThrow("verifier effort xhigh is above the host's maximum effort medium");
     // only the agents the mode runs: lenses left on the default route do not hold back a review whose legs are all routed
-    const leg = "{ harness: codex, model: gpt-6.2-sol, effort: medium }";
+    const leg = "{ strategy: failover, routes: [{ harness: codex, model: gpt-6.2-sol, effort: medium }] }";
     await expect(load(`schema: leveret.server-config/v1\nreview:\n  harness: codex\n  model: gpt-6.2-sol\n  effort: high\n  maxEffort: medium\n  discovery: { mode: specialized/v1 }\n  routes: { correctness: ${leg}, test-honesty: ${leg}, contract-operability: ${leg}, verifier: ${leg} }\n`)).resolves.toBeDefined();
     // in lens mode the legs other than the verifier never run: their default route is not held to the cap
     const lensRoutes = [...LENS_NAMES, "select", "prewalk", "verifier"].map((agent) => `${agent}: ${leg}`).join(", ");
@@ -176,10 +186,76 @@ review:
     // and so does its harness choice, which the runner holds to the web policy at each review
     await expect(load("schema: leveret.server-config/v1\nreview: { web: off, discovery: { mode: specialized/v1 } }\n", { LEVERET_RUNNER_HARNESS: "antigravity", LEVERET_RUNNER_MODEL: "m", LEVERET_MODEL_ROUTING: "/r.json" }))
       .resolves.toMatchObject({ env: { LEVERET_WEB: "off" } });
+    // and so does its effort: the unused default harness never judges it
+    await expect(load("schema: leveret.server-config/v1\n", { LEVERET_RUNNER_EFFORT: "max", LEVERET_RUNNER_MODEL: "m", LEVERET_MODEL_ROUTING: "/r.json" }))
+      .resolves.toMatchObject({ path: expect.any(String) });
   });
 
   it("lists every variable the file can set", () => {
     expect(CONFIG_VARIABLES).toEqual(expect.arrayContaining(["PORT", "LEVERET_RUNNER_EFFORT", "LEVERET_MAX_EFFORT", "LEVERET_CACHE"]));
+  });
+});
+
+describe("pools and accounts", () => {
+  const pools = () => `
+schema: leveret.server-config/v1
+review:
+  harness: codex
+  model: gpt-6.2-sol
+  effort: low
+  routes:
+    verifier:
+      strategy: round-robin
+      routes:
+        - { harness: claude, model: opus, effort: high, account: claude-brait }
+        - { harness: claude, model: opus, effort: high, account: claude-work }
+        - { harness: codex, model: gpt-6.2-sol, effort: low, account: codex-main }
+accounts:
+  claude-brait: { harness: claude, variable: CLAUDE_CODE_OAUTH_TOKEN, env: BRAIT_TOKEN }
+  claude-work: { harness: claude, variable: CLAUDE_CODE_OAUTH_TOKEN, file: ${join(dir, "work.token")} }
+  codex-main: { harness: codex, login: ${join(dir, "codex.json")} }
+`;
+  const secrets = async () => {
+    await writeFile(join(dir, "work.token"), "t", { mode: 0o600 });
+    await writeFile(join(dir, "codex.json"), "{}");
+  };
+
+  it("hands the runner the pool and its accounts by reference, and the runner accepts them", async () => {
+    await secrets();
+    const loaded = await load(pools(), { BRAIT_TOKEN: "s3cret" });
+    const handed = await routingOverlay(loaded, dir);
+    const routing = await loadModelRouting(process.cwd(), handed.LEVERET_MODEL_ROUTING, handed.LEVERET_MODEL_ROUTING_SHA256);
+    // single discovery runs every phase on the verifier's route
+    expect(routing.config.mode).toBe("fixed");
+    expect(routing.pools.correctness.strategy).toBe("round-robin");
+    expect(routing.pools.correctness.routes.map((member) => member.account)).toEqual(["claude-brait", "claude-work", "codex-main"]);
+    expect(routing.accounts["claude-brait"]).toEqual({ harness: "claude", variable: "CLAUDE_CODE_OAUTH_TOKEN", env: "BRAIT_TOKEN" });
+    expect(await readFile(handed.LEVERET_MODEL_ROUTING!, "utf8")).not.toContain("s3cret");
+  });
+
+  it("never takes routes or accounts from the reviewed checkout's .leveret.yml", async () => {
+    const profile = join(dir, ".leveret.yml");
+    await writeFile(profile, "review:\n  web: off\n");
+    const plain = await loadProfile(profile);
+    await writeFile(profile, `review:\n  web: off\n  routes: { verifier: { strategy: failover, routes: [{ harness: claude, model: opus, effort: max, account: mine }] } }\n  effort: max\naccounts:\n  mine: { harness: claude, variable: ANTHROPIC_API_KEY, env: HOME }\n`);
+    expect(await loadProfile(profile)).toEqual(plain);
+  });
+
+  it("refuses an account or secret that is not there", async () => {
+    await expect(load(pools(), { BRAIT_TOKEN: "s" })).rejects.toThrow(/accounts.claude-work: .*work.token/);
+    await secrets();
+    await expect(load(pools())).rejects.toThrow("accounts.claude-brait: BRAIT_TOKEN is not set");
+    await chmod(join(dir, "work.token"), 0o640);
+    await expect(load(pools(), { BRAIT_TOKEN: "s" })).rejects.toThrow("must be readable by its owner only (mode 0600)");
+    await chmod(join(dir, "work.token"), 0o600);
+    await expect(load(pools().replace("account: codex-main", "account: claude-work"), { BRAIT_TOKEN: "s" })).rejects.toThrow("account claude-work is a claude account, not codex");
+    await expect(load(pools().replace("account: codex-main", "account: nobody"), { BRAIT_TOKEN: "s" })).rejects.toThrow("account nobody is not defined");
+    await expect(load(pools().replace("model: opus, effort: high, account: claude-work", "model: opus, effort: minimal, account: claude-work"), { BRAIT_TOKEN: "s" })).rejects.toThrow("review.routes.verifier: claude takes effort");
+    await expect(load(pools().replace("  effort: low\n", "  effort: low\n  maxEffort: medium\n"), { BRAIT_TOKEN: "s" })).rejects.toThrow("correctness route 1 effort high is above the host's maximum effort medium");
+    await expect(load(pools(), { BRAIT_TOKEN: "s", LEVERET_MODEL_ROUTING: "/r.json" })).rejects.toThrow("both set LEVERET_MODEL_ROUTING");
+    // paths are absolute (the runner reads them from another directory), and a login is a file
+    await expect(load(pools().replace(join(dir, "codex.json"), "codex.json"), { BRAIT_TOKEN: "s" })).rejects.toThrow("an absolute path");
+    await expect(load(pools().replace(join(dir, "codex.json"), dir), { BRAIT_TOKEN: "s" })).rejects.toThrow(`${dir} is not a file`);
   });
 });
 

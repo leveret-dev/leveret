@@ -234,19 +234,19 @@ The pieces, top to bottom:
   discovery phase (five lenses and cross-file blast radius). The opt-in
   `specialized/v1` mode runs exactly three packaged discovery legs. The opt-in
   `lenses/v1` mode runs the review lenses of the lens research (one file each under
-  `agents/lenses/`, fifteen today). A selection session (`select` route) first chooses
+  `agents/lenses/`, fifteen today). A selection session (`select` pool) first chooses
   the lenses: it errs toward running, so a lens it leaves out or skips without a reason
   runs, `claims-vs-code` and `project-rules` always run (and `security` when the change
   touches `.gitattributes` or `.github/linguist.yml`), and a failed selection runs every
-  lens. Each chosen lens then gets a pre-walk scout (`prewalk` route) whose file list
+  lens. Each chosen lens then gets a pre-walk scout (`prewalk` pool) whose file list
   is a head start for that lens, and its own session; a failed scout leaves its lens
-  without a list. Without a `select` or `prewalk` route, that step runs on the default
+  without a list. Without a `select` or `prewalk` pool, that step runs on the default
   harness's small model (Claude Code: `haiku`); a harness with no known small model
-  needs both routes. Each scout, lens and the selection run in a container of
+  needs both pools. Each scout, lens and the selection run in a container of
   their own that the runner removes when the step is done, at most
   `LEVERET_DISCOVERY_CONCURRENCY` at once (default 3, `bounded-concurrent/v1` by
   default); then one merge session and one probe session per twenty merged entries,
-  both on the verifier's route, whose verdicts are the published findings
+  both on the verifier's pool, whose verdicts are the published findings
   (`confirmed`, `suspicious` and `cleanup` are reported). The verifier then runs only
   when post-walk leads or prior findings need it. Its scheduler
   is a separate host-owned variable: `serial/v1` remains the default and
@@ -327,9 +327,19 @@ review:
   discovery: { mode: specialized/v1, scheduler: bounded-concurrent/v1, concurrency: 3 }
   web: on
   webAgents: { correctness: off }
-  routes:                        # specialized/v1 or lenses/v1 (a lens is a route name); unlisted phases use the default route
-    verifier: { harness: claude, model: claude-opus-5-5, effort: medium }
+  routes:                        # each a pool; specialized/v1 or lenses/v1 (a lens, select and prewalk are phases too); unlisted phases use the default route
+    verifier:
+      strategy: failover         # failover, round-robin or load-balance
+      routes:                    # at least one
+        - { harness: claude, model: claude-opus-5-5, effort: high, account: claude-brait }
+        - { harness: claude, model: claude-opus-5-5, effort: high, account: claude-work }
+        - { harness: codex, model: gpt-6.2-sol, effort: high, account: codex-main }
+    correctness: { strategy: failover, routes: [{ harness: claude, model: claude-opus-5-5, effort: medium }] }
   cache: true
+accounts:                        # where each secret lives, never the secret itself
+  claude-brait: { harness: claude, variable: CLAUDE_CODE_OAUTH_TOKEN, env: CLAUDE_TOKEN_BRAIT }
+  claude-work: { harness: claude, variable: CLAUDE_CODE_OAUTH_TOKEN, file: /etc/leveret/claude-work.token }
+  codex-main: { harness: codex, login: /var/lib/leveret/codex-main/auth.json }
 ```
 
 - **Reload without a restart.** The server re-reads the file at the start of every review and
@@ -343,11 +353,39 @@ review:
   Secrets (provider tokens, the App key) stay in the environment or their own files, never in
   this one.
 - **Maximum effort.** `review.maxEffort` (`LEVERET_MAX_EFFORT`) caps the effort of every agent
-  the discovery mode runs, on its own route or the default one: the four legs in `single` and
+  the discovery mode runs, on its own pool or the default route, every member of a pool alike: the four legs in `single` and
   `specialized/v1`; every lens, `select`, `prewalk` and the verifier in `lenses/v1`. A route for
   an agent the mode never runs is not held to it. A file that breaks the cap does not load, and
   the runner also refuses a review that would exceed it.
+- **Routes are pools.** Every route is a `strategy` and a list of `routes` (members), each a
+  harness, model, effort and optional account; a phase without an entry runs on the default
+  harness, model and effort as a one-member pool. The strategy picks the member for each
+  session (each phase attempt), skipping members that are out: `failover` takes the first;
+  `round-robin` takes the next in turn; `load-balance` takes the member (harness, account, model
+  and effort) with the fewest sessions in flight on the host. A usage or rate limit takes that member's account (its harness and
+  account, or the host's login for its harness) out for 15 minutes, for every member and phase
+  on it, and the session moves on; `failover` returns to an earlier member once its time is
+  up. A member that fails to start (its account's secret missing, its container or harness
+  not starting) is out for 15 minutes too, but only that member (other models on its account
+  stay in), and for this review only. A phase never goes back to a member
+  it moved off; with every other member out, it tries the one limited longest ago, and fails
+  once it has moved off them all. Every review on the host shares the limit times, round-robin
+  turns and in-flight sessions through one file, `$LEVERET_DATA/pool-state.json`, updated under
+  a lock, so a round-robin pool keeps rotating from one review to the next and survives a
+  reload or restart for the members that remain. A review's in-flight sessions leave the file
+  when they end, when its runner exits, or once its runner process is gone.
+- **Accounts.** An account names a harness login variable and where its value lives: `env`, a
+  variable of the server's environment, or `file`, a regular file only its owner can read
+  (mode 0600). The value replaces every login variable the host sets for that harness. A
+  `login` account (Codex, Grok Build, Antigravity) names a subscription login file instead: the
+  member gets its own container with a copy of it, written back when it rotates, as below. A
+  member without an account uses the host's login for its harness. The file is refused when an
+  account's variable is unset, its file is not 0600, or its login file is missing.
 - **Audit.** Each review records the file's path and SHA-256 in its effective configuration.
+  The run records each phase's pool (strategy and members, accounts by name) and, for each
+  attempt and each phase's summary, the member that served it.
+- **Host-owned only.** Routes and accounts come only from this file (or the runner's routing
+  file); a reviewed repository's `.leveret.yml` cannot name them.
 
 ### Runner reference
 
@@ -480,9 +518,11 @@ API keys pass through to the harness from the server's environment:
 `OPENAI_API_KEY` (Codex), `XAI_API_KEY` (Grok Build), `GEMINI_API_KEY`
 (Antigravity). Up to two more Claude subscription accounts go in
 `CLAUDE_CODE_OAUTH_TOKEN_2` and `CLAUDE_CODE_OAUTH_TOKEN_3` (each from `claude setup-token`):
+they make a `failover` pool for every phase on a single Claude route without an account:
 the harness gets only the first; when a phase hits a usage or rate limit, the review
-retries that phase on the next account and stays on it for its remaining phases. Each
-review starts again on the first account. `ANTHROPIC_API_KEY` disables the failover.
+retries that phase on the next account, and later sessions skip the limited one until its
+15 minutes are up, across reviews. `ANTHROPIC_API_KEY` disables the failover. The
+configuration file's routes and accounts express the same, for any harness.
 Without any of the harness's variables, the runner gives the harness a
 private copy of the host's subscription login file in its per-run home:
 
@@ -508,7 +548,7 @@ A custom
 `LEVERET_GUIDANCE` and its required `LEVERET_GUIDANCE_SHA256`,
 `LEVERET_WORK_ITEM`, `LEVERET_DISCOVERY_MODE`,
 `LEVERET_DISCOVERY_SCHEDULER`, `LEVERET_DISCOVERY_CONCURRENCY`, the paired
-`LEVERET_MODEL_ROUTING` / `LEVERET_MODEL_ROUTING_SHA256`, optional
+`LEVERET_MODEL_ROUTING` / `LEVERET_MODEL_ROUTING_SHA256`, `LEVERET_POOL_STATE`, optional
 `LEVERET_PRIOR`, `LEVERET_TRACE_DIR`, and `LEVERET_RUN_ID`, and must print the
 verify-output JSON (see `agents/verify.md`).
 

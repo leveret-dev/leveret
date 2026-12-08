@@ -472,6 +472,8 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
         const runnerEnv = {
           ...env,
           ...routingEnv,
+          // pool turns, in-flight sessions and rate limits, shared by every review on the host
+          LEVERET_POOL_STATE: join(DATA_DIR, "pool-state.json"),
           LEVERET_REPO: work,
           LEVERET_BASE: base,
           LEVERET_WORK_ITEM: workItemFile.path,

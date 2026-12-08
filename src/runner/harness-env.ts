@@ -29,10 +29,10 @@ export const HARNESS_LOGIN_VARS: Record<Harness["id"], readonly string[]> = {
 /** Up to three Claude subscription accounts, in failover order; only the active one reaches the harness. */
 export const CLAUDE_ACCOUNT_VARS = ["CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN_2", "CLAUDE_CODE_OAUTH_TOKEN_3"] as const;
 
-/** The distinct Claude OAuth tokens set, in failover order; none when an API key is set, since Claude Code prefers it. */
+/** The variables holding distinct Claude OAuth tokens, in failover order; none when an API key is set, since Claude Code prefers it. */
 export function claudeAccounts(host: NodeJS.ProcessEnv): string[] {
   if (host.ANTHROPIC_API_KEY) return [];
-  return [...new Set(CLAUDE_ACCOUNT_VARS.map((name) => host[name]).filter((value): value is string => Boolean(value)))];
+  return CLAUDE_ACCOUNT_VARS.filter((name, index) => host[name] && CLAUDE_ACCOUNT_VARS.findIndex((other) => host[other] === host[name]) === index);
 }
 
 /**
@@ -142,7 +142,7 @@ export function harnessEnv(harness: Harness["id"], host: NodeJS.ProcessEnv = pro
     if (value) env[name] = value;
   }
   const [account] = harness === "claude" ? claudeAccounts(host) : [];
-  if (account) env.CLAUDE_CODE_OAUTH_TOKEN = account;
+  if (account) env.CLAUDE_CODE_OAUTH_TOKEN = host[account]!;
   if (telemetry !== undefined) Object.assign(env, TELEMETRY_ENV[harness]?.[telemetry ? "on" : "off"]);
   return env;
 }

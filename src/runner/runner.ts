@@ -47,10 +47,16 @@ import {
   discoveryScheduler,
   experimentVariableIdentity,
   loadModelRouting,
+  phaseRoutes,
+  ROUTED_PHASES,
+  routeOf,
   stableSha256,
   type DiscoveryScheduler,
+  type Account,
   type ModelRoute,
+  type PoolMember,
   type RoutedPhase,
+  type RoutePool,
   checkEffortCap,
   discoveryAgents,
   EFFORT_LEVELS,
@@ -88,6 +94,7 @@ import {
   type MergedEntry,
   type ProbeRow,
 } from "./lenses.js";
+import { accountVariables, PoolSelector, reviewPools, withoutLogins } from "./pools.js";
 import { narrowWeb, operatorWeb, type Web, type WebPolicy } from "./web.js";
 import {
   SPECIALIZED_DISCOVERY,
@@ -106,7 +113,7 @@ import {
   type SpecializedDiscoveryResult,
 } from "./discovery-legs.js";
 import { addUsage, HARNESS_IDS, ZERO_USAGE, type Harness, type HarnessEvent, type ProcessLauncher, type Usage } from "./harness.js";
-import { checkEffort, claudeAccounts, DEFAULT_HARNESS, DEFAULT_MODELS, HARNESS_LOGIN_VARS, HARNESS_PROVIDER_HOSTS, HARNESS_SETTINGS_DIR, harnessEnv, harnessTelemetry } from "./harness-env.js";
+import { checkEffort, DEFAULT_HARNESS, DEFAULT_MODELS, HARNESS_LOGIN_VARS, HARNESS_PROVIDER_HOSTS, HARNESS_SETTINGS_DIR, harnessEnv, harnessTelemetry } from "./harness-env.js";
 import { ClaudeHarness } from "./harness-claude.js";
 import { CodexHarness } from "./harness-codex.js";
 import { grokConfig, GrokHarness } from "./harness-grok.js";
@@ -273,7 +280,12 @@ export interface PhaseUsage extends Usage {
   attempt: number;
   harness: HarnessId;
   model: string;
+  effort: ModelRoute["effort"];
   status: "completed" | "interrupted" | "failed" | "missing";
+  /** The pool member the attempt ran on: its pool's strategy, its index and account name. */
+  strategy: RoutePool["strategy"];
+  member: number;
+  account?: string;
 }
 
 /** Usage summed per phase and over the review. */
@@ -391,6 +403,14 @@ export const LOGIN_FILES: Partial<Record<HarnessId, LoginFileSpec>> = {
   },
 };
 
+/** A login file account's file, which must exist. */
+function accountLogin(harness: HarnessId, account: string, path: string): LoginFile {
+  const spec = LOGIN_FILES[harness];
+  if (!spec) throw new Error(`account ${account}: ${harness} takes no login file`);
+  if (!existsSync(path)) throw new Error(`account ${account} names a missing login file: ${path}`);
+  return { source: resolve(path), target: spec.target };
+}
+
 export function loginFile(harness: HarnessId, env: Record<string, string | undefined>, home = homedir()): LoginFile | undefined {
   const spec = LOGIN_FILES[harness];
   // Any of the harness's login variables makes the file unnecessary.
@@ -490,12 +510,6 @@ async function returnLogin(id: HarnessId, login: LoginCopy): Promise<void> {
   }
 }
 
-/** The active Claude token and the unused ones, in failover order (`CLAUDE_CODE_OAUTH_TOKEN_2`, `_3`). */
-export interface ClaudeAccounts {
-  active: string;
-  spare: string[];
-}
-
 /** One harness's sandbox for the review: its run directory, its container and the adapter. */
 export interface HarnessRuntime {
   id: HarnessId;
@@ -508,8 +522,6 @@ export interface HarnessRuntime {
   login?: LoginCopy;
   /** The harness process's environment allowlist. */
   env: Record<string, string>;
-  /** The review's Claude accounts when more than one is set, shared by its Claude runtimes (web on and off). */
-  accounts?: ClaudeAccounts;
   /** Without web access, the container reaches only the egress proxy's allowlist and the harness's web tools are off. */
   web: Web;
 }
@@ -536,45 +548,66 @@ export interface HarnessPoolOptions {
   limits?: ContainerLimits;
   /** Each harness's CLI version, picked once at the review's start, so every container of the review runs the same version. */
   clis?: Partial<Record<HarnessId, HarnessCli>>;
+  /** The accounts pool members name. */
+  accounts?: Record<string, Account>;
 }
 
 /**
  * Starts each harness's run directory and container on first use and reuses them for every phase and leg that
- * harness runs under the same web policy in this review, so mixed policies run a harness twice; `close` stops
- * them all.
+ * harness runs under the same web policy (and login file account) in this review, so mixed policies run a harness
+ * twice; `close` stops them all.
  */
 export class HarnessPool {
   private readonly started = new Map<string, Promise<HarnessRuntime>>();
   private closed = false;
-  private accounts?: ClaudeAccounts;
   private closing?: Promise<void>;
   /** A signal closes the pool too: the login write-back and the run directories are not left behind. */
   private unhookSignals?: () => void;
   constructor(private readonly options: HarnessPoolOptions) {}
 
-  /** `key` names the container: by default one per harness and web policy; a lens passes its own. */
-  get(id: HarnessId, web: Web = "on", key = `${id}/${web}`): Promise<HarnessRuntime> {
+  /**
+   * The runtime of harness `id` under web policy `web`: by default one per harness and web policy; within `scope` (a
+   * lens's container, say) one per harness and policy of its own, which `release(scope)` stops. `login` names a
+   * login file account, whose runtime is its own, with that login in its home; `false` is the runtime of the
+   * accounts that take a variable, which has no login file: a host login there could serve in their place.
+   */
+  get(id: HarnessId, web: Web = "on", login?: string | false, scope?: string): Promise<HarnessRuntime> {
     if (this.closed) return Promise.reject(new Error("harness pool is closed"));
+    const base = `${scope === undefined ? "" : `${scope}|`}${id}/${web}`;
+    const key = login === undefined ? base : `${base}/${login || ""}`;
     let runtime = this.started.get(key);
     if (!runtime) {
       this.unhookSignals ??= onSignal(() => this.close());
-      runtime = this.start(id, web);
+      runtime = this.start(id, web, login);
       this.started.set(key, runtime);
+      // a start that failed is tried again by the next caller (a pool's next member may share it), not cached
+      runtime.catch(() => { if (this.started.get(key) === runtime) this.started.delete(key); });
     }
     return runtime;
   }
 
-  private async start(id: HarnessId, web: Web): Promise<HarnessRuntime> {
+  /** The runtime a pool member runs in (within `scope`, see `get`), and its harness environment with the member's account in it. */
+  async member(member: PoolMember, web: Web, scope?: string): Promise<{ runtime: HarnessRuntime; env: Record<string, string> }> {
+    if (member.account === undefined) {
+      const runtime = await this.get(member.harness, web, undefined, scope);
+      return { runtime, env: runtime.env };
+    }
+    const account = this.options.accounts?.[member.account];
+    if (!account) throw new Error(`account ${member.account} is not defined`);
+    const runtime = await this.get(member.harness, web, "login" in account ? member.account : false, scope);
+    const variables = await accountVariables(member.account, account, this.options.env ?? process.env);
+    // the account runtime's environment holds none of the host's login variables (see `start`)
+    return { runtime, env: { ...runtime.env, ...variables } };
+  }
+
+  private async start(id: HarnessId, web: Web, account?: string | false): Promise<HarnessRuntime> {
     const { options } = this;
     const env = options.env ?? process.env;
-    if (id === "claude" && !this.accounts) {
-      const [active, ...spare] = claudeAccounts(env);
-      if (active && spare.length) this.accounts = { active, spare };
-    }
+    const named = account ? options.accounts?.[account] : undefined;
     const run = await prepareRun({ harness: id, checkout: options.checkout, docs: options.docs, web });
     let container: Container | undefined;
     try {
-      const found = loginFile(id, env);
+      const found = named && "login" in named ? accountLogin(id, account as string, named.login) : account === false ? undefined : loginFile(id, env);
       let login: LoginCopy | undefined;
       if (found) {
         const copy = join(run.home, found.target);
@@ -598,8 +631,8 @@ export class HarnessPool {
         ...(login ? { login } : {}),
         harness: (options.factory ?? createHarness)(id, container.launcher),
         mcpCommand,
-        env: { ...harnessEnv(id, env), ...(container.egress ? EGRESS_PROXY_ENV : {}) },
-        ...(this.accounts && id === "claude" ? { accounts: this.accounts } : {}),
+        // a login file account's harness reads that login, not the host's login variables
+        env: { ...(account === undefined ? harnessEnv(id, env) : withoutLogins(harnessEnv(id, env), id)), ...(container.egress ? EGRESS_PROXY_ENV : {}) },
       };
     } catch (error) {
       await container?.stop();
@@ -608,13 +641,17 @@ export class HarnessPool {
     }
   }
 
-  /** Stops one container before the review ends, as a lens's when the lens is done; `close` stops the rest. */
-  release(key: string): Promise<void> {
-    const runtime = this.started.get(key);
+  /**
+   * Stops the containers of one scope (see `get`) before the review ends, as a lens's when the lens is done (one per
+   * harness, policy and account its pool's members ran on); `close` stops the rest.
+   */
+  release(scope: string): Promise<void> {
+    const keys = [...this.started.keys()].filter((key) => key.startsWith(`${scope}|`));
     // after close, close owns every runtime
-    if (!runtime || this.closed) return this.closing ?? Promise.resolve();
-    this.started.delete(key);
-    const releasing = runtime.then((started) => this.stop([started]), () => {});
+    if (keys.length === 0 || this.closed) return this.closing ?? Promise.resolve();
+    const runtimes = keys.map((key) => this.started.get(key)!);
+    for (const key of keys) this.started.delete(key);
+    const releasing = Promise.all(runtimes.map((runtime) => runtime.then((started) => [started], () => []))).then((started) => this.stop(started.flat()));
     // close waits for it: a signal must not end the process before its login write-back and directory removal
     this.releasing.add(releasing);
     return releasing.finally(() => this.releasing.delete(releasing));
@@ -665,8 +702,8 @@ export const TERMINAL_GRACE_MS = 10_000;
 export interface RunPhaseOptions {
   phase: string;
   prompt: string;
-  route: ModelRoute;
-  runtime: HarnessRuntime;
+  /** The pool the phase runs on, and how a member gets its runtime and environment (`HarnessPool.member`). */
+  pool: { pool: RoutePool; selector: PoolSelector; open(member: PoolMember): Promise<{ runtime: HarnessRuntime; env: Record<string, string> }> };
   /** The phase's instructions (`buildPhaseInstructions`); they open the turn prompt. */
   instructions: string;
   tools: LeveretTool[];
@@ -687,7 +724,7 @@ function toolServer(name: string): ToolMetric["server"] {
 }
 
 /** Wraps a tool so each call becomes a phase-attributed metric and audit record under its evidence id. */
-function measuredTool(tool: LeveretTool, options: RunPhaseOptions, attempt: number): LeveretTool {
+function measuredTool(tool: LeveretTool, options: RunPhaseOptions, attempt: number, runtime: HarnessRuntime): LeveretTool {
   return {
     ...tool,
     async execute(params, ctx) {
@@ -698,8 +735,8 @@ function measuredTool(tool: LeveretTool, options: RunPhaseOptions, attempt: numb
       let result: ToolResult | undefined;
       let failure: unknown;
       try {
-        const { container } = options.runtime;
-        result = await tool.execute(params, { ...ctx, container: { launcher: container.launcher, checkout: posix.join(options.runtime.run.harness.cwd, "project") } });
+        const { container } = runtime;
+        result = await tool.execute(params, { ...ctx, container: { launcher: container.launcher, checkout: posix.join(runtime.run.harness.cwd, "project") } });
         return result;
       } catch (error) {
         failure = error;
@@ -744,32 +781,55 @@ function measuredTool(tool: LeveretTool, options: RunPhaseOptions, attempt: numb
  */
 let socketCount = 0;
 
-/**
- * After a rate-limited turn on `used`, moves the review to the next spare Claude account, for this and every later
- * phase. False when none is left; true without a move when a concurrent leg already moved past `used`.
- */
-function nextAccount(accounts: ClaudeAccounts | undefined, used: string | undefined): boolean {
-  if (!accounts || !used) return false;
-  if (accounts.active !== used) return true;
-  const next = accounts.spare.shift();
-  if (!next) return false;
-  accounts.active = next;
-  return true;
-}
-
 export async function runPhase(options: RunPhaseOptions): Promise<unknown> {
   const phaseDeadline = Date.now() + options.deadlineMs;
-  const { runtime, route } = options;
+  const { pool } = options;
   const toolNames = phaseToolIdentityWithSubmission(options.tools, options.submission).names;
-  // The turn prompt: the phase's instructions, then its input, after the standing instructions when work/ has no file for them.
-  const prompt = runtime.run.turnPrompt(`${options.instructions}\n${options.prompt}`);
-  const promptSha = sha256(prompt);
   let attempts = 2;
+  /** Why the last member a rate limit or failed start took out failed, reported when no member is left. */
+  let outError: unknown;
+  /** The members this phase moved off: it never goes back to one. */
+  const tried = new Set<number>();
   for (let attempt = 1; attempt <= attempts; attempt++) {
-    if (options.attemptCounter) options.attemptCounter.count = attempt;
     const context = { phase: options.phase, attempt };
-    const account = runtime.accounts?.active;
+    // A stopped phase starts no member: a start it aborts would take that member out.
+    if (options.signal?.aborted) throw options.signal.reason ?? new Error("phase was aborted");
+    if (phaseDeadline <= Date.now()) throw new PhaseDeadlineError(options.deadlineMs);
+    // The pool's strategy picks each attempt's member among those no limit or failed start took out.
+    const taken = pool.selector.take(pool.pool, tried);
+    if (!taken) throw outError ?? new Error(`phase ${options.phase}: every member of its ${pool.pool.strategy} pool is out after a rate limit or a failed start`);
+    const { index, end } = taken;
+    if (options.attemptCounter) options.attemptCounter.count = attempt;
+    const member = pool.pool.routes[index]!;
+    const route: ModelRoute = routeOf(member);
+    /** Which pool member serves the attempt, by its account's name: never a secret. */
+    const served = { strategy: pool.pool.strategy, member: index, ...(member.account ? { account: member.account } : {}) };
+    /** Takes the member out and moves the phase on to another, after a rate limit or a failed start. */
+    const failOver = async (error: unknown, reason: "rate_limited" | "start_failed") => {
+      pool.selector.limit(member, reason);
+      tried.add(index);
+      outError = error;
+      attempts++;
+      await options.audit?.record("lifecycle", "pool_failover", { ...served, reason }, context);
+    };
+    let runtime: HarnessRuntime;
+    let env: Record<string, string>;
+    try {
+      ({ runtime, env } = await pool.open(member));
+    } catch (error) {
+      end();
+      await failOver(error, "start_failed");
+      continue;
+    }
+    // The turn prompt: the phase's instructions, then its input, after the standing instructions when work/ has no file for them.
+    const prompt = runtime.run.turnPrompt(`${options.instructions}\n${options.prompt}`);
+    const promptSha = sha256(prompt);
     let submitted = false;
+    /**
+     * Set once the turn has produced its first event: a failure before that (the harness not opening, or its CLI not
+     * launching or logging in, which harnesses do on the turn) is a failed start.
+     */
+    let started = false;
     /** Set once the attempt has failed: a later submission would be accepted and then discarded. */
     let failed = false;
     let phaseResult: unknown;
@@ -780,7 +840,7 @@ export async function runPhase(options: RunPhaseOptions): Promise<unknown> {
     const flag = `${socket}.submitted`;
     const harnessMcpDir = posix.dirname(runtime.run.harness.socketPath);
     const mcp = await startLeveretMcp({
-      tools: options.tools.map((tool) => measuredTool(tool, options, attempt)),
+      tools: options.tools.map((tool) => measuredTool(tool, options, attempt, runtime)),
       submission: options.submission,
       onSubmit: (value) => {
         if (submitted) throw new Error(`${PHASE_SUBMISSION_TOOL} accepts one result per phase`);
@@ -795,6 +855,9 @@ export async function runPhase(options: RunPhaseOptions): Promise<unknown> {
       },
       socketPath: join(runtime.run.mcpDir, socket),
       ...(runtime.container.owner ? { owner: runtime.container.owner } : {}),
+    }).catch((error: unknown) => {
+      end(); // the attempt's finally, which ends the session's count, is not reached
+      throw error;
     });
     const events: HarnessEvent[] = [];
     let assistantText = "";
@@ -823,6 +886,7 @@ export async function runPhase(options: RunPhaseOptions): Promise<unknown> {
         sandbox: "container",
         web: runtime.web,
         prompt_sha256: promptSha,
+        ...served,
       }, context);
       if (options.signal?.aborted) throw options.signal.reason ?? new Error("phase was aborted");
       const remainingMs = phaseDeadline - Date.now();
@@ -838,7 +902,7 @@ export async function runPhase(options: RunPhaseOptions): Promise<unknown> {
           ...runtime.mcpCommand,
           env: { LEVERET_MCP_SOCKET: posix.join(harnessMcpDir, socket), LEVERET_MCP_TOKEN: mcp.token },
         },
-        env: account ? { ...runtime.env, CLAUDE_CODE_OAUTH_TOKEN: account } : runtime.env,
+        env,
         web: runtime.web,
         reminder: { flag: posix.join(harnessMcpDir, flag), prompt: SUBMISSION_REMINDER },
       });
@@ -852,6 +916,7 @@ export async function runPhase(options: RunPhaseOptions): Promise<unknown> {
         session = opened;
         for await (const event of opened.runTurn(prompt, signal)) {
           events.push(event);
+          if (event.type !== "terminal") started = true;
           if (event.type === "message") {
             assistantText = event.text;
             backgroundAudit(options.audit?.record("assistant", "message", { text: event.text }, context));
@@ -891,25 +956,27 @@ export async function runPhase(options: RunPhaseOptions): Promise<unknown> {
         : error;
       await options.audit?.record("lifecycle", "attempt_failed", { error: reported, assistant_text: assistantText, ...(terminal?.rateLimited ? { rate_limited: true } : {}) }, context);
       const stopped = options.signal?.aborted || error instanceof PhaseDeadlineError;
-      const current = runtime.accounts?.active === account;
-      if (!stopped && terminal?.rateLimited && nextAccount(runtime.accounts, account)) {
-        // A concurrent leg that already moved the review past `account` has recorded the failover.
-        if (current) await options.audit?.record("lifecycle", "account_failover", { harness: runtime.id, spare_accounts: runtime.accounts?.spare.length ?? 0 }, context);
-        attempts++;
+      // A failed start moves on only when another member is there to take; otherwise the phase keeps its retry.
+      if (!stopped && (terminal?.rateLimited || (!started && pool.selector.hasNext(pool.pool, new Set([...tried, index]))))) {
+        await failOver(reported, terminal?.rateLimited ? "rate_limited" : "start_failed");
         continue;
       }
+      // A stopped phase moves on to no member, but the limit its turn hit still takes that member out.
+      if (stopped && terminal?.rateLimited) pool.selector.limit(member, "rate_limited");
       if (stopped || terminal?.rateLimited || attempt === attempts) throw reported;
     } finally {
+      end();
       clearTimeout(graceTimer);
       await drainTerminal();
       await session?.close().catch(() => {});
       await mcp.close();
       const usage: Usage = terminal?.usage ?? { ...ZERO_USAGE };
       const status = terminal?.status ?? "missing";
-      options.usage.push({ phase: options.phase, attempt, harness: route.harness, model: route.model, status, ...usage });
+      options.usage.push({ phase: options.phase, attempt, harness: route.harness, model: route.model, effort: route.effort, status, ...served, ...usage });
       await options.audit?.record("provider", "response_metadata", {
         harness: route.harness,
         model: route.model,
+        ...served,
         status,
         error: terminal?.error,
         ...(terminal?.rateLimited ? { rate_limited: true } : {}),
@@ -930,11 +997,11 @@ export async function runPhase(options: RunPhaseOptions): Promise<unknown> {
   throw new Error("phase failed without an error");
 }
 
-/** Runs a phase as an agent, in its route's runtime or in container `key` (`runReview`'s `phaseRun`). */
+/** Runs a phase as an agent, on its pool, within container scope `key` when given (`runReview`'s `phaseRun`). */
 export type AgentPhaseRunner = (
   phase: string,
   agent: RoutedPhase,
-  extra: Omit<RunPhaseOptions, "phase" | "route" | "runtime" | "metrics" | "usage" | "harnessTools" | "deadlineMs" | "audit">,
+  extra: Omit<RunPhaseOptions, "phase" | "pool" | "metrics" | "usage" | "harnessTools" | "deadlineMs" | "audit">,
   key?: string,
 ) => Promise<unknown>;
 
@@ -961,9 +1028,9 @@ export interface LensOptions {
   prior: string;
 }
 
-/** One step's record: its route and web policy, and how long and how much it took. */
+/** One step's record: the route (and pool member) that served it, its web policy, and how long and how much it took. */
 interface StepRecord {
-  route: ModelRoute;
+  route: ModelRoute & { strategy?: RoutePool["strategy"]; member?: number; account?: string };
   web: { web: Web; source: string };
   duration_ms: number;
   usage: Usage;
@@ -1003,6 +1070,13 @@ export async function runLenses(options: LensOptions): Promise<LensResult> {
   const { tools } = options;
   const instructions = (submission: PhaseSubmission, role: string) => buildPhaseInstructions(phaseToolIdentityWithSubmission(tools, submission).names, role);
   const total = (phase: string) => usageSummary(options.usage.filter((item) => item.phase === phase)).total;
+  /** The route (and pool member) that served `phase`'s last attempt; the agent's first route when none ran. */
+  const served = (phase: string, agent: string): StepRecord["route"] => {
+    const last = options.usage.findLast((item) => item.phase === phase);
+    if (!last) return options.route(agent);
+    const { harness, model, effort, strategy, member, account } = last;
+    return { harness, model, effort, strategy, member, ...(account ? { account } : {}) };
+  };
   const lensSubmission = zodPhaseSubmission(lensReportSchema, parseLensReport);
   const prewalkSubmission = zodPhaseSubmission(prewalkSchema, prewalkList);
   const runs: LensResult["runs"] = [];
@@ -1031,7 +1105,7 @@ export async function runLenses(options: LensOptions): Promise<LensResult> {
       await options.release(key);
     }
     const record: LensRun["prewalk"] = {
-      route: options.route("prewalk"),
+      route: served(phase, "prewalk"),
       web: options.web("prewalk"),
       supplied: list !== undefined,
       duration_ms: Math.max(0, performance.now() - startedAt),
@@ -1062,7 +1136,7 @@ export async function runLenses(options: LensOptions): Promise<LensResult> {
   }
   const decisions = chosen ?? names.map((lens) => ({ lens, run: true, reason: "selection failed: every lens runs" }));
   const selection: LensResult["selection"] = {
-    route: options.route("select"),
+    route: served("select", "select"),
     web: options.web("select"),
     status: chosen ? "completed" : "failed",
     duration_ms: Math.max(0, performance.now() - selectionStarted),
@@ -1095,7 +1169,7 @@ export async function runLenses(options: LensOptions): Promise<LensResult> {
       const run: LensRun = {
         lens: lens.name,
         sha256: lens.sha256,
-        route: options.route(lens.name),
+        route: served(phase, lens.name),
         web: options.web(lens.name),
         status: report ? "completed" : "failed",
         attempts: attempts.count,
@@ -1242,12 +1316,16 @@ export async function runReview(options: ReviewOptions): Promise<void> {
     checkedAgents(runtime.discoveryMode),
   );
   if (runtime.discoveryMode === "single" && routing.config.mode === "routed") throw new Error("per-phase model routing requires specialized/v1 or lenses/v1 discovery");
-  const unrouted = runtime.discoveryMode === LENS_DISCOVERY.id ? LENS_STEPS.filter((step) => !routing.routes[step]) : [];
+  const unrouted = runtime.discoveryMode === LENS_DISCOVERY.id ? LENS_STEPS.filter((step) => !routing.pools[step]) : [];
   if (unrouted.length) {
     throw new Error(`lenses/v1 needs a route for ${unrouted.join(" and ")}: ${runtime.harness} has no small model Leveret knows for them; route them in the model routing file or review.routes`);
   }
-  // the routes the mode can launch, and the legs' as before: a lens's default route never holds a leg review back
-  checkEffortCap(Object.fromEntries(checkedAgents(runtime.discoveryMode).map((agent) => [agent, routing.routes[agent]!])), env.LEVERET_MAX_EFFORT);
+  // every member of the pools the mode can launch, and the legs' as before: a lens's default route never holds a leg review back
+  checkEffortCap(Object.fromEntries(checkedAgents(runtime.discoveryMode).flatMap((agent) => phaseRoutes(routing, agent).map((route, index) => [`${agent}#${index + 1}`, route]))), env.LEVERET_MAX_EFFORT);
+  /** Each agent's pool (strategy and members, accounts by name); which member served each attempt is in the usage record. */
+  const { pools, accounts } = reviewPools(routing, env);
+  // The host's pool state, shared with every other review on the host.
+  const selector = new PoolSelector(env.LEVERET_POOL_STATE);
   const containerRuntime = options.container?.runtime ?? resolveSandbox({ runtime: runtime.containerRuntime }, (name) => onPath(name, env.PATH));
 
   const evidencePath = env.LEVERET_CHANGE_MANIFEST ?? join(runtimeDir, "change-evidence.v1.json");
@@ -1395,14 +1473,15 @@ export async function runReview(options: ReviewOptions): Promise<void> {
       runtime: containerRuntime,
     });
     // Antigravity has no switch for its web tools: without web access it would keep them, and they may run at the provider.
-    const webless = active.find((agent) => web[agent].web === "off" && routing.routes[agent].harness === "antigravity");
+    const webless = active.find((agent) => web[agent].web === "off" && phaseRoutes(routing, agent).some((route) => route.harness === "antigravity"));
     if (webless) throw new Error(`${webless} runs on Antigravity, whose web tools cannot be turned off: give it web access or route it to another harness`);
-    const harnesses = [...new Set(recorded.map((agent) => routing.routes[agent]!.harness))].sort();
+    const harnessesOf = (agents: readonly RoutedPhase[]) => [...new Set(agents.flatMap((agent) => phaseRoutes(routing, agent).map((route) => route.harness)))].sort();
+    const harnesses = harnessesOf(recorded);
     // Picked once: an update during the review stores a newer version, which this review never mixes in.
-    const clis = await (options.container?.clis ?? latestClis)(containerRuntime, [...new Set(active.map((agent) => routing.routes[agent].harness))].sort());
+    const clis = await (options.container?.clis ?? latestClis)(containerRuntime, harnessesOf(active));
     // What a container without web access may reach, per harness that runs one.
     const egressAllowlist = webOff
-      ? Object.fromEntries([...new Set(active.filter((agent) => web[agent].web === "off").map((agent) => routing.routes[agent].harness))].sort().map((harness) => [harness, HARNESS_PROVIDER_HOSTS[harness]]))
+      ? Object.fromEntries(harnessesOf(active.filter((agent) => web[agent].web === "off")).map((harness) => [harness, HARNESS_PROVIDER_HOSTS[harness]]))
       : undefined;
     // Resolved once, so the record shows the default CPUs the containers get. An unreachable daemon fails the
     // first container start instead, and records only the configured limits.
@@ -1418,7 +1497,7 @@ export async function runReview(options: ReviewOptions): Promise<void> {
         returned_text_and_reasoning: "assistant-text-only",
         hidden_provider_reasoning: "unavailable",
       }])),
-      model_routing: { schema: routing.config.schema, mode: routing.config.mode, sha256: routing.sha256, source: routing.source, routes: pick(routing.routes) },
+      model_routing: { schema: routing.config.schema, mode: routing.config.mode, sha256: routing.sha256, source: routing.source, routes: pick(routing.routes), pools: pick(pools) },
       web: pick(web),
       sandbox: sandboxIdentity,
       resources: {
@@ -1474,8 +1553,8 @@ export async function runReview(options: ReviewOptions): Promise<void> {
         discovery: runtime.discoveryMode === "specialized/v1"
           ? SPECIALIZED_DISCOVERY
           : lensMode
-          // every route a lens session runs on: the runner's default and small-model routes are outside the routing file's digest
-          ? { ...LENS_DISCOVERY, lens_set_sha256: LENS_SET.sha256, system_prompt_version: PHASE_INSTRUCTIONS_VERSION, routes: Object.fromEntries(discoveryAgents(runtime.discoveryMode).map((agent) => [agent, routing.routes[agent]])) }
+          // every configured pool a lens session runs on (before the legacy Claude token expansion, which adds accounts only): the runner's default and small-model pools are outside the routing file's digest
+          ? { ...LENS_DISCOVERY, lens_set_sha256: LENS_SET.sha256, system_prompt_version: PHASE_INSTRUCTIONS_VERSION, routes: Object.fromEntries(discoveryAgents(runtime.discoveryMode).map((agent) => [agent, routing.pools[agent]])) }
           : { id: "single/v1", system_prompt_version: PHASE_INSTRUCTIONS_VERSION },
         mechanism_checklist_set_sha256: MECHANISM_CHECKLIST_SET_SHA256,
         verifier: { id: "targeted-verifier/v1", system_prompt_version: PHASE_INSTRUCTIONS_VERSION },
@@ -1522,12 +1601,11 @@ export async function runReview(options: ReviewOptions): Promise<void> {
       }, null, 2));
       return;
     }
-    pool = new HarnessPool({ checkout: repo, docs: runtime.docs, runtime: containerRuntime, env, factory: options.factory, startContainer: options.container?.start, limits, clis });
-    /** Runs a phase as `agent`: on its route, in the runtime of its route's harness and its web policy, or in container `key`. */
-    const phaseRun = async (phase: string, agent: RoutedPhase, extra: Omit<RunPhaseOptions, "phase" | "route" | "runtime" | "metrics" | "usage" | "harnessTools" | "deadlineMs" | "audit">, key?: string) => runPhase({
+    pool = new HarnessPool({ checkout: repo, docs: runtime.docs, runtime: containerRuntime, env, factory: options.factory, startContainer: options.container?.start, limits, clis, accounts });
+    /** Runs a phase as `agent`: on its pool, in the runtime of the member's harness and the agent's web policy, or within container scope `key`. */
+    const phaseRun = async (phase: string, agent: RoutedPhase, extra: Omit<RunPhaseOptions, "phase" | "pool" | "metrics" | "usage" | "harnessTools" | "deadlineMs" | "audit">, key?: string) => runPhase({
       phase,
-      route: routing.routes[agent]!,
-      runtime: await pool!.get(routing.routes[agent]!.harness, web[agent]!.web, key),
+      pool: { pool: pools[agent]!, selector, open: (member: PoolMember) => pool!.member(member, web[agent]!.web, key) },
       metrics,
       usage,
       harnessTools,
@@ -1536,6 +1614,13 @@ export async function runReview(options: ReviewOptions): Promise<void> {
       ...extra,
     });
     const prior = env.LEVERET_PRIOR ? await readFile(env.LEVERET_PRIOR, "utf8") : "";
+    /** The member that served the phase's last session, or the agent's first route when the phase never ran (a lens review with nothing to verify). */
+    const servedBy = (phase: string, agent?: RoutedPhase): ModelRoute & { strategy?: string; member?: number; account?: string } => {
+      const last = usage.findLast((item) => item.phase === phase);
+      if (!last) return routing.routes[agent!]!;
+      const { harness, model, effort, strategy, member, account } = last;
+      return { harness, model, effort, strategy, member, ...(account ? { account } : {}) };
+    };
     const changedFiles = runtime.discoveryMode === "single" ? evidencePack.files.map((file) => file.path) : evidence.manifest.files.map((file) => file.path);
     let specialized: SpecializedDiscoveryResult | undefined;
     let lenses: LensResult | undefined;
@@ -1623,7 +1708,6 @@ export async function runReview(options: ReviewOptions): Promise<void> {
           const legSystemPrompt = buildPhaseInstructions(toolIdentity.names, plan.definition.systemPrompt);
           const attempts = { count: 0 };
           const startedAt = performance.now();
-          const route = routing.routes[plan.definition.id];
           const output = await phaseRun(`discovery-${plan.definition.id}`, plan.definition.id, {
             prompt: `${plan.prompt}\n${javaContext}${scopeText}`,
             instructions: legSystemPrompt,
@@ -1639,7 +1723,7 @@ export async function runReview(options: ReviewOptions): Promise<void> {
             input_sha256: plan.inputSha256,
             system_prompt_sha256: sha256(legSystemPrompt),
             tools: toolIdentity,
-            route,
+            route: servedBy(`discovery-${plan.definition.id}`),
             web: web[plan.definition.id],
             attempts: attempts.count,
             duration_ms: Math.max(0, performance.now() - startedAt),
@@ -1792,7 +1876,7 @@ export async function runReview(options: ReviewOptions): Promise<void> {
         };
       });
     }
-    const verifierRoute = routing.routes.verifier;
+    const verifierRoute = servedBy("verify", "verifier");
     const out = verify as Record<string, unknown>;
     out.run_configuration = {
       harness: verifierRoute.harness,
@@ -1844,6 +1928,7 @@ export async function runReview(options: ReviewOptions): Promise<void> {
         sha256: routing.sha256,
         source: routing.source,
         routes: pick(routing.routes),
+        pools: pick(pools),
       },
       web: pick(web),
       experiment_variables: {
@@ -1886,7 +1971,7 @@ export async function runReview(options: ReviewOptions): Promise<void> {
             mode: "single",
             scheduler: null,
             ...singleDiscoveryIdentity!,
-            route: verifierRoute,
+            route: servedBy("review"),
             wall_duration_ms: discoveryDurationMs,
           },
       capabilities: { ...bundle.capabilities, ...(lspError ? { lsp_error: lspError } : {}) },

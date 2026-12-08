@@ -48,26 +48,28 @@ describe("the pre-walk", () => {
 
   it("routes selection and the scouts on their own routes, else on the default harness's small model, never on a lens's route", async () => {
     const claude = { harness: "claude" as const, model: "opus", effort: "high" as const };
-    const { routes } = await loadModelRouting(process.cwd(), undefined, undefined, claude);
+    const { routes, pools } = await loadModelRouting(process.cwd(), undefined, undefined, claude);
     for (const step of ["select", "prewalk"]) expect(routes[step]).toEqual({ harness: "claude", model: "haiku", effort: "low" });
+    expect(pools.select).toEqual({ strategy: "failover", routes: [{ harness: "claude", model: "haiku", effort: "low" }] });
     // no small model is known for Codex: no route, which lenses/v1 refuses
     const codex = await loadModelRouting(process.cwd(), undefined, undefined, { harness: "codex", model: "m", effort: "low" });
     expect([codex.routes.select, codex.routes.prewalk]).toEqual([undefined, undefined]);
     const file = async (config: unknown) => {
       const path = join(mkdtempSync(join(tmpdir(), "leveret-routing-")), "routing.json");
-      const body = JSON.stringify({ schema: "leveret.model-routing/v2", ...config as object });
+      const body = JSON.stringify({ schema: "leveret.model-routing/v3", ...config as object });
       writeFileSync(path, body);
       return loadModelRouting(process.cwd(), path, createHash("sha256").update(body).digest("hex"), codex.routes.verifier!);
     };
     // a fixed route's harness, not the runner's default, picks the small model
-    expect((await file({ mode: "fixed", route: claude })).routes.select).toEqual({ harness: "claude", model: "haiku", effort: "low" });
+    const pool = (route: object) => ({ strategy: "failover", routes: [route] });
+    expect((await file({ mode: "fixed", route: pool(claude) })).routes.select).toEqual({ harness: "claude", model: "haiku", effort: "low" });
     // a misspelt lens would otherwise run silently on the default route
-    const legs = Object.fromEntries(["correctness", "test-honesty", "contract-operability", "verifier"].map((leg) => [leg, claude]));
-    await expect(file({ mode: "routed", routes: { ...legs, secuirty: claude } })).rejects.toThrow("unknown agent secuirty");
+    const legs = Object.fromEntries(["correctness", "test-honesty", "contract-operability", "verifier"].map((leg) => [leg, pool(claude)]));
+    await expect(file({ mode: "routed", routes: { ...legs, secuirty: pool(claude) } })).rejects.toThrow("unknown agent secuirty");
     // a fallback no agent of the mode runs on is not checked: Codex takes no "max", but specialized/v1 never launches a lens
     const routed = async (agents?: readonly string[]) => {
       const path = join(mkdtempSync(join(tmpdir(), "leveret-routing-")), "routing.json");
-      const body = JSON.stringify({ schema: "leveret.model-routing/v2", mode: "routed", routes: legs });
+      const body = JSON.stringify({ schema: "leveret.model-routing/v3", mode: "routed", routes: legs });
       writeFileSync(path, body);
       return loadModelRouting(process.cwd(), path, createHash("sha256").update(body).digest("hex"), { harness: "codex", model: "m", effort: "max" as never }, agents);
     };
