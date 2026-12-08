@@ -1,4 +1,4 @@
-export const PHASE_INSTRUCTIONS_VERSION = "11";
+export const PHASE_INSTRUCTIONS_VERSION = "12";
 
 /**
  * A phase's instructions: the review runtime's rules, the Leveret tools active in the phase and, for a

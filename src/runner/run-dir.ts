@@ -49,7 +49,10 @@ export interface PrepareRunOptions {
 }
 
 /** The command an agent runs for a toolchain `availableToolchains` names. */
-const toolchainCommand = (name: string): string => TOOLCHAINS[name]?.command ?? (name === "python" ? "python3" : name);
+const toolchainCommand = (name: string): string => {
+  const toolchain = TOOLCHAINS[name];
+  return toolchain ? `\`${toolchain.command}\`${toolchain.limit ? ` (${toolchain.limit})` : ""}` : `\`${name === "python" ? "python3" : name}\``;
+};
 
 /**
  * Leveret's standing instructions: the same for every phase of every review, short, and only what holds
@@ -64,7 +67,7 @@ export function standingInstructions(docs: readonly string[], web: "on" | "off" 
     "- Use Leveret's `leveret_*` MCP tools for review evidence; their paths are relative to the checkout root, without the `project/` prefix.",
     "- Submit results only through `leveret_submit_phase`, never as assistant text.",
     ...(docs.length ? [`- Local documentation, read-only, is under \`docs/\`: ${[...docs].sort().map((name) => `\`docs/${name}/\``).join(", ")}.${web === "off" ? "" : " Prefer it over the web for what it covers."}`] : []),
-    `- Runtimes on PATH: ${["node", ...toolchains.map(toolchainCommand)].map((command) => `\`${command}\``).join(", ")}. You may build the project and run its tests: this container is a sandbox. The runtimes are read-only and so is the checkout: copy the project under your home or \`/tmp\` when its build writes into it, and install packages or virtual environments there too.${web === "off" ? " Package registries are out of reach, so only dependencies the checkout or the runtimes already hold are available." : ""}`,
+    `- Runtimes on PATH: ${["`node`", ...toolchains.map(toolchainCommand)].join(", ")}. You may build the project and run its tests: this container is a sandbox. The runtimes are read-only and so is the checkout: copy the project under your home or \`/tmp\` when its build writes into it, and install packages or virtual environments there too.${web === "off" ? " Package registries are out of reach, so only dependencies the checkout or the runtimes already hold are available." : ""}`,
     ...(web === "off" ? ["- Web access is off for this review: no web search or fetch, and no host but the model provider is reachable. Do not try to look anything up online; work from the checkout, Leveret's tools and any local documentation, and say what you could not verify."] : []),
     "",
   ].join("\n");

@@ -1,7 +1,7 @@
 import { execFile, spawn, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { accessSync, constants, existsSync } from "node:fs";
-import { chmod, chown, lchown, lstat, mkdir, readdir, realpath, stat } from "node:fs/promises";
+import { chmod, chown, lchown, lstat, mkdir, readdir, realpath, stat, writeFile } from "node:fs/promises";
 import { networkInterfaces } from "node:os";
 import { delimiter, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -29,6 +29,9 @@ export const CONTAINER_HOSTNAME = "leveret";
  * review-start containers mount it whole; a harness container mounts its version's CLI paths from it read-only.
  */
 export const CLI_VOLUME = "leveret-harness-cli";
+/** The volume holding Serena, its language servers, their toolchains and the scan engines (`leveret-serena install`); harness containers mount it too. */
+export const TOOLS_VOLUME = "leveret-tools";
+
 /** Leveret's package (dist/, node_modules/ and package.json) is mounted here read-only, not baked into the image. */
 export const LEVERET_PACKAGE_MOUNT = "/opt/leveret";
 /** The package root: two levels above this module, in src/ and dist/ alike. */
@@ -262,7 +265,7 @@ export function runArgs(spec: ContainerSpec): string[] {
     ...volume(spec.nodeModules, `${LEVERET_PACKAGE_MOUNT}/node_modules`, true),
     ...volume(join(spec.packageDir, "package.json"), `${LEVERET_PACKAGE_MOUNT}/package.json`, true),
     // The toolchains the reviewed project's tests may need; the values are paths and switches, no secrets.
-    ...(spec.tools ? ["--mount", `type=volume,src=${TOOLS_VOLUME},dst=${LSP_ROOT},readonly`, ...Object.entries(spec.tools).flatMap(([name, value]) => ["-e", `${name}=${value}`])] : []),
+    ...(spec.tools ? [...TOOLS_MOUNT, ...Object.entries(spec.tools).flatMap(([name, value]) => ["-e", `${name}=${value}`])] : []),
     spec.image, "sleep", "infinity",
   ];
 }
@@ -278,7 +281,8 @@ export function harnessToolsEnvironment(web: "on" | "off"): Record<string, strin
     delete env.GOPROXY;
     delete env.CARGO_NET_OFFLINE;
   }
-  return { ...env, CARGO_HOME: `${CONTAINER_HOME}/.cargo`, PATH: `${CONTAINER_HOME}/.local/bin:${env.PATH}` };
+  // Go makes its module cache read-only, which would stop the run directory's removal.
+  return { ...env, CARGO_HOME: `${CONTAINER_HOME}/.cargo`, GOFLAGS: "-modcacherw", PATH: `${CONTAINER_HOME}/.local/bin:${env.PATH}` };
 }
 
 /**
@@ -286,19 +290,21 @@ export function harnessToolsEnvironment(web: "on" | "off"): Record<string, strin
  * `python` (`PYTHON_LINK`) and `uv`. None without the volume, or when it cannot be read: the harness runs without them.
  */
 export async function availableToolchains(runtime: ContainerRuntime, image = LEVERET_IMAGE): Promise<string[]> {
+  if (!(await toolsVolumeExists(runtime))) return [];
   const commands: Record<string, string> = {
     ...Object.fromEntries(Object.entries(TOOLCHAINS).map(([name, toolchain]) => [name, `${toolchain.path[0]}/${toolchain.command}`])),
     python: PYTHON_LINK,
     uv: `${LSP_ROOT}/bin/uv`,
   };
-  if (!(await toolsVolumeExists(runtime))) return [];
   const found = await runtimeCall(runtime, [
-    "run", "--rm", "--pull", "never", "--network", "none", "--mount", `type=volume,src=${TOOLS_VOLUME},dst=${LSP_ROOT},readonly`, image,
+    "run", "--rm", "--pull", "never", "--network", "none", ...TOOLS_MOUNT, image,
     "sh", "-c", 'for command; do [ ! -x "$command" ] || echo "$command"; done', "sh", ...Object.values(commands),
   ]).catch(() => "");
   const present = found.split("\n");
   return Object.keys(commands).filter((name) => present.includes(commands[name]!));
 }
+
+const TOOLS_MOUNT = ["--mount", `type=volume,src=${TOOLS_VOLUME},dst=${LSP_ROOT},readonly`];
 
 /** A missing named volume would be created empty by a `run` that mounts it. */
 const toolsVolumeExists = (runtime: ContainerRuntime): Promise<boolean> => runtimeCall(runtime, ["volume", "inspect", TOOLS_VOLUME]).then(() => true, () => false);
@@ -494,6 +500,9 @@ export async function startContainer(options: StartContainerOptions): Promise<Co
   if (web === "off" && identity.user.split(":")[0] === String(PROXY_UID)) {
     throw new Error(`the harness would run as uid ${PROXY_UID}, the egress proxy's: run Leveret as another user to review without web access`);
   }
+  const tools = await toolsVolumeExists(runtime) ? harnessToolsEnvironment(web) : undefined;
+  // A login shell (`bash -lc`) resets PATH from /etc/profile, then reads this.
+  if (tools) await writeFile(join(run.home, ".profile"), `export PATH='${tools.PATH}'\n`, { mode: 0o644 });
   if (identity.owner) {
     // A mount shows its source directory's own mode: the checkout and docs are not Leveret's to hand over.
     for (const path of [run.checkout, ...Object.values(run.docs)]) {
@@ -520,7 +529,7 @@ export async function startContainer(options: StartContainerOptions): Promise<Co
     user: identity.user,
     nodeModules: await realpath(join(packageDir, "node_modules")),
     cli,
-    ...(await toolsVolumeExists(runtime) ? { tools: harnessToolsEnvironment(web) } : {}),
+    ...(tools ? { tools } : {}),
     limits: withDefaultCpus(options.limits ?? DEFAULT_CONTAINER_LIMITS, identity.cpus),
   };
   const allow = web === "off" ? [...HARNESS_PROVIDER_HOSTS[options.harness], ...(options.allow ?? [])] : undefined;
@@ -550,9 +559,6 @@ export async function startContainer(options: StartContainerOptions): Promise<Co
   }
   return { runtime, name: spec.name, launcher: containerLauncher(spec), ...(identity.owner ? { owner: identity.owner } : {}), ...(allow ? { egress: { allow } } : {}), stop };
 }
-
-/** The volume holding Serena, its language servers, their toolchains and the scan engines (`leveret-serena install`). */
-export const TOOLS_VOLUME = "leveret-tools";
 
 /** Where Serena sees the project inside its container: `cp --parents` keeps the checkout's mount path under it. */
 export const SERENA_PROJECT = "/tmp/leveret-project/leveret-checkout";
@@ -610,7 +616,7 @@ export async function startSerenaContainer(runtime: ContainerRuntime, options: {
       // Language servers keep caches and unpack helpers under /tmp (the home), and some run what they unpack there.
       "--read-only", "--tmpfs", "/tmp:size=4g,exec", "--pids-limit", "2048",
       "--memory", limits.memory, "--memory-swap", limits.memory, ...(limits.cpus ? ["--cpus", limits.cpus] : []),
-      "--mount", `type=volume,src=${TOOLS_VOLUME},dst=/lsp,readonly`,
+      ...TOOLS_MOUNT,
       ...volume(options.checkout, "/leveret-checkout", true),
       ...volume(options.configDir, "/config", true),
       LEVERET_IMAGE, "sleep", "infinity",

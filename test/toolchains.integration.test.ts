@@ -62,6 +62,11 @@ describe.skipIf(!runtime)("toolchains in a harness container", () => {
     expect(result.output).toMatch(/^1\n\(3, 13\)\nuv /);
   });
 
+  it.skipIf(!toolchains.includes("go"))("keeps the toolchains on PATH in a login shell", async () => {
+    const result = await sh("bash -lc 'command -v go'");
+    expect(result.output.trim()).toBe("/lsp/toolchains/go/bin/go");
+  });
+
   it.skipIf(!toolchains.includes("java"))("runs java", async () => {
     const result = await sh("java -version");
     expect(result.code, result.output).toBe(0);

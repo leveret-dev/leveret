@@ -1602,6 +1602,7 @@ export async function runReview(options: ReviewOptions): Promise<void> {
         sandbox: "container",
         harness_image: LEVERET_IMAGE,
         harness_clis: clis,
+        toolchains,
         web: Object.fromEntries(recorded.map((agent) => [agent, web[agent]!.web])),
         egress_allowlist: egressAllowlist ?? null,
         docs: docNames,
