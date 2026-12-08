@@ -118,7 +118,7 @@ describe.skipIf(!runtime)("leveret_probe in the project container", () => {
     }
   });
 
-  it("links a clone's git directory read-only, and mounts no linked worktree's shared one", async () => {
+  it("copies a clone's git state writable, borrowing its objects, and mounts no linked worktree's shared one", async () => {
     const root = engineTmp(join(tmpdir(), "leveret-project-git-"));
     const git = (cwd: string, ...args: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...args], { cwd, stdio: "pipe" }).toString();
     try {
@@ -132,13 +132,26 @@ describe.skipIf(!runtime)("leveret_probe in the project container", () => {
       git(main, "worktree", "add", "-q", join(root, "wt"));
       execFileSync("chmod", ["-R", "a+rX", root]);
       const head = git(main, "rev-parse", "HEAD").trim();
-      const clone = await runProjectCommand(main, { command: "git", args: ["rev-parse", "HEAD"], cwd: "", timeoutMs: 30_000, maxBuffer: 1 << 20, reportMaxBytes: 1 }, runtime);
-      expect(clone.result).toMatchObject({ code: 0, stdout: `${head}\n` });
+      const script = "git rev-parse HEAD && echo y >> f && git -c user.name=t -c user.email=t@t commit -qam c2 && git cat-file -t HEAD~1 && test ! -L .git";
+      const clone = await runProjectCommand(main, { command: "sh", args: ["-c", script], cwd: "", timeoutMs: 30_000, maxBuffer: 1 << 20, reportMaxBytes: 1 }, runtime);
+      expect(clone.result).toMatchObject({ code: 0, stdout: `${head}\ncommit\n` });
+      expect(git(main, "rev-parse", "HEAD").trim()).toBe(head);
       const worktree = await runProjectCommand(join(root, "wt"), { command: "sh", args: ["-c", `cat ${join(main, ".git", "config")}; git config --get-regexp extraheader; cat f`], cwd: "", timeoutMs: 30_000, maxBuffer: 1 << 20, reportMaxBytes: 1 }, runtime);
       expect(worktree.result.stdout).toBe("x\n");
       expect(worktree.result.stderr).not.toContain("FAKE");
     } finally {
       rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  // As root, commands run as another uid, which cannot read a 0600 file.
+  it.skipIf(process.getuid?.() !== 0)("skips what the sandbox's uid cannot read, and says so", async () => {
+    writeFileSync(join(repo, "private.key"), "k\n", { mode: 0o600 });
+    try {
+      const result = payload(await probe("unreadable", { command: "sh", args: ["-c", "test ! -e private.key && test -x sub/run.sh"] }));
+      expect(result).toMatchObject({ code: 0, copy_errors: expect.stringContaining("private.key") });
+    } finally {
+      rmSync(join(repo, "private.key"));
     }
   });
 
@@ -163,7 +176,7 @@ describe.skipIf(!runtime)("leveret_probe in the project container", () => {
     const long = payload(await probe("long", { command: "sh", args: ["-c", "yes x | head -c 70000 > big.xml"], report: "big.xml" }));
     expect(long.report).toMatchObject({ path: "big.xml", truncated: true });
     expect(long.report.content).toHaveLength(64 * 1024);
-    expect(payload(await probe("noreport", { command: "true", report: "missing.xml" })).report).toMatchObject({ path: "missing.xml", error: expect.stringMatching(/No such file/) });
+    expect(payload(await probe("noreport", { command: "true", report: "missing.xml" })).report).toMatchObject({ path: "missing.xml", error: "not a regular file" });
 
     const timeout = payload(await probe("timeout", { command: "sleep", args: ["30"], timeout_ms: 500 }));
     expect(timeout).toMatchObject({ outcome: "timed-out", timed_out: true });

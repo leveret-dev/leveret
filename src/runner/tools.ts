@@ -394,7 +394,7 @@ export async function buildLeveretTools(options: LeveretToolsOptions): Promise<L
         const report = params.report === undefined ? undefined : resolve(repo, params.report);
         if (report !== undefined && !pathIsInside(repo, report)) throw new Error("probe report must stay inside the reviewed checkout");
         const startedAt = Date.now();
-        const { result, report: written } = await runProjectCommand(repo, {
+        const { result, toolchains, copyErrors, report: written } = await runProjectCommand(repo, {
           command,
           args: params.args ?? [],
           cwd: relative(repo, cwd),
@@ -421,6 +421,8 @@ export async function buildLeveretTools(options: LeveretToolsOptions): Promise<L
             stdout: stdout.truncated || result.stdoutTruncated === true,
             stderr: stderr.truncated || result.stderrTruncated === true,
           },
+          ...(copyErrors ? { copy_errors: copyErrors } : {}),
+          ...(toolchains ? {} : { toolchains: "unavailable: no leveret-tools volume, only node is on PATH" }),
           ...(written ? { report: "error" in written ? written : presentReport(written) } : {}),
         }, { timedOut, nonzeroExit: !timedOut && !result.signal && result.code !== 0 });
       },

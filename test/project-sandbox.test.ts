@@ -42,9 +42,10 @@ esac
   });
 
   it("starts it offline, confined and limited, with only the checkout mounted and no host environment", async () => {
-    const { result, report } = await runProjectCommand(repo, { command: "pytest", args: ["-q"], cwd: "sub", timeoutMs: 10_000, maxBuffer: 1 << 20, report: "r.xml", reportMaxBytes: 10 }, "docker");
+    const { result, report, toolchains } = await runProjectCommand(repo, { command: "pytest", args: ["-q"], cwd: "sub", timeoutMs: 10_000, maxBuffer: 1 << 20, report: "r.xml", reportMaxBytes: 10 }, "docker");
     expect(result).toMatchObject({ code: 0, stdout: "ran\n" });
     expect(report).toEqual({ path: "r.xml", content: "abc", bytes: 3 });
+    expect(toolchains).toBe(true);
     const calls = readFileSync(log, "utf8").trim().split("\n").map((line) => line.split("\0").slice(0, -1));
     const run = calls.find((call) => call[0] === "run")!;
     const value = (flag: string) => run.flatMap((arg, i) => (arg === flag ? [run[i + 1]] : []));

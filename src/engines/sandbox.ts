@@ -180,14 +180,23 @@ const PROJECT_SOURCE = "/checkout";
 export const PROJECT_COPY = "/tmp/project";
 
 /**
- * Copies the checkout to "$1", except a `.git` directory, which can be far larger than the files (a full clone's
- * history) and is linked read-only instead. A linked worktree's `.git` file is copied: its git directory is not mounted.
+ * Copies the checkout to "$1", skipping what the sandbox's uid cannot read (cp reports it on stderr). A `.git` directory is copied without its objects, which can be far larger than the
+ * files (a full clone's history): the copy borrows them read-only as alternates, and writes new ones of its own. A
+ * linked worktree's `.git` file is copied as it is: its git directory is not mounted.
  */
-const PROJECT_COPY_SCRIPT = `mkdir -p "$HOME" "$1" && cd ${PROJECT_SOURCE} && for f in .[!.]* ..?* *; do
-  { [ -e "$f" ] || [ -L "$f" ]; } || continue
-  if [ "$f" = .git ] && [ -d .git ] && [ ! -L .git ]; then ln -s ${PROJECT_SOURCE}/.git "$1/.git" || exit
-  else cp -R --preserve=mode,timestamps -- "$f" "$1/" || exit; fi
-done`;
+const PROJECT_COPY_SCRIPT = `copy() {
+  for f in "$1"/.[!.]* "$1"/..?* "$1"/*; do
+    { [ -e "$f" ] || [ -L "$f" ]; } || continue
+    [ "\${f##*/}" = "$3" ] || cp -R --preserve=mode,timestamps -- "$f" "$2/" || :
+  done
+}
+mkdir -p "$HOME" "$1" || exit
+copy ${PROJECT_SOURCE} "$1" .git
+if [ -d ${PROJECT_SOURCE}/.git ] && [ ! -L ${PROJECT_SOURCE}/.git ]; then
+  mkdir -p "$1/.git/objects/info" && copy ${PROJECT_SOURCE}/.git "$1/.git" objects && echo ${PROJECT_SOURCE}/.git/objects > "$1/.git/objects/info/alternates"
+elif [ -e ${PROJECT_SOURCE}/.git ] || [ -L ${PROJECT_SOURCE}/.git ]; then
+  cp -R --preserve=mode,timestamps -- ${PROJECT_SOURCE}/.git "$1/"
+fi`;
 
 /** A project command's environment: the tools volume's toolchains, offline, with a home and caches in /tmp. */
 const PROJECT_ENVIRONMENT: Readonly<Record<string, string>> = {
@@ -195,7 +204,7 @@ const PROJECT_ENVIRONMENT: Readonly<Record<string, string>> = {
   HOME: "/tmp/home",
   XDG_CACHE_HOME: "/tmp/home/.cache",
   CARGO_HOME: "/tmp/home/.cargo",
-  // The linked .git belongs to another uid than the copy's.
+  // The borrowed objects belong to another uid than the copy's.
   GIT_CONFIG_COUNT: "1",
   GIT_CONFIG_KEY_0: "safe.directory",
   GIT_CONFIG_VALUE_0: "*",
@@ -225,6 +234,10 @@ export interface ProjectCommand {
 
 export interface ProjectCommandResult {
   result: ExecResult;
+  /** False without the tools volume: only the image's runtimes (node) are on PATH. */
+  toolchains: boolean;
+  /** What copying the checkout reported (files it could not read, a full /tmp), bounded; empty when nothing. */
+  copyErrors: string;
   /** The report's first `reportMaxBytes` bytes and its whole size, or why it could not be read. */
   report?: { path: string; content: string; bytes: number } | { path: string; error: string };
 }
@@ -245,11 +258,9 @@ export async function runProjectCommand(checkout: string, request: ProjectComman
   if (unreadable) throw new Error(unreadable);
   request.signal?.throwIfAborted();
   const name = `leveret-project-${randomBytes(6).toString("hex")}`;
-  const untrack = trackContainer(name, chosen);
-  // Once: a later call would return before an abort's removal finished.
-  let removal: Promise<void> | undefined;
-  const remove = () => (removal ??= untrack());
-  const abort = () => void remove();
+  const remove = trackContainer(name, chosen);
+  // Ends the command now; the container stays tracked, so the removal below still runs once it exists.
+  const abort = () => void runtimeCall(chosen, ["rm", "-f", name]).catch(() => {});
   request.signal?.addEventListener("abort", abort, { once: true });
   try {
     await runtimeCall(chosen, [
@@ -258,19 +269,22 @@ export async function runProjectCommand(checkout: string, request: ProjectComman
       ...environmentArgs(PROJECT_ENVIRONMENT),
       LEVERET_IMAGE, "sleep", "infinity",
     ]);
+    // An abort while the container was being created found none to remove.
+    request.signal?.throwIfAborted();
     const copy = await run(chosen, ["exec", name, "sh", "-c", PROJECT_COPY_SCRIPT, "sh", PROJECT_COPY], "/", { ...runtimeEnv, timeoutMs: PROJECT_COPY_TIMEOUT_MS });
     if (copy.code !== 0) throw new Error(`copying the checkout into the project container failed${copy.timedOut ? " (timed out)" : ""}: ${copy.stderr.trim().slice(0, 500)}`);
+    const copyErrors = copy.stderr.trim().slice(0, 2000);
     const result = await runStreaming(chosen, ["exec", "-w", posix.join(PROJECT_COPY, request.cwd), name, request.command, ...request.args], "/", {
       ...runtimeEnv, timeoutMs: request.timeoutMs, maxBuffer: request.maxBuffer,
     });
-    if (request.report === undefined) return { result };
+    if (request.report === undefined) return { result, toolchains: tools, copyErrors };
     const path = request.report;
-    if (result.timedOut) return { result, report: { path, error: "not read: the command timed out" } };
-    // The size first, on a line of its own, then the bounded content.
-    const report = await run(chosen, ["exec", name, "sh", "-c", 'wc -c < "$1" && head -c "$2" -- "$1"', "sh", posix.join(PROJECT_COPY, path), String(request.reportMaxBytes)], "/", { ...runtimeEnv, timeoutMs: 30_000 });
-    if (report.code !== 0) return { result, report: { path, error: report.stderr.trim().slice(0, 500) || `exit ${report.code}` } };
+    if (result.timedOut) return { result, toolchains: tools, copyErrors, report: { path, error: "not read: the command timed out" } };
+    // The size first, on a line of its own, then the bounded content; a FIFO would block the read.
+    const report = await run(chosen, ["exec", name, "sh", "-c", '[ -f "$1" ] || { echo "not a regular file" >&2; exit 1; }; wc -c < "$1" && head -c "$2" -- "$1"', "sh", posix.join(PROJECT_COPY, path), String(request.reportMaxBytes)], "/", { ...runtimeEnv, timeoutMs: 30_000 });
+    if (report.code !== 0) return { result, toolchains: tools, copyErrors, report: { path, error: report.timedOut ? "reading it timed out" : report.stderr.trim().slice(0, 500) || `exit ${report.code}` } };
     const newline = report.stdout.indexOf("\n");
-    return { result, report: { path, content: report.stdout.slice(newline + 1), bytes: Number(report.stdout.slice(0, newline)) } };
+    return { result, toolchains: tools, copyErrors, report: { path, content: report.stdout.slice(newline + 1), bytes: Number(report.stdout.slice(0, newline)) } };
   } finally {
     request.signal?.removeEventListener("abort", abort);
     await remove();
