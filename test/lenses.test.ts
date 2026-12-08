@@ -78,8 +78,8 @@ describe("the pre-walk", () => {
 });
 
 describe("lens brief", () => {
-  it("tells selection how many reports the host's scan made, findings and reminders after suppression", () => {
-    expect(engineReportsText({ leads: { totalAfterSuppression: 7 } })).toBe("## Engine reports (the host's own scan of the whole change)\n\n7 reports: the inventory of the `static-analysis` lens.");
+  it("tells selection how many distinct reports the host's scan made, findings and reminders after suppression", () => {
+    expect(engineReportsText({ leads: { totalAfterSuppression: 7, deduplicated: 2 } })).toBe("## Engine reports (the host's own scan of the whole change)\n\n5 reports: the inventory of the `static-analysis` lens.");
   });
 
   it("keeps a hostile path on its own line, so it cannot forge the trusted rulings", () => {

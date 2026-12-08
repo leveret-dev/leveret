@@ -3,10 +3,10 @@
 **What correct means.** Every report that Leveret's engines make on the change is settled against the code: what
 it points at is a defect the change introduces or makes worse, or it is not, and the reason is written down.
 
-This is the only lens that sees the engines' output. Get it with `leveret_scan`, passing the changed files the
-brief lists as `files` (a few at a time on a large change, so that no result is too long to read whole). It
-scans them against the change's base and returns the findings the change introduced, reminders of existing
-findings next to the changed lines, and each engine's status. An engine matches patterns and knows nothing of
+This is the only lens that sees the engines' output. Get it with one call to `leveret_scan` without `files`: it
+scans the whole change against its base and returns the findings the change introduced, reminders of existing
+findings next to the changed lines, and each engine's status. When the brief assigns only some of the changed
+files, the reports on the other files are outside the review: leave them out of the inventory. An engine matches patterns and knows nothing of
 the code's intent: a report is a lead, never a verdict, and a clean scan says nothing about the code.
 
 ## Inventory
