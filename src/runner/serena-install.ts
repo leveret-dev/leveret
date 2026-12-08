@@ -8,7 +8,7 @@ import { stringify } from "yaml";
 import { isEntryPoint } from "../path.js";
 import { ENGINE_CHECK_SCRIPT, ENGINE_ENVIRONMENT, ENGINE_TOOLS, engineInstallScript } from "../engines/catalog.js";
 import { containerIdentity, LEVERET_IMAGE, TOOLS_VOLUME, resolveSandbox, runtimeCall, type ContainerRuntime } from "./container.js";
-import { describeServer, LSP_ROOT, TOOLS_MANIFEST, PYPI_SERVERS, SERENA_VERSION, selectServers, TOOLCHAINS, toolchainEnvironment, type SerenaServer } from "./serena-catalog.js";
+import { describeServer, LSP_ROOT, TOOLS_MANIFEST, PYPI_SERVERS, PYTHON_LINK, SERENA_VERSION, selectServers, TOOLCHAINS, toolchainEnvironment, type SerenaServer } from "./serena-catalog.js";
 import { SERENA_SERVERS } from "./serena-servers.js";
 import { connectSerenaContainer, parseSerenaManifest, serenaReviewConfig, type SerenaManifest } from "./serena.js";
 
@@ -63,6 +63,8 @@ mkdir -p ${LSP_ROOT}/home/language_servers
 [ -x ${LSP_ROOT}/bin/uv ] || curl -fsSL https://astral.sh/uv/install.sh | env UV_INSTALL_DIR=${LSP_ROOT}/bin UV_NO_MODIFY_PATH=1 sh >&2
 [ -x ${LSP_ROOT}/serena/bin/python ] || ${LSP_ROOT}/bin/uv venv -q --managed-python --python 3.13 ${LSP_ROOT}/serena >&2
 ${LSP_ROOT}/bin/uv pip install -q --python ${LSP_ROOT}/serena/bin/python "serena-agent==$LEVERET_SERENA_VERSION" >&2
+# Harness containers run this as python3; a failure leaves them without Python, not the install failed.
+ln -sfn "$(${LSP_ROOT}/bin/uv python find --managed-python --no-project 3.13)" ${PYTHON_LINK} || echo "linking python3 failed" >&2
 for script in /fixtures/.toolchains/*.sh; do
   [ -e "$script" ] || continue
   echo "installing toolchain $(basename "$script" .sh)" >&2

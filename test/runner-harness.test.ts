@@ -72,6 +72,7 @@ function fakeReviewContainer() {
       start: fakeStartContainer(runs),
       clis: async () => ({}),
       limits: async (_runtime: unknown, limits: { memory: string; cpus?: string }) => limits,
+      toolchains: async () => ["go", "python"],
       serena: async (): Promise<SerenaBridge> => { throw new Error("no Serena in tests"); },
     },
   };
@@ -1218,15 +1219,18 @@ describe("runReview with a scripted harness", () => {
       const runtimeDir = scratch("leveret-runner-runtime-");
       const harness = scripted(reviewer);
       const fake = fakeReviewContainer();
+      const standing: string[] = [];
       let output = "";
       await runReview({
         runtimeDir,
         env: { PATH: process.env.PATH, LEVERET_REPO: repo, LEVERET_BASE: base, CODEX_API_KEY: "test-key" },
         argv: ["--discovery-mode", mode, "--model", "gpt-test", "--effort", "low"],
         factory: () => harness,
-        container: fake.container,
+        // Codex reads the standing instructions from work/AGENTS.md: they name the probed toolchains.
+        container: { ...fake.container, start: async (options) => { standing.push(readFileSync(join(options.run.work, "AGENTS.md"), "utf8")); return fake.container.start(options); } },
         write: (text) => { output += text; },
       });
+      expect(standing[0]).toContain("Runtimes on PATH: `node`, `go`, `python3`.");
       const result = JSON.parse(output);
       const phases = mode === "single" ? ["review", "verify"] : ["discovery-correctness", "discovery-test-honesty", "discovery-contract-operability", "verify"];
       expect(result.verdicts.map((verdict: { id: string }) => verdict.id)).toContain(mode === "single" ? "R1" : "correctness:R1");
@@ -1236,7 +1240,7 @@ describe("runReview with a scripted harness", () => {
         client: "leveret-runner",
         harness: "codex",
         harnesses: ["codex"],
-        sandbox: { level: "container", runtime: "docker" },
+        sandbox: { level: "container", runtime: "docker", toolchains: ["go", "python"] },
         model: "codex/gpt-test",
         thinking: "low",
         model_routing: { schema: "leveret.model-routing/v3", routes: { verifier: { harness: "codex", model: "gpt-test", effort: "low" } } },

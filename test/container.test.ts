@@ -4,7 +4,7 @@ import { lstat, mkdtemp, readdir, readFile, readlink, stat } from "node:fs/promi
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { CONTAINER_UID, containerIdentity, containerLimits, containerLauncher, effectiveLimits, EGRESS_PROXY_ENV, egressProxyArgs, execArgs, LEVERET_IMAGE, LEVERET_PACKAGE_DIR, netLockArgs, PROXY_UID, resolveSandbox, runArgs, TOOLS_VOLUME, SERENA_SETUP, shareWithContainer, startContainer, startSerenaContainer, type ContainerLimits, type ContainerSpec } from "../src/runner/container.js";
+import { availableToolchains, CONTAINER_UID, containerIdentity, containerLimits, containerLauncher, effectiveLimits, EGRESS_PROXY_ENV, egressProxyArgs, execArgs, harnessToolsEnvironment, LEVERET_IMAGE, LEVERET_PACKAGE_DIR, netLockArgs, PROXY_UID, resolveSandbox, runArgs, TOOLS_VOLUME, SERENA_SETUP, shareWithContainer, startContainer, startSerenaContainer, type ContainerLimits, type ContainerSpec } from "../src/runner/container.js";
 import { HarnessPool } from "../src/runner/runner.js";
 import { ScriptedHarness } from "./scripted-harness.js";
 import { HARNESS_CLI_PATHS, HARNESS_PROVIDER_HOSTS, HARNESS_SETTINGS_DIR, harnessEnv } from "../src/runner/harness-env.js";
@@ -99,6 +99,20 @@ describe("prepareRun", () => {
     expect(text).not.toMatch(/web access is off/i);
   });
 
+  it("names the runtimes on PATH for analysis only, never running the project's code, and says when registries are out of reach", async () => {
+    const text = standingInstructions([], "on", ["go", "java", "python", "uv"]);
+    expect(text).toContain("Runtimes on PATH: `node`, `go`, `java`, `python3`, `uv`.");
+    expect(text).toMatch(/Never run the project's tests, builds or scripts/);
+    expect(text).not.toMatch(/may (build|run)/);
+    expect(text).not.toMatch(/registries/);
+    expect(standingInstructions([])).toContain("Runtimes on PATH: `node`.");
+    expect(standingInstructions([], "off", ["python"])).toMatch(/Package registries are out of reach/);
+    const checkout = await mkdtemp(join(tmpdir(), "leveret-checkout-"));
+    const run = await prepareRun({ harness: "codex", checkout, toolchains: ["rust"] });
+    runs.push(run);
+    expect(await readFile(join(run.work, "AGENTS.md"), "utf8")).toContain("Runtimes on PATH: `node`, `cargo`.");
+  });
+
   it("tells an agent without web access so, and points it at the docs instead", async () => {
     const text = standingInstructions(["node"], "off");
     expect(text).toMatch(/Web access is off/);
@@ -185,7 +199,7 @@ describe("container argv", () => {
     expect(runArgs(spec)).toEqual([
       "run", "-d", "--rm", "--init", "--pull", "never", "--name", "leveret-abc", "--hostname", "leveret",
       "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--user", "1000:1000",
-      "--read-only", "--tmpfs", "/tmp:size=1g", "--pids-limit", "1024",
+      "--read-only", "--tmpfs", "/tmp:size=1g,exec", "--pids-limit", "1024",
       "--memory", "3g", "--memory-swap", "3g", "--cpus", "1.5",
       "-v", "/tmp/leveret-run-1/home:/home/leveret",
       "-v", "/tmp/leveret-run-1/home/.claude:/home/leveret/.claude",
@@ -201,6 +215,22 @@ describe("container argv", () => {
       "leveret-claude:1", "sleep", "infinity",
     ]);
     expect(runArgs({ ...spec, runtime: "podman", keepId: true })).toContain("keep-id");
+  });
+
+  it("mounts the tools volume read-only with the toolchains' environment, offline only without web access", () => {
+    const argv = runArgs({ ...spec, tools: { PATH: "/a:/b", JAVA_HOME: "/lsp/toolchains/java" } });
+    expect(argv.slice(-9)).toEqual([
+      "--mount", `type=volume,src=${TOOLS_VOLUME},dst=/lsp,readonly`, "-e", "PATH=/a:/b", "-e", "JAVA_HOME=/lsp/toolchains/java",
+      "leveret-claude:1", "sleep", "infinity",
+    ]);
+    const on = harnessToolsEnvironment("on");
+    expect(on.PATH).toMatch(/^\/home\/leveret\/\.local\/bin:\/lsp\/bin:/);
+    expect(on.PATH).toContain("/lsp/toolchains/go/bin");
+    expect(on).toMatchObject({ JAVA_HOME: "/lsp/toolchains/java", GOROOT: "/lsp/toolchains/go", CARGO_HOME: "/home/leveret/.cargo", GOFLAGS: "-modcacherw" });
+    expect(on).not.toHaveProperty("GOPROXY");
+    expect(on.GOTOOLCHAIN).toBe("local");
+    expect(on).not.toHaveProperty("CARGO_NET_OFFLINE");
+    expect(harnessToolsEnvironment("off")).toMatchObject({ RUSTUP_TOOLCHAIN: "stable", GOPROXY: "off", CARGO_NET_OFFLINE: "true", CARGO_HOME: "/home/leveret/.cargo" });
   });
 
   it("bounds memory at 4g, and CPUs only by default, unless LEVERET_CONTAINER_MEMORY and LEVERET_CONTAINER_CPUS say otherwise", () => {
@@ -301,6 +331,8 @@ case "$1 $2" in
   "image inspect") if [ -n "\${FAKE_IMAGE_ERROR:-}" ]; then echo "$FAKE_IMAGE_ERROR" >&2; exit 1; fi; echo "[]" ;;
   "info --format") case "$3" in *CPU*) echo "\${FAKE_CPUS:-1}" ;; *) echo "$FAKE_INFO" ;; esac ;;
   "run -d") echo 0123abcd ;;
+  "volume inspect") [ -z "\${FAKE_NO_TOOLS:-}" ] || { echo "no such volume" >&2; exit 1; } ;;
+  "run --rm") case "$*" in *"dst=/lsp,readonly"*"for command"*) [ -z "\${FAKE_PROBE_ERROR:-}" ] || { echo "probe failed" >&2; exit 1; }; printf '%s\n' \${FAKE_TOOLS:-} ;; esac ;;
   "exec --user") case "$*" in *memory.max*) echo "\${FAKE_MEMORY_MAX:-1048576}"; exit 0 ;; esac
     if [ -n "\${FAKE_EXEC_ERROR:-}" ]; then echo "$FAKE_EXEC_ERROR" >&2; exit 1; fi ;;
 esac
@@ -321,7 +353,7 @@ esac
     Object.assign(process.env, { PATH: `${fake}:${saved.PATH}`, FAKE_RUNTIME_LOG: log, FAKE_INFO: '["name=seccomp,profile=builtin"]', FAKE_IMAGE_ERROR: "", FAKE_EXEC_ERROR: "" });
   });
   afterEach(() => {
-    for (const name of ["PATH", "FAKE_RUNTIME_LOG", "FAKE_INFO", "FAKE_CPUS", "FAKE_MEMORY_MAX", "FAKE_IMAGE_ERROR", "FAKE_EXEC_ERROR"]) {
+    for (const name of ["PATH", "FAKE_RUNTIME_LOG", "FAKE_INFO", "FAKE_CPUS", "FAKE_MEMORY_MAX", "FAKE_IMAGE_ERROR", "FAKE_EXEC_ERROR", "FAKE_NO_TOOLS", "FAKE_TOOLS", "FAKE_PROBE_ERROR"]) {
       if (saved[name] === undefined) delete process.env[name];
       else process.env[name] = saved[name];
     }
@@ -485,6 +517,28 @@ esac
     writeFileSync(log, "");
     await (await startContainer({ runtime: "docker", harness: "codex", run: await newRun(), packageDir: pkg })).stop();
     expect(calls().find((line) => line.startsWith("run -d"))).not.toContain("leveret-harness-cli");
+  });
+
+  it("mounts the tools volume when it exists, starts without it otherwise, and lists the toolchains it holds", async () => {
+    await (await startContainer({ runtime: "docker", harness: "codex", run: await newRun(), packageDir: pkg, web: "off" })).stop();
+    const start = calls().find((line) => line.startsWith("run -d"))!;
+    expect(start).toContain(`--mount type=volume,src=${TOOLS_VOLUME},dst=/lsp,readonly -e `);
+    expect(start).toContain(" -e PATH=/home/leveret/.local/bin:/lsp/bin:");
+    expect(start).toContain("-e GOPROXY=off");
+    // A login shell's /etc/profile resets PATH; the home's .profile puts the toolchains back.
+    expect(readFileSync(join(runs.at(-1)!.home, ".profile"), "utf8")).toMatch(/^export PATH='\/home\/leveret\/\.local\/bin:\/lsp\/bin:.*':"\$PATH"\n$/);
+    process.env.FAKE_TOOLS = "/lsp/toolchains/go/bin/go /lsp/bin/python3 /lsp/bin/uv";
+    expect(await availableToolchains("docker")).toEqual(["go", "python", "uv"]);
+    process.env.FAKE_PROBE_ERROR = "1";
+    await expect(availableToolchains("docker")).rejects.toThrow(/probe failed/);
+    delete process.env.FAKE_PROBE_ERROR;
+    process.env.FAKE_NO_TOOLS = "1";
+    writeFileSync(log, "");
+    await (await startContainer({ runtime: "docker", harness: "codex", run: await newRun(), packageDir: pkg })).stop();
+    expect(calls().find((line) => line.startsWith("run -d"))).not.toContain(TOOLS_VOLUME);
+    expect(await availableToolchains("docker")).toEqual([]);
+    // Nothing that would create the volume empty.
+    expect(calls().filter((line) => line.startsWith("run --rm") && line.includes(TOOLS_VOLUME))).toEqual([]);
   });
 
   it("says to build a missing image, but reports any other runtime failure as it is", async () => {

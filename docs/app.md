@@ -82,6 +82,23 @@ install reinstalls toolchains in place and rewrites the manifest. Optional serve
 `python_ty`, and servers that need something only you have, such as a running
 Godot editor or a MATLAB license) are installed only when named.
 
+The review agents' own containers mount the volume too, read-only at `/lsp`, for
+analysis that runs none of the reviewed project's code, such as `go vet`.
+Their standing instructions forbid running the project's tests, builds or scripts,
+since that code would run beside the harness's credentials; running tests in a
+separate credential-free container is tracked in
+[#155](https://github.com/leveret-dev/leveret/issues/155). Besides the image's
+Node.js, git, ripgrep and curl, their `PATH` holds every toolchain the install put
+there: `python3` (uv's managed Python 3.13, which the install links beside `uv`),
+`uv`, Go, Rust (cargo), Java 21, .NET, Deno and Lean, with their environment
+(`JAVA_HOME`, `GOROOT` and the like) from the same catalog Serena uses. Agents
+cannot write to the volume: virtual environments, caches and anything else they
+install go under their per-run home or `/tmp`. With web access off, the Go and
+cargo offline switches stay set and package registries are out of reach. A review records which toolchains its
+containers had in its sandbox identity (`sandbox.toolchains`), and the agents'
+standing instructions name them. Without the volume, or with a toolchain whose
+install failed, the containers start without it.
+
 By default autonomous reviews set `LEVERET_REQUIRE_INDEXES=1` and fail before
 model work unless Serena starts and successfully queries one representative
 source file for every detected installed language.
