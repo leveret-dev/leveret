@@ -562,8 +562,8 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
         trusted_base: base,
         runner: env.LEVERET_RUNNER ?? "deterministic-only",
         ...route,
-        // without a model, the one the runner reports, which names the CLI that picked it
-        ...(config.route.model ? {} : { model: typeof runConfiguration.model === "string" ? runConfiguration.model : route.model }),
+        // the model the runner reports serving: a routed or failed-over one, or a harness default with its CLI
+        model: typeof runConfiguration.model === "string" ? runConfiguration.model : route.model,
         // per-phase routes; a configuration without them keeps earlier keys
         ...(config.routing ? { routing: config.routing.sha256 } : {}),
         // A result reviewed with other web access is not this one; unset settings keep earlier keys.
