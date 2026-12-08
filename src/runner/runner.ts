@@ -1553,7 +1553,7 @@ export async function runReview(options: ReviewOptions): Promise<void> {
         discovery: runtime.discoveryMode === "specialized/v1"
           ? SPECIALIZED_DISCOVERY
           : lensMode
-          // every pool a lens session runs on: the runner's default and small-model pools are outside the routing file's digest
+          // every configured pool a lens session runs on (before the legacy Claude token expansion, which adds accounts only): the runner's default and small-model pools are outside the routing file's digest
           ? { ...LENS_DISCOVERY, lens_set_sha256: LENS_SET.sha256, system_prompt_version: PHASE_INSTRUCTIONS_VERSION, routes: Object.fromEntries(discoveryAgents(runtime.discoveryMode).map((agent) => [agent, routing.pools[agent]])) }
           : { id: "single/v1", system_prompt_version: PHASE_INSTRUCTIONS_VERSION },
         mechanism_checklist_set_sha256: MECHANISM_CHECKLIST_SET_SHA256,
@@ -1614,7 +1614,6 @@ export async function runReview(options: ReviewOptions): Promise<void> {
       ...extra,
     });
     const prior = env.LEVERET_PRIOR ? await readFile(env.LEVERET_PRIOR, "utf8") : "";
-    /** The route (and pool member) of a finished phase's last attempt: the one that served it. */
     /** The member that served the phase's last session, or the agent's first route when the phase never ran (a lens review with nothing to verify). */
     const servedBy = (phase: string, agent?: RoutedPhase): ModelRoute & { strategy?: string; member?: number; account?: string } => {
       const last = usage.findLast((item) => item.phase === phase);

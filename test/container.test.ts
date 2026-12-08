@@ -603,16 +603,19 @@ esac
       factory: (id) => new ScriptedHarness(async () => {}, undefined, id),
       startContainer: async ({ runtime }) => ({ runtime, name: "lens", launcher: undefined as never, stop: () => new Promise<void>((resolve) => { stops++; finish = resolve; }) }),
     });
-    const runtime = await pool.get("codex", "on", "lens/security");
+    const runtime = await pool.get("codex", "on", undefined, "lens/security");
     // hold the directory removal too, so close is seen waiting for the write-back, not only for the stop
     const remove = runtime.run.remove;
     let removeNow!: () => void;
     const removing = new Promise<void>((resolve) => { removeNow = resolve; });
     runtime.run.remove = async () => { await removing; await remove(); };
+    const tick = () => new Promise((resolve) => setTimeout(resolve, 20));
     const released = pool.release("lens/security");
+    await tick();
+    // the release itself stops the lens's container, before any close
+    expect(stops).toBe(1);
     let closed = false;
     const closing = pool.close().then(() => { closed = true; });
-    const tick = () => new Promise((resolve) => setTimeout(resolve, 20));
     await tick();
     // a signal's close must not let the process exit before the released container's directory is gone
     expect(closed).toBe(false);
