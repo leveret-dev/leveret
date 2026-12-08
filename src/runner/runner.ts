@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { createHash, randomUUID } from "node:crypto";
 import { constants, existsSync, writeFileSync } from "node:fs";
-import { chmod, chown, mkdir, mkdtemp, open, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
+import { access, chmod, chown, mkdir, mkdtemp, open, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import { homedir, hostname, tmpdir } from "node:os";
 import { basename, dirname, join, posix, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
@@ -116,7 +116,7 @@ import {
 import { addUsage, HARNESS_IDS, ZERO_USAGE, type Harness, type HarnessEvent, type ProcessLauncher, type Usage } from "./harness.js";
 import { DEFAULT_HARNESS, EFFORT_LEVELS, type Effort, harnessEffort, modelLabel, HARNESS_LOGIN_VARS, HARNESS_PROVIDER_HOSTS, HARNESS_SETTINGS_DIR, harnessEnv, harnessTelemetry } from "./harness-env.js";
 import { ClaudeHarness } from "./harness-claude.js";
-import { CodexHarness } from "./harness-codex.js";
+import { CodexHarness, refreshCodexLogin } from "./harness-codex.js";
 import { grokConfig, GrokHarness } from "./harness-grok.js";
 import { AntigravityHarness, ANTIGRAVITY_APP_DIR } from "./harness-antigravity.js";
 import { availableToolchains, CONTAINER_MCP_COMMAND, containerLimits, effectiveLimits, EGRESS_PROXY_ENV, type ContainerLimits, type ContainerRuntime, type HarnessCli, LEVERET_IMAGE, onPath, onSignal, resolveSandbox, startContainer, type Container } from "./container.js";
@@ -427,13 +427,30 @@ export function loginFile(harness: HarnessId, env: Record<string, string | undef
   return existsSync(source) ? { source, target: spec.target } : undefined;
 }
 
-/** The `chatgpt_account_id` claim of a JWT as Codex issues it, or undefined when it is no such JWT. */
-function chatgptAccount(jwt: string): unknown {
+/** The claims of a JWT, or undefined when it is none. */
+function jwtClaims(jwt: string): Record<string, unknown> | undefined {
   try {
-    const claims = JSON.parse(Buffer.from(jwt.split(".")[1] ?? "", "base64url").toString("utf8")) as Record<string, { chatgpt_account_id?: unknown } | undefined>;
-    return claims["https://api.openai.com/auth"]?.chatgpt_account_id;
+    return JSON.parse(Buffer.from(jwt.split(".")[1] ?? "", "base64url").toString("utf8")) as Record<string, unknown>;
   } catch {
     return undefined;
+  }
+}
+
+/** The `chatgpt_account_id` claim of a JWT as Codex issues it, or undefined when it is no such JWT. */
+function chatgptAccount(jwt: string): unknown {
+  return (jwtClaims(jwt)?.["https://api.openai.com/auth"] as { chatgpt_account_id?: unknown } | undefined)?.chatgpt_account_id;
+}
+
+/** How long a Codex login must stay valid for a review to start without refreshing it first (`HarnessPool.start`). */
+const LOGIN_VALID_FOR_MS = 24 * 3600_000;
+
+/** Whether a Codex login's access token expires within `LOGIN_VALID_FOR_MS`; false when Leveret cannot tell. */
+function codexLoginExpiring(text: string): boolean {
+  try {
+    const exp = jwtClaims((JSON.parse(text) as { tokens?: { access_token?: string } }).tokens?.access_token ?? "")?.exp;
+    return typeof exp === "number" && exp * 1000 < Date.now() + LOGIN_VALID_FOR_MS;
+  } catch {
+    return false;
   }
 }
 
@@ -485,11 +502,11 @@ async function readCopy(path: string): Promise<string | undefined> {
  * Writes a rotated copy back to the host file when it still names the same account, changed nothing but the
  * rotated fields, and the host file is still the one copied (compare-and-swap). The write goes to a temporary
  * file beside the host file's real path and renames over it, so a symlinked source stays a link; when that
- * fails, it overwrites the real path in place.
+ * fails, it overwrites the real path in place. Once written, the copy's `original` is what the host file holds.
  */
-async function returnLogin(id: HarnessId, login: LoginCopy): Promise<void> {
+async function returnLogin(id: HarnessId, login: LoginCopy): Promise<boolean> {
   const after = await readCopy(login.copy).catch(() => undefined);
-  if (after === undefined || after === login.original) return;
+  if (after === undefined || after === login.original) return false;
   const account = loginAccount(id, login.original);
   const why = account === undefined ? "Leveret cannot tell which account it names"
     : loginAccount(id, after) !== account ? "it no longer names the same account"
@@ -498,7 +515,7 @@ async function returnLogin(id: HarnessId, login: LoginCopy): Promise<void> {
     : undefined;
   if (why) {
     process.stderr.write(`leveret-runner: ${id} changed its login during the review; not written back to ${login.source}: ${why}\n`);
-    return;
+    return false;
   }
   const target = await realpath(login.source);
   const { mode, uid, gid } = await stat(target);
@@ -510,10 +527,15 @@ async function returnLogin(id: HarnessId, login: LoginCopy): Promise<void> {
   } catch {
     await rm(temp, { force: true });
     // A bind-mounted file cannot be renamed over, and a read-only directory takes no temporary file.
-    await writeFile(target, after).catch((error: Error) => {
-      process.stderr.write(`leveret-runner: ${id} rotated its login during the review; not written back to ${login.source}: ${error.message}\n`);
-    });
+    try {
+      await writeFile(target, after);
+    } catch (error) {
+      process.stderr.write(`leveret-runner: ${id} rotated its login during the review; not written back to ${login.source}: ${(error as Error).message}\n`);
+      return false;
+    }
   }
+  login.original = after;
+  return true;
 }
 
 /** One harness's sandbox for the review: its run directory, its container and the adapter. */
@@ -612,18 +634,40 @@ export class HarnessPool {
     return { runtime, env: { ...runtime.env, ...variables } };
   }
 
+  /**
+   * Per host login file (its real path), the refresh of a Codex login due to expire during the review (#143): the
+   * review's other containers copy the login only after it, so they never each refresh the same refresh token,
+   * which the provider refuses as reuse.
+   */
+  private readonly loginGates = new Map<string, Promise<void>>();
+
   private async start(id: HarnessId, web: Web, account?: string | false): Promise<HarnessRuntime> {
     const { options } = this;
     const env = options.env ?? process.env;
     const named = account ? options.accounts?.[account] : undefined;
     const run = await prepareRun({ harness: id, checkout: options.checkout, docs: options.docs, web, toolchains: options.toolchains, change: options.change });
     let container: Container | undefined;
+    let openGate: (() => void) | undefined;
+    let gateKey: string | undefined;
     try {
       const found = named && "login" in named ? accountLogin(id, account as string, named.login) : account === false ? undefined : loginFile(id, env);
       let login: LoginCopy | undefined;
       if (found) {
+        const key = gateKey = await realpath(found.source).catch(() => found.source);
+        let original = await readFile(found.source, "utf8");
+        const writable = id === "codex" && await access(key, constants.W_OK).then(() => true, () => false);
+        let settled = false;
+        // a gate whose start failed is dropped (see the catch below): one of its waiters then refreshes in its place
+        for (let gate = this.loginGates.get(key); gate && !settled; gate = this.loginGates.get(key)) {
+          await gate;
+          original = await readFile(found.source, "utf8");
+          settled = this.loginGates.get(key) === gate;
+        }
+        // refreshed below, only when it can be written back: else the host would keep a refresh token already spent
+        if (!settled && writable && loginAccount(id, original) !== undefined && codexLoginExpiring(original)) {
+          this.loginGates.set(key, new Promise((resolve) => { openGate = resolve; }));
+        }
         const copy = join(run.home, found.target);
-        const original = await readFile(found.source, "utf8");
         await mkdir(dirname(copy), { recursive: true, mode: 0o700 });
         await writeFile(copy, original, { mode: 0o600 });
         await chmod(copy, 0o600);
@@ -635,6 +679,15 @@ export class HarnessPool {
         await writeFile(join(run.dir, "pinned", HARNESS_SETTINGS_DIR.grok, "config.toml"), grokConfig(mcpCommand), { mode: 0o644 });
       }
       container = await (options.startContainer ?? startContainer)({ runtime: options.runtime, harness: id, run, web, limits: options.limits, cli: options.clis?.[id] });
+      // a login might expire during the review: refresh it now, once, and only when it can be written back
+      const harnessEnvironment = { ...(account === undefined ? harnessEnv(id, env) : withoutLogins(harnessEnv(id, env), id)), ...(container.egress ? EGRESS_PROXY_ENV : {}) };
+      if (openGate && login) {
+        await refreshCodexLogin(container.launcher, harnessEnvironment, run.harness.home);
+        // a failed refresh leaves the review where it was before: each container refreshes on its own
+        if (!await returnLogin(id, login).catch(() => false)) {
+          process.stderr.write(`leveret-runner: ${id} did not refresh its login before the review; its containers may fail to refresh it\n`);
+        }
+      }
       return {
         id,
         run,
@@ -645,12 +698,19 @@ export class HarnessPool {
         harness: (options.factory ?? createHarness)(id, container.launcher),
         mcpCommand,
         // a login file account's harness reads that login, not the host's login variables
-        env: { ...(account === undefined ? harnessEnv(id, env) : withoutLogins(harnessEnv(id, env), id)), ...(container.egress ? EGRESS_PROXY_ENV : {}) },
+        env: harnessEnvironment,
       };
     } catch (error) {
+      // a start that failed before its refresh leaves it to the next start
+      if (openGate) {
+        this.loginGates.delete(gateKey!);
+        openGate();
+      }
       await container?.stop();
       await run.remove();
       throw error;
+    } finally {
+      openGate?.();
     }
   }
 

@@ -79,6 +79,43 @@ export function codexEnv(o: HarnessOpenOptions): Record<string, string> {
   return { ...o.env, ...o.mcp.env, HOME: o.home, CODEX_HOME: codexHome, ...stopHookEnv(o) };
 }
 
+/**
+ * Has Codex refresh its ChatGPT login in `home` now, through its app server (`account/read` with `refreshToken`),
+ * which writes the rotated tokens to `$CODEX_HOME/auth.json` before it answers. Resolves on that answer, Codex's
+ * exit or `timeoutMs`, whichever comes first; the caller reads what the login file holds.
+ */
+export function refreshCodexLogin(launcher: ProcessLauncher, env: Record<string, string>, home: string, timeoutMs = 60_000): Promise<void> {
+  const telemetry = harnessTelemetry("codex", env);
+  const child = launcher.spawn("codex", [
+    "app-server", "--disable", "plugins", "--disable", "apps", "--disable", "memories",
+    ...(telemetry === undefined ? [] : ["-c", `analytics.enabled=${telemetry}`]),
+  ], { cwd: home, env: { ...env, HOME: home, CODEX_HOME: join(home, HARNESS_SETTINGS_DIR.codex) } });
+  let timer: NodeJS.Timeout | undefined;
+  return new Promise<void>((resolve) => {
+    timer = setTimeout(resolve, timeoutMs);
+    child.once("error", () => resolve());
+    child.once("close", () => resolve());
+    child.stdin.on("error", () => {}); // EPIPE when codex exits early
+    child.stderr.resume();
+    createInterface({ input: child.stdout }).on("line", (line) => {
+      try {
+        const message = JSON.parse(line) as { id?: unknown; result?: unknown; error?: unknown };
+        if (message.id === 2 && ("result" in message || "error" in message)) resolve();
+      } catch {
+        // not a JSON-RPC message
+      }
+    });
+    child.stdin.write([
+      { jsonrpc: "2.0", id: 1, method: "initialize", params: { clientInfo: { name: "leveret", version: "1" } } },
+      { jsonrpc: "2.0", method: "initialized" },
+      { jsonrpc: "2.0", id: 2, method: "account/read", params: { refreshToken: true } },
+    ].map((message) => `${JSON.stringify(message)}\n`).join(""));
+  }).finally(() => {
+    clearTimeout(timer);
+    graceKill(child, 5_000)();
+  });
+}
+
 interface CodexUsage {
   input_tokens?: number;
   cached_input_tokens?: number;

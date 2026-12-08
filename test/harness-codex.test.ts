@@ -1,9 +1,10 @@
+import { spawn } from "node:child_process";
 import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { localLauncher, STOP_HOOK, type HarnessEvent, type HarnessOpenOptions, type ProcessLauncher } from "../src/runner/harness.js";
-import { CodexHarness } from "../src/runner/harness-codex.js";
+import { CodexHarness, refreshCodexLogin } from "../src/runner/harness-codex.js";
 
 const dir = mkdtempSync(join(tmpdir(), "leveret-codex-test-"));
 process.env.LEVERET_TEST_SENTINEL = "leak";
@@ -287,5 +288,27 @@ describe("Codex with web access off", () => {
     expect(off[off.indexOf("analytics.enabled=false") - 1]).toBe("-c");
     expect(off.indexOf("analytics.enabled=false")).toBeLessThan(off.indexOf("-"));
     expect(forced("on")).toContain("analytics.enabled=true");
+  });
+});
+
+describe("refreshCodexLogin", () => {
+  it("forces a refresh through the app server and returns on its answer, not on a server request with the same id", async () => {
+    const log = join(mkdtempSync(join(tmpdir(), "leveret-codex-refresh-")), "requests");
+    // answers account/read after 200ms, sends a server request with id 2 first, and stays alive until killed
+    const server = `const fs = require("fs"); require("readline").createInterface({ input: process.stdin }).on("line", (line) => {
+      fs.appendFileSync(process.env.LOG, line + "\\n"); const m = JSON.parse(line);
+      if (m.method !== "account/read") return;
+      console.log(JSON.stringify({ id: 2, method: "item/tool/requestUserInput", params: {} }));
+      setTimeout(() => { fs.appendFileSync(process.env.LOG, "answered\\n"); console.log(JSON.stringify({ id: m.id, result: {} })); }, 200); });`;
+    const argv: string[] = [];
+    const launcher: ProcessLauncher = { spawn: (command, args) => { argv.push(command, ...args); return spawn(process.execPath, ["-e", server], { env: { LOG: log } }); } };
+    const begun = Date.now();
+    await refreshCodexLogin(launcher, { PATH: "/bin" }, "/home/leveret", 10_000);
+    expect(Date.now() - begun).toBeLessThan(5_000);
+    expect(argv).toEqual(["codex", "app-server", "--disable", "plugins", "--disable", "apps", "--disable", "memories"]);
+    const lines = readFileSync(log, "utf8").trim().split("\n");
+    expect(lines.at(-1)).toBe("answered");
+    expect(lines.map((line) => line === "answered" ? line : (JSON.parse(line) as { method: string }).method)).toEqual(["initialize", "initialized", "account/read", "answered"]);
+    expect(JSON.parse(lines[2]!)).toMatchObject({ id: 2, params: { refreshToken: true } });
   });
 });
