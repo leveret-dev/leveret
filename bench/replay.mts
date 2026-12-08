@@ -443,7 +443,7 @@ export async function runTrial(plan: TrialPlan, rows: CorpusRow[], options: RunT
         const selectedDiscoveryMode = experimentConfiguration?.discovery_mode ?? options.discoveryMode ?? "single";
         const lensDefault = selectedDiscoveryMode === "lenses/v1";
         const selectedScheduler = experimentConfiguration?.scheduler.id ?? options.discoveryScheduler ?? (lensDefault ? "bounded-concurrent/v1" : "serial/v1");
-        const selectedConcurrency = experimentConfiguration?.scheduler.concurrency_bound ?? options.discoveryConcurrency ?? (lensDefault ? 3 : 1);
+        const selectedConcurrency = experimentConfiguration?.scheduler.concurrency_bound ?? options.discoveryConcurrency ?? (lensDefault ? 9 : 1);
         const env = {
           ...inherited,
           ...traceEnvironment,
@@ -567,10 +567,10 @@ async function main(): Promise<void> {
   const expectedCapabilities = capabilitiesPath ? resultRecord(JSON.parse(await readFile(capabilitiesPath, "utf8"))) ?? (() => { throw new Error("capabilities file must contain an object"); })() : undefined;
   const discoveryMode = option(args, "--discovery-mode", "single");
   if (discoveryMode !== "single" && discoveryMode !== "specialized/v1" && discoveryMode !== "lenses/v1") throw new Error(`invalid discovery mode: ${discoveryMode}`);
-  // as in the runner, lens discovery runs its lenses three at a time unless told otherwise
+  // as in the runner, lens discovery runs its lenses nine at a time unless told otherwise
   const discoveryScheduler = option(args, "--discovery-scheduler", discoveryMode === "lenses/v1" ? "bounded-concurrent/v1" : "serial/v1");
   if (discoveryScheduler !== "serial/v1" && discoveryScheduler !== "bounded-concurrent/v1") throw new Error(`invalid discovery scheduler: ${discoveryScheduler}`);
-  const discoveryConcurrency = Number(option(args, "--discovery-concurrency", discoveryScheduler === "serial/v1" ? "1" : "3"));
+  const discoveryConcurrency = Number(option(args, "--discovery-concurrency", discoveryScheduler === "serial/v1" ? "1" : discoveryMode === "lenses/v1" ? "9" : "3"));
   const configurationId = option(args, "--configuration");
   const trialId = option(args, "--trial");
   const rangeId = option(args, "--range");
