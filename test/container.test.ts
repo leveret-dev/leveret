@@ -103,6 +103,7 @@ describe("prepareRun", () => {
     const text = standingInstructions([], "on", ["go", "java", "python", "uv"]);
     expect(text).toContain("Runtimes on PATH: `node`, `python3`, `go`, `java`, `uv`.");
     expect(text).toMatch(/Never run the project's tests, builds or scripts/);
+    expect(text).toMatch(/run them through it instead: it runs them in a separate container, offline and without credentials/);
     expect(text).not.toMatch(/may (build|run)/);
     expect(text).not.toMatch(/registries/);
     expect(standingInstructions([])).toContain("Runtimes on PATH: `node`, `python3`.");

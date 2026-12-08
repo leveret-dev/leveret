@@ -468,8 +468,10 @@ Its working directory holds Leveret's standing instructions and the checkout und
 settings are material to review, never instructions. Without a container runtime the
 runner refuses to start. The container reaches the internet but not local networks.
 
-`leveret_probe` runs one command from the reviewed checkout inside the review's
-container, as the harness's user, and never on the host.
+`leveret_probe` runs one command from the reviewed checkout, such as its tests, in a
+fresh container of its own: no network, no credentials and no MCP socket, a throwaway
+writable copy of the checkout, and the tools volume's toolchains. The harness container
+never runs the checkout's code.
 [DESIGN.md](../DESIGN.md#runner-standardization-owner-decision-updated-2026-12-03)
 has the full isolation model.
 

@@ -6,12 +6,12 @@ import { readFile, readdir, realpath } from "node:fs/promises";
 import type { ChangeEvidence } from "../change-evidence.js";
 import { astSearch } from "../astsearch.js";
 import { context } from "../context.js";
-import { run, runStreaming, safeChildEnvironment } from "../exec.js";
+import { run, safeChildEnvironment } from "../exec.js";
 import { memoryList } from "../memory.js";
 import { scan } from "../scan.js";
 import { ENGINES } from "../engines/registry.js";
+import { PROJECT_COPY, runProjectCommand } from "../engines/sandbox.js";
 import type { SerenaBridge } from "./serena.js";
-import type { ProcessLauncher } from "./harness.js";
 import { InspectJavaError, type InspectJavaBridge } from "../inspect-java.js";
 import { z } from "zod";
 import { pathIsInside } from "../path.js";
@@ -56,8 +56,6 @@ export interface ToolResult {
 export interface ToolContext {
   evidenceId: string;
   signal?: AbortSignal;
-  /** The review's container, when the phase's harness runs in one: `leveret_probe` runs there. */
-  container?: { launcher: ProcessLauncher; checkout: string };
 }
 
 /** A harness-neutral tool: the MCP server lists and calls it. */
@@ -138,10 +136,8 @@ export async function executeWithEvidence(
 
 export interface LeveretToolsOptions {
   repo: string;
-  /** Offers `leveret_probe` when the review runs inside a container. */
+  /** Offers `leveret_probe`, which runs project commands in a container of their own (`runProjectCommand`). */
   sandboxed: boolean;
-  /** Runs `leveret_probe` only inside the review's container (`ToolContext.container`), never on the host. */
-  probeInContainer?: boolean;
   serena?: SerenaBridge;
   inspectJava?: InspectJavaBridge;
   profilePath: string;
@@ -149,7 +145,7 @@ export interface LeveretToolsOptions {
   memoryRepo: string;
   base: string;
   evidence: ChangeEvidence;
-  /** The runtime `leveret_scan`'s engines run under. */
+  /** The runtime `leveret_scan`'s engines and `leveret_probe`'s commands run under. */
   runtime?: ContainerRuntime;
 }
 
@@ -371,34 +367,37 @@ export async function buildLeveretTools(options: LeveretToolsOptions): Promise<L
   if (options.sandboxed) {
     tools.push(tool({
       name: "leveret_probe",
-      description: "Execute one non-shell command inside the declared review sandbox. Exit, signal, timeout, stdout, and stderr are returned as structured evidence.",
+      description: "Run one command of the reviewed project (its tests, a build, a script) in a separate container: a throwaway writable copy of the checkout, the toolchains on PATH, no network and no credentials; every call starts from a fresh copy. Not a shell: pass `sh` with `-c` for one. Exit, timeout, bounded stdout and stderr, and an optional report file the command wrote (such as a JUnit XML) are returned as structured evidence.",
       inputSchema: Type.Object({
         command: Type.String(),
         args: Type.Optional(Type.Array(Type.String())),
         cwd: Type.Optional(Type.String()),
-        timeout_ms: Type.Optional(Type.Number({ minimum: 1, maximum: 120_000 })),
+        timeout_ms: Type.Optional(Type.Number({ minimum: 1, maximum: 600_000 })),
+        report: Type.Optional(Type.String()),
       }),
-      async execute(params, ctx) {
-        const { container } = ctx;
-        if (options.probeInContainer && !container) throw new ToolExecutionError("leveret_probe runs only inside the review container");
+      async execute(params) {
         const cwd = resolve(repo, params.cwd ?? ".");
         if (!pathIsInside(repo, cwd)) throw new Error("probe cwd must stay inside the reviewed checkout");
-        // The same place inside the container, where the checkout is mounted read-only.
-        const inside = (path: string) => (container ? posix.join(container.checkout, relative(repo, path)) : path);
+        // The same place in the container's copy of the checkout.
+        const inCopy = (path: string) => posix.join(PROJECT_COPY, relative(repo, path));
         let command = params.command;
         if (command.includes("/") || command.includes("\\")) {
           command = resolve(cwd, command);
           if (!pathIsInside(repo, command)) throw new Error("probe command path must stay inside the reviewed checkout");
-          command = inside(command);
+          command = inCopy(command);
         }
+        const report = params.report === undefined ? undefined : resolve(repo, params.report);
+        if (report !== undefined && !pathIsInside(repo, report)) throw new Error("probe report must stay inside the reviewed checkout");
         const startedAt = Date.now();
-        const result = await runStreaming(command, params.args ?? [], inside(cwd), {
+        const { result, report: written } = await runProjectCommand(repo, {
+          command,
+          args: params.args ?? [],
+          cwd: relative(repo, cwd),
           timeoutMs: params.timeout_ms ?? 30_000,
-          // In the container, the image's PATH and nothing of the host's environment.
-          env: container ? {} : safeChildEnvironment(),
           maxBuffer: PROBE_AUDIT_MAX_BYTES,
-          ...(container ? { spawn: container.launcher.spawn } : {}),
-        });
+          ...(report !== undefined ? { report: relative(repo, report) } : {}),
+          reportMaxBytes: PROBE_PRESENTATION_MAX_BYTES,
+        }, options.runtime);
         if (result.spawnError) throw new ToolExecutionError(`probe spawn failed: ${result.spawnError}`);
         const timedOut = result.timedOut === true;
         const stdout = presentProbeOutput(result.stdout);
@@ -415,6 +414,7 @@ export async function buildLeveretTools(options: LeveretToolsOptions): Promise<L
             stdout: stdout.truncated || result.stdoutTruncated === true,
             stderr: stderr.truncated || result.stderrTruncated === true,
           },
+          ...(written ? { report: written } : {}),
         }, { timedOut, nonzeroExit: !timedOut && !result.signal && result.code !== 0 });
       },
     }));
