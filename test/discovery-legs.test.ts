@@ -158,6 +158,19 @@ describe("specialized discovery", () => {
     expect(specializedReviewOutput(result).coverage.files.find((file) => file.file === "unknown.txt")).toMatchObject({ verdict: "not-examined", note: "fixture omission" });
   });
 
+  it("lets an incremental review's legs report in-diff concerns anywhere in the change", async () => {
+    const workItem = { mode: "diff-only", availability: "unavailable" } as const;
+    const invoke = async (plan: DiscoveryLegPlan) => ({
+      leg_id: plan.definition.id,
+      concerns: plan.definition.id === "correctness" ? [{ id: "R1", file: "src/elsewhere.ts", range: { start: 1, end: 1 }, title: "caused", claim: "the new edit breaks this hunk", impact: "breaks", evidence_hint: "read", scope: "in-diff", evidence_ids: [] }] : [],
+      coverage: disclosureFor(plan),
+    });
+    await expect(runSpecializedDiscovery(manifest, evidencePack, guidance, workItem, invoke)).rejects.toThrow(/foreign in-diff concern file src\/elsewhere.ts/);
+    const change = new Set([...manifest.files.map((file) => file.path), "src/elsewhere.ts"]);
+    const result = await runSpecializedDiscovery(manifest, evidencePack, guidance, workItem, invoke, undefined, change);
+    expect(result.concerns.map((concern) => concern.file)).toEqual(["src/elsewhere.ts"]);
+  });
+
   it("fails closed before later legs and gives one verifier only targeted bounded tools with exact accounting", async () => {
     const called: string[] = [];
     await expect(runSpecializedDiscovery(manifest, evidencePack, guidance, { mode: "diff-only", availability: "unavailable" }, async (plan) => {

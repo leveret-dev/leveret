@@ -431,11 +431,13 @@ export async function runSpecializedDiscovery(
   workItem: WorkItemContext,
   invoke: (plan: DiscoveryLegPlan, index: number, signal: AbortSignal) => Promise<unknown>,
   scheduler: DiscoveryScheduler = discoveryScheduler(undefined, undefined),
+  /** where in-diff concerns may point beyond each leg's own files (see `parseDiscoveryLegOutput`) */
+  inDiffFiles?: ReadonlySet<string>,
 ): Promise<SpecializedDiscoveryResult> {
   const plans = buildDiscoveryLegPlans(manifest, evidencePack, guidance, workItem);
   const scheduled = await runScheduled(plans, scheduler, async (plan, index, signal) => ({
     plan,
-    output: parseDiscoveryLegOutput(plan, await invoke(plan, index, signal)),
+    output: parseDiscoveryLegOutput(plan, await invoke(plan, index, signal), inDiffFiles),
   }));
   const outputs = scheduled.outputs;
   const byMechanism = new Map<string, NormalizedConcern>();

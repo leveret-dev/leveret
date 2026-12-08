@@ -137,7 +137,7 @@ export function unchangedSinceReview(scope: ReviewScope): boolean {
  * An incremental review looks only at what changed, so a prior finding it did not report again is not resolved by
  * that alone: it is left out of this review's lifecycle and carried over to the next one as it was, unless the
  * verifier resolved the review thread at its location (`resolved`), which carries it as resolved. A thread matches at
- * its current line or at the line it was opened at, which is where the finding was reported even after code moved.
+ * the line it was opened at, where the finding was reported, whatever line the code has moved to since.
  */
 export function scopeLifecycle(
   scope: ReviewScope,
@@ -148,7 +148,7 @@ export function scopeLifecycle(
   if (scope.mode === "full") return { lifecycle, carried: [] };
   const unreported = (item: FindingLifecycle): boolean => item.state === "resolved";
   const threadResolved = (finding: FindingSnapshot): boolean => resolved.some((thread) =>
-    thread.path === finding.file && (thread.line === finding.range.start || thread.originalLine === finding.range.start));
+    thread.path === finding.file && (thread.originalLine ?? thread.line) === finding.range.start);
   return {
     lifecycle: lifecycle.filter((item) => !unreported(item)),
     carried: lifecycle.filter(unreported).flatMap((item) => previous.filter((prior) => prior.finding === item.finding))

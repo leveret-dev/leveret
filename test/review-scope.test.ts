@@ -230,6 +230,7 @@ describe("scopeLifecycle", () => {
       expect(scopeLifecycle(scope, lifecycle, [outside, inside], [{ path: "b.ts", line, originalLine: 7 }]).carried)
         .toEqual([outside, { finding: inside.finding, state: "resolved" }]);
     }
-    expect(scopeLifecycle(scope, lifecycle, [outside, inside], [{ path: "b.ts", line: 9, originalLine: 8 }]).carried).toEqual([outside, inside]);
+    // a thread opened elsewhere that has moved onto the finding's old line is another finding's thread
+    expect(scopeLifecycle(scope, lifecycle, [outside, inside], [{ path: "b.ts", line: 7, originalLine: 5 }]).carried).toEqual([outside, inside]);
   });
 });
