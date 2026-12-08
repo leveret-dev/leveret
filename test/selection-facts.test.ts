@@ -9,7 +9,7 @@ import { forcedLenses, pathLabel, selectionFacts, selectionFactsText, selectionL
 const env = { ...process.env, GIT_AUTHOR_NAME: "T", GIT_AUTHOR_EMAIL: "t@example.invalid", GIT_COMMITTER_NAME: "T", GIT_COMMITTER_EMAIL: "t@example.invalid", GIT_CONFIG_GLOBAL: "/dev/null" };
 
 /** A repository whose base holds `base` and whose head applies `head` (a null deletes), and the host's facts for it. */
-async function facts(base: Record<string, string>, head: Record<string, string | null>) {
+async function facts(base: Record<string, string>, head: Record<string, string | null>, later?: Record<string, string>) {
   const repo = mkdtempSync(join(tmpdir(), "leveret-selection-"));
   const git = (...args: string[]) => execFileSync("git", args, { cwd: repo, env, encoding: "utf8" });
   const write = (files: Record<string, string | null>) => {
@@ -27,7 +27,13 @@ async function facts(base: Record<string, string>, head: Record<string, string |
   write(base);
   const baseSha = git("rev-parse", "HEAD").trim();
   write(head);
-  return selectionFacts(repo, await buildChangeManifest(repo, baseSha));
+  if (!later) return selectionFacts(repo, await buildChangeManifest(repo, baseSha));
+  // the base branch moves on after the fork: the change is still the diff from the merge-base
+  git("checkout", "-qb", "later", baseSha);
+  write(later);
+  const laterSha = git("rev-parse", "HEAD").trim();
+  git("checkout", "-q", "main");
+  return selectionFacts(repo, await buildChangeManifest(repo, laterSha));
 }
 
 describe("file labels", () => {
@@ -47,7 +53,7 @@ describe("file labels", () => {
   });
 
   it("labels agent and tool instructions uncertain, never prose", () => {
-    for (const path of ["AGENTS.md", "pkg/CLAUDE.md", ".claude/skills/x/SKILL.md", ".github/copilot-instructions.md", ".cursor/rules/a.md"]) expect(pathLabel(path)).toBe("uncertain");
+    for (const path of ["AGENTS.md", "AGENTS.override.md", "pkg/CLAUDE.local.md", ".claude/skills/x/SKILL.md", ".github/copilot-instructions.md", ".windsurf/rules/a.md"]) expect(pathLabel(path)).toBe("uncertain");
   });
 
   it("always forces claims-vs-code and project-rules, the test lenses when tests changed, and security once code may have changed or an attribute did", () => {
@@ -132,6 +138,20 @@ describe("selection facts", () => {
     expect(result.labels["gen/evil.js"]).toBe("uncertain");
     expect(result.attributeChanges).toContainEqual({ path: "gen/evil.js", added: ["generated"], removed: [] });
     expect(result.attributeChanges).toContainEqual({ path: "new.txt", added: [], removed: ["generated"] });
+  });
+
+  it("treats a copy as a new file, and leaves its source unlisted", async () => {
+    const lib = "export function lib(a, b) {\n  return a + b;\n}\n".repeat(4);
+    const rules = "*.js text eol=lf\n*.sh text eol=lf\n*.md text\n";
+    const result = await facts({ "vendor/lib.js": lib, ".gitattributes": rules }, { "vendor/evil.js": `${lib}steal();\n`, "sub/gitattributes.example": rules });
+    expect(result.labels["vendor/evil.js"]).toBe("uncertain");
+    expect(result.attributeFiles).toEqual([]);
+  });
+
+  it("reads base marks at the merge-base, not at the base branch's later tip", async () => {
+    const result = await facts({ "gen/api.js": "1\n" }, { ".gitattributes": "gen/** linguist-generated\n", "gen/api.js": "2\n" }, { ".gitattributes": "gen/** linguist-generated\n" });
+    expect(result.labels["gen/api.js"]).toBe("uncertain");
+    expect(result.attributeChanges).toContainEqual({ path: "gen/api.js", added: ["generated"], removed: [] });
   });
 
   it("keeps a file the change newly marks a target even when it would otherwise drop it", async () => {
