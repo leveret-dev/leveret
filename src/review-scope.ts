@@ -6,8 +6,9 @@ import type { FindingLifecycle, FindingSnapshot, FindingState } from "./review-c
 
 /**
  * The pull request's own change, per file: `git diff -U0 <base>...<head>` without hunk line numbers, blob ids or
- * similarity scores, so a rebase that leaves the change alone leaves this equal, and a base change near the PR's
- * lines does not show. The hunk header's function context stays: it tells an edit moved to another function.
+ * similarity scores, so a rebase that leaves the change alone leaves this equal. The hunk header's function context
+ * stays: it tells an edit moved to another function, at the cost of a review when the base adds a function line
+ * between the PR's edit and its enclosing function (an extra review, never a missed one).
  */
 export type PrChange = Record<string, string>;
 

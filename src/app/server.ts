@@ -229,7 +229,7 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
           mustRun("git", ["fetch", "--quiet", "origin", sha], work, { env: gitEnv, timeoutMs: APP_CHILD_TIMEOUT_MS }));
       } catch (error) {
         log.warn("review scope failed; reviewing the whole change", { err: error });
-        scope = { schema: "leveret.review-scope/v1", mode: "full", from: base, head: job.headSha, files: [], interdiff: "", reason: "the change since the last review could not be worked out" };
+        scope = { schema: "leveret.review-scope/v1", mode: "full", from: base, head: job.headSha, files: Object.keys(change ?? {}).sort(), interdiff: "", reason: "the change since the last review could not be worked out" };
       }
       await audit?.record("repository", "review_scope", scope);
       if (unchangedSinceReview(scope)) {
