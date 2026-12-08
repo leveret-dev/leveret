@@ -477,6 +477,8 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
         await audit?.record("result", "runner_output_parsed", { raw: r.stdout, parsed: verify });
       } else {
         verify = reportFromScan(result);
+        // the deterministic scan covers the whole change, so a prior finding it no longer reports is resolved
+        if (scope.mode === "incremental") scope = { ...scope, mode: "full", files: Object.keys(change ?? {}).sort(), interdiff: "", reason: "a deterministic-only review scans the whole change" };
       }
       const modelDurationMs = Math.max(0, performance.now() - modelStartedAt);
       const snapshots = verify.report.map((item) => {
