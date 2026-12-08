@@ -410,8 +410,8 @@ read-only root, and only the run directory, the checkout, the docs mounts,
 Leveret's package (`dist/`, `node_modules/` and `package.json`, read-only) and, when
 it exists, the `leveret-tools` volume (read-only) mounted. The volume's toolchains
 (Python 3.13 with uv, Go, Rust, JDK 21, .NET, Deno, Lean) are on the harness's `PATH`
-with their environment, for analysis that runs none of the checkout's code (type
-checks, `go vet`). The standing instructions name the toolchains found and forbid
+with their environment, for analysis that runs none of the checkout's code, such
+as `go vet`. The standing instructions name the toolchains found and forbid
 running the project's tests, builds or scripts: checkout code would run beside the
 harness's credentials, so tests are to run in a credential-free container of their
 own (#155). What agents write goes to the writable home or an executable `/tmp`; the

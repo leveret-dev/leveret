@@ -264,7 +264,7 @@ export function runArgs(spec: ContainerSpec): string[] {
     ...volume(join(spec.packageDir, "dist"), `${LEVERET_PACKAGE_MOUNT}/dist`, true),
     ...volume(spec.nodeModules, `${LEVERET_PACKAGE_MOUNT}/node_modules`, true),
     ...volume(join(spec.packageDir, "package.json"), `${LEVERET_PACKAGE_MOUNT}/package.json`, true),
-    // The toolchains the reviewed project's tests may need; the values are paths and switches, no secrets.
+    // The toolchains for analysis that runs no checkout code; the values are paths and switches, no secrets.
     ...(spec.tools ? [...TOOLS_MOUNT, ...Object.entries(spec.tools).flatMap(([name, value]) => ["-e", `${name}=${value}`])] : []),
     spec.image, "sleep", "infinity",
   ];
@@ -273,13 +273,13 @@ export function runArgs(spec: ContainerSpec): string[] {
 /**
  * A harness container's environment for the tools volume's toolchains (`toolchainEnvironment`): their PATH after
  * the harness CLIs', cargo's registry in the writable home, and the offline switches only without web access, so
- * a project's tests can fetch their dependencies (and Go the toolchain its module asks for) when the web is on.
+ * analysis (`go vet`) can fetch a module's dependencies when the web is on. `GOTOOLCHAIN=local` stays: a reviewed
+ * go.mod must not make Go download and run another toolchain.
  */
 export function harnessToolsEnvironment(web: "on" | "off"): Record<string, string> {
   const env = toolchainEnvironment();
   if (web === "on") {
     delete env.GOPROXY;
-    delete env.GOTOOLCHAIN;
     delete env.CARGO_NET_OFFLINE;
   }
   // Go makes its module cache read-only, which would stop the run directory's removal.
@@ -503,7 +503,7 @@ export async function startContainer(options: StartContainerOptions): Promise<Co
   }
   const tools = await toolsVolumeExists(runtime) ? harnessToolsEnvironment(web) : undefined;
   // A login shell (`bash -lc`) resets PATH from /etc/profile, then reads this.
-  if (tools) await writeFile(join(run.home, ".profile"), `export PATH='${tools.PATH}'\n`, { mode: 0o644 });
+  if (tools) await writeFile(join(run.home, ".profile"), `export PATH='${tools.PATH}':"$PATH"\n`, { mode: 0o644 });
   if (identity.owner) {
     // A mount shows its source directory's own mode: the checkout and docs are not Leveret's to hand over.
     for (const path of [run.checkout, ...Object.values(run.docs)]) {

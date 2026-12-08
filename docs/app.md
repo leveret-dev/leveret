@@ -83,7 +83,7 @@ install reinstalls toolchains in place and rewrites the manifest. Optional serve
 Godot editor or a MATLAB license) are installed only when named.
 
 The review agents' own containers mount the volume too, read-only at `/lsp`, for
-analysis that runs none of the reviewed project's code (type checks, `go vet`).
+analysis that runs none of the reviewed project's code, such as `go vet`.
 Their standing instructions forbid running the project's tests, builds or scripts,
 since that code would run beside the harness's credentials; running tests in a
 separate credential-free container is tracked in

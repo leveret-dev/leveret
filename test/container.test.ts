@@ -228,7 +228,7 @@ describe("container argv", () => {
     expect(on.PATH).toContain("/lsp/toolchains/go/bin");
     expect(on).toMatchObject({ JAVA_HOME: "/lsp/toolchains/java", GOROOT: "/lsp/toolchains/go", CARGO_HOME: "/home/leveret/.cargo", GOFLAGS: "-modcacherw" });
     expect(on).not.toHaveProperty("GOPROXY");
-    expect(on).not.toHaveProperty("GOTOOLCHAIN");
+    expect(on.GOTOOLCHAIN).toBe("local");
     expect(on).not.toHaveProperty("CARGO_NET_OFFLINE");
     expect(harnessToolsEnvironment("off")).toMatchObject({ GOPROXY: "off", CARGO_NET_OFFLINE: "true", CARGO_HOME: "/home/leveret/.cargo" });
   });
@@ -526,7 +526,7 @@ esac
     expect(start).toContain(" -e PATH=/home/leveret/.local/bin:/lsp/bin:");
     expect(start).toContain("-e GOPROXY=off");
     // A login shell's /etc/profile resets PATH; the home's .profile puts the toolchains back.
-    expect(readFileSync(join(runs.at(-1)!.home, ".profile"), "utf8")).toMatch(/^export PATH='\/home\/leveret\/\.local\/bin:\/lsp\/bin:.*'\n$/);
+    expect(readFileSync(join(runs.at(-1)!.home, ".profile"), "utf8")).toMatch(/^export PATH='\/home\/leveret\/\.local\/bin:\/lsp\/bin:.*':"\$PATH"\n$/);
     process.env.FAKE_TOOLS = "/lsp/toolchains/go/bin/go /lsp/bin/python3 /lsp/bin/uv";
     expect(await availableToolchains("docker")).toEqual(["go", "python", "uv"]);
     process.env.FAKE_NO_TOOLS = "1";
