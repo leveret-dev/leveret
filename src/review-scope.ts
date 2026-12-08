@@ -8,7 +8,9 @@ import { reconcileFindings, type FindingLifecycle, type FindingSnapshot, type Fi
  * The pull request's own change, per file: `git diff <base>...<head>` without hunk line numbers, blob ids or
  * similarity scores, so a rebase that leaves the change alone leaves this equal. The three context lines and the hunk
  * header's function context stay: they tell an edit moved elsewhere, in the same function or another, at the cost of
- * a review when the base changes lines next to the PR's edit (an extra review, never a missed one).
+ * a review when the base changes lines next to the PR's edit (an extra review, never a missed one). Without line
+ * numbers, two edits of the same text in the same function with identical context look alike: moving such an edit
+ * between them reads as no change.
  */
 export type PrChange = Record<string, string>;
 
