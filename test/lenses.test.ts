@@ -6,7 +6,9 @@ import { describe, expect, it } from "vitest";
 import { ALWAYS_RUN, CLAUDE_SECURITY_REVIEW, engineReportsText, LENS_NAMES, LENS_SET, lensBrief, lensFindings, lensRole, loadLensSet, parseMerge, parseProbe, parseSelection, PREWALK_NOTICE, prewalkList, probeSlices, type LensReport, type MergedEntry } from "../src/runner/lenses.js";
 import { loadModelRouting } from "../src/runner/experiment.js";
 import { ZERO_USAGE } from "../src/runner/harness.js";
-import { runLenses, type PhaseUsage } from "../src/runner/runner.js";
+import { runLenses, type LensResult, type PhaseUsage } from "../src/runner/runner.js";
+import type { SelectionFacts } from "../src/runner/selection-facts.js";
+import type { AuditWriter } from "../src/audit.js";
 
 function lensDir(files: Record<string, string>): string {
   const dir = mkdtempSync(join(tmpdir(), "leveret-lenses-"));
@@ -215,6 +217,38 @@ describe("merge and probe", () => {
       .toEqual([{ file: "src/a.ts", verdict: "considered-fine" }, { file: "src/b.ts", verdict: "not-examined", note: "not examined by the security lens" }]);
     // a file whose findings were all priced is not called fine
     expect(lensFindings(entries, [row("M1", "declinable", "src/b.ts"), row("M2", "disclosed", "src/a.ts"), row("M3", "confirmed", "src/a.ts", "Low")], hunks, ["src/a.ts", "src/b.ts"]).priced).toEqual(new Set(["src/b.ts"]));
+  });
+});
+
+describe("lens selection with the host's facts", () => {
+  const facts = (forced: string[]): SelectionFacts => ({ labels: { "docs/a.md": "docs" }, readingMaterial: [], binary: [], attributeChanges: [], attributeFiles: [], forced });
+  const select = async (selectionFacts: SelectionFacts) => {
+    const records: Array<[string, unknown]> = [];
+    const result = await runLenses({
+      brief: "b", selectionBrief: "b", tools: [], engineTools: [], scheduler: { id: "serial/v1", concurrency_bound: 1 }, usage: [],
+      audit: { record: async (_kind: string, event: string, data: unknown) => { records.push([event, data]); } } as unknown as AuditWriter,
+      route: () => ({ harness: "codex", model: "a", effort: "low" }),
+      web: () => ({ web: "on", source: "default" }),
+      run: async (phase, _agent, extra) => {
+        if (phase === "select") return extra.submission!.parse({ lenses: LENS_NAMES.map((lens) => ({ lens, decision: "skip", reason: "docs only" })) });
+        if (phase.startsWith("prewalk-")) throw new Error("no scout");
+        return { candidates: [], report: "r" };
+      },
+      release: async () => {},
+      changedFiles: ["docs/a.md"],
+      hunks: new Map(),
+      prior: "",
+      selectionFacts,
+    });
+    return { ran: result.runs.map((run) => run.lens), logged: records.find(([event]) => event === "lens_selection")![1] as LensResult["selection"] };
+  };
+
+  it("lets selection skip security on a docs-only change, never the lenses the facts force, and logs the facts with every decision", async () => {
+    const docs = await select(facts(["claims-vs-code", "project-rules"]));
+    expect(docs.ran).toEqual(["claims-vs-code", "project-rules"]);
+    expect(docs.logged.facts?.labels).toEqual({ "docs/a.md": "docs" });
+    expect(docs.logged.decisions.find((decision) => decision.lens === "ui-behaviour")).toEqual({ lens: "ui-behaviour", run: false, reason: "docs only" });
+    expect((await select(facts(["claims-vs-code", "project-rules", "security"]))).ran).toEqual(["claims-vs-code", "project-rules", "security"]);
   });
 });
 

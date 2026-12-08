@@ -1375,6 +1375,9 @@ describe("runReview with a scripted harness", () => {
     expect(lensPrompts.get("security")).not.toContain("selection decides from the change itself");
     // selection learns whether the engines reported anything, so it can choose the static-analysis lens
     expect(selectPrompt).toContain("## Engine reports (the host's own scan of the whole change)");
+    // and the host's label for every changed file, which only selection gets; the record keeps them with the decisions
+    expect(selectPrompt).toContain(`- "src/app.js": uncertain`);
+    expect(lensPrompts.get("security")).not.toContain("## File labels");
     // the engines' output reaches the static-analysis lens's session, and its instructions name it, and no other session
     expect(toolLists.get("lens-security")).toContain("leveret_read");
     expect([...toolLists].filter(([, names]) => names.includes("leveret_scan")).map(([step]) => step)).toEqual(["lens-static-analysis"]);
@@ -1416,6 +1419,7 @@ describe("runReview with a scripted harness", () => {
     expect(discovery.lenses).toHaveLength(selected.length);
     expect(discovery.selection).toMatchObject({ status: "completed", route: { model: "select-model" }, usage: { cachedInput: 900 } });
     expect(discovery.selection.decisions).toContainEqual({ lens: "cleanup", run: true, reason: "not mentioned by selection" });
+    expect(discovery.selection.facts).toMatchObject({ labels: { "src/app.js": "uncertain" }, forced: ["claims-vs-code", "project-rules", "security"] });
     expect(result.coverage.lenses.find((lens: { lens: string }) => lens.lens === "ui-behaviour").outcome).toBe("skipped by selection: no UI in this change");
     expect(result.coverage.lenses[0].outcome).toMatch(/^chose 16 of 17 lenses in \d+s; codex\/select-model at low effort; 1060 tokens$/);
     expect(discovery.lenses.find((run: { lens: string }) => run.lens === "security")).toMatchObject({ status: "completed", candidates: 1, route: { model: "sec-model" }, web: { web: "off", source: "env" }, usage: { cachedInput: 900 }, prewalk: { supplied: true, route: { model: "scout-model" }, usage: { cachedInput: 900 } } });

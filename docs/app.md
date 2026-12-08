@@ -257,13 +257,23 @@ The pieces, top to bottom:
   what holds up in the code; no other lens, nor selection, the scouts, merge or probe,
   sees it. A selection session (`select` pool) first chooses
   the lenses: it errs toward running, so a lens it leaves out or skips without a reason
-  runs, `claims-vs-code` and `project-rules` always run (and `security` when the change
-  touches `.gitattributes` or `.github/linguist.yml`), and a failed selection runs every
-  lens. Selection is told how many reports the host's own scan made, so it can skip
+  runs, `claims-vs-code` and `project-rules` always run, `security` runs whenever a changed
+  file is not surely docs, a test, an asset, or generated or vendored output, or when the change
+  touches the Git or Linguist attributes, and a failed selection runs every lens. Before it,
+  the runner reads the attributes (`linguist-generated`, `linguist-vendored`,
+  `linguist-documentation`, `binary`, `diff`) of every changed path at base and at head, plus
+  a few of Linguist's path rules (lockfiles, `vendor/`, `node_modules/`, `dist/`, minified
+  files, protobuf output): a file is generated, vendored or binary only when base and head
+  both mark it, so a pull request cannot take its own code out of review. Generated and
+  vendored files are reading material for every lens, not review targets; binary assets are
+  dropped. Every attribute the change adds or removes, and every changed `.gitattributes` or
+  `.github/linguist.yml`, is listed for the lenses as suspicious, and the selection record in
+  the audit trace keeps each file's label, the attribute differences and each lens's
+  decision with its reason. Selection is told how many reports the host's own scan made, so it can skip
   `static-analysis` when there is nothing to settle. Each chosen lens then gets a pre-walk scout (`prewalk` pool) whose file list
   is a head start for that lens, and its own session; a failed scout leaves its lens
   without a list. Without a `select` or `prewalk` pool, that step runs on the default
-  harness's small model (Claude Code: `haiku`, Codex: `gpt-6-luna`); a harness with no known small model
+  harness's small model at `low` effort (Claude Code: `haiku`, Codex: `gpt-6-luna`); a harness with no known small model
   needs both pools. Each scout, lens and the selection run in a container of
   their own that the runner removes when the step is done, at most
   `LEVERET_DISCOVERY_CONCURRENCY` at once (default 9, `bounded-concurrent/v1` by
