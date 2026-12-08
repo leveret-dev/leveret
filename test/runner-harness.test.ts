@@ -985,8 +985,10 @@ describe("runReview with a scripted harness", () => {
     writeFileSync(routingFile, JSON.stringify({ schema: "leveret.model-routing/v2", mode: "routed", routes: { correctness: route, "test-honesty": route, "contract-operability": route, verifier: route, select: route, prewalk: route } }));
     const sha = (path: string) => createHash("sha256").update(readFileSync(path)).digest("hex");
     const lensPrompts: string[] = [];
+    const stepPrompts: string[] = [];
     const harness = scripted(async (turn) => {
       let value: unknown;
+      if (!/^# Your lens: /m.test(turn.prompt)) stepPrompts.push(turn.prompt);
       if (turn.prompt.includes("# Selection: choose the lenses that run")) value = { lenses: LENS_NAMES.map((lens) => ({ lens, decision: "skip", reason: "nothing to find" })) };
       else if (/^# The lens file you scout for: /m.test(turn.prompt)) value = { list: "- src/app.js" };
       else { lensPrompts.push(turn.prompt); value = { candidates: [], report: "nothing found" }; }
@@ -1008,7 +1010,8 @@ describe("runReview with a scripted harness", () => {
     const [a, b] = [await run("gpt-a"), await run("gpt-b")];
     // the host's taught convention reaches every lens session, as it reaches the review and verify contracts
     expect(lensPrompts.length).toBeGreaterThan(0);
-    for (const prompt of lensPrompts) expect(prompt).toContain("an unchecked loop bound in src/app.js is intended");
+    for (const prompt of [...lensPrompts, ...stepPrompts]) expect(prompt).toContain("an unchecked loop bound in src/app.js is intended");
+    expect(stepPrompts.length).toBeGreaterThan(0);
     // the same routing file, but the unrouted lenses ran on another default model: a pinned experiment must see it
     expect(a.model_routing.sha256).toBe(b.model_routing.sha256);
     expect(a.identities.prompt_sha256).not.toBe(b.identities.prompt_sha256);
