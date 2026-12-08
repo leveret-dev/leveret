@@ -65,7 +65,8 @@ export const CHANGE_REPO = "change";
  * skill then fails and the lens says so.
  */
 async function changeRepo(work: string, checkout: string, change: { base: string; head: string }): Promise<void> {
-  if (![change.base, change.head].every((sha) => /^[0-9a-f]{40}([0-9a-f]{24})?$/.test(sha)) || change.base.length !== change.head.length) throw new Error("the change's base and head must be full commit IDs");
+  if (![change.base, change.head].every((sha) => /^[0-9a-f]{40}([0-9a-f]{24})?$/.test(sha))) throw new Error("the change's base and head must be full commit IDs");
+  if (change.base.length !== change.head.length) throw new Error("the change's base and head must use one object format");
   const source = join(checkout, ".git");
   if (!(await lstat(source).catch(() => undefined))?.isDirectory()) return;
   const git = join(work, CHANGE_REPO, ".git");
@@ -74,19 +75,23 @@ async function changeRepo(work: string, checkout: string, change: { base: string
   // Relative paths: alternates from objects/, core.worktree from the git directory, so they hold on the host and in the container alike.
   const sha256 = change.head.length === 64 ? "\n[extensions]\n\tobjectformat = sha256" : "";
   await writeFile(join(git, "config"), `[core]\n\trepositoryformatversion = ${sha256 ? 1 : 0}\n\tbare = false\n\tworktree = ../../project${sha256}\n`);
-  await writeFile(join(git, "objects", "info", "alternates"), "../../../project/.git/objects\n");
   await writeFile(join(git, "HEAD"), `${change.head}\n`);
   await writeFile(join(git, "refs", "remotes", "origin", "HEAD"), `${change.base}\n`);
   const shallow = join(source, "shallow");
   if ((await lstat(shallow).catch(() => undefined))?.isFile()) await copyFile(shallow, join(git, "shallow"));
   // The head's tree as the index, so the skill's `git status` shows the checkout as it is. It has no stat data: git in
   // the container hashes the files when it compares them, under no config but this repository's (no filter runs).
-  // The host's git reads only objects, under no config of the host's either; on the host the alternate is the
-  // checkout's own objects.
+  // The host's git reads only objects, under no config of the host's either, with the checkout's own objects as its
+  // alternate.
   const env = { ...safeChildEnvironment(), GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_ALTERNATE_OBJECT_DIRECTORIES: join(source, "objects") };
   const read = await run("git", ["--git-dir", git, "read-tree", change.head], work, { timeoutMs: 120_000, env });
+  // written after the host's git ran: work/project is only a mount point on the host
+  await writeFile(join(git, "objects", "info", "alternates"), "../../../project/.git/objects\n");
   // the lens says so when the skill fails; the other phases need no work/change
-  if (read.code !== 0) await rm(join(work, CHANGE_REPO), { recursive: true, force: true });
+  if (read.code !== 0) {
+    process.stderr.write(`leveret-runner: no work/${CHANGE_REPO} for Claude Code's security review: git read-tree ${read.timedOut ? "timed out" : `exited ${read.code}`}: ${read.stderr.trim().slice(0, 500)}\n`);
+    await rm(join(work, CHANGE_REPO), { recursive: true, force: true });
+  }
 }
 
 /** The command an agent runs for a toolchain `availableToolchains` names. */
