@@ -138,10 +138,11 @@ export async function selectionFacts(repo: string, manifest: ChangeManifest): Pr
     const both = (mark: Mark) => before.has(mark) && after.has(mark);
     // a file the change newly marks stays a target, whatever else marks it
     const label: FileLabel = added.length ? pathLabel(path)
-      : both("binary") || (file.binary && ASSET.test(path)) ? "binary"
+      // Git's own binary detection drops an asset only when it was one before too: text renamed to `.png` stays
+      : both("binary") || (file.binary && ASSET.test(path) && (!file.old.exists || ASSET.test(file.oldPath))) ? "binary"
       : both("generated") ? "generated"
       : both("vendored") ? "vendored"
-      : both("documentation") ? "docs"
+      // `linguist-documentation` does not make code docs: only the path does
       : pathLabel(path);
     labels[path] = label;
     if (label === "binary") binary.push(path);

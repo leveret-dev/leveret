@@ -131,6 +131,16 @@ describe("selection facts", () => {
     expect(result.attributeChanges).toEqual([{ path: "img/logo.png", added: ["binary", "no-diff"], removed: [] }]);
   });
 
+  it("reviews text renamed to an asset name, and code under a documentation pattern", async () => {
+    const result = await facts(
+      { ".gitattributes": "docs/** linguist-documentation\n", "src/secret.ts": "export const secret = 1;\n".repeat(5), "README.md": "r\n" },
+      { "src/secret.ts": null, "assets/secret.png": `${"export const secret = 1;\n".repeat(5)}\0`, "docs/exploit.ts": "run();\n" },
+    );
+    expect(result.binary).toEqual([]);
+    expect(result.labels["docs/exploit.ts"]).toBe("uncertain");
+    expect(result.forced).toContain("security");
+  });
+
   it("shows a mark removed alongside one added, and caps each list", async () => {
     const tree = Object.fromEntries(Array.from({ length: 120 }, (_, index) => [`src/f${index}.js`, `${index}\n`]));
     const result = await facts({ ...tree, ".gitattributes": "src/f0.js linguist-generated\n" }, { ".gitattributes": "src/** -diff\nsrc/f0.js linguist-vendored\n" });
