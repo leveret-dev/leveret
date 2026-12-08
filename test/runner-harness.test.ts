@@ -400,7 +400,7 @@ describe("runPhase through a harness", () => {
     const harness: Harness = {
       id: "codex",
       async open() {
-        await new Promise((resolve) => setTimeout(resolve, 300));
+        await new Promise((resolve) => setTimeout(resolve, 1_000));
         return {
           async *runTurn() { ran = true; yield { type: "terminal", status: "completed", usage: { input: 0, cachedInput: 0, output: 0 } }; },
           async close() { closed = true; },
@@ -411,8 +411,9 @@ describe("runPhase through a harness", () => {
     const runtime = await scriptedRuntime(harness);
     const started = Date.now();
     await expect(runPhase(phaseOptions(runtime, { deadlineMs: 100, terminalGraceMs: 20 }))).rejects.toThrow(/phase exceeded \d+ms and was aborted/);
-    expect(Date.now() - started).toBeLessThan(250);
-    await new Promise((resolve) => setTimeout(resolve, 400));
+    // well under the 1s open: the deadline, not the open, ended the phase, with room for a slow runner
+    expect(Date.now() - started).toBeLessThan(800);
+    await new Promise((resolve) => setTimeout(resolve, 1_100));
     expect(closed).toBe(true);
     expect(ran).toBe(false);
   });
