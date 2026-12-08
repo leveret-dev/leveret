@@ -407,8 +407,10 @@ describe("runPhase through a harness", () => {
         };
       },
     };
+    // time the phase only: building the runtime is not part of the deadline and is slow on a busy CI runner
+    const runtime = await scriptedRuntime(harness);
     const started = Date.now();
-    await expect(runPhase(phaseOptions(await scriptedRuntime(harness), { deadlineMs: 100, terminalGraceMs: 20 }))).rejects.toThrow(/phase exceeded \d+ms and was aborted/);
+    await expect(runPhase(phaseOptions(runtime, { deadlineMs: 100, terminalGraceMs: 20 }))).rejects.toThrow(/phase exceeded \d+ms and was aborted/);
     expect(Date.now() - started).toBeLessThan(250);
     await new Promise((resolve) => setTimeout(resolve, 400));
     expect(closed).toBe(true);
