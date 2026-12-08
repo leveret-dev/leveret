@@ -1,7 +1,7 @@
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CONFIG_VARIABLES, configReloader, loadServerConfig, routingOverlay } from "../src/app/config.js";
 import { checkEffortCap, loadModelRouting } from "../src/runner/experiment.js";
 
@@ -10,7 +10,7 @@ import { checkEffortCap, loadModelRouting } from "../src/runner/experiment.js";
 let dir: string;
 let path: string;
 beforeEach(async () => { dir = await mkdtemp(join(tmpdir(), "leveret-config-")); path = join(dir, "config.yml"); });
-afterEach(async () => { await rm(dir, { recursive: true, force: true }); });
+afterEach(async () => { vi.unstubAllEnvs(); await rm(dir, { recursive: true, force: true }); });
 const load = async (yaml: string, env: NodeJS.ProcessEnv = {}) => { await writeFile(path, yaml); return loadServerConfig(path, env); };
 
 describe("loadServerConfig", () => {
@@ -19,6 +19,11 @@ describe("loadServerConfig", () => {
   });
 
   it("maps each setting onto the variable the App and runner read", async () => {
+    // the named runtime must be on PATH: a stand-in keeps the test off the host's container runtimes
+    await mkdir(join(dir, "bin"));
+    await writeFile(join(dir, "bin", "docker"), "#!/bin/sh\n");
+    await chmod(join(dir, "bin", "docker"), 0o755);
+    vi.stubEnv("PATH", join(dir, "bin"));
     const loaded = await load(`
 schema: leveret.server-config/v1
 server: { port: 8090, publicUrl: https://leveret.example.test }
