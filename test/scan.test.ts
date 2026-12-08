@@ -87,15 +87,6 @@ describe("scan", () => {
     expect(result.engines.map((r) => r.engine)).toEqual(["shellcheck"]);
     expect(result.findings.every((f) => f.engine === "shellcheck")).toBe(true);
   });
-
-  it("reports a profile's custom engine as not run when custom engines are disabled, never dropping it silently", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "leveret-custom-off-"));
-    const profilePath = join(dir, "profile.yml");
-    writeFileSync(profilePath, 'custom:\n  - id: local-check\n    command: ["sh", "./check.sh"]\n    files: ["**"]\n');
-    const result = await scan({ repo, base: "base", engines: ["local-check"], profilePath, allowCustomEngines: false });
-    expect(result.engines).toEqual([expect.objectContaining({ engine: "local-check", status: "not-applicable", detail: "custom engines are disabled in this invocation" })]);
-    rmSync(dir, { recursive: true, force: true });
-  });
 });
 
 describe("profile", () => {

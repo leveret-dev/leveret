@@ -17,8 +17,7 @@ The lens sets are prompt files that were run by hand through agent sessions. The
 Leveret engine or runner.
 
 The [architecture trial](lenses/v8/RUN.md#architecture-trial-on-prs) adds a standalone lens to manual PR
-reviews and records how its findings compare with the other lenses over successive changes. The lens also
-ships in `lenses/v1` (`agents/lenses/architecture.md`) while the trial runs.
+reviews and records how its findings compare with the other lenses over successive changes.
 
 ## External review
 
@@ -503,6 +502,32 @@ Each scorer scored one model's runs only, so the columns use the same brief but 
 The GPT scorer shares a model family with the Sol and Astra reviewers; it also scored the Fable and Grok columns,
 which keeps the scorer the same across all four.
 
+### The runner's `lenses/v1` mode on R11 (GPT-6.2 Sol)
+
+The production runner (leveret-dev/leveret#134) replayed R11 on 2026-12-08: all 15 lenses in their own
+containers on GPT-6.2 Sol at medium effort, selection and pre-walk on GPT-6 Luna, then the runner's merge and
+probe. The diff was cut to the brief's scope. One GPT-6.2 Astra scorer used the standard of the Sol runs above.
+
+| | Runner, merged | Runner, published | Sol v8 run A | Sol v8 run B |
+|---|---:|---:|---:|---:|
+| Found, of 46 | 27 | 26 | 35 | 35 |
+| Major, of 4 | 4 | 4 | 4 | 4 |
+| Minor, of 21 | 16 | 15 | 18 | 17 |
+| Nit, of 21 | 7 | 7 | 13 | 14 |
+
+- **Not within noise.** 8 issues below both research Sol runs, against a floor of about 4. Majors match.
+- **The loss is mostly nits and test-suite issues.** Six issues both Sol runs found were missed here (I15, I19,
+  I27, I35, I36, I43). The runner found no pool issue that neither Sol run found.
+- **Setup differs from the research runs** in ways that may explain it, none tested yet: no Python in the
+  lens containers (reviewers could not run tests), the runner's own lens texts and shared method, a merge
+  that collapsed 417 candidates into 243 entries (Sol run A: 322 into 310), no linked-issue texts, and an
+  unrecorded research effort.
+- **The probe** dropped one pool issue (I11, marked `disclosed`). Of the 203 published findings outside the pool, 82 were real
+  and 1 wrong.
+- **Cost:** 49 minutes wall time, about USD 27 at list price (USD 14 of it in the lenses, USD 9 in the probe).
+
+Details: [`runs/pfb3517-runner-v1/RUN.md`](runs/pfb3517-runner-v1/RUN.md).
+
 ### Is the cleanup lens any good? A check against later history
 
 A key made of defects cannot judge a lens that looks for unused and duplicated code. So its 67 candidates on the
@@ -618,8 +643,7 @@ and similar tooling). None of the lens experiments has given reviewers that outp
 make it the only lens that interacts with those tools: it takes the tools' reports as its inventory, reads the
 code behind each one, and files what holds up. Reasons to prefer this over sharing tool output with all lenses:
 the survey's finding that reviewers treat tool output as assurance, and that it keeps the other lenses
-independent of what the tools happened to flag. Shipped in `lenses/v1` as `agents/lenses/static-analysis.md`
-(the only lens session given `leveret_scan`), not yet trialled.
+independent of what the tools happened to flag. Not designed or tested yet.
 
 ## Open questions
 
@@ -650,6 +674,7 @@ The issue texts are in [`issues/`](issues/).
 | [`runs/pfb3517-v9/`](runs/pfb3517-v9/) | R11 with v9: `1/`, `2/`, `3/` hold the three runs' area reports and pre-walk lists; `MERGED-<run>.md`, and the two scorings `SCORING-recall.*` (same method as v8) and `SCORING-gpt.*` (GPT-6.2 Astra, one standard for v8 and v9). |
 | [`runs/pfb3517-gpt/`](runs/pfb3517-gpt/) | R11 with v8 and v9 on GPT-6.2 Sol (`sol/`) and GPT-6.2 Astra (`astra/`): `v8/` holds the two runs' lens reports (`A/`, `B/`), the merge inputs cut to candidate tables (`cand-A/`, `cand-B/`) and `MERGED-A.md`, `MERGED-B.md`; `v9/` holds the three area runs, their merges and `SCORING-gpt.*`, which scores both v8 and v9; `tasks-v8/` and `tasks-v9/` hold the task given to each reviewer, merger and scorer. |
 | [`runs/pfb3517-grok/`](runs/pfb3517-grok/) | R11 with v8 and v9 on Grok 4.7: same layout as `runs/pfb3517-gpt/sol/` (`v8/`, `v9/`, `tasks-v8/`, `tasks-v9/`, with `v9/SCORING-gpt.*` scoring both v8 and v9). |
+| [`runs/pfb3517-runner-v1/`](runs/pfb3517-runner-v1/) | R11 replayed by the production runner's `lenses/v1` mode on GPT-6.2 Sol: `RUN.md` (setup and result), lens and pre-walk outputs, `MERGED.md`, `PROBE.md`, `PUBLISHED.md`, `STAGES.tsv` (per-stage route, time, usage, cost) and the blind scoring. |
 | [`reviews/`](reviews/) | The three outside critiques of this research, and under `judges/` the task, the claim lists and each judge's verdict table. |
 | [`literature/`](literature/) | The survey of published research and tooling: the report and the notes behind it. |
 | [`briefs/`](briefs/) | The review briefs: target, scope and replay rules for each pull request. |

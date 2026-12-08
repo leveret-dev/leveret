@@ -9,27 +9,16 @@ export const modelLabel = (model: string | undefined, cli?: { name: string }): s
 /** The small, fast model lens selection and the pre-walk scouts run on when no route names one; the lens research's scouts ran on Haiku. */
 export const SMALL_MODELS: Partial<Record<Harness["id"], string>> = { claude: "haiku", codex: "gpt-6-luna" };
 
-/** Leveret's effort scale, least first. */
-export const EFFORT_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
-export type Effort = typeof EFFORT_LEVELS[number];
-
-/** The levels of Leveret's scale each harness takes, least first (Codex 0.173 sends `off` as `none`). */
-export const HARNESS_EFFORTS: Record<Harness["id"], readonly Effort[]> = {
+/** The effort levels a harness takes, where its CLI checks them (Codex 0.173 sends `off` as `none`). */
+export const HARNESS_EFFORTS: Partial<Record<Harness["id"], readonly string[]>> = {
   codex: ["off", "minimal", "low", "medium", "high", "xhigh"],
   claude: ["low", "medium", "high", "xhigh", "max"],
-  grok: ["low", "medium", "high", "xhigh"],
-  antigravity: ["low", "medium", "high", "xhigh"],
 };
 
-/**
- * The effort a harness runs at: the requested level held to the host's cap, then the harness's nearest level at or
- * below it, or its lowest when it takes nothing that low.
- */
-export function harnessEffort(harness: Harness["id"], requested: Effort, cap?: Effort): Effort {
-  const rank = (level: Effort) => EFFORT_LEVELS.indexOf(level);
-  const wanted = cap && rank(cap) < rank(requested) ? cap : requested;
+/** Refuses at startup an effort the harness would reject (or silently ignore) mid-review. */
+export function checkEffort(harness: Harness["id"], effort: string): void {
   const levels = HARNESS_EFFORTS[harness];
-  return levels.findLast((level) => rank(level) <= rank(wanted)) ?? levels[0]!;
+  if (levels && !levels.includes(effort)) throw new Error(`${harness} takes effort ${levels.slice(0, -1).join(", ")} or ${levels.at(-1)}, not ${effort}`);
 }
 
 /** The login variables each harness reads; subscription logins live in the per-run home instead. */

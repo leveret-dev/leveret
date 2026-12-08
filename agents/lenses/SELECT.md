@@ -19,8 +19,6 @@ which lenses run on it. You do not review.
    | `ui-behaviour` | UI files changed, or something the UI consumes changed (API shapes, CLI output, error messages). |
    | `local-logic`, `failure-paths`, `state-consistency`, `concurrency`, `resources`, `internal-interactions`, `external-contracts` | Code changed. |
    | `cleanup`, `sibling-parity` | Code changed. |
-   | `architecture` | Code changed in a way that adds or alters a responsibility, a dependency between components, or how data or state moves between them. |
-   | `static-analysis` | The brief's "Engine reports" section counts at least one report. With none, skip. |
    | `claims-vs-code`, `project-rules`, `security` | Always. A docs-only change can still state something false about the code, and the checkout is untrusted. |
 
 3. Be quick. Skim; do not analyse and do not run anything.

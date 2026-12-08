@@ -297,10 +297,8 @@ strategy (`failover`, `round-robin` or `load-balance`) and members, each a harne
 effort and optional account, so one review can mix harnesses. A v2 file, whose entries may
 be single routes, is refused with the v3 shape to rewrite it in. The caller chooses harness,
 model, effort and per-phase deadline; no raw harness passthrough exists. The effort is
-held to the host's cap, then mapped to the nearest level the harness takes, never above
-the requested one unless the harness takes nothing that low: Codex takes `off` (sent as its
-`none`) through `xhigh`, Claude Code `low` through `max`, Grok Build and Antigravity `low`
-through `xhigh`.
+checked against the harness at startup: Codex takes `minimal` through `xhigh` (`off` is
+sent as its `none`), Claude Code `low` through `max`.
 
 **Instructions.** Every harness keeps its own system prompt: Claude Code runs with its
 default one, Codex gets neither `developer_instructions` nor a model

@@ -1,0 +1,47 @@
+pool_id	pool_severity	pool_status	merged	merged_entries	published	published_entries
+I1	minor	confirmed	missed		missed	
+I2	minor	valid_declined	found	M85	found	M85
+I3	nit	valid_declined	missed		missed	
+I4	major	confirmed	found	M29	found	M29
+I5	major	confirmed	found	M28	found	M28
+I6	minor	confirmed	found	M2	found	M2
+I7	minor	confirmed	found	M115,M117,M118,M123	found	M115,M117,M118,M123
+I8	nit	confirmed	found	M212,M214,M215,M216	found	M212,M214,M215,M216
+I9	nit	confirmed	found	M217	found	M217
+I10	nit	confirmed	found	M225	found	M225
+I11	minor	valid_declined	found	M26	mention	M34,M41,M71
+I12	major	confirmed	found	M22,M23	found	M22,M23
+I13	minor	confirmed	found	M42	found	M42
+I14	major	confirmed	found	M19	found	M19
+I15	minor	confirmed	partial	M194	partial	M194
+I16	minor	confirmed	found	M167	found	M167
+I17	nit	valid_declined	missed		missed	
+I18	minor	confirmed	missed		missed	
+I19	nit	valid_declined	mention	M88	mention	M88
+I20	nit	valid_declined	missed		missed	
+I21	nit	valid_declined	found	M32	found	M32
+I23	nit	valid_declined	mention	M217	mention	M217
+I24	minor	confirmed	found	M33	found	M33
+I25	nit	valid_declined	missed		missed	
+I26	nit	confirmed	found	M221,M222	found	M221,M222
+I27	nit	valid_declined	missed		missed	
+I28	nit	confirmed	found	M208,M209	found	M208,M209
+I29	minor	confirmed	partial	M187	partial	M187
+I30	minor	confirmed	found	M171	found	M171
+I31	minor	confirmed	found	M162,M197	found	M162,M197
+I32	minor	confirmed	found	M190	found	M190
+I33	minor	confirmed	found	M146	found	M146
+I34	minor	confirmed	found	M205	found	M205
+I35	nit	confirmed	missed		missed	
+I36	nit	confirmed	partial	M104	partial	M104
+I37	minor	confirmed	found	M79,M207	found	M207
+I38	nit	confirmed	missed		missed	
+I40	minor	confirmed	found	M158,M159	found	M158,M159
+I41	minor	confirmed	found	M145	found	M145
+I42	minor	confirmed	missed		missed	
+I43	nit	confirmed	missed		missed	
+I44	nit	valid_declined	mention	M160	mention	M160
+I45	nit	valid_declined	found	M54	found	M54
+I46	nit	valid_declined	partial	M102	partial	M102
+I47	nit	valid_declined	missed		missed	
+I48	minor	confirmed	found	M140	found	M140

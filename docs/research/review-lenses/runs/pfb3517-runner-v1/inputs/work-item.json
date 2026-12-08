@@ -1,0 +1,135 @@
+{
+  "schema": "leveret.work-item/v1",
+  "kind": "pull-request",
+  "captured_at": "2026-10-18T06:36:13Z",
+  "fields": {
+    "event": {
+      "value": "pull_request",
+      "availability": "present",
+      "original_bytes": 12,
+      "presented_bytes": 12,
+      "provenance": {
+        "source": "historical-replay",
+        "path": "event"
+      },
+      "trust": "untrusted-evidence"
+    },
+    "delivery_id": {
+      "value": null,
+      "availability": "missing",
+      "original_bytes": 0,
+      "presented_bytes": 0,
+      "provenance": {
+        "source": "historical-replay",
+        "path": "delivery_id"
+      },
+      "trust": "untrusted-evidence"
+    },
+    "installation_id": {
+      "value": null,
+      "availability": "missing",
+      "provenance": {
+        "source": "historical-replay",
+        "path": "installation.id"
+      },
+      "trust": "untrusted-evidence"
+    },
+    "repository": {
+      "value": "pfBlockerNG/pfBlockerNG",
+      "availability": "present",
+      "original_bytes": 23,
+      "presented_bytes": 23,
+      "provenance": {
+        "source": "historical-replay",
+        "path": "repository.full_name"
+      },
+      "trust": "untrusted-evidence"
+    },
+    "number": {
+      "value": 3517,
+      "availability": "present",
+      "provenance": {
+        "source": "historical-replay",
+        "path": "pull_request.number"
+      },
+      "trust": "untrusted-evidence"
+    },
+    "action": {
+      "value": "synchronize",
+      "availability": "present",
+      "original_bytes": 11,
+      "presented_bytes": 11,
+      "provenance": {
+        "source": "historical-replay",
+        "path": "action"
+      },
+      "trust": "untrusted-evidence"
+    },
+    "title": {
+      "value": "dns: add independent experimental pfB-DNS frontend and reporting",
+      "availability": "present",
+      "original_bytes": 64,
+      "presented_bytes": 64,
+      "provenance": {
+        "source": "historical-replay",
+        "path": "pull_request.title"
+      },
+      "trust": "untrusted-evidence"
+    },
+    "body": {
+      "value": "Fixes #3515.\n\nAdds an **experimental** DNSBL setting, **DNS Proxy**. When it is on, pfBlockerNG runs its own DNS proxy on the DNS Resolver's interfaces and moves Unbound to loopback. The proxy answers DNSBL decisions itself. Everything else goes to Unbound's loopback PROXYv2 listener, so Unbound's access lists and query log still see the real client. With the setting off, behaviour is unchanged.\n\nThe design and the live evidence come from the prototype #3512 (map #3511).\n\n## What changes\n\n- **Setting.** `dnsbl/pfb_dns_proxy` is a registered `PfbConfig` toggle, default off, synced `local`. Its checkbox sits directly below *DNSBL Group Policy*. The help text says the feature is experimental and describes what it changes in the DNS Resolver settings and the high-availability caveat.\n- **Shipped proxy.** `src/usr/local/pkg/pfblockerng/dns_proxy/` is the #3512 front end. It uses the standard library only and is launched through `pfb_python.sh`. It runs the shipped `pfb_unbound.py` unchanged, along with that module's reload, control and query file channels.\n  - TCP and DoT connections are capped, the cap is checked before the TLS handshake, and the handshake has a timeout.\n  - A key with a passphrase is refused instead of prompting.\n  - It binds, then drops root to `unbound`, then boots the module.\n  - An address that cannot be bound is skipped; the proxy exits only when no plain address binds. A DoT configuration error keeps the plain listeners up.\n- **Python module gating.** The module is added to Unbound only when DNSBL is active **and** the proxy is off, in both places that control it: `pfb_unbound_python()` and `pfb_unbound_dnsbl()`.\n- **Resolver move and restore.** This works through the Resolver's own config.xml keys, the way the module keys are managed today.\n  - On enable, the previous `active_interface`, `enablessl` and `custom_options` are snapshotted.\n  - The Resolver then moves to `lo0` and **keeps its Listen Port in config.xml**, so `/etc/resolv.conf` keeps `127.0.0.1`. Its own DoT is turned off.\n  - A marked `server:` clause is appended to its custom options. The clause adds:\n    - `port: 5354`, which moves Unbound off loopback at the Listen Port;\n    - `interface: 127.0.0.1@5353`, `interface: ::1@5353` and `proxy-protocol-port: 5353`;\n    - the IPv6 `access-control` grants that pfSense derives from the saved interfaces. pfSense builds the IPv6 auto-grants from `active_interface`, so they would otherwise be lost.\n  - The proxy listens on loopback at the Listen Port, so the firewall's own lookups go through DNSBL as `127.0.0.1`.\n  - Turning the toggle off, disabling DNSBL, the wizard, or uninstalling restores exactly the snapshotted keys; a key that was absent stays absent. The restore is abandoned, keeping the snapshot and raising a notice, if the proxy is still running.\n  - The move is refused, with a notice, in these cases: the Resolver already looks moved without a usable snapshot; its Listen Port is 5353 or 5354; or its custom options already bind those ports on loopback or set `port:` themselves.\n  - The settings save and the move share one bounded config lock, with a fresh config re-read under it, so a concurrent save cannot drop the snapshot.\n- **Service.** `pfb_dns_proxy` is registered in `pfblockerng.xml` and runs under `daemon(8)` with supervisor and child pidfiles. It logs to `/var/log/pfblockerng/dns_proxy.log`.\n  - It is stopped before any Resolver restore and restarted on Unbound restart paths; the apply waits up to 5 s for it before judging convergence.\n  - A quiet apply restarts it if its listen set changed, or starts it if it died.\n  - It listens at the Resolver's Listen Port on the saved interfaces' addresses plus loopback, and on the saved DoT certificate and port.\n  - Uninstall removes its rc script.\n- **Upstream block detection (EDE).** Unbound never relays upstream EDE and forces RA=1/AA=0 on its replies. So in proxy mode with forwarding on, Unbound loads a small observer module, `pfb_upstream_observer.py` (not `pfb_unbound.py`). The observer relays each raw upstream response to the proxy over a 0600 Unix socket, and the proxy fires the module's own `query_response` handler. Upstream-block logging therefore keeps working, attributed to the real client.\n- **DNS Redirect.** While the proxy is on, the IPv4 redirect targets the interface address (as IPv6 already does), so redirected clients reach the proxy.\n- **Runtime predicates.** In proxy mode, the proxy process counts as the module host for liveness, wiring, convergence and the widget, so data swaps, ADR-61 retries and Alerts actions keep the zero-downtime path.\n\n## Evidence\n\n- `scripts/agent/run-gates.sh --diff origin/devel` at `7d2b3b7fa`: `GATES: PASS`.\n- Every step and every review-fix round has a red→green proof that an independent gate re-executed, each with scratch mutations.\n- 7-model review: see the review comment on this PR. Every major and minor finding is fixed or documented; the gate records map each one. The CodeRabbit and Codex findings on `30aab4ad1` are fixed; replies are on each thread.\n- Live two-VM smoke `tests/smoke/test_smoke_dns_proxy.py`: **16 passed** on pfSense CE 2.8.1 / Unbound 1.24.2 (RUN_ID `local-100034-1792294681-0b469f6b627eaccc`). It covers:\n  - toggle on and off, with an exact restore;\n  - a block answer with a feed-attributed `dnsbl.log` row;\n  - Unbound logging `192.168.1.10` over UDP, TCP and DoT;\n  - a concurrent Group Policy bypassed/filtered pair;\n  - a zero-downtime whitelist swap;\n  - the firewall's own lookups going through the proxy (VIP, logged as `127.0.0.1`) after `system_resolvconf_generate()`;\n  - an upstream EDE15 block logged with the real client, and the observer loaded only while forwarding;\n  - the LAN IPv6 grant moving into our clause;\n  - Unbound sockets limited to loopback 5353 and 5354.\n- Tier-A `ui_render` `--filter dns_proxy`: 2 passed (RUN_ID `local-100033-1792284606-432865dea0b5b14e`).\n- Live DNS Redirect probe (not committed; RUN_ID `local-100032-1792285353-cbbc50e39333541e`): with redirect on, a query to a foreign resolver for a listed name gets the VIP with the proxy on, off and on again. `pfctl -sn` shows the IPv4 rdr to `192.168.1.1` in proxy mode.\n\n## Known limits (experimental)\n\n- **DNSBL runs before the ACL.** A client the Resolver refuses still receives block answers for listed names. The planned Go layer (#3513) adds an early ACL drop.\n- **High availability.** pfSense's DNS Resolver XMLRPC sync copies the moved Resolver section. Enable the proxy on the secondary first, or turn the Resolver sync off.\n- **Edits while the proxy is on.** Changes to `active_interface` and `enablessl` are overwritten on the next apply. Custom-options edits outside our marked clause are kept until toggle-off, when the snapshot is restored.\n- **Addresses the proxy does not serve.** Unassigned tunnel addresses (OpenVPN, WireGuard, VTI) and link-local-only IPv6 are not served when the Resolver was \"All\". Redirects on interfaces without an `<if>ip` keyword (OpenVPN, IPsec, L2TP) still reach Unbound unfiltered.\n- **Changes that need an apply or restart.** An interface address change reaches the proxy on the next apply. DoT certificate renewal needs a restart, which an apply performs when the script changes.\n- **Status > Services** lists a stopped `pfb_dns_proxy` row for users who never enable it.\n- **Logging.** `dns_proxy.log` is not rotated.\n",
+      "availability": "present",
+      "original_bytes": 7409,
+      "presented_bytes": 7409,
+      "provenance": {
+        "source": "historical-replay",
+        "path": "pull_request.body"
+      },
+      "trust": "untrusted-evidence"
+    },
+    "author_login": {
+      "value": "andrebrait",
+      "availability": "present",
+      "original_bytes": 10,
+      "presented_bytes": 10,
+      "provenance": {
+        "source": "historical-replay",
+        "path": "pull_request.user.login"
+      },
+      "trust": "untrusted-evidence"
+    },
+    "base_ref": {
+      "value": "devel",
+      "availability": "present",
+      "original_bytes": 5,
+      "presented_bytes": 5,
+      "provenance": {
+        "source": "historical-replay",
+        "path": "pull_request.base.ref"
+      },
+      "trust": "untrusted-evidence"
+    },
+    "base_sha": {
+      "value": "6afa1ad7bb4edd7f358dc44b399bafa70eb2660f",
+      "availability": "present",
+      "original_bytes": 40,
+      "presented_bytes": 40,
+      "provenance": {
+        "source": "historical-replay",
+        "path": "pull_request.base.sha"
+      },
+      "trust": "untrusted-evidence"
+    },
+    "head_sha": {
+      "value": "848d881078400f967cb620ee0be7f26f3fce1afc",
+      "availability": "present",
+      "original_bytes": 40,
+      "presented_bytes": 40,
+      "provenance": {
+        "source": "historical-replay",
+        "path": "pull_request.head.sha"
+      },
+      "trust": "untrusted-evidence"
+    }
+  }
+}

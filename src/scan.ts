@@ -191,13 +191,6 @@ export async function scan(opts: {
   );
 
   const reports: EngineReport[] = [];
-  if (opts.allowCustomEngines === false) {
-    for (const def of profile.custom) {
-      if (!opts.engines || opts.engines.includes(def.id)) {
-        reports.push({ engine: def.id, status: "not-applicable", detail: "custom engines are disabled in this invocation", selectedFiles: [] });
-      }
-    }
-  }
   const findings = await runEngines(
     { repo: opts.repo, files, base },
     profile,

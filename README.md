@@ -54,8 +54,6 @@ flowchart TD
    vulnerabilities the code can reach), typos, jscpd (duplication, corpus-gated),
    custom semgrep/ast-grep rule packs, and any SARIF-emitting command via profile
    `custom:` entries ([recipes](docs/recipes.md): psalm taint, hadolint, trivy, …).
-   Custom entries run only in local scans: the App and the runner skip them and
-   report them as not run, because they would execute the reviewed checkout's files.
    **Delta scanning** is on by default with a base ref: findings already present at
    the base tree are dropped as pre-existing — counted, never silent — with multiset
    identity (a *copy* of a known-bad line still surfaces), rename tracking, and

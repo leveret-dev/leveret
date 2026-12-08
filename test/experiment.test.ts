@@ -93,8 +93,7 @@ describe("experiment scheduler and routing", () => {
       });
       for (const [bad, message] of [
         [{ ...config, route: one({ ...route, harness: "pi" }) }, /harness/],
-        // a level a harness does not take loads (it is mapped at launch); a word off Leveret's scale does not
-        [{ ...config, route: one({ ...route, effort: "extreme" }) }, /effort/],
+        [{ ...routed, routes: { ...routed.routes, verifier: one({ harness: "claude", model: "opus", effort: "minimal" }) } }, /verifier: claude takes effort low, medium, high, xhigh or max, not minimal/],
         [{ ...config, route: one({ provider: "openai", model: "m", effort: "high" }) }, /./],
         // no single-route shorthand: every entry is a pool
         [{ ...config, route }, /./],
@@ -106,6 +105,7 @@ describe("experiment scheduler and routing", () => {
         [{ ...config, route: { strategy: "failover", routes: [{ ...route, account: "a" }] }, accounts: { a: { harness: "claude", variable: "CLAUDE_CODE_OAUTH_TOKEN", env: "A" } } }, /account a is a claude account, not codex/],
         [{ ...config, route: { strategy: "failover", routes: [{ ...route, account: "a" }] }, accounts: { a: { harness: "codex", variable: "PATH", env: "A" } } }, /codex reads CODEX_API_KEY or OPENAI_API_KEY, not PATH/],
         [{ ...config, route: { strategy: "failover", routes: [{ ...route, account: "a" }] }, accounts: { a: { harness: "codex", login: "relative.json" } } }, /an absolute path/],
+        [{ ...config, route: { strategy: "failover", routes: [route, { ...route, harness: "claude", effort: "minimal" }] } }, /claude takes effort/],
       ] as const) {
         const badBytes = Buffer.from(JSON.stringify(bad));
         writeFileSync(path, badBytes);
