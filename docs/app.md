@@ -139,7 +139,7 @@ walkthrough summary.
 
 ### Shared Leveret App relay
 
-The shared App sends GitHub webhooks to `https://proxy.leveret-dev.io/hook`; the
+The shared App, [Leveret AI](https://github.com/apps/leveret-ai) (it posts as `leveret-ai[bot]`), sends GitHub webhooks to `https://proxy.leveret-dev.io/hook`; the
 proxy forwards a signed delivery and a repository-scoped installation token to
 your box. Your endpoint remains encrypted in the repository.
 
@@ -157,7 +157,7 @@ destination-side authority and accepts comma-separated repository globs:
 ```sh
 LEVERET_SERVES='your-owner/*' \
 LEVERET_RELAY_SIGNING_KEYS='{"sig-2026-08-23":{"crv":"Ed25519","x":"0O-SD4D0p7MSoKL3njPV4rvkJXDM9DAKC7sKPXlwGnc","kty":"OKP"}}' \
-LEVERET_RELAY_BOT_LOGIN='leveret[bot]' \
+LEVERET_RELAY_BOT_LOGIN='leveret-ai[bot]' \
 LEVERET_RUNNER="node $PWD/dist/runner/runner.js" \
 node dist/app/server.js
 ```

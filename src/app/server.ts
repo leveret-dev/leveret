@@ -874,7 +874,7 @@ export async function main(): Promise<void> {
         }
         res.writeHead(202).end();
         if (!job) return;
-        const access = tokenAccess(verified.token, process.env.LEVERET_RELAY_BOT_LOGIN ?? "leveret[bot]");
+        const access = tokenAccess(verified.token, process.env.LEVERET_RELAY_BOT_LOGIN ?? "leveret-ai[bot]");
         const run = job.kind === "review" ? reviewJob(job, access) : learnFeedJob(job);
         run.catch(() => {});
       });
