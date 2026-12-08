@@ -463,7 +463,8 @@ routing file names its route: `correctness`, `test-honesty` and
 `contract-operability` (the discovery legs), `verifier`, `select`, `prewalk`, `merge` and `probe`, and each lens of `lenses/v1`
 (named after its file in `agents/lenses/`, such as `external-contracts`; the lens
 `test-honesty` shares the leg's name and setting). Merge and probe take the
-verifier's setting unless one is set for them, here or in `.leveret.yml`. Single discovery runs its
+verifier's setting unless one is set for them here. In `.leveret.yml`, `verifier: off` also turns
+merge and probe off unless the file names them; the operator cannot turn them back on. Single discovery runs its
 review phase on the verifier's route, so under the verifier's setting. An unknown
 name is refused with the valid list. For each agent the runner takes, in order,
 `--web-agent`, `LEVERET_WEB_AGENTS`, `--web`, `LEVERET_WEB`, then `on`. The App passes

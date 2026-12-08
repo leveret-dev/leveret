@@ -62,6 +62,8 @@ describe("web policy", () => {
     const narrowed = narrowWeb(operatorWeb({}, {}), { webAgents: { verifier: "off", probe: "on" } });
     expect(narrowed.merge).toEqual({ web: "off", source: ".leveret.yml" });
     expect(narrowed.probe).toEqual({ web: "on", source: "default" });
+    // an operator's own merge=on cannot outrank the base file's verifier: off
+    expect(narrowWeb(operatorWeb({ webAgents: ["merge=on"] }, {}), { webAgents: { verifier: "off" } }).merge).toEqual({ web: "off", source: ".leveret.yml" });
     expect(narrowWeb(operatorWeb({}, {}), { webAgents: { merge: "off" } })).toMatchObject({ merge: { web: "off" }, verifier: { web: "on" }, probe: { web: "on" } });
   });
 
