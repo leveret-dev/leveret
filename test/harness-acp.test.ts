@@ -160,7 +160,7 @@ handlers["session/set_config_option"] = (m) => reply(m.id, { configOptions: m.pa
   it("leaves the agent's own model when none is given", async () => {
     const fake = fakeAgent(capabilities);
     const session = await new AntigravityHarness(fake.command).open({ ...open, model: undefined });
-    await collect(session.runTurn("x", never));
+    expect((await collect(session.runTurn("x", never))).at(-1)).toMatchObject({ type: "terminal", status: "completed" });
     expect(sent(fake.record(), "session/set_config_option")).toEqual([{ sessionId: "s-1", configId: "thought_level", value: "high" }]);
     await session.close();
   });
