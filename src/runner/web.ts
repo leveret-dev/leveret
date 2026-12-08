@@ -1,4 +1,4 @@
-import type { RoutedPhase } from "./experiment.js";
+import { ROUTED_PHASES, type RoutedPhase } from "./experiment.js";
 
 /**
  * Web access per agent. Each agent is one harness launch, named as the model-routing file names its route; in
@@ -10,7 +10,7 @@ export type WebSource = "default" | "flag" | "env" | ".leveret.yml";
 export interface AgentWeb { web: Web; source: WebSource }
 export type WebPolicy = Record<RoutedPhase, AgentWeb>;
 
-export const WEB_AGENTS: readonly RoutedPhase[] = ["correctness", "test-honesty", "contract-operability", "verifier"];
+export const WEB_AGENTS: readonly RoutedPhase[] = ROUTED_PHASES;
 const AGENT_LIST = `${WEB_AGENTS.slice(0, -1).join(", ")} or ${WEB_AGENTS.at(-1)}`;
 
 function web(value: unknown, what: string): Web {

@@ -16,6 +16,7 @@ import { ENGINES } from "../engines/registry.js";
 import { engineIdentity, engineVersions } from "../engines/sandbox.js";
 import { projectFacts, type ProjectFacts } from "../project-facts.js";
 import { appAccess, fetchReviewThreads, makeApp, postComment, postReview, replyInThread, resolveThread, tokenAccess, updateComment, type GitHubAccess } from "./github.js";
+import { CONFIG_VARIABLES, configReloader, routingOverlay } from "./config.js";
 import { parsePriorThreads, resolvedReply, resolvedThreads, type PriorFinding } from "./incremental.js";
 import { prChange, reviewScope, scopeLifecycle, unchangedSinceReview, type PrChange, type ReviewScope } from "../review-scope.js";
 import {
@@ -52,16 +53,18 @@ import {
   type LastCompleted,
 } from "../review-cache.js";
 
+type Env = NodeJS.ProcessEnv;
+
 /** The runner's harness as leveret-runner resolves it. */
-const runnerHarness = (): string => process.env.LEVERET_RUNNER_HARNESS ?? DEFAULT_HARNESS;
+const runnerHarness = (env: Env): string => env.LEVERET_RUNNER_HARNESS ?? DEFAULT_HARNESS;
 
 /** The operator's web settings as leveret-runner reads them (the trusted base .leveret.yml may narrow them further). */
-const runnerWeb = () => ({ web: process.env.LEVERET_WEB ?? "on", agents: process.env.LEVERET_WEB_AGENTS ?? null });
+const runnerWeb = (env: Env) => ({ web: env.LEVERET_WEB ?? "on", agents: env.LEVERET_WEB_AGENTS ?? null });
 
 /** The runner's model as leveret-runner resolves it: LEVERET_RUNNER_MODEL, else its harness's default. */
-function runnerModel(): string {
-  const harness = runnerHarness();
-  return process.env.LEVERET_RUNNER_MODEL ?? DEFAULT_MODELS[harness as keyof typeof DEFAULT_MODELS] ?? `${harness} default`;
+function runnerModel(env: Env): string {
+  const harness = runnerHarness(env);
+  return env.LEVERET_RUNNER_MODEL ?? DEFAULT_MODELS[harness as keyof typeof DEFAULT_MODELS] ?? `${harness} default`;
 }
 
 // The App layer: GitHub plumbing only. It holds the App key and webhook secret —
@@ -74,6 +77,27 @@ function runnerModel(): string {
 // returned credentials on this machine only.
 
 const DATA_DIR = process.env.LEVERET_DATA ?? join(homedir(), ".leveret-app");
+const CONFIG_PATH = process.env.LEVERET_CONFIG ?? join(DATA_DIR, "config.yml");
+
+// The live configuration: main() loads it before serving; every review and every SIGHUP reloads it.
+// what main() bound once: a change to these takes a restart
+let bound: { port: number; runtime: string | undefined } | undefined;
+const listenPort = (env: Env): number => Number(env.PORT ?? 8090);
+const liveEnv = (): Env => ({ ...process.env, ...configuration.current.env });
+const configuration = configReloader(CONFIG_PATH, process.env, {
+  loaded(next) {
+    const env = { ...process.env, ...next.env };
+    const stale = bound ? [
+      ...(listenPort(env) !== bound.port ? ["server.port"] : []),
+      ...(env.LEVERET_CONTAINER_RUNTIME !== bound.runtime ? ["runner.containerRuntime (harness updates)"] : []),
+    ] : [];
+    const restart = stale.length > 0 ? { restart_required: stale } : {};
+    process.stdout.write(`${formatLine("info", "configuration loaded", { component: "app", path: next.path, sha256: next.sha256, ...restart })}\n`);
+  },
+  rejected(error, kept) {
+    process.stderr.write(`${formatLine("error", "configuration rejected; keeping the last good one", { component: "app", path: kept.path, sha256: kept.sha256 }, { err: error })}\n`);
+  },
+});
 const APP_CHILD_TIMEOUT_MS = 15 * 60_000;
 
 async function mustRun(cmd: string, args: string[], cwd: string, options?: RunOpts): Promise<void> {
@@ -111,11 +135,14 @@ function reportFromScan(result: ScanResult): VerifyOutput {
 
 async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubAccess): Promise<void> {
   const wallStartedAt = performance.now();
+  // this review's settings: an edit to the configuration file applies from the next review on
+  const config = await configuration.reload();
+  const env: Env = { ...process.env, ...config.env };
   const runId = randomUUID();
   const bound = { runId, prUrl: `https://github.com/${job.repo}/pull/${job.pr}` };
   let audit;
   try {
-    audit = await createAuditRun(auditConfig(DATA_DIR), runId);
+    audit = await createAuditRun(auditConfig(DATA_DIR, env), runId);
   } catch (error) {
     process.stdout.write(`${formatLine("error", "audit initialization failed", bound, { err: error, completeness: "lost" })}\n`);
     if (access) await postComment(access, job.repo, job.pr, failMessage(error, runId)).catch(() => {});
@@ -159,21 +186,24 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
       const profile = await loadProfile(trusted.profilePath);
       await audit?.record("repository", "effective_configuration", {
         host: {
-          source: "process environment",
-          runner: process.env.LEVERET_RUNNER ?? null,
-          harness: runnerHarness(),
-          model: runnerModel(),
-          thinking: process.env.LEVERET_RUNNER_EFFORT ?? "high",
-          web: runnerWeb(),
+          source: config.sha256 ? "configuration file and process environment" : "process environment",
+          config_file: { path: config.path, sha256: config.sha256 },
+          runner: env.LEVERET_RUNNER ?? null,
+          harness: runnerHarness(env),
+          model: runnerModel(env),
+          thinking: env.LEVERET_RUNNER_EFFORT ?? "high",
+          web: runnerWeb(env),
           discovery: {
-            mode: process.env.LEVERET_DISCOVERY_MODE ?? "single",
-            scheduler: process.env.LEVERET_DISCOVERY_SCHEDULER ?? "serial/v1",
-            concurrency_bound: Number(process.env.LEVERET_DISCOVERY_CONCURRENCY ?? 1),
+            mode: env.LEVERET_DISCOVERY_MODE ?? "single",
+            scheduler: env.LEVERET_DISCOVERY_SCHEDULER ?? "serial/v1",
+            concurrency_bound: Number(env.LEVERET_DISCOVERY_CONCURRENCY ?? 1),
           },
-          model_routing: process.env.LEVERET_MODEL_ROUTING
-            ? { source: "host-file-outside-checkout", sha256: process.env.LEVERET_MODEL_ROUTING_SHA256 ?? null }
+          model_routing: config.routing
+            ? { source: "configuration-file", sha256: config.routing.sha256, config_sha256: config.sha256 }
+            : env.LEVERET_MODEL_ROUTING
+            ? { source: "host-file-outside-checkout", sha256: env.LEVERET_MODEL_ROUTING_SHA256 ?? null }
             : { source: "runner-default-fixed", sha256: null },
-          cache: { enabled: process.env.LEVERET_CACHE !== "0", root: join(DATA_DIR, "cache", "review-v1"), owner: "host" },
+          cache: { enabled: env.LEVERET_CACHE !== "0", root: join(DATA_DIR, "cache", "review-v1"), owner: "host" },
           trace: audit?.config,
         },
         trusted_base: { source: baseRef, sha: base, profile },
@@ -198,7 +228,7 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
       // the friendly heads-up, EDITED to the outcome when the job ends — a PR should
       // never show a silent bot or an eternal "working on it"
       if (access) {
-        const model = runnerModel();
+        const model = runnerModel(env);
         try {
           ackId = await postComment(access, job.repo, job.pr, ackMessage(job.headSha, model));
           await audit?.record("app", "publication_completed", { action: "ack-comment", comment_id: ackId });
@@ -213,7 +243,7 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
         repoRoot: work,
         repository: job.repo,
         pullRequest: job.pr,
-        enabled: process.env.LEVERET_CACHE !== "0",
+        enabled: env.LEVERET_CACHE !== "0",
       });
       const lastCompleted = await cache.readLastCompleted();
       await audit?.record("repository", "cache_metadata", cache.lastCompletedDecision);
@@ -279,7 +309,9 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
       });
       const profileSha256 = createHash("sha256").update(stableJson(profile)).digest("hex");
       const manifestSha256 = createHash("sha256").update(stableJson(evidence.manifest)).digest("hex");
-      const versions = await engineVersions();
+      // the engines run on the review's container runtime, as the runner's harnesses do
+      const containerRuntime = env.LEVERET_CONTAINER_RUNTIME ? resolveSandbox({ runtime: env.LEVERET_CONTAINER_RUNTIME }) : undefined;
+      const versions = await engineVersions(containerRuntime);
       const engineIdentities = JSON.parse(stableJson(ENGINES.map((engine) => ({
         id: engine.id,
         bin: engine.bin,
@@ -305,6 +337,7 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
         rulesRoot: trusted.root,
         memoryRepo: trusted.root,
         allowCustomEngines: false,
+        ...(containerRuntime ? { runtime: containerRuntime } : {}),
       });
       if (!cachedScanResult) cache.stage(scanKey, result);
       await audit?.record("repository", "scan_completed", { base_ref: baseRef, base_sha: base, head_sha: job.headSha, scan: result });
@@ -409,7 +442,7 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
       await audit?.record("repository", "prior_findings", prior);
       const modelStartedAt = performance.now();
       let verify: VerifyOutput;
-      if (process.env.LEVERET_RUNNER) {
+      if (env.LEVERET_RUNNER) {
         const workItemFile = await writeWorkItem(runnerWork, job.workItem);
         await audit?.record("app", "work_item_materialized", {
           schema: job.workItem.schema,
@@ -417,16 +450,18 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
           sha256: workItemFile.sha256,
           bytes: workItemFile.bytes,
         });
-        const [cmd, ...args] = process.env.LEVERET_RUNNER.split(" ") as [string, ...string[]];
+        const [cmd, ...args] = env.LEVERET_RUNNER.split(" ") as [string, ...string[]];
         // Default runner budget: review + verify + one schema-correction phase, each 30m,
         // plus startup/cleanup slack. Custom runners can override explicitly.
-        const runnerTimeout = Number(process.env.LEVERET_RUNNER_TIMEOUT_MS ?? 100 * 60_000);
+        const runnerTimeout = Number(env.LEVERET_RUNNER_TIMEOUT_MS ?? 100 * 60_000);
         if (!Number.isFinite(runnerTimeout) || runnerTimeout <= 0) {
           throw new Error("LEVERET_RUNNER_TIMEOUT_MS must be a positive number");
         }
         const cacheRunPath = join(runnerWork, "cache-run.v1.json");
         const scopePath = join(runnerWork, "review-scope.v1.json");
         await writeFile(scopePath, `${JSON.stringify(scope)}\n`);
+        // per-phase routes from the configuration file reach the runner as its routing file
+        const routingEnv = await routingOverlay(config, runnerWork);
         await writeFile(cacheRunPath, `${stableJson({
           schema: "leveret.review-cache-run/v1",
           enabled: cache.enabled,
@@ -435,7 +470,8 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
           optional_dependency_sandbox: "disabled",
         })}\n`);
         const runnerEnv = {
-          ...process.env,
+          ...env,
+          ...routingEnv,
           LEVERET_REPO: work,
           LEVERET_BASE: base,
           LEVERET_WORK_ITEM: workItemFile.path,
@@ -445,7 +481,7 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
           LEVERET_GUIDANCE: guidanceFile.path,
           LEVERET_CACHE_RUN: cacheRunPath,
           LEVERET_GUIDANCE_SHA256: guidanceFile.sha256,
-          LEVERET_REQUIRE_INDEXES: process.env.LEVERET_REQUIRE_INDEXES ?? "1",
+          LEVERET_REQUIRE_INDEXES: env.LEVERET_REQUIRE_INDEXES ?? "1",
           ...(prior.length > 0 ? { LEVERET_PRIOR: join(runnerWork, "prior.json") } : {}),
           ...(scope.mode === "incremental" ? { LEVERET_SCOPE: scopePath } : {}),
           ...(audit ? { LEVERET_TRACE_DIR: audit.partialDir, LEVERET_RUN_ID: runId, LEVERET_DATA: DATA_DIR } : {}),
@@ -498,7 +534,7 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
           grade,
         });
       });
-      // threads the verifier resolved close the carried findings at their locations
+      // resolved threads (by the verifier now, or before this review) close the carried findings at their locations
       const { lifecycle, carried } = scopeLifecycle(scope, snapshots, lastCompleted?.findings, resolvedThreads(prior, resolvedBefore, verify.resolutions ?? []));
       const findingPublications = publicationDecisions(lifecycle);
       for (const publication of findingPublications) await audit?.record("app", "finding_publication_decision", publication);
@@ -529,12 +565,12 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
         evidence_pack_sha256: evidencePackFile.sha256,
         guidance_sha256: guidanceFile.sha256,
         trusted_base: base,
-        runner: process.env.LEVERET_RUNNER ?? "deterministic-only",
-        harness: runnerHarness(),
-        model: runnerModel(),
-        effort: process.env.LEVERET_RUNNER_EFFORT ?? "high",
+        runner: env.LEVERET_RUNNER ?? "deterministic-only",
+        harness: runnerHarness(env),
+        model: runnerModel(env),
+        effort: env.LEVERET_RUNNER_EFFORT ?? "high",
         // A result reviewed with other web access is not this one; unset settings keep earlier keys.
-        ...(process.env.LEVERET_WEB || process.env.LEVERET_WEB_AGENTS ? { web: runnerWeb() } : {}),
+        ...(env.LEVERET_WEB || env.LEVERET_WEB_AGENTS ? { web: runnerWeb(env) } : {}),
         system_prompt: JSON.parse(stableJson(runConfiguration.system_prompt ?? null)),
       }, boundary);
       const priorResult = await cache.get(resultKey);
@@ -708,7 +744,7 @@ async function learnFeedJob(job: Extract<Job, { kind: "learn-feed" }>): Promise<
 
 /** where GitHub delivers webhooks: tunnel/smee channel, or the request host */
 function hookUrl(req: IncomingMessage, port: number): string {
-  return process.env.LEVERET_PUBLIC_URL ?? `http://${req.headers.host ?? `127.0.0.1:${port}`}`;
+  return liveEnv().LEVERET_PUBLIC_URL ?? `http://${req.headers.host ?? `127.0.0.1:${port}`}`;
 }
 
 /** where the browser returns after App creation: the host it is already on */
@@ -728,9 +764,17 @@ function html(res: ServerResponse, code: number, body: string): void {
 }
 
 export async function main(): Promise<void> {
+  // a configuration file that does not load refuses to start; later edits reload at each review and on SIGHUP
+  await configuration.start();
+  const env = liveEnv();
+  bound = { port: listenPort(env), runtime: env.LEVERET_CONTAINER_RUNTIME };
+  // PORT is often the platform's to set (systemd, container hosts), so it is not one to move
+  const fromEnvironment = CONFIG_VARIABLES.filter((name) => name !== "PORT" && process.env[name] !== undefined);
+  if (fromEnvironment.length > 0) process.stdout.write(`${formatLine("warn", "settings come from the environment; move them to the configuration file", { component: "app", path: CONFIG_PATH, variables: fromEnvironment })}\n`);
+  process.on("SIGHUP", () => { void configuration.reload(); });
   let creds = await loadCredentials(DATA_DIR, process.env);
   const relayConfig = relayConfigFromEnv(process.env);
-  const port = Number(process.env.PORT ?? 8090);
+  const port = bound.port;
   // state token -> the org the setup page was opened for (undefined = personal
   // account); the callback needs it to link at the right App settings page
   const setupStates = new Map<string, string | undefined>();
@@ -761,7 +805,7 @@ export async function main(): Promise<void> {
       const org = url.searchParams.get("org") ?? undefined;
       setupStates.set(state, org);
       html(res, 200, renderSetupPage(hookUrl(req, port), redirectBase(req, port), state, org, {
-        publicUrlConfigured: Boolean(process.env.LEVERET_PUBLIC_URL),
+        publicUrlConfigured: Boolean(liveEnv().LEVERET_PUBLIC_URL),
         restartCommand: restartCommand(process.env, process.argv),
       }));
       return;
@@ -875,17 +919,18 @@ export async function main(): Promise<void> {
     });
   });
   // Harness updates on LEVERET_<HARNESS>_AUTOUPDATE (hourly or daily); a bad value refuses to start.
-  const autoupdate = autoupdateSettings(process.env);
+  const autoupdate = autoupdateSettings(env);
   // A bad LEVERET_<HARNESS>_TELEMETRY refuses to start, not at the first review.
   for (const harness of HARNESS_IDS) harnessTelemetry(harness, process.env);
   if (Object.values(autoupdate).some((setting) => setting !== "never")) {
-    const runtime = resolveSandbox({ runtime: process.env.LEVERET_CONTAINER_RUNTIME });
+    const runtime = resolveSandbox({ runtime: env.LEVERET_CONTAINER_RUNTIME });
     scheduleUpdates(runtime, autoupdate, (harness, error) => process.stderr.write(`${formatLine("warn", "harness update failed", { component: "app", harness, error: error.message })}\n`));
   }
   server.listen(port, () => process.stdout.write(`${formatLine("info", "server listening", {
     component: "app",
     port,
     configured: Boolean(creds || relayConfig),
+    config: { path: CONFIG_PATH, sha256: configuration.current.sha256 },
     mode: creds ? "github-app" : relayConfig ? "relay" : "setup",
   })}\n`));
 }
