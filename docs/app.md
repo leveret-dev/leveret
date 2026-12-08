@@ -250,9 +250,11 @@ The pieces, top to bottom:
   needs both pools. Each scout, lens and the selection run in a container of
   their own that the runner removes when the step is done, at most
   `LEVERET_DISCOVERY_CONCURRENCY` at once (default 3, `bounded-concurrent/v1` by
-  default); then one merge session and one probe session per twenty merged entries,
-  both on the verifier's pool, whose verdicts are the published findings
-  (`confirmed`, `suspicious` and `cleanup` are reported). The verifier then runs only
+  default); then one merge session (`merge` pool) and one probe session per twenty merged
+  entries (`probe` pool), whose verdicts are the published findings (`confirmed`,
+  `suspicious` and `cleanup` are reported). Without a `merge` or `probe` pool, that step
+  runs on the verifier's pool. The merge only deduplicates the lens reports, so a cheaper
+  model serves it; the probe judges the code, and needs a strong one. The verifier then runs only
   when post-walk leads or prior findings need it. Its scheduler
   is a separate host-owned variable: `serial/v1` remains the default and
   `bounded-concurrent/v1` changes only when the same three inputs start. Model
@@ -334,7 +336,7 @@ review:
   discovery: { mode: specialized/v1, scheduler: bounded-concurrent/v1, concurrency: 3 }
   web: on
   webAgents: { correctness: off }
-  routes:                        # each a pool; specialized/v1 or lenses/v1 (a lens, select and prewalk are phases too); unlisted phases use the default route
+  routes:                        # each a pool; specialized/v1 or lenses/v1 (a lens, select, prewalk, merge and probe are phases too); unlisted phases use the default route (merge and probe: the verifier's)
     verifier:
       strategy: failover         # failover, round-robin or load-balance
       routes:                    # at least one
@@ -342,6 +344,8 @@ review:
         - { harness: claude, model: claude-opus-5-5, effort: high, account: claude-work }
         - { harness: codex, model: gpt-6.2-sol, effort: high, account: codex-main }
     correctness: { strategy: failover, routes: [{ harness: claude, model: claude-opus-5-5, effort: medium }] }
+    # lenses/v1 only: the merge only deduplicates, so a cheaper model; the probe judges code, so leave it on the verifier's strong pool
+    merge: { strategy: failover, routes: [{ harness: claude, model: claude-sonnet-5-5, effort: medium }] }
   cache: true
 accounts:                        # where each secret lives, never the secret itself
   claude-brait: { harness: claude, variable: CLAUDE_CODE_OAUTH_TOKEN, env: CLAUDE_TOKEN_BRAIT }
@@ -456,10 +460,11 @@ has the full isolation model.
 
 Web access is set per agent. An agent is one harness launch, named as the model
 routing file names its route: `correctness`, `test-honesty` and
-`contract-operability` (the discovery legs), `verifier`, `select` and `prewalk`, and each lens of `lenses/v1`
+`contract-operability` (the discovery legs), `verifier`, `select`, `prewalk`, `merge` and `probe`, and each lens of `lenses/v1`
 (named after its file in `agents/lenses/`, such as `external-contracts`; the lens
-`test-honesty` shares the leg's name and setting). Merge and probe run as the
-verifier. Single discovery runs its
+`test-honesty` shares the leg's name and setting). Merge and probe take the
+verifier's setting unless one is set for them here. In `.leveret.yml`, `verifier: off` also turns
+merge and probe off unless the file names them; the operator cannot turn them back on. Single discovery runs its
 review phase on the verifier's route, so under the verifier's setting. An unknown
 name is refused with the valid list. For each agent the runner takes, in order,
 `--web-agent`, `LEVERET_WEB_AGENTS`, `--web`, `LEVERET_WEB`, then `on`. The App passes

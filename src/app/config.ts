@@ -12,6 +12,7 @@ import {
   effortCap,
   LEG_PHASES,
   LENS_STEPS,
+  VERIFIER_STEPS,
   MODEL_ROUTING_SCHEMA,
   onePool,
   poolSchema,
@@ -180,9 +181,10 @@ export async function loadServerConfig(path: string, processEnv: NodeJS.ProcessE
   if (accountIssue) throw new Error(`${path}: review.routes: ${accountIssue}`);
   await checkAccounts(path, accounts, processEnv);
   const fallback = onePool(runtime);
-  const steps: readonly string[] = LENS_STEPS;
+  const steps: readonly string[] = [...LENS_STEPS, ...VERIFIER_STEPS];
   const pools: Partial<Record<RoutedPhase, RoutePool>> = Object.fromEntries(ROUTED_PHASES.filter((phase) => !steps.includes(phase))
     .map((phase) => [phase, (single ? named?.verifier : named?.[phase]) ?? fallback]));
+  for (const step of VERIFIER_STEPS) pools[step] = named?.[step] ?? pools.verifier;
   // the steps' default is the harness's small model, as at each review; a harness without one needs them routed
   const small = stepDefault(runtime.harness);
   for (const step of LENS_STEPS) {

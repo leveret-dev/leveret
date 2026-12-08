@@ -1,8 +1,9 @@
-import { ROUTED_PHASES, type RoutedPhase } from "./experiment.js";
+import { ROUTED_PHASES, VERIFIER_STEPS, type RoutedPhase } from "./experiment.js";
 
 /**
  * Web access per agent. Each agent is one harness launch, named as the model-routing file names its route; in
- * single discovery the review phase runs on the verifier's route, and so under its policy. `off` leaves the
+ * single discovery the review phase runs on the verifier's route, and so under its policy; the lens merge and probe
+ * take the verifier's policy unless one is set for them. `off` leaves the
  * agent's container only its model provider (through the egress proxy) and turns the harness's web tools off.
  */
 export type Web = "on" | "off";
@@ -43,11 +44,11 @@ export function operatorWeb(params: { web?: string; webAgents?: readonly string[
   const global: AgentWeb = params.web !== undefined ? { web: web(params.web, "--web"), source: "flag" }
     : env.LEVERET_WEB ? { web: web(env.LEVERET_WEB, "LEVERET_WEB"), source: "env" }
     : { web: "on", source: "default" };
-  return Object.fromEntries(WEB_AGENTS.map((name) => [name,
-    flagAgents[name] ? { web: flagAgents[name], source: "flag" }
+  const own = (name: RoutedPhase): AgentWeb | undefined => flagAgents[name] ? { web: flagAgents[name], source: "flag" }
     : envAgents[name] ? { web: envAgents[name], source: "env" }
-    : global,
-  ])) as WebPolicy;
+    : undefined;
+  const inherits: readonly string[] = VERIFIER_STEPS;
+  return Object.fromEntries(WEB_AGENTS.map((name) => [name, own(name) ?? (inherits.includes(name) ? own("verifier") : undefined) ?? global])) as WebPolicy;
 }
 
 /**
@@ -61,8 +62,10 @@ export function narrowWeb(policy: WebPolicy, review: { web?: unknown; webAgents?
     if (!review.webAgents || typeof review.webAgents !== "object" || Array.isArray(review.webAgents)) throw new Error(".leveret.yml review.webAgents must map agents to on or off");
     for (const [name, value] of Object.entries(review.webAgents)) {
       const what = ".leveret.yml review.webAgents";
-      if (web(value, what) === "off") off.add(agent(name, what));
+      const named = agent(name, what);
+      if (web(value, what) === "off") off.add(named);
     }
+    if (off.has("verifier")) for (const step of VERIFIER_STEPS) if (!(step in review.webAgents)) off.add(step);
   }
   return Object.fromEntries(WEB_AGENTS.map((name) => [name,
     off.has(name) && policy[name].web === "on" ? { web: "off", source: ".leveret.yml" } : policy[name],

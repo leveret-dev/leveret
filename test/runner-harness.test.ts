@@ -1281,8 +1281,9 @@ describe("runReview with a scripted harness", () => {
     const routingFile = join(scratch("leveret-routing-"), "routing.json");
     const route = { harness: "codex", model: "gpt-test", effort: "low" };
     const pool = (member: object) => ({ strategy: "failover", routes: [member] });
-    writeFileSync(routingFile, JSON.stringify({ schema: "leveret.model-routing/v3", mode: "routed", routes: { correctness: pool(route), "test-honesty": pool(route), "contract-operability": pool(route), verifier: pool(route), security: pool({ ...route, model: "sec-model" }), prewalk: pool({ ...route, model: "scout-model" }), select: pool({ ...route, model: "select-model" }) } }));
+    writeFileSync(routingFile, JSON.stringify({ schema: "leveret.model-routing/v3", mode: "routed", routes: { correctness: pool(route), "test-honesty": pool(route), "contract-operability": pool(route), verifier: pool(route), security: pool({ ...route, model: "sec-model" }), prewalk: pool({ ...route, model: "scout-model" }), select: pool({ ...route, model: "select-model" }), merge: pool({ ...route, model: "merge-model" }), probe: pool({ ...route, model: "probe-model" }) } }));
     let selectModel = "";
+    const stageModels = new Map<string, string>();
     let selectPrompt = "";
     const lensTurns = new Map<string, { model: string; web: string }>();
     const scouts = new Map<string, string>();
@@ -1333,12 +1334,14 @@ describe("runReview with a scripted harness", () => {
         if (reply.isError) throw new Error(reply.text);
       } else if (turn.prompt.includes("## Your entries: M1 to M1")) {
         stages.push("probe");
+        stageModels.set("probe", `${turn.options.model} web ${turn.options.web ?? "on"}`);
         probePrompt = turn.prompt;
         toolLists.set("probe", await turn.listTools());
         const reply = await turn.call("leveret_submit_phase", { rows: [{ id: "M1", verdict: "confirmed", impact: "High", reach: "default", file: "src/app.js", line: 3, title: "Off by one", evidence: "read the loop bound" }] });
         if (reply.isError) throw new Error(reply.text);
       } else if (turn.prompt.includes("## Lens reports")) {
         stages.push("merge");
+        stageModels.set("merge", `${turn.options.model} web ${turn.options.web ?? "on"}`);
         toolLists.set("merge", await turn.listTools());
         lensRunsAtMerge = fake.runs.filter(existsSync);
         // a merge that drops a candidate is refused, and the reviewer completes it
@@ -1361,7 +1364,7 @@ describe("runReview with a scripted harness", () => {
     let output = "";
     await runReview({
       runtimeDir: scratch("leveret-runner-runtime-"),
-      env: { PATH: process.env.PATH, LEVERET_REPO: repo, LEVERET_BASE: base, CODEX_API_KEY: "test-key", LEVERET_PRIOR: priorFile, LEVERET_WEB_AGENTS: "security=off", LEVERET_MODEL_ROUTING: routingFile, LEVERET_MODEL_ROUTING_SHA256: createHash("sha256").update(readFileSync(routingFile)).digest("hex") },
+      env: { PATH: process.env.PATH, LEVERET_REPO: repo, LEVERET_BASE: base, CODEX_API_KEY: "test-key", LEVERET_PRIOR: priorFile, LEVERET_WEB_AGENTS: "security=off,verifier=off,merge=on", LEVERET_MODEL_ROUTING: routingFile, LEVERET_MODEL_ROUTING_SHA256: createHash("sha256").update(readFileSync(routingFile)).digest("hex") },
       argv: ["--discovery-mode", "lenses/v1", "--discovery-concurrency", "4", "--model", "gpt-test", "--effort", "low"],
       factory: () => harness,
       container: fake.container,
@@ -1385,6 +1388,12 @@ describe("runReview with a scripted harness", () => {
     expect([...lensTurns.keys()].sort()).toEqual([...selected].sort());
     expect(peak).toBe(4);
     expect(stages).toEqual(["merge", "probe", "verify"]);
+    // the merge and the probe ran on their own routes; the probe took the verifier's web setting, the merge its own
+    expect(Object.fromEntries(stageModels)).toEqual({ merge: "merge-model web on", probe: "probe-model web off" });
+    expect(result.run_configuration.model_routing.routes).toMatchObject({ merge: { model: "merge-model" }, probe: { model: "probe-model" }, verifier: { model: "gpt-test" } });
+    expect(result.run_configuration.web).toMatchObject({ merge: { web: "on", source: "env" }, probe: { web: "off", source: "env" } });
+    expect(result.coverage.lenses.find((lens: { lens: string }) => lens.lens === "merge").outcome).toMatch(/^1 entries from 2 candidates in \d+s; codex\/merge-model at low effort; web on; 1060 tokens$/);
+    expect(result.coverage.lenses.find((lens: { lens: string }) => lens.lens === "probe").outcome).toMatch(/^1 rows in 1 sessions, \d+s; codex\/probe-model at low effort; web off; 1060 tokens$/);
     // the probe, the lenses' publication gate, sees the open threads, so it does not post one of them again
     expect(probePrompt).toContain("## Already posted on this PR (open review threads)");
     expect(probePrompt).toContain('"threadId":"T1"');
@@ -1399,8 +1408,9 @@ describe("runReview with a scripted harness", () => {
     expect(new Set(scouts.values())).toEqual(new Set(["scout-model"]));
     expect(lensPrompts.get("security")).toContain("## Pre-walk file\n\n> Pre-walk by a quick scout. Not complete, possibly wrong, and no limit on where the reviewer looks.\n\n- src/app.js: read it for security");
     expect(lensPrompts.get("cleanup")).not.toContain("## Pre-walk file");
-    // one container for selection, per scout and per lens, plus the verifier's; each was gone before the merge, and all are gone now
-    expect(fake.runs).toHaveLength(2 * selected.length + 2);
+    // one container for selection, per scout and per lens, plus the verifier's (which the probe shares: same web setting) and the
+    // merge's (web on, unlike the verifier); each lens's was gone before the merge, and all are gone now
+    expect(fake.runs).toHaveLength(2 * selected.length + 3);
     expect(lensRunsAtMerge).toHaveLength(1);
     expect(fake.runs.filter(existsSync)).toEqual([]);
     expect(result.report).toEqual([expect.objectContaining({ id: "M1", file: "src/app.js", tier: "major", scope: "in-diff" })]);
@@ -1779,7 +1789,7 @@ describe("runReview with a scripted harness", () => {
     });
     // Single discovery launches only the verifier: another agent's setting restricts nothing.
     await expect(review(["--discovery-mode", "single", "--web-agent", "correctness=off"])).resolves.toBeUndefined();
-    await expect(review(["--web-agent", "review=off"])).rejects.toThrow(/--web-agent: unknown agent review \(correctness, test-honesty, contract-operability, verifier, select, prewalk, architecture, claims-vs-code, /);
+    await expect(review(["--web-agent", "review=off"])).rejects.toThrow(/--web-agent: unknown agent review \(correctness, test-honesty, contract-operability, verifier, select, prewalk, merge, probe, architecture, claims-vs-code, /);
     // Antigravity keeps its web tools: an agent on it cannot be without web access.
     const antigravity = (argv: string[]) => runReview({
       runtimeDir: scratch("leveret-runner-runtime-"),

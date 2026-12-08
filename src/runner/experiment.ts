@@ -68,8 +68,10 @@ const accountsField = { accounts: z.record(z.string().min(1), accountSchema).opt
 export const LEG_PHASES = ["correctness", "test-honesty", "contract-operability", "verifier"] as const;
 /** The steps of lens discovery before each lens: selection, then a pre-walk scout per lens. */
 export const LENS_STEPS = ["select", "prewalk"] as const;
+/** The steps of lens discovery after the lenses: the merge, then the probe; each runs on the verifier's route and web policy unless given its own. */
+export const VERIFIER_STEPS = ["merge", "probe"] as const;
 /** Every agent a route or a web policy can name: the legs, the verifier, the lens steps and each lens (a lens may share a leg's name). */
-export const ROUTED_PHASES: readonly string[] = [...new Set([...LEG_PHASES, ...LENS_STEPS, ...LENS_NAMES])];
+export const ROUTED_PHASES: readonly string[] = [...new Set([...LEG_PHASES, ...LENS_STEPS, ...VERIFIER_STEPS, ...LENS_NAMES])];
 export type RoutedPhase = string;
 const routingSchema = z.discriminatedUnion("mode", [
   z.object({ schema: z.literal(MODEL_ROUTING_SCHEMA), mode: z.literal("fixed"), route: entrySchema, ...accountsField }).strict(),
@@ -91,7 +93,7 @@ const routingSchema = z.discriminatedUnion("mode", [
 export type ModelRoute = z.infer<typeof routeSchema>;
 /** The agents a discovery mode launches: single discovery runs its review phase as the verifier. */
 export function discoveryAgents(mode: string): readonly RoutedPhase[] {
-  return mode === "single" ? ["verifier"] : mode === "lenses/v1" ? [...LENS_NAMES, ...LENS_STEPS, "verifier"] : LEG_PHASES;
+  return mode === "single" ? ["verifier"] : mode === "lenses/v1" ? [...LENS_NAMES, ...LENS_STEPS, ...VERIFIER_STEPS, "verifier"] : LEG_PHASES;
 }
 export type ModelRoutingConfig = z.infer<typeof routingSchema>;
 
@@ -203,9 +205,10 @@ export async function loadModelRouting(
     actualSha256 = digest(stable(config));
     source = "runner-default";
   }
-  const steps: readonly string[] = LENS_STEPS;
+  const steps: readonly string[] = [...LENS_STEPS, ...VERIFIER_STEPS];
   const pools: Partial<Record<RoutedPhase, RoutePool>> = Object.fromEntries(ROUTED_PHASES.filter((phase) => !steps.includes(phase)).map((phase) => [phase,
     config.mode === "fixed" ? config.route : config.routes[phase] ?? onePool(fallback)]));
+  for (const step of VERIFIER_STEPS) pools[step] = (config.mode === "routed" ? config.routes[step] : undefined) ?? pools.verifier;
   // Selection and the scouts run on their own pools, or else on the small model of the harness every other agent
   // runs on by default (a fixed pool's first member's, or the runner's); never on a lens's pool.
   const small = stepDefault(config.mode === "fixed" ? config.route.routes[0]!.harness : fallback.harness);

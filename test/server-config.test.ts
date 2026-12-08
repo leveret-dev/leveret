@@ -141,6 +141,11 @@ review:
     // a lens on Antigravity needs the web, as any agent there does; a lens that does not run in the mode is not held to it
     await expect(load("schema: leveret.server-config/v1\nreview:\n  discovery: { mode: lenses/v1 }\n  webAgents: { security: off }\n  routes: { security: { strategy: failover, routes: [{ harness: antigravity, model: m, effort: high }] }, select: { strategy: failover, routes: [{ harness: claude, model: haiku, effort: low }] }, prewalk: { strategy: failover, routes: [{ harness: claude, model: haiku, effort: low }] } }\n")).rejects.toThrow("security runs on antigravity");
     await expect(load("schema: leveret.server-config/v1\nreview:\n  discovery: { mode: specialized/v1 }\n  webAgents: { security: off }\n  routes: { security: { strategy: failover, routes: [{ harness: antigravity, model: m, effort: high }] } }\n")).resolves.toBeDefined();
+    // the merge and the probe take routes of their own, or else the verifier's route and web policy
+    const merge = await load("schema: leveret.server-config/v1\nreview:\n  discovery: { mode: lenses/v1 }\n  routes: { merge: { strategy: failover, routes: [{ harness: claude, model: haiku, effort: low }] } }\n");
+    expect(merge.routing?.routes.merge).toEqual({ strategy: "failover", routes: [{ harness: "claude", model: "haiku", effort: "low" }] });
+    await expect(load("schema: leveret.server-config/v1\nreview:\n  discovery: { mode: lenses/v1 }\n  webAgents: { verifier: off }\n  routes: { probe: { strategy: failover, routes: [{ harness: antigravity, model: m, effort: high }] } }\n")).rejects.toThrow("probe runs on antigravity");
+    await expect(load("schema: leveret.server-config/v1\nreview:\n  discovery: { mode: lenses/v1 }\n  webAgents: { merge: off }\n  routes: { verifier: { strategy: failover, routes: [{ harness: antigravity, model: m, effort: high }] } }\n")).rejects.toThrow("merge runs on antigravity");
   });
 
   it("refuses a setting the environment also makes", async () => {
