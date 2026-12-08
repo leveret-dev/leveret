@@ -9,7 +9,7 @@ import type { WorkItemContext } from "./runner.js";
 import type { LeveretTool } from "./tools.js";
 import { MECHANISM_CHECKLISTS, MECHANISM_CHECKLIST_SET_SHA256, selectMechanismChecklists } from "./mechanism-checklists.js";
 
-export type DiscoveryMode = "single" | "specialized/v1";
+export type DiscoveryMode = "single" | "specialized/v1" | "lenses/v1";
 export type DiscoveryLegId = "correctness" | "test-honesty" | "contract-operability";
 
 export const SPECIALIZED_DISCOVERY = {
@@ -160,7 +160,7 @@ export const SPECIALIZED_LEG_DEFINITIONS: readonly DiscoveryLegDefinition[] = SO
 
 export function discoveryMode(value: string | undefined): DiscoveryMode {
   const mode = value ?? "single";
-  if (mode !== "single" && mode !== SPECIALIZED_DISCOVERY.id) throw new Error(`invalid discovery mode: ${mode}`);
+  if (mode !== "single" && mode !== SPECIALIZED_DISCOVERY.id && mode !== "lenses/v1") throw new Error(`invalid discovery mode: ${mode}`);
   return mode;
 }
 

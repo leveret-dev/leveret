@@ -19,7 +19,7 @@ describe("web policy", () => {
       { web: "off", webAgents: ["contract-operability=on", "verifier=off"] },
       { LEVERET_WEB_AGENTS: "verifier=on,correctness=on" },
     );
-    expect(policy).toEqual({
+    expect(policy).toMatchObject({
       correctness: { web: "on", source: "env" },
       "test-honesty": { web: "off", source: "flag" },
       "contract-operability": { web: "on", source: "flag" },
@@ -28,8 +28,10 @@ describe("web policy", () => {
   });
 
   it("rejects unknown agents and values, naming the valid ones", () => {
-    expect(() => operatorWeb({ webAgents: ["review=off"] }, {})).toThrow(/--web-agent: unknown agent review \(correctness, test-honesty, contract-operability or verifier\)/);
-    expect(() => operatorWeb({}, { LEVERET_WEB_AGENTS: "external-contracts=off" })).toThrow(/LEVERET_WEB_AGENTS: unknown agent external-contracts/);
+    expect(() => operatorWeb({ webAgents: ["review=off"] }, {})).toThrow(/--web-agent: unknown agent review \(correctness, test-honesty, contract-operability, verifier, select, prewalk, claims-vs-code, .* or ui-behaviour\)/);
+    expect(() => operatorWeb({}, { LEVERET_WEB_AGENTS: "no-such-lens=off" })).toThrow(/LEVERET_WEB_AGENTS: unknown agent no-such-lens/);
+    // each lens is an agent of its own
+    expect(operatorWeb({}, { LEVERET_WEB_AGENTS: "external-contracts=off" })["external-contracts"]).toEqual({ web: "off", source: "env" });
     expect(() => operatorWeb({ webAgents: ["verifier"] }, {})).toThrow(/--web-agent takes name=on\|off, not verifier/);
     expect(() => operatorWeb({ web: "false" }, {})).toThrow(/--web must be on or off, not false/);
     expect(() => operatorWeb({}, { LEVERET_WEB_AGENTS: "verifier=no" })).toThrow(/LEVERET_WEB_AGENTS must be on or off, not no/);
