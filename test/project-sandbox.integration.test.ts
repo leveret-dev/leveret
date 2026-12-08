@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -156,15 +156,16 @@ describe.skipIf(!runtime)("leveret_probe in the project container", () => {
   });
 
   it("removes the container when the call is aborted", async () => {
-    // other reviews' probes share the name prefix: only a container this call added counts
+    // other probes share the name prefix: only a new container over this test's checkout counts
     const projectContainers = () => new Set(execFileSync(runtime!, ["ps", "-aq", "--filter", "name=leveret-project-"]).toString().split("\n").filter(Boolean));
     const before = projectContainers();
+    const ours = (id: string) => execFileSync(runtime!, ["inspect", "--format", "{{range .Mounts}}{{.Source}}\n{{end}}", id]).toString().split("\n").includes(realpathSync(repo));
     const controller = new AbortController();
     setTimeout(() => controller.abort(), 1_000);
     const started = Date.now();
     await expect(runProjectCommand(repo, { command: "sleep", args: ["60"], cwd: "", timeoutMs: 60_000, maxBuffer: 1 << 20, reportMaxBytes: 1, signal: controller.signal }, runtime)).rejects.toThrow(/aborted/);
     expect(Date.now() - started).toBeLessThan(20_000);
-    expect([...projectContainers()].filter((id) => !before.has(id))).toEqual([]);
+    expect([...projectContainers()].filter((id) => !before.has(id)).filter((id) => { try { return ours(id); } catch { return false; } })).toEqual([]);
   });
 
   it("returns exit, timeout and bounded output as evidence, and the report the command wrote", async () => {
