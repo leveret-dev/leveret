@@ -69,7 +69,7 @@ const tools = ["leveret_diff", "leveret_read", "leveret_grep", "leveret_find", "
 describe("specialized discovery", () => {
   it("keeps discovery and scheduling host-owned and separate", () => {
     expect(discoveryMode(undefined)).toBe("single");
-    expect(runtimeConfig({}, {})).toMatchObject({ discoveryMode: "single", discoveryScheduler: { id: "serial/v1", concurrency_bound: 1 } });
+    expect(runtimeConfig({}, {})).toMatchObject({ effort: "medium", discoveryMode: "single", discoveryScheduler: { id: "serial/v1", concurrency_bound: 1 } });
     expect(runtimeConfig({ discoveryMode: "lenses/v1" }, {})).toMatchObject({ discoveryScheduler: { id: "bounded-concurrent/v1", concurrency_bound: 9 } });
     expect(runtimeConfig({ discoveryMode: "specialized/v1", discoveryScheduler: "bounded-concurrent/v1" }, {})).toMatchObject({ discoveryScheduler: { concurrency_bound: 3 } });
     expect(runtimeConfig({ discoveryMode: "specialized/v1", discoveryScheduler: "bounded-concurrent/v1", discoveryConcurrency: "2" }, {})).toMatchObject({ discoveryMode: "specialized/v1", discoveryScheduler: { id: "bounded-concurrent/v1", concurrency_bound: 2 } });

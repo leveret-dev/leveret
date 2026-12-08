@@ -56,7 +56,7 @@ import {
 type Env = NodeJS.ProcessEnv;
 
 /** The default route as leveret-runner resolves it from the flags the configuration file gives it; no model is the harness's own default. */
-const runnerRoute = ({ route }: LoadedConfig) => ({ harness: route.harness ?? DEFAULT_HARNESS, model: route.model ?? "harness default", effort: route.effort ?? "high" });
+const runnerRoute = ({ route }: LoadedConfig) => ({ harness: route.harness ?? DEFAULT_HARNESS, model: route.model ?? "harness default", effort: route.effort ?? "medium" });
 
 /** The operator's web settings as leveret-runner reads them (the trusted base .leveret.yml may narrow them further). */
 const runnerWeb = (env: Env) => ({ web: env.LEVERET_WEB ?? "on", agents: env.LEVERET_WEB_AGENTS ?? null });
