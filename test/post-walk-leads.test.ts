@@ -65,6 +65,12 @@ describe("post-walk deterministic lead handoff", () => {
     expect(JSON.stringify(postWalkLeadHandoff(first))).not.toContain("overflow text");
   });
 
+  it("routes only the leads in an incremental review's files", () => {
+    const stream = buildPostWalkLeadStream(pack, guidance, { walkCompleted: true, evidencePackSha256: "pack-hash", guidanceSha256: "guidance-hash", files: ["src/b.ts"] });
+    expect(stream.supplied.items.map((lead) => lead.id)).toEqual(["scan:L-underlying-c"]);
+    expect(stream.overflow.count).toBe(0);
+  });
+
   it("accounts every supplied lead once and carries publication separately", () => {
     const stream = buildPostWalkLeadStream(pack, guidance, { walkCompleted: true, evidencePackSha256: "pack-hash", guidanceSha256: "guidance-hash", maxLeads: 3, maxBytes: 1_000_000 });
     const ids = stream.supplied.items.map((lead) => lead.id);

@@ -100,6 +100,8 @@ interface BuildOptions {
   guidanceSha256: string;
   maxLeads?: number;
   maxBytes?: number;
+  /** An incremental review's files: leads elsewhere were triaged by an earlier review. */
+  files?: string[];
 }
 
 interface VerifyResult {
@@ -197,7 +199,7 @@ export function buildPostWalkLeadStream(pack: EvidencePack, guidance: GuidanceRe
   const candidates = [
     ...pack.leads.items.map((lead) => scanLead(lead, pack)),
     ...guidance.ruleLeads.map(ruleLead),
-  ].sort((left, right) => left.priority - right.priority || left.mission.localeCompare(right.mission) || left.file.localeCompare(right.file) || (left.range.start ?? 0) - (right.range.start ?? 0) || left.mechanism.localeCompare(right.mechanism) || left.id.localeCompare(right.id));
+  ].filter((lead) => !options.files || options.files.includes(lead.file)).sort((left, right) => left.priority - right.priority || left.mission.localeCompare(right.mission) || left.file.localeCompare(right.file) || (left.range.start ?? 0) - (right.range.start ?? 0) || left.mechanism.localeCompare(right.mechanism) || left.id.localeCompare(right.id));
 
   const unique = new Map<string, CandidateLead>();
   const removedIds: string[] = [];

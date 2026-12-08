@@ -78,6 +78,7 @@ import { AntigravityHarness, ANTIGRAVITY_APP_DIR } from "./harness-antigravity.j
 import { CONTAINER_MCP_COMMAND, containerLimits, effectiveLimits, EGRESS_PROXY_ENV, type ContainerLimits, type ContainerRuntime, type HarnessCli, LEVERET_IMAGE, onPath, onSignal, resolveSandbox, startContainer, type Container } from "./container.js";
 import { latestClis } from "./harness-install.js";
 import { prepareRun, type RunDir } from "./run-dir.js";
+import { incrementalScopeText, type ReviewScope } from "../review-scope.js";
 
 export type HarnessId = Harness["id"];
 
@@ -1120,6 +1121,14 @@ export async function runReview(options: ReviewOptions): Promise<void> {
     const discoveryLegSubmission = zodPhaseSubmission(localOutputSchema);
     const verifierSubmissionShape = zodPhaseSubmission(verifierModelOutputSchema);
     const javaContext = `\n## Host Java reference evidence availability and coverage\n${JSON.stringify(bundle.capabilities.java_references, null, 1)}\n`;
+    // #135: a reviewed pull request is reviewed again only on what changed since its last reviewed head
+    const scope = env.LEVERET_SCOPE ? JSON.parse(await readFile(env.LEVERET_SCOPE, "utf8")) as ReviewScope : undefined;
+    if (scope && (scope.mode !== "incremental" || !Array.isArray(scope.files))) throw new Error("LEVERET_SCOPE must hold an incremental review scope");
+    const scopeText = scope ? incrementalScopeText(scope) : "";
+    // the files discovery is assigned: those in scope, unless one left the pull request, whose removal can break
+    // callers anywhere in what remains; then the whole remaining change
+    const changePaths = new Set(evidence.manifest.files.map((file) => file.path));
+    const scopedFiles = scope?.files.every((path) => changePaths.has(path)) ? scope.files : undefined;
     const identityDiscoveryTools = runtime.discoveryMode === "single"
       ? phaseToolIdentityWithSubmission(bundle.tools.filter((tool) => tool.name !== "leveret_scan"), reviewSubmission)
       : SPECIALIZED_LEG_DEFINITIONS.map((definition) => ({
@@ -1209,6 +1218,7 @@ export async function runReview(options: ReviewOptions): Promise<void> {
       const discoverySystemPrompt = buildPhaseInstructions(discoveryToolIdentity.names);
       const reviewPrompt = [
         contractText(await loadContract("review", { repo, base: pinnedBase, rulingsRepo: trusted.root })),
+        scopeText,
         "\n## Bounded deterministic scope, applicability, and workflow facts (no routed leads)\n",
         javaContext,
         JSON.stringify(discoveryInput, null, 1),
@@ -1235,8 +1245,10 @@ export async function runReview(options: ReviewOptions): Promise<void> {
       });
       reviewOutput = parseReviewOutput(review);
     } else {
+      const inDiffFiles = scope ? new Set(evidence.manifest.files.map((file) => file.path)) : undefined;
       specialized = await runSpecializedDiscovery(
-        evidence.manifest,
+        // the legs are assigned only the files in scope; the whole change stays readable through the tools
+        scopedFiles ? { ...evidence.manifest, files: evidence.manifest.files.filter((file) => scopedFiles.includes(file.path)) } : evidence.manifest,
         evidencePack,
         guidance,
         workItemContext,
@@ -1244,7 +1256,7 @@ export async function runReview(options: ReviewOptions): Promise<void> {
           const tools = selectPhaseTools(bundle!.tools, plan.definition.requiredTools, plan.definition.optionalTools);
           const submission: PhaseSubmission = {
             ...discoveryLegSubmission,
-            parse: (value) => parseDiscoveryLegOutput(plan, value),
+            parse: (value) => parseDiscoveryLegOutput(plan, value, inDiffFiles),
           };
           const toolIdentity = phaseToolIdentityWithSubmission(tools, submission);
           const legSystemPrompt = buildPhaseInstructions(toolIdentity.names, plan.definition.systemPrompt);
@@ -1252,7 +1264,7 @@ export async function runReview(options: ReviewOptions): Promise<void> {
           const startedAt = performance.now();
           const route = routing.routes[plan.definition.id];
           const output = await phaseRun(`discovery-${plan.definition.id}`, plan.definition.id, {
-            prompt: `${plan.prompt}\n${javaContext}`,
+            prompt: `${plan.prompt}\n${javaContext}${scopeText}`,
             instructions: legSystemPrompt,
             signal,
             tools,
@@ -1276,6 +1288,7 @@ export async function runReview(options: ReviewOptions): Promise<void> {
           return output;
         },
         runtime.discoveryScheduler,
+        inDiffFiles,
       );
       validateDiscoveryEvidence(
         specialized,
@@ -1298,6 +1311,7 @@ export async function runReview(options: ReviewOptions): Promise<void> {
     const discoveryDurationMs = Math.max(0, performance.now() - discoveryStartedAt);
     const postWalkLeads = buildPostWalkLeadStream(evidencePack, guidance, {
       walkCompleted: true,
+      ...(scopedFiles ? { files: scopedFiles } : {}),
       evidencePackSha256: evidencePackFile.sha256,
       guidanceSha256: guidanceFile.sha256,
     });

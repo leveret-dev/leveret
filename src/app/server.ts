@@ -17,7 +17,8 @@ import { engineIdentity, engineVersions } from "../engines/sandbox.js";
 import { projectFacts, type ProjectFacts } from "../project-facts.js";
 import { appAccess, fetchReviewThreads, makeApp, postComment, postReview, replyInThread, resolveThread, tokenAccess, updateComment, type GitHubAccess } from "./github.js";
 import { CONFIG_VARIABLES, configReloader, routingOverlay } from "./config.js";
-import { parsePriorThreads, resolvedReply, type PriorFinding } from "./incremental.js";
+import { parsePriorThreads, resolvedReply, resolvedThreads, type PriorFinding } from "./incremental.js";
+import { prChange, reviewScope, scopeLifecycle, unchangedSinceReview, type PrChange, type ReviewScope } from "../review-scope.js";
 import {
   convertManifestCode,
   loadCredentials,
@@ -29,7 +30,7 @@ import {
   saveCredentials,
   type AppCredentials,
 } from "./manifest.js";
-import { ackMessage, doneMessage, failMessage, renderInline, renderWalkthrough, skipMessage, type Tier, type VerifyOutput } from "./render.js";
+import { ackMessage, doneMessage, failMessage, renderInline, renderWalkthrough, skipMessage, unchangedMessage, type Tier, type VerifyOutput } from "./render.js";
 import { markPostWalkLeadPublication } from "../runner/post-walk-leads.js";
 import { formatLine, makeLogger } from "./log.js";
 import { materializeTrustedReviewState, type TrustedReviewState } from "../trusted-state.js";
@@ -46,11 +47,9 @@ import {
   findingSnapshot,
   incrementalDependencyBoundary,
   publicationDecisions,
-  reconcileFindings,
   projectFactsCacheSchema,
   scanResultCacheSchema,
   stableJson,
-  type FindingLifecycle,
   type LastCompleted,
 } from "../review-cache.js";
 
@@ -250,6 +249,32 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
       await audit?.record("repository", "cache_metadata", cache.lastCompletedDecision);
       const boundary = await incrementalDependencyBoundary(work, lastCompleted?.head ?? null, job.headSha);
       await audit?.record("repository", "incremental_range", boundary);
+      // a scope that cannot be worked out costs a full review, never the review itself
+      let change: PrChange | undefined;
+      let scope: ReviewScope;
+      try {
+        change = await prChange(work, base, job.headSha);
+        // a disabled cache is a cold run: the last review's record narrows nothing
+        scope = await reviewScope(work, base, job.headSha, change, cache.enabled ? lastCompleted : null, (sha) =>
+          mustRun("git", ["fetch", "--quiet", "origin", sha], work, { env: gitEnv, timeoutMs: APP_CHILD_TIMEOUT_MS }));
+      } catch (error) {
+        log.warn("review scope failed; reviewing the whole change", { err: error });
+        scope = { schema: "leveret.review-scope/v1", mode: "full", from: base, head: job.headSha, files: Object.keys(change ?? {}).sort(), interdiff: "", reason: "the change since the last review could not be worked out" };
+      }
+      await audit?.record("repository", "review_scope", scope);
+      if (unchangedSinceReview(scope)) {
+        log.info("review skipped: no change since the last reviewed head", { from: scope.from });
+        if (access) {
+          try {
+            if (ackId) await updateComment(access, job.repo, ackId, unchangedMessage(scope));
+            else await postComment(access, job.repo, job.pr, unchangedMessage(scope));
+            await audit?.record("app", "publication_completed", { action: "unchanged-comment", comment_id: ackId ?? null });
+          } catch (error) {
+            await audit?.record("app", "publication_failed", { action: "unchanged-comment", error });
+          }
+        }
+        return;
+      }
       const evidencePath = join(runnerWork, "change-evidence.v1.json");
       const manifestKey = cache.key("change-manifest", base, job.headSha, {
         schema_version: 1,
@@ -398,10 +423,14 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
 
       // incremental re-review: hand the runner the bot's own unresolved threads
       let prior: PriorFinding[] = [];
+      // threads resolved before this review: the verifier does not see them, but they close their cached findings
+      let resolvedBefore: PriorFinding[] = [];
       if (access && job.action !== "opened") {
         try {
-          const threads = await fetchReviewThreads(access, job.repo, job.pr);
-          prior = parsePriorThreads(threads as Parameters<typeof parsePriorThreads>[0], await access.botLogin());
+          const threads = await fetchReviewThreads(access, job.repo, job.pr) as Parameters<typeof parsePriorThreads>[0];
+          const botLogin = await access.botLogin();
+          prior = parsePriorThreads(threads, botLogin);
+          resolvedBefore = parsePriorThreads(threads, botLogin, true);
           if (prior.length > 0) {
             await writeFile(join(runnerWork, "prior.json"), JSON.stringify(prior, null, 1));
           }
@@ -429,6 +458,8 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
           throw new Error("LEVERET_RUNNER_TIMEOUT_MS must be a positive number");
         }
         const cacheRunPath = join(runnerWork, "cache-run.v1.json");
+        const scopePath = join(runnerWork, "review-scope.v1.json");
+        await writeFile(scopePath, `${JSON.stringify(scope)}\n`);
         // per-phase routes from the configuration file reach the runner as its routing file
         const routingEnv = await routingOverlay(config, runnerWork);
         await writeFile(cacheRunPath, `${stableJson({
@@ -452,6 +483,7 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
           LEVERET_GUIDANCE_SHA256: guidanceFile.sha256,
           LEVERET_REQUIRE_INDEXES: env.LEVERET_REQUIRE_INDEXES ?? "1",
           ...(prior.length > 0 ? { LEVERET_PRIOR: join(runnerWork, "prior.json") } : {}),
+          ...(scope.mode === "incremental" ? { LEVERET_SCOPE: scopePath } : {}),
           ...(audit ? { LEVERET_TRACE_DIR: audit.partialDir, LEVERET_RUN_ID: runId, LEVERET_DATA: DATA_DIR } : {}),
         };
         await audit?.record("lifecycle", "runner_started", { argv: [cmd, ...args], cwd: runnerWork, environment_names: Object.keys(runnerEnv).sort() });
@@ -485,6 +517,8 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
         await audit?.record("result", "runner_output_parsed", { raw: r.stdout, parsed: verify });
       } else {
         verify = reportFromScan(result);
+        // the deterministic scan covers the whole change, so a prior finding it no longer reports is resolved
+        if (scope.mode === "incremental") scope = { ...scope, mode: "full", files: Object.keys(change ?? {}).sort(), interdiff: "", reason: "a deterministic-only review scans the whole change" };
       }
       const modelDurationMs = Math.max(0, performance.now() - modelStartedAt);
       const snapshots = verify.report.map((item) => {
@@ -500,7 +534,8 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
           grade,
         });
       });
-      const lifecycle: FindingLifecycle[] = reconcileFindings(snapshots, lastCompleted?.findings);
+      // resolved threads (by the verifier now, or before this review) close the carried findings at their locations
+      const { lifecycle, carried } = scopeLifecycle(scope, snapshots, lastCompleted?.findings, resolvedThreads(prior, resolvedBefore, verify.resolutions ?? []));
       const findingPublications = publicationDecisions(lifecycle);
       for (const publication of findingPublications) await audit?.record("app", "finding_publication_decision", publication);
       const publishedIds = new Set(findingPublications.filter((item) => item.publish).map((item) => item.id));
@@ -550,7 +585,8 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
         head: job.headSha,
         range: boundary.range ?? `${base}..${job.headSha}`,
         artifact_keys: {},
-        findings: lifecycle.map((item) => ({ finding: item.finding, state: item.state })),
+        findings: [...lifecycle.map((item) => ({ finding: item.finding, state: item.state })), ...carried],
+        ...(change ? { change } : {}),
       };
       await audit?.writeResult(verify);
       const recordLeadPublication = async (published: boolean): Promise<void> => {
@@ -575,7 +611,7 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
             job.repo,
             job.pr,
             job.headSha,
-            renderWalkthrough(publicationVerify, result),
+            renderWalkthrough(publicationVerify, result, scope),
             renderInline(publicationVerify),
           );
         } catch (error) {
@@ -622,7 +658,7 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
           findings: publicationVerify.report.length,
         });
       } else {
-        const walkthrough = renderWalkthrough(publicationVerify, result);
+        const walkthrough = renderWalkthrough(publicationVerify, result, scope);
         log.info("review completed without GitHub publication", {
           findings: publicationVerify.report.length,
           walkthroughBytes: Buffer.byteLength(walkthrough),

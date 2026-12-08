@@ -1,0 +1,190 @@
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { run } from "./exec.js";
+import { reconcileFindings, type FindingLifecycle, type FindingSnapshot, type FindingState } from "./review-cache.js";
+
+/**
+ * The pull request's own change, per file: `git diff <base>...<head>` without hunk line numbers, blob ids or
+ * similarity scores, so a rebase that leaves the change alone leaves this equal. The three context lines and the hunk
+ * header's function context stay: they tell an edit moved elsewhere, in the same function or another, at the cost of
+ * a review when the base changes lines next to the PR's edit (an extra review, never a missed one). Without line
+ * numbers, two edits of the same text in the same function with identical context look alike: moving such an edit
+ * between them reads as no change.
+ */
+export type PrChange = Record<string, string>;
+
+export interface ReviewScope {
+  schema: "leveret.review-scope/v1";
+  /** `full`: the whole change. `incremental`: only `files`, the change since the last reviewed head. */
+  mode: "full" | "incremental";
+  from: string;
+  head: string;
+  /** The files under review: the whole change, or those whose own diff changed since the last review (dropped ones included). */
+  files: string[];
+  /** The last review's per-file diff against the current one, for every file that differs (incremental only). */
+  interdiff: string;
+  reason: string;
+}
+
+const GIT_TIMEOUT_MS = 5 * 60_000;
+const MAX_INTERDIFF_BYTES = 256 * 1024;
+// no copy detection: a copy's diff is taken against its source, which the base may change under an unchanged PR
+const DIFF_FLAGS = ["-M", "--no-color", "--no-ext-diff", "--no-textconv"];
+
+async function git(repo: string, args: string[]): Promise<string> {
+  const result = await run("git", args, repo, { timeoutMs: GIT_TIMEOUT_MS, maxBuffer: 256 * 1024 * 1024 });
+  if (result.code !== 0 || result.truncated) throw new Error(`git ${args[0]} failed with exit ${result.code}${result.truncated ? " (output truncated)" : ""}`);
+  return result.stdout;
+}
+
+export async function prChange(repo: string, base: string, head: string): Promise<PrChange> {
+  const range = `${base}...${head}`;
+  const names = (await git(repo, ["diff", "--name-only", "-z", ...DIFF_FLAGS, range])).split("\0").filter(Boolean);
+  const patch = await git(repo, ["diff", "-U3", "--full-index", ...DIFF_FLAGS, range]);
+  // git prints one `diff --git` section per file, in the order --name-only lists them; a type change (file to
+  // symlink) prints two sections with the same header line for its one name
+  const sections: string[] = [];
+  for (const section of patch.split(/^(?=diff --git )/m).filter(Boolean)) {
+    const previous = sections.at(-1);
+    if (previous !== undefined && previous.slice(0, previous.indexOf("\n")) === section.slice(0, section.indexOf("\n"))) sections[sections.length - 1] = previous + section;
+    else sections.push(section);
+  }
+  if (sections.length !== names.length) throw new Error(`git diff listed ${names.length} files but printed ${sections.length} sections`);
+  return Object.fromEntries(sections.map((section, index) => {
+    // a binary file's blob ids are the only sign its content changed
+    const binary = /^Binary files /m.test(section);
+    const normalized = section.split("\n")
+      .filter((line) => !/^(?:dis)?similarity index /.test(line) && (binary || !line.startsWith("index ")))
+      .map((line) => line.startsWith("@@ ") ? `@@${line.replace(/^@@ [^@]* @@/, "")}` : line)
+      .join("\n");
+    return [names[index]!, normalized];
+  }));
+}
+
+async function commitReadable(repo: string, sha: string): Promise<boolean> {
+  return (await run("git", ["cat-file", "-e", `${sha}^{commit}`], repo, { timeoutMs: GIT_TIMEOUT_MS })).code === 0;
+}
+
+async function interdiff(old: Map<string, string>, now: Map<string, string>, paths: string[]): Promise<string> {
+  const dir = await mkdtemp(join(tmpdir(), "leveret-interdiff-"));
+  try {
+    const parts: string[] = [];
+    const omitted: string[] = [];
+    let left = MAX_INTERDIFF_BYTES;
+    for (const path of paths) {
+      const status = now.has(path) ? (old.has(path) ? "changed" : "new to the pull request") : "no longer in the pull request";
+      // past the budget, each remaining file is still named, so none drops out of the review unseen
+      if (left === 0) { omitted.push(`- ${JSON.stringify(path)} (${status})`); continue; }
+      await writeFile(join(dir, "reviewed"), old.get(path) ?? "");
+      await writeFile(join(dir, "current"), now.get(path) ?? "");
+      const result = await run("git", ["diff", "--no-index", "--no-color", "--no-ext-diff", "reviewed", "current"], dir, { timeoutMs: GIT_TIMEOUT_MS, maxBuffer: 64 * 1024 * 1024 });
+      if (result.code > 1) throw new Error(`git diff --no-index failed with exit ${result.code}`);
+      // drop the diff --git, index, --- and +++ lines naming the two temp files
+      const body = result.stdout.split("\n").slice(4).join("\n");
+      // a path is checkout content: quoted, it cannot add lines to the prompt
+      const part = `### ${JSON.stringify(path)} (${status})\n${body}`;
+      const bytes = Buffer.byteLength(part);
+      if (bytes > left) {
+        parts.push(`${Buffer.from(part).subarray(0, left).toString("utf8")}\n(interdiff truncated at ${MAX_INTERDIFF_BYTES} bytes)`);
+        left = 0;
+        continue;
+      }
+      parts.push(part);
+      left -= bytes;
+    }
+    if (omitted.length > 0) {
+      parts.push([
+        "### Files past the interdiff size limit",
+        "Their interdiff is left out. Review their current changes in the current diff; a file no longer in the pull request has no change left in it to review.",
+        ...omitted,
+      ].join("\n"));
+    }
+    return parts.join("\n");
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}
+
+/**
+ * What this review covers. A pull request never reviewed gets its whole change; a reviewed one gets only the files
+ * whose own diff changed since the last reviewed head, compared rebase-proof. The last review's change comes from
+ * the cache, or else from its head commit, fetched with `fetch` when the clone lacks it.
+ */
+export async function reviewScope(
+  repo: string,
+  base: string,
+  head: string,
+  change: PrChange,
+  last: { head: string; change?: PrChange } | null,
+  fetch: (sha: string) => Promise<void>,
+): Promise<ReviewScope> {
+  const now = new Map(Object.entries(change));
+  const full = (reason: string): ReviewScope => ({ schema: "leveret.review-scope/v1", mode: "full", from: base, head, files: [...now.keys()].sort(), interdiff: "", reason });
+  if (!last) return full("no earlier completed review on record");
+  let reviewed = last.change;
+  if (!reviewed) {
+    if (!await commitReadable(repo, last.head)) await fetch(last.head).catch(() => {});
+    if (await commitReadable(repo, last.head)) reviewed = await prChange(repo, base, last.head);
+  }
+  if (!reviewed) return full(`the last reviewed head ${last.head} is no longer available`);
+  const old = new Map(Object.entries(reviewed));
+  const differing = [...new Set([...old.keys(), ...now.keys()])].filter((path) => old.get(path) !== now.get(path)).sort();
+  return {
+    schema: "leveret.review-scope/v1",
+    mode: "incremental",
+    from: last.head,
+    head,
+    files: differing,
+    // a file that left the pull request has no current diff to read its removed change from, so it goes first
+    interdiff: await interdiff(old, now, [...differing.filter((path) => !now.has(path)), ...differing.filter((path) => now.has(path))]),
+    reason: differing.length === 0 ? "the pull request's own change is unchanged since the last review" : "changes since the last review",
+  };
+}
+
+/** A push that leaves the pull request's own change as it was reviewed: there is nothing new for the model. */
+export function unchangedSinceReview(scope: ReviewScope): boolean {
+  return scope.mode === "incremental" && scope.interdiff === "";
+}
+
+/**
+ * The finding lifecycle of a review against the last one. An incremental review looks only at what changed, so a prior
+ * finding it did not report again is not resolved by that alone: it is left out of this review's lifecycle and carried
+ * over to the next one as it was, unless the verifier resolved the review thread at its location (`resolved`), which
+ * carries it as resolved. A thread matches at the line it was opened at, where the finding was reported, whatever line
+ * the code has moved to since. Only prior findings in a file this review looked at (in scope, or holding one of its
+ * findings) are reconciled, so a finding elsewhere is never taken for one of them.
+ */
+export function scopeLifecycle(
+  scope: ReviewScope,
+  current: FindingSnapshot[],
+  previous: Array<{ finding: FindingSnapshot; state: FindingState }> = [],
+  resolved: Array<{ path: string; line: number | null; originalLine?: number | null }> = [],
+): { lifecycle: FindingLifecycle[]; carried: Array<{ finding: FindingSnapshot; state: FindingState }> } {
+  if (scope.mode === "full") return { lifecycle: reconcileFindings(current, previous), carried: [] };
+  const looked = new Set([...scope.files, ...current.map((finding) => finding.file)]);
+  const lifecycle = reconcileFindings(current, previous.filter((prior) => looked.has(prior.finding.file)));
+  const unreported = (item: FindingLifecycle): boolean => item.state === "resolved";
+  const threadResolved = (finding: FindingSnapshot): boolean => resolved.some((thread) =>
+    thread.path === finding.file && (thread.originalLine ?? thread.line) === finding.range.start);
+  const unreportedFindings = new Set(lifecycle.filter(unreported).map((item) => item.finding));
+  return {
+    lifecycle: lifecycle.filter((item) => !unreported(item)),
+    carried: previous.filter((prior) => unreportedFindings.has(prior.finding) || !looked.has(prior.finding.file))
+      .map((prior) => threadResolved(prior.finding) ? { finding: prior.finding, state: "resolved" as const } : prior),
+  };
+}
+
+/** The discovery prompt's scope section for an incremental review (the runner reads the scope from `LEVERET_SCOPE`). */
+export function incrementalScopeText(scope: ReviewScope): string {
+  return [
+    "\n## Incremental review scope (host-owned)\n",
+    `This pull request was already reviewed at ${scope.from}. Review only what changed since then: the files listed`,
+    "below, and in them the changes the interdiff shows. The rest of the pull request is context you may read, not",
+    "scope: report nothing in it unless the new changes cause it. The interdiff compares the pull request's own diff",
+    "(`git diff`, without line numbers) at the last reviewed head (`reviewed`) with its diff now (`current`).\n",
+    JSON.stringify({ from: scope.from, head: scope.head, files: scope.files }, null, 1),
+    "\n### Interdiff\n",
+    scope.interdiff,
+  ].join("\n");
+}

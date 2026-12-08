@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { parsePriorThreads, resolvedReply, renderResolutions } from "../src/app/incremental.js";
+import { parsePriorThreads, resolvedReply, resolvedThreads, renderResolutions } from "../src/app/incremental.js";
 import { loadContract } from "../src/prompts.js";
 
 // Incremental re-review: on a new push the bot re-judges its OWN previous
@@ -51,8 +51,28 @@ describe("parsePriorThreads", () => {
   it("keeps only the bot's own unresolved threads", () => {
     const prior = parsePriorThreads(gql, "andrebrait-s-leveret[bot]");
     expect(prior).toHaveLength(1);
-    expect(prior[0]).toMatchObject({ threadId: "T1", path: "src/util/retry.ts", line: 11 });
+    expect(prior[0]).toMatchObject({ threadId: "T1", path: "src/util/retry.ts", line: 11, originalLine: null });
     expect(prior[0]!.excerpt).toContain("one extra invocation");
+  });
+
+  it("lists the bot's already-resolved threads on request, which close their cached findings", () => {
+    expect(parsePriorThreads(gql, "andrebrait-s-leveret[bot]", true).map((thread) => thread.threadId)).toEqual(["T2"]);
+  });
+});
+
+describe("resolvedThreads", () => {
+  const thread = (threadId: string, originalLine: number) => ({ threadId, path: "a.ts", line: originalLine, originalLine, excerpt: "" });
+
+  it("joins the verifier's resolutions with threads resolved before, unless the location has an open thread", () => {
+    const old = thread("OLD", 7);
+    const regression = thread("NEW", 7);
+    const other = thread("OTHER", 20);
+    // the regression's newer thread is still open: its old resolved thread does not close the finding
+    expect(resolvedThreads([regression], [old], [])).toEqual([]);
+    expect(resolvedThreads([regression], [old], [{ threadId: "NEW", status: "still-open", note: "" }])).toEqual([]);
+    // the verifier resolved the newer thread too: the location is resolved
+    expect(resolvedThreads([regression], [old], [{ threadId: "NEW", status: "resolved", note: "" }])).toEqual([regression, old]);
+    expect(resolvedThreads([other], [old], [])).toEqual([old]);
   });
 });
 
