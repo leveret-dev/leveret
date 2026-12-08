@@ -64,17 +64,19 @@ export function engineIdentity(bin: string, versions: Readonly<Record<string, st
 const defaultRuntime = (): ContainerRuntime => resolveSandbox({ runtime: process.env.LEVERET_CONTAINER_RUNTIME || undefined });
 
 /**
- * The directories a command needs: each path, and the git directory a linked worktree's `.git` file points to. Paths
- * keep the spelling callers use for working directories and arguments, symlinked components included.
+ * The directories a command needs: each path, and, with `followGitFile`, the git directory a linked worktree's `.git`
+ * file points to. A reviewed checkout is hostile, and its `.git` file could name any host directory, so only the
+ * operator's own working tree is followed. Paths keep the spelling callers use for working directories and arguments,
+ * symlinked components included.
  */
-export function engineMounts(paths: readonly string[]): string[] {
+export function engineMounts(paths: readonly string[], followGitFile = false): string[] {
   const mounts = new Set<string>();
   for (const given of paths) {
     const path = resolve(given);
     if (!existsSync(path)) continue;
     mounts.add(path);
     const dotGit = join(path, ".git");
-    if (existsSync(dotGit) && statSync(dotGit).isFile()) {
+    if (followGitFile && existsSync(dotGit) && statSync(dotGit).isFile()) {
       // A linked worktree's git directory names the shared one in its `commondir`; a separate git directory has none.
       const match = /^gitdir: (.+)$/m.exec(readFileSync(dotGit, "utf8"));
       const gitDir = match && resolve(path, match[1]!.trim());
@@ -94,12 +96,12 @@ export function engineMounts(paths: readonly string[]): string[] {
  * no capabilities, a read-only root and only /tmp writable, the tools volume and `paths` mounted read-only, and no
  * network unless it names egress hosts. Returns the reason instead when engines cannot run here.
  */
-export async function engineSandbox(paths: readonly string[], runtime?: ContainerRuntime): Promise<EngineSandbox | { missing: string }> {
+export async function engineSandbox(paths: readonly string[], runtime?: ContainerRuntime, followGitFile = false): Promise<EngineSandbox | { missing: string }> {
   try {
     const chosen = runtime ?? defaultRuntime();
     const engines = await toolsEngines(chosen);
     const id = await sandboxIdentity(chosen);
-    const dirs = engineMounts(paths);
+    const dirs = engineMounts(paths, followGitFile);
     const unreadable = unreadableMount(id, dirs);
     if (unreadable) return { missing: unreadable };
     const mounts = dirs.flatMap((path) => volume(path, path, true));

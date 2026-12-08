@@ -38,8 +38,9 @@ server.registerTool(
         .describe("profile file overriding <repo>/.leveret.yml"),
     },
   },
+  // The local server scans the operator's own working tree, which may be a linked worktree gitleaks must read.
   async (args) => ({
-    content: [{ type: "text", text: JSON.stringify(await scan(args), null, 1) }],
+    content: [{ type: "text", text: JSON.stringify(await scan({ ...args, followGitFile: true }), null, 1) }],
   }),
 );
 

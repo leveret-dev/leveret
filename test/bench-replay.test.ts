@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -72,6 +72,25 @@ describe("frozen full replay", () => {
     // lens discovery runs nine lenses at a time by default, as the runner does
     await runTrial(plan(fixture.base, fixture.head), [target], { repo: fixture.repo, traceRoot: join(fixture.root, "traces"), runner, scanFn: (async () => scanResult) as never, discoveryMode: "lenses/v1" });
     expect(runner.mock.calls[1]![0].env).toMatchObject({ LEVERET_DISCOVERY_MODE: "lenses/v1", LEVERET_DISCOVERY_SCHEDULER: "bounded-concurrent/v1", LEVERET_DISCOVERY_CONCURRENCY: "9" });
+  });
+
+  it("reviews a clone whose own .git directory holds the objects, and removes it", async () => {
+    const fixture = repository();
+    let checkout = "";
+    const scan = vi.fn(async (options: { repo: string }) => {
+      checkout = options.repo;
+      // a sandbox that mounts only the checkout still sees every object of the reviewed head
+      expect(statSync(join(checkout, ".git")).isDirectory()).toBe(true);
+      expect(existsSync(join(checkout, ".git/objects/info/alternates"))).toBe(false);
+      expect(git(checkout, "cat-file", "-t", fixture.base)).toBe("commit");
+      expect(git(checkout, "rev-parse", "HEAD")).toBe(fixture.head);
+      return scanResult;
+    });
+    const outcome = await runTrial(plan(fixture.base, fixture.head), [row([{ kind: "contains", path: "target.txt", text: "defect-present" }])], { repo: fixture.repo, traceRoot: join(fixture.root, "traces"), runner: completeRunner, scanFn: scan as never });
+    expect(outcome.status).toBe("complete");
+    expect(scan).toHaveBeenCalledTimes(1);
+    expect(existsSync(checkout)).toBe(false);
+    expect(git(fixture.repo, "worktree", "list", "--porcelain").match(/^worktree /gm)).toHaveLength(1);
   });
 
   it("uses one hash-pinned host memory file for scan and runner", async () => {
