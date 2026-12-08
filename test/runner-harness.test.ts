@@ -1238,6 +1238,27 @@ describe("runReview with a scripted harness", () => {
     });
   }
 
+  it("runs a route without a model on the harness's default, recorded with the CLI version that picked it", async () => {
+    const { repo, base } = fixtureRepo();
+    const harness = scripted(reviewer);
+    const fake = fakeReviewContainer();
+    let output = "";
+    await runReview({
+      runtimeDir: scratch("leveret-runner-runtime-"),
+      env: { PATH: process.env.PATH, LEVERET_REPO: repo, LEVERET_BASE: base, CODEX_API_KEY: "test-key" },
+      argv: ["--effort", "low"],
+      factory: () => harness,
+      container: { ...fake.container, clis: async () => ({ codex: { name: "codex-0.173.0", sha256: "a".repeat(64) } }) },
+      write: (text) => { output += text; },
+    });
+    // no model reaches the harness, which runs its own default
+    expect(harness.opened.map((opened) => opened.model)).toEqual([undefined, undefined]);
+    const configuration = JSON.parse(output).run_configuration;
+    expect(configuration.model).toBe("codex/harness default (codex-0.173.0)");
+    expect(configuration.model_routing.routes.verifier).toEqual({ harness: "codex", effort: "low" });
+    expect(configuration.usage.attempts.map((attempt: PhaseUsage) => attempt.model)).toEqual(["harness default (codex-0.173.0)", "harness default (codex-0.173.0)"]);
+  });
+
   it("runs lenses/v1: one session per lens in a container of its own, bounded, then merge and probe", async () => {
     const { repo, base } = fixtureRepo();
     const fake = fakeReviewContainer();

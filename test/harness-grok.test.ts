@@ -246,6 +246,13 @@ setInterval(() => {}, 1000);`;
   });
 });
 
+describe("Grok Build without a model", () => {
+  it("passes no -m, so Grok Build uses its own default", () => {
+    expect(grokArgs({ ...open, model: undefined })).not.toContain("-m");
+    expect(grokArgs(open)).toContain("-m");
+  });
+});
+
 describe("Grok Build with web access off", () => {
   it("disables web search and web fetch, and only then", async () => {
     const off = grokArgs({ ...open, web: "off" });

@@ -16,8 +16,8 @@ export const MAX_DISCOVERY_CONCURRENCY = 16;
 const sha256 = z.string().regex(/^[a-f0-9]{64}$/);
 const effort = z.enum(["off", "minimal", "low", "medium", "high", "xhigh", "max"]);
 
-/** A route names the harness that runs the phase; the harness implies the model provider. */
-export const routeSchema = z.object({ harness: z.enum(HARNESS_IDS), model: z.string().min(1), effort }).strict();
+/** A route names the harness that runs the phase; the harness implies the model provider. Without a model, the harness runs its own default. */
+export const routeSchema = z.object({ harness: z.enum(HARNESS_IDS), model: z.string().min(1).optional(), effort }).strict();
 
 /**
  * An account names where a harness's secret lives, never the secret: a variable of the host environment or a file
@@ -48,7 +48,7 @@ export const POOL_STRATEGIES = ["failover", "round-robin", "load-balance"] as co
 export const poolSchema = z.object({ strategy: z.enum(POOL_STRATEGIES), routes: z.array(poolMemberSchema).min(1) }).strict();
 export type RoutePool = z.infer<typeof poolSchema>;
 /** A route without a member's account. */
-export const routeOf = ({ harness, model, effort }: ModelRoute): ModelRoute => ({ harness, model, effort });
+export const routeOf = ({ harness, model, effort }: ModelRoute): ModelRoute => ({ harness, ...(model ? { model } : {}), effort });
 /** A single route as the one-member pool it stands for. */
 export const onePool = (route: ModelRoute): RoutePool => ({ strategy: "failover", routes: [routeOf(route)] });
 

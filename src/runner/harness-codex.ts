@@ -29,7 +29,7 @@ export function codexArgs(o: HarnessOpenOptions): string[] {
   return [
     "exec", "--json", "--ephemeral", "--skip-git-repo-check", "--ignore-rules",
     "-C", o.cwd,
-    "-m", o.model,
+    ...(o.model ? ["-m", o.model] : []),
     ...(o.effort ? ["-c", `model_reasoning_effort=${toml(o.effort === "off" ? "none" : o.effort)}`] : []),
     // Codex's read-only sandbox needs user namespaces (bubblewrap), which a container with every capability
     // dropped and the default seccomp profile refuses, so every shell command would fail there. Inside the

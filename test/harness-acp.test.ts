@@ -157,6 +157,14 @@ handlers["session/set_config_option"] = (m) => reply(m.id, { configOptions: m.pa
     await session.close();
   });
 
+  it("leaves the agent's own model when none is given", async () => {
+    const fake = fakeAgent(capabilities);
+    const session = await new AntigravityHarness(fake.command).open({ ...open, model: undefined });
+    await collect(session.runTurn("x", never));
+    expect(sent(fake.record(), "session/set_config_option")).toEqual([{ sessionId: "s-1", configId: "thought_level", value: "high" }]);
+    await session.close();
+  });
+
   it("reports a model error that Antigravity sends as a message before end_turn as failed", async () => {
     const text = "\n⚠ agent executor error: generating and executing: Error 400, Message: API key not valid.\n";
     const fake = fakeAgent(`handlers["session/prompt"] = (m) => { notify({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: ${JSON.stringify(text)} } }); reply(m.id, { stopReason: "end_turn" }); };`);

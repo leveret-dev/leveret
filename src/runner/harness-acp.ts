@@ -276,7 +276,7 @@ export class AcpHarness implements Harness {
           // The response lists the options as they now stand: a model change may reset the effort.
           for (const o of listed(await connection.request("session/set_config_option", { sessionId, configId: option.id, value }))) configOptions.set(o.id, o);
         };
-        await set(configOptions.get("model") ?? { id: "model" }, options.model);
+        if (options.model) await set(configOptions.get("model") ?? { id: "model" }, options.model);
         if (options.effort) await set([...configOptions.values()].find((o) => o.category === "thought_level"), options.effort);
       }
       return { sessionId };

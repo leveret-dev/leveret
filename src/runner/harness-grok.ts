@@ -56,7 +56,7 @@ export function grokArgs(o: HarnessOpenOptions): string[] {
     "--always-approve",
     ...mcpDenyRules().flatMap((rule) => ["--deny", rule]),
     "--deny", `Read(${posix.join(o.home, HARNESS_SETTINGS_DIR.grok)}/**)`, "--deny", "Read(/proc/**)", "--deny", "Read(/dev/fd/**)",
-    "-m", o.model,
+    ...(o.model ? ["-m", o.model] : []),
     ...(o.effort ? ["--reasoning-effort", o.effort] : []),
     "--output-format", "stream-json", "-p",
   ];

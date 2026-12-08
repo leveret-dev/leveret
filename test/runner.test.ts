@@ -77,10 +77,9 @@ describe("runner configuration and tools", () => {
     expect(manifest.dependencies).not.toHaveProperty("@earendil-works/pi-coding-agent");
   });
 
-  it("defaults to Codex in a container and takes flags over environment", () => {
+  it("defaults to Codex on its own default model in a container, and takes the route from flags", () => {
     expect(runtimeConfig({}, {})).toMatchObject({
       harness: "codex",
-      model: "gpt-5.6-sol",
       effort: "high",
       deadlineMs: 30 * 60_000,
       docs: {},
@@ -91,19 +90,23 @@ describe("runner configuration and tools", () => {
     expect(() => runtimeConfig({}, { LEVERET_CONTAINER_MEMORY: "0" })).toThrow(/LEVERET_CONTAINER_MEMORY/);
     // A bad telemetry setting for any harness refuses before a run directory or container exists.
     expect(() => runtimeConfig({}, { LEVERET_GROK_TELEMETRY: "maybe" })).toThrow(/LEVERET_GROK_TELEMETRY must be/);
-    expect(runtimeConfig(cliParams(["--harness", "claude", "--effort=low", "--max-time", "20m", "--container-runtime", "podman"]), {
-      LEVERET_RUNNER_HARNESS: "codex",
-      LEVERET_RUNNER_EFFORT: "high",
-    })).toMatchObject({ harness: "claude", model: "opus", effort: "low", deadlineMs: 20 * 60_000, containerRuntime: "podman" });
-    expect(runtimeConfig({}, { LEVERET_RUNNER_HARNESS: "grok", LEVERET_RUNNER_MODEL: "grok-code" })).toMatchObject({ harness: "grok", model: "grok-code" });
+    expect(runtimeConfig({}, {}).model).toBeUndefined();
+    expect(runtimeConfig(cliParams(["--harness", "claude", "--effort=low", "--max-time", "20m", "--container-runtime", "podman"]), {}))
+      .toMatchObject({ harness: "claude", effort: "low", deadlineMs: 20 * 60_000, containerRuntime: "podman" });
+    expect(runtimeConfig(cliParams(["--harness", "grok", "--model", "grok-code"]), {})).toMatchObject({ harness: "grok", model: "grok-code" });
     expect(runtimeConfig(cliParams(["--docs", "node=/opt/docs/node", "--docs=react=/opt/docs/react"]), {}).docs).toEqual({ node: "/opt/docs/node", react: "/opt/docs/react" });
     // Relative paths resolve against the launch directory, not the runner's own working directory.
     expect(runtimeConfig(cliParams(["--docs", "guides=./guides", "--docs", "node=/opt/docs/node"]), {}, "/launch").docs).toEqual({ guides: "/launch/guides", node: "/opt/docs/node" });
   });
 
-  it("rejects unknown harnesses, missing models, bad values and removed flags", () => {
+  it("rejects unknown harnesses, bad values and removed flags and variables", () => {
     expect(() => runtimeConfig({ harness: "pi" }, {})).toThrow(/--harness must be one of/);
-    expect(() => runtimeConfig({ harness: "antigravity" }, {})).toThrow(/no default model/);
+    // without a model every harness runs its own default
+    expect(runtimeConfig({ harness: "antigravity" }, {}).model).toBeUndefined();
+    // the route comes from the flags (the App passes the configuration file's review.harness, model and effort as them)
+    for (const [name, flag] of [["HARNESS", "--harness"], ["MODEL", "--model"], ["EFFORT", "--effort"]]) {
+      expect(() => runtimeConfig({}, { [`LEVERET_RUNNER_${name}`]: "x" })).toThrow(`LEVERET_RUNNER_${name} was removed: pass ${flag}`);
+    }
     expect(() => runtimeConfig({ effort: "extreme" }, {})).toThrow(/--effort/);
     // Each harness takes its own effort levels; Grok and Antigravity check theirs themselves.
     expect(() => runtimeConfig({ harness: "codex", effort: "max" }, {})).toThrow(/codex takes effort off, minimal, low, medium, high or xhigh, not max/);

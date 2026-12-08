@@ -171,10 +171,10 @@ Keep the signing-key JSON host-owned. When the proxy announces a rotating key,
 install the new public key before its `kid` becomes current; retain old keys only
 for the published overlap window.
 
-Optional runner tuning (details in [How it works](#how-it-works)):
+Optional runner tuning goes in the [server configuration file](#server-configuration-file):
 
-```sh
-LEVERET_RUNNER="node $PWD/dist/runner/runner.js --harness codex --model gpt-5.6-sol --effort high"
+```yaml
+review: { harness: codex, model: gpt-6.2-sol, effort: high }
 ```
 
 ## How it works
@@ -301,9 +301,11 @@ node dist/app/server.js
 ### Server configuration file
 
 The server reads its settings from one YAML file, `$LEVERET_DATA/config.yml` (or the path in
-`LEVERET_CONFIG`). The file is host-owned: nothing in a reviewed repository can change it. Every
-setting stands for one environment variable documented below, and the runner's own checks
-validate it.
+`LEVERET_CONFIG`). The file is host-owned: nothing in a reviewed repository can change it. Most
+settings stand for one environment variable documented below; `review.harness`, `review.model`
+and `review.effort` reach the runner as its `--harness`, `--model` and `--effort` flags, and
+`review.routes` as a routing file the server writes for each review. The runner's own checks
+validate every setting. To parameterize the file per host, template it.
 
 ```yaml
 schema: leveret.server-config/v1
@@ -352,13 +354,23 @@ accounts:                        # where each secret lives, never the secret its
   the server warns about each setting still made in the environment; move it into the file.
   Secrets (provider tokens, the App key) stay in the environment or their own files, never in
   this one.
+- **Settings only the file makes.** `LEVERET_RUNNER_HARNESS`, `LEVERET_RUNNER_MODEL`,
+  `LEVERET_RUNNER_EFFORT`, `LEVERET_MODEL_ROUTING` and `LEVERET_MODEL_ROUTING_SHA256` were
+  removed: with any of them set, the server refuses to start and names the key to use instead
+  (`review.harness`, `review.model`, `review.effort`, `review.routes`). Move them into the file
+  and point `LEVERET_CONFIG` at it.
+- **Default model.** Without `review.model` (or a route's `model`), the harness runs its own
+  default model: no model flag reaches it. Records name such a model `harness default` with the
+  harness CLI version that picked it, such as `harness default (codex-0.173.0)`, so runs on two
+  CLI versions stay apart. Lens selection and the pre-walk still default to the harness's small
+  model (`haiku` on Claude Code, `gpt-6-luna` on Codex).
 - **Maximum effort.** `review.maxEffort` (`LEVERET_MAX_EFFORT`) caps the effort of every agent
   the discovery mode runs, on its own pool or the default route, every member of a pool alike: the four legs in `single` and
   `specialized/v1`; every lens, `select`, `prewalk` and the verifier in `lenses/v1`. A route for
   an agent the mode never runs is not held to it. A file that breaks the cap does not load, and
   the runner also refuses a review that would exceed it.
 - **Routes are pools.** Every route is a `strategy` and a list of `routes` (members), each a
-  harness, model, effort and optional account; a phase without an entry runs on the default
+  harness, optional model, effort and optional account; a phase without an entry runs on the default
   harness, model and effort as a one-member pool. The strategy picks the member for each
   session (each phase attempt), skipping members that are out: `failover` takes the first;
   `round-robin` takes the next in turn; `load-balance` takes the member (harness, account, model
@@ -384,18 +396,19 @@ accounts:                        # where each secret lives, never the secret its
 - **Audit.** Each review records the file's path and SHA-256 in its effective configuration.
   The run records each phase's pool (strategy and members, accounts by name) and, for each
   attempt and each phase's summary, the member that served it.
-- **Host-owned only.** Routes and accounts come only from this file (or the runner's routing
-  file); a reviewed repository's `.leveret.yml` cannot name them.
+- **Host-owned only.** Routes and accounts come only from this file; a reviewed repository's
+  `.leveret.yml` cannot name them.
 
 ### Runner reference
 
-`leveret-runner` accepts CLI args (or the env vars below; CLI wins):
+`leveret-runner` accepts CLI args (or the env vars below; CLI wins). The App passes the
+configuration file's `review.harness`, `review.model` and `review.effort` as the first three:
 
 | flag | env | default |
 | --- | --- | --- |
-| `--harness` | `LEVERET_RUNNER_HARNESS` | `codex` (`claude`, `codex`, `grok`, `antigravity`) |
-| `--model` | `LEVERET_RUNNER_MODEL` | `gpt-5.6-sol` for Codex, `opus` for Claude Code; required for Grok Build and Antigravity |
-| `--effort` | `LEVERET_RUNNER_EFFORT` | `high` (Codex: `off`, `minimal` to `xhigh`; Claude Code: `low` to `max`) |
+| `--harness` | none | `codex` (`claude`, `codex`, `grok`, `antigravity`) |
+| `--model` | none | the harness's own default model |
+| `--effort` | none | `high` (Codex: `off`, `minimal` to `xhigh`; Claude Code: `low` to `max`) |
 | `--max-time` | `LEVERET_RUNNER_MAX_TIME` | `30m` per phase |
 | `--container-runtime` | `LEVERET_CONTAINER_RUNTIME` | detected: `podman`, then `docker` |
 | none | `LEVERET_CLAUDE_AUTOUPDATE`, `LEVERET_CODEX_AUTOUPDATE`, `LEVERET_GROK_AUTOUPDATE`, `LEVERET_ANTIGRAVITY_AUTOUPDATE` | `never`; `hourly` or `daily` makes the App server run `leveret-harness install <harness>` on that interval (any other value refuses to start) |
@@ -410,8 +423,9 @@ accounts:                        # where each secret lives, never the secret its
 | `--web` | `LEVERET_WEB` | `on` for every agent (`off`: see [Web access](#web-access)) |
 | `--web-agent name=on\|off` | `LEVERET_WEB_AGENTS` (comma list, `verifier=off,correctness=off`) | none; repeatable, overrides `--web` for one agent |
 
-`--provider`, `LEVERET_RUNNER_PROVIDER`, `--sandbox`, and `LEVERET_SANDBOX` were
-removed and are refused: the harness implies the provider, and harnesses always run
+`LEVERET_RUNNER_HARNESS`, `LEVERET_RUNNER_MODEL` and `LEVERET_RUNNER_EFFORT` were removed
+and are refused: pass the flags. `--provider`, `LEVERET_RUNNER_PROVIDER`, `--sandbox`, and
+`LEVERET_SANDBOX` were removed and are refused: the harness implies the provider, and harnesses always run
 in containers. Each harness runs in the `leveret-harness` image (built by
 `npm run container:build`), from its stored CLI mounted read-only into a per-run
 home (step 1 above), so host settings, skills, hooks, plugins and memory never load.
@@ -548,8 +562,10 @@ A custom
 `LEVERET_GUIDANCE` and its required `LEVERET_GUIDANCE_SHA256`,
 `LEVERET_WORK_ITEM`, `LEVERET_DISCOVERY_MODE`,
 `LEVERET_DISCOVERY_SCHEDULER`, `LEVERET_DISCOVERY_CONCURRENCY`, the paired
-`LEVERET_MODEL_ROUTING` / `LEVERET_MODEL_ROUTING_SHA256`, `LEVERET_POOL_STATE`, optional
-`LEVERET_PRIOR`, `LEVERET_TRACE_DIR`, and `LEVERET_RUN_ID`, and must print the
+`LEVERET_MODEL_ROUTING` / `LEVERET_MODEL_ROUTING_SHA256` (the routing file the server
+writes from `review.routes`, never an operator setting), `LEVERET_POOL_STATE`, optional
+`LEVERET_PRIOR`, `LEVERET_TRACE_DIR`, and `LEVERET_RUN_ID`, plus the `--harness`,
+`--model` and `--effort` arguments the configuration file sets, and must print the
 verify-output JSON (see `agents/verify.md`).
 
 Discovery mode is host-owned: only `single` and opt-in `specialized/v1` and
@@ -557,7 +573,7 @@ Discovery mode is host-owned: only `single` and opt-in `specialized/v1` and
 default, `bounded-concurrent/v1` the lenses default; `bounded-concurrent/v1` uses a bound from one through sixteen and invokes
 the same required legs once with stable output order. Routing config must remain
 outside the reviewed checkout, match its declared SHA-256, and name a known
-harness, model and effort for every route before any call. Repository or
+harness and effort for every route before any call. Repository or
 work-item data cannot select any of these variables. Specialized discovery,
 concurrency, and routing remain experiments until the frozen parity decision
 passes.
