@@ -10,9 +10,9 @@
 # a new digest is a change to the image.
 FROM node:22-bookworm-slim@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df9314debd6eb
 # iptables (with ip6tables) is used only by net-lock.sh, run from a separate helper container. git serves gitleaks, which reads commits. curl runs the
-# installers.
+# installers. python3 is for the agents' own scripts, with or without the tools volume (whose Python 3.13 comes first on PATH).
 RUN apt-get update \
- && apt-get install -y --no-install-recommends ca-certificates curl iptables git ripgrep unzip \
+ && apt-get install -y --no-install-recommends ca-certificates curl iptables git python3 ripgrep unzip \
  && rm -rf /var/lib/apt/lists/*
 COPY net-lock.sh /opt/net-lock.sh
 # Bundled runtimes (agy's Python among them) look for the CA bundle in other distributions' places.

@@ -18,7 +18,7 @@ const RUNTIMES: readonly ContainerRuntime[] = ["podman", "docker"];
  * The harness image, built from `container/` by `npm run container:build`: no harness CLI inside (each comes from
  * the CLI store, src/runner/harness-install.ts). Bump the tag with any change to it, since it is part of the reviewer identity.
  */
-export const LEVERET_IMAGE = "leveret-harness:3";
+export const LEVERET_IMAGE = "leveret-harness:4";
 /**
  * Every harness container, update containers included, gets this hostname: Grok names its unpacked runtime after
  * the host, so only the same name lets a review reuse the stored runtime from its read-only mount.

@@ -17,4 +17,4 @@ else
   echo "No container runtime found: install Podman or Docker" >&2
   exit 1
 fi
-"$runtime" build -t leveret-harness:3 "$(dirname "$0")"
+"$runtime" build -t leveret-harness:4 "$(dirname "$0")"

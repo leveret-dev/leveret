@@ -1230,7 +1230,7 @@ describe("runReview with a scripted harness", () => {
         container: { ...fake.container, start: async (options) => { standing.push(readFileSync(join(options.run.work, "AGENTS.md"), "utf8")); return fake.container.start(options); } },
         write: (text) => { output += text; },
       });
-      expect(standing[0]).toContain("Runtimes on PATH: `node`, `go`, `python3`.");
+      expect(standing[0]).toContain("Runtimes on PATH: `node`, `python3`, `go`.");
       const result = JSON.parse(output);
       const phases = mode === "single" ? ["review", "verify"] : ["discovery-correctness", "discovery-test-honesty", "discovery-contract-operability", "verify"];
       expect(result.verdicts.map((verdict: { id: string }) => verdict.id)).toContain(mode === "single" ? "R1" : "correctness:R1");
