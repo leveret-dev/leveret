@@ -108,9 +108,9 @@ const REMOVED_VARIABLES: Record<string, string> = {
   LEVERET_MODEL_ROUTING_SHA256: "review.routes",
 };
 
-/** The runner flags of the file's default route, for the settings it makes. */
-export const runnerFlags = ({ route }: LoadedConfig): string[] =>
-  (["harness", "model", "effort"] as const).flatMap((key) => route[key] ? [`--${key}`, route[key]] : []);
+/** The runner's argv: its command, then the flags of the file's default route, for the settings it makes. */
+export const runnerArgv = (command: string, { route }: LoadedConfig): string[] =>
+  [...command.split(" "), ...(["harness", "model", "effort"] as const).flatMap((key) => route[key] ? [`--${key}`, route[key]] : [])];
 
 function overlay(config: ServerConfig): Record<string, string | undefined> {
   const { server, runner, review } = config;

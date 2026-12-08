@@ -3,7 +3,7 @@ import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { CONFIG_VARIABLES, configReloader, loadServerConfig, routingOverlay, runnerFlags } from "../src/app/config.js";
+import { CONFIG_VARIABLES, configReloader, loadServerConfig, routingOverlay, runnerArgv } from "../src/app/config.js";
 import { loadProfile } from "../src/profile.js";
 import { checkEffortCap, loadModelRouting } from "../src/runner/experiment.js";
 
@@ -69,13 +69,13 @@ review:
     });
     // the default route reaches the runner as its flags, never as variables
     expect(loaded.route).toEqual({ harness: "codex", model: "gpt-6.2-sol", effort: "medium" });
-    expect(runnerFlags(loaded)).toEqual(["--harness", "codex", "--model", "gpt-6.2-sol", "--effort", "medium"]);
+    expect(runnerArgv("node /opt/leveret/dist/runner/runner.js", loaded)).toEqual(["node", "/opt/leveret/dist/runner/runner.js", "--harness", "codex", "--model", "gpt-6.2-sol", "--effort", "medium"]);
   });
 
   it("hands the runner only the route settings the file makes: no model leaves the harness its own default", async () => {
     const loaded = await load("schema: leveret.server-config/v1\nreview: { harness: claude }\n");
-    expect(runnerFlags(loaded)).toEqual(["--harness", "claude"]);
-    expect(runnerFlags(await load("schema: leveret.server-config/v1\n"))).toEqual([]);
+    expect(runnerArgv("runner", loaded)).toEqual(["runner", "--harness", "claude"]);
+    expect(runnerArgv("runner", await load("schema: leveret.server-config/v1\n"))).toEqual(["runner"]);
     // a route without a model is a route on the harness's default
     const routed = await load("schema: leveret.server-config/v1\nreview:\n  discovery: { mode: specialized/v1 }\n  routes: { verifier: { strategy: failover, routes: [{ harness: claude, effort: high }] } }\n");
     expect(routed.routing?.routes.verifier).toEqual({ strategy: "failover", routes: [{ harness: "claude", effort: "high" }] });

@@ -361,9 +361,11 @@ accounts:                        # where each secret lives, never the secret its
   and point `LEVERET_CONFIG` at it. A runner command (`runner.command` or `LEVERET_RUNNER`) that
   carries `--harness`, `--model` or `--effort` is refused the same way.
 - **Default model.** Without `review.model` (or a route's `model`), the harness runs its own
-  default model: no model flag reaches it. Records name such a model `harness default` with the
-  harness CLI version that picked it, such as `harness default (codex-0.173.0)`, so runs on two
-  CLI versions stay apart. Lens selection and the pre-walk still default to the harness's small
+  default model: no model flag reaches it. The runner's records (usage, audit trace and the
+  walkthrough's run configuration) name such a model `harness default` with the harness CLI
+  version that picked it, such as `harness default (codex-0.173.0)`, so runs on two CLI versions
+  stay apart; the App's acknowledgement and effective-configuration record, written before the
+  runner starts, say `harness default`. Lens selection and the pre-walk still default to the harness's small
   model (`haiku` on Claude Code, `gpt-6-luna` on Codex).
 - **Maximum effort.** `review.maxEffort` (`LEVERET_MAX_EFFORT`) caps the effort of every agent
   the discovery mode runs, on its own pool or the default route, every member of a pool alike: the four legs in `single` and

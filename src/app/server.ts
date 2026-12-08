@@ -16,7 +16,7 @@ import { ENGINES } from "../engines/registry.js";
 import { engineIdentity, engineVersions } from "../engines/sandbox.js";
 import { projectFacts, type ProjectFacts } from "../project-facts.js";
 import { appAccess, fetchReviewThreads, makeApp, postComment, postReview, replyInThread, tokenAccess, updateComment, type GitHubAccess } from "./github.js";
-import { CONFIG_VARIABLES, configReloader, routingOverlay, runnerFlags, type LoadedConfig } from "./config.js";
+import { CONFIG_VARIABLES, configReloader, routingOverlay, runnerArgv, type LoadedConfig } from "./config.js";
 import { parsePriorThreads, resolvedReply, resolvedThreads, type PriorFinding } from "./incremental.js";
 import { prChange, reviewScope, scopeLifecycle, unchangedSinceReview, type PrChange, type ReviewScope } from "../review-scope.js";
 import {
@@ -443,7 +443,7 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
           bytes: workItemFile.bytes,
         });
         // the default route the configuration file sets reaches the runner as its flags
-        const [cmd, ...args] = [...env.LEVERET_RUNNER.split(" "), ...runnerFlags(config)] as [string, ...string[]];
+        const [cmd, ...args] = runnerArgv(env.LEVERET_RUNNER, config) as [string, ...string[]];
         // Default runner budget: review + verify + one schema-correction phase, each 30m,
         // plus startup/cleanup slack. Custom runners can override explicitly.
         const runnerTimeout = Number(env.LEVERET_RUNNER_TIMEOUT_MS ?? 100 * 60_000);
