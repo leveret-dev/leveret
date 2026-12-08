@@ -74,6 +74,8 @@ import {
   lensRole,
   mergeRole,
   ALWAYS_RUN,
+  ENGINE_LENS,
+  ENGINE_TOOLS,
   LENS_STAGE_SCHEMAS,
   parseSelection,
   prewalkList,
@@ -1019,7 +1021,10 @@ export interface LensOptions {
   brief: string;
   /** Selection's brief: the change without its description, which an author could write to talk a lens out of running. */
   selectionBrief: string;
+  /** Every session's tools, without the engine-output tools. */
   tools: LeveretTool[];
+  /** The engine-output tools (`ENGINE_TOOLS`): only the `ENGINE_LENS` lens's session gets them. */
+  engineTools: LeveretTool[];
   scheduler: DiscoveryScheduler;
   /** The review's usage ledger, which `run` appends to. */
   usage: PhaseUsage[];
@@ -1078,7 +1083,7 @@ export async function runLenses(options: LensOptions): Promise<LensResult> {
   const set = LENS_SET;
   const started = performance.now();
   const { tools } = options;
-  const instructions = (submission: PhaseSubmission, role: string) => buildPhaseInstructions(phaseToolIdentityWithSubmission(tools, submission).names, role);
+  const instructions = (submission: PhaseSubmission, role: string, phaseTools = tools) => buildPhaseInstructions(phaseToolIdentityWithSubmission(phaseTools, submission).names, role);
   const total = (phase: string) => usageSummary(options.usage.filter((item) => item.phase === phase)).total;
   /** The route (and pool member) that served `phase`'s last attempt; the agent's first route when none ran. */
   const served = (phase: string, agent: string): StepRecord["route"] => {
@@ -1160,14 +1165,15 @@ export async function runLenses(options: LensOptions): Promise<LensResult> {
     const phase = `lens-${lens.name}`;
     const key = `lens/${lens.name}`;
     const prewalk = await scout(lens, signal);
+    const lensTools = lens.name === ENGINE_LENS ? [...tools, ...options.engineTools] : tools;
     const attempts = { count: 0 };
     const startedAt = performance.now();
     let report: LensReport | undefined;
     try {
       report = await options.run(phase, lens.name, {
         prompt: prewalk.list ? `${options.brief}\n\n## Pre-walk file\n\n${prewalk.list}` : options.brief,
-        instructions: instructions(lensSubmission, lensRole(set, lens)),
-        tools,
+        instructions: instructions(lensSubmission, lensRole(set, lens), lensTools),
+        tools: lensTools,
         submission: lensSubmission,
         signal,
         attemptCounter: attempts,
@@ -1540,13 +1546,18 @@ export async function runReview(options: ReviewOptions): Promise<void> {
     // callers anywhere in what remains; then the whole remaining change
     const changePaths = new Set(evidence.manifest.files.map((file) => file.path));
     const scopedFiles = scope?.files.every((path) => changePaths.has(path)) ? scope.files : undefined;
-    // Lens, merge and probe sessions get the single review's tools: every lens reads the whole change.
-    const lensTools = bundle.tools.filter((tool) => tool.name !== "leveret_scan");
+    // Lens, merge and probe sessions get the single review's tools: every lens reads the whole change. Only the
+    // static-analysis lens also gets the engines' output.
+    const lensTools = bundle.tools.filter((tool) => !ENGINE_TOOLS.includes(tool.name));
+    const engineTools = bundle.tools.filter((tool) => ENGINE_TOOLS.includes(tool.name));
     const lensSubmissions = Object.fromEntries(Object.entries(LENS_STAGE_SCHEMAS).map(([stage, schema]) => [stage, zodPhaseSubmission<unknown>(schema as z.ZodType)]));
     const identityDiscoveryTools = runtime.discoveryMode === "single"
       ? phaseToolIdentityWithSubmission(bundle.tools.filter((tool) => tool.name !== "leveret_scan"), reviewSubmission)
       : lensMode
-      ? Object.fromEntries(Object.entries(lensSubmissions).map(([stage, submission]) => [stage, phaseToolIdentityWithSubmission(lensTools, submission)]))
+      ? {
+          ...Object.fromEntries(Object.entries(lensSubmissions).map(([stage, submission]) => [stage, phaseToolIdentityWithSubmission(lensTools, submission)])),
+          [ENGINE_LENS]: phaseToolIdentityWithSubmission([...lensTools, ...engineTools], lensSubmissions.lens!),
+        }
       : SPECIALIZED_LEG_DEFINITIONS.map((definition) => ({
           id: definition.id,
           tools: phaseToolIdentityWithSubmission(
@@ -1684,8 +1695,10 @@ export async function runReview(options: ReviewOptions): Promise<void> {
       });
       lenses = await runLenses({
         brief: brief(workItemContext.mode === "review-context" ? workItemContext.workItem : { context_mode: "diff-only", availability: "unavailable" }),
-        selectionBrief: brief({ withheld: "selection decides from the change itself, not from its description" }),
+        // the host's own scan: selection cannot run the engines, and the static-analysis lens has nothing without reports
+        selectionBrief: `${brief({ withheld: "selection decides from the change itself, not from its description" })}\n\nEngine reports on this change (the static-analysis lens's inventory): ${evidencePack.leads.totalAfterSuppression}; engines that failed or ran degraded: ${evidencePack.analyzers.filter((analyzer) => analyzer.lifecycle === "failed" || analyzer.lifecycle === "degraded").map((analyzer) => analyzer.id).join(", ") || "none"}.`,
         tools: lensTools,
+        engineTools,
         scheduler: runtime.discoveryScheduler,
         usage,
         audit,

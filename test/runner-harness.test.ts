@@ -1271,6 +1271,8 @@ describe("runReview with a scripted harness", () => {
     const lensTurns = new Map<string, { model: string; web: string }>();
     const scouts = new Map<string, string>();
     const lensPrompts = new Map<string, string>();
+    // each session's Leveret tools, by step: only the static-analysis lens may see the engines' output
+    const toolLists = new Map<string, string[]>();
     const stages: string[] = [];
     // count the live lens containers: the pool must start no more than the bound, and stop each lens's as it ends
     let live = 0;
@@ -1289,11 +1291,13 @@ describe("runReview with a scripted harness", () => {
       if (turn.prompt.includes("# Selection: choose the lenses that run")) {
         selectModel = turn.options.model;
         selectPrompt = turn.prompt;
+        toolLists.set("select", await turn.listTools());
         // ui-behaviour is skipped with a reason; concurrency is skipped without one and cleanup left out, so both run
         const reply = await turn.call("leveret_submit_phase", { lenses: [{ lens: "ui-behaviour", decision: "skip", reason: "no UI in this change" }, { lens: "concurrency", decision: "skip" }] });
         if (reply.isError) throw new Error(reply.text);
       } else if (scouted) {
         scouts.set(scouted, turn.options.model);
+        toolLists.set(`prewalk-${scouted}`, await turn.listTools());
         // one scout fails; its lens still runs, without a list
         if (scouted === "cleanup") throw new Error("scout crashed");
         const reply = await turn.call("leveret_submit_phase", { list: `- src/app.js: read it for ${scouted}` });
@@ -1301,6 +1305,7 @@ describe("runReview with a scripted harness", () => {
       } else if (lens) {
         lensPrompts.set(lens, turn.prompt);
         lensTurns.set(lens, { model: turn.options.model, web: turn.options.web ?? "on" });
+        toolLists.set(`lens-${lens}`, await turn.listTools());
         // hold the first lenses until four containers are live, so a slow start under load cannot hide the bound; a serial run never gets there
         for (let waited = 0; peak < 4 && waited < 3000; waited += 10) await new Promise((resolve) => setTimeout(resolve, 10));
         // and every lens takes a known time, so the sessions' sum is well above the wall time of four at once
@@ -1313,10 +1318,12 @@ describe("runReview with a scripted harness", () => {
       } else if (turn.prompt.includes("## Your entries: M1 to M1")) {
         stages.push("probe");
         probePrompt = turn.prompt;
+        toolLists.set("probe", await turn.listTools());
         const reply = await turn.call("leveret_submit_phase", { rows: [{ id: "M1", verdict: "confirmed", impact: "High", reach: "default", file: "src/app.js", line: 3, title: "Off by one", evidence: "read the loop bound" }] });
         if (reply.isError) throw new Error(reply.text);
       } else if (turn.prompt.includes("## Lens reports")) {
         stages.push("merge");
+        toolLists.set("merge", await turn.listTools());
         lensRunsAtMerge = fake.runs.filter(existsSync);
         // a merge that drops a candidate is refused, and the reviewer completes it
         const first = await turn.call("leveret_submit_phase", { entries: [{ id: "M1", file: "src/app.js", line: 3, title: "Off by one", scenario: "items [1, 2]", consequence: "total 1, not 3", reach: "default", confidence: "sure", sources: [{ lens: "security", candidate: "C1" }] }] });
@@ -1351,6 +1358,12 @@ describe("runReview with a scripted harness", () => {
     // selection never sees the PR's description, which could argue a lens out of running
     expect(selectPrompt).toContain("selection decides from the change itself, not from its description");
     expect(lensPrompts.get("security")).not.toContain("selection decides from the change itself");
+    // selection learns whether the engines reported anything, so it can choose the static-analysis lens
+    expect(selectPrompt).toMatch(/Engine reports on this change \(the static-analysis lens's inventory\): \d+; engines that failed or ran degraded: /);
+    // the engines' output reaches the static-analysis lens's session and no other session
+    expect(toolLists.get("lens-static-analysis")).toContain("leveret_scan");
+    expect(toolLists.get("lens-security")).toContain("leveret_read");
+    for (const step of ["select", "prewalk-static-analysis", "lens-security", "merge", "probe"]) expect(toolLists.get(step), step).not.toContain("leveret_scan");
     expect([...lensTurns.keys()].sort()).toEqual([...selected].sort());
     expect(peak).toBe(4);
     expect(stages).toEqual(["merge", "probe", "verify"]);
@@ -1380,7 +1393,7 @@ describe("runReview with a scripted harness", () => {
     expect(discovery.selection).toMatchObject({ status: "completed", route: { model: "select-model" }, usage: { cachedInput: 900 } });
     expect(discovery.selection.decisions).toContainEqual({ lens: "cleanup", run: true, reason: "not mentioned by selection" });
     expect(result.coverage.lenses.find((lens: { lens: string }) => lens.lens === "ui-behaviour").outcome).toBe("skipped by selection: no UI in this change");
-    expect(result.coverage.lenses[0].outcome).toMatch(/^chose 14 of 15 lenses in \d+s; codex\/select-model at low effort; 1060 tokens$/);
+    expect(result.coverage.lenses[0].outcome).toMatch(/^chose 16 of 17 lenses in \d+s; codex\/select-model at low effort; 1060 tokens$/);
     expect(discovery.lenses.find((run: { lens: string }) => run.lens === "security")).toMatchObject({ status: "completed", candidates: 1, route: { model: "sec-model" }, web: { web: "off", source: "env" }, usage: { cachedInput: 900 }, prewalk: { supplied: true, route: { model: "scout-model" }, usage: { cachedInput: 900 } } });
     expect(discovery.lenses.find((run: { lens: string }) => run.lens === "cleanup").prewalk).toMatchObject({ supplied: false, error: expect.stringContaining("scout crashed") });
     expect(result.run_configuration.web).toHaveProperty("external-contracts");
@@ -1702,7 +1715,7 @@ describe("runReview with a scripted harness", () => {
     });
     // Single discovery launches only the verifier: another agent's setting restricts nothing.
     await expect(review(["--discovery-mode", "single", "--web-agent", "correctness=off"])).resolves.toBeUndefined();
-    await expect(review(["--web-agent", "review=off"])).rejects.toThrow(/--web-agent: unknown agent review \(correctness, test-honesty, contract-operability, verifier, select, prewalk, claims-vs-code, /);
+    await expect(review(["--web-agent", "review=off"])).rejects.toThrow(/--web-agent: unknown agent review \(correctness, test-honesty, contract-operability, verifier, select, prewalk, architecture, claims-vs-code, /);
     // Antigravity keeps its web tools: an agent on it cannot be without web access.
     const antigravity = (argv: string[]) => runReview({
       runtimeDir: scratch("leveret-runner-runtime-"),

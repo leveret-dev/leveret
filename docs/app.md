@@ -234,11 +234,16 @@ The pieces, top to bottom:
   discovery phase (five lenses and cross-file blast radius). The opt-in
   `specialized/v1` mode runs exactly three packaged discovery legs. The opt-in
   `lenses/v1` mode runs the review lenses of the lens research (one file each under
-  `agents/lenses/`, fifteen today). A selection session (`select` pool) first chooses
+  `agents/lenses/`: the fifteen lenses of the research, `architecture` and
+  `static-analysis`). `static-analysis` is the only lens whose session gets the
+  engines' output (`leveret_scan`): it takes their reports as its inventory and files
+  what holds up in the code; no other lens, nor selection, the scouts, merge or probe,
+  sees it. A selection session (`select` pool) first chooses
   the lenses: it errs toward running, so a lens it leaves out or skips without a reason
   runs, `claims-vs-code` and `project-rules` always run (and `security` when the change
   touches `.gitattributes` or `.github/linguist.yml`), and a failed selection runs every
-  lens. Each chosen lens then gets a pre-walk scout (`prewalk` pool) whose file list
+  lens. Selection is told how many reports the host's own scan made and which engines
+  failed, so it can skip `static-analysis` when there is nothing to settle. Each chosen lens then gets a pre-walk scout (`prewalk` pool) whose file list
   is a head start for that lens, and its own session; a failed scout leaves its lens
   without a list. Without a `select` or `prewalk` pool, that step runs on the default
   harness's small model (Claude Code: `haiku`, Codex: `gpt-6-luna`); a harness with no known small model

@@ -16,8 +16,8 @@ const candidate = (id: string) => ({ id, file: "src/a.ts", line: 3, title: "t", 
 const entry = (id: string, sources: MergedEntry["sources"], file = "src/a.ts"): MergedEntry => ({ id, file, line: 3, title: `title ${id}`, scenario: `scenario ${id}`, consequence: `consequence ${id}`, reach: "default", confidence: "likely", sources });
 
 describe("the lens set", () => {
-  it("ships the fifteen v6 lenses as one file each, apart from the stage files", () => {
-    expect(LENS_NAMES).toEqual(["claims-vs-code", "cleanup", "concurrency", "external-contracts", "failure-paths", "internal-interactions", "local-logic", "project-rules", "resources", "security", "sibling-parity", "state-consistency", "test-honesty", "test-soundness", "ui-behaviour"]);
+  it("ships the fifteen v6 lenses, architecture and static-analysis as one file each, apart from the stage files", () => {
+    expect(LENS_NAMES).toEqual(["architecture", "claims-vs-code", "cleanup", "concurrency", "external-contracts", "failure-paths", "internal-interactions", "local-logic", "project-rules", "resources", "security", "sibling-parity", "state-consistency", "static-analysis", "test-honesty", "test-soundness", "ui-behaviour"]);
     expect(LENS_SET.common).toContain("Focused review: rules shared by every lens");
   });
 
@@ -73,7 +73,7 @@ describe("the pre-walk", () => {
       return loadModelRouting(process.cwd(), path, createHash("sha256").update(body).digest("hex"), { harness: "codex", model: "m", effort: "max" as never }, agents);
     };
     await expect(routed(checkedAgents("specialized/v1"))).resolves.toBeDefined();
-    await expect(routed(checkedAgents("lenses/v1"))).rejects.toThrow("model routing route claims-vs-code: codex takes effort");
+    await expect(routed(checkedAgents("lenses/v1"))).rejects.toThrow("model routing route architecture: codex takes effort");
   });
 });
 
