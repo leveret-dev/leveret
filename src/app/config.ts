@@ -147,9 +147,10 @@ export async function loadServerConfig(path: string, processEnv: NodeJS.ProcessE
     routing = { body: routingBody, sha256: createHash("sha256").update(routingBody).digest("hex"), routes: all };
   }
   const phases = routing?.routes ?? Object.fromEntries(ROUTED_PHASES.map((phase) => [phase, fallback])) as Record<RoutedPhase, ModelRoute>;
-  // Antigravity keeps its web tools whatever the policy: the runner refuses it for an agent without web access
+  // Antigravity keeps its web tools whatever the policy: the runner refuses it for an agent without web access.
+  // A routing file from the environment carries its own routes, which the runner checks at each review.
   const active = runtime.discoveryMode === "single" ? (["verifier"] as const) : ROUTED_PHASES;
-  const webless = active.find((phase) => runtime.web[phase].web === "off" && phases[phase].harness === "antigravity");
+  const webless = processEnv.LEVERET_MODEL_ROUTING ? undefined : active.find((phase) => runtime.web[phase].web === "off" && phases[phase].harness === "antigravity");
   if (webless) throw new Error(`${path}: ${webless} runs on antigravity, which cannot run without web access`);
   // a routing file from the environment carries its own routes, which the runner holds to the cap at each review
   if (!processEnv.LEVERET_MODEL_ROUTING) checkEffortCap(phases, effective.LEVERET_MAX_EFFORT);
@@ -169,12 +170,17 @@ export async function routingOverlay(config: LoadedConfig, dir: string): Promise
  * `reload` re-reads it and, when the file no longer loads or has gone, keeps the last good configuration and reports
  * why. Reloads run one at a time, so an older read never replaces a newer one.
  */
-export function configReloader(path: string, processEnv: NodeJS.ProcessEnv, events: { loaded(next: LoadedConfig): void; rejected(error: unknown, kept: LoadedConfig): void }) {
+export function configReloader(
+  path: string,
+  processEnv: NodeJS.ProcessEnv,
+  events: { loaded(next: LoadedConfig): void; rejected(error: unknown, kept: LoadedConfig): void },
+  load: typeof loadServerConfig = loadServerConfig,
+) {
   let current = empty(path);
   let queue: Promise<unknown> = Promise.resolve();
   const reload = async (): Promise<LoadedConfig> => {
     try {
-      const next = await loadServerConfig(path, processEnv);
+      const next = await load(path, processEnv);
       if (next.sha256 === null && current.sha256 !== null) throw new Error(`${path} is missing`);
       if (next.sha256 !== current.sha256) events.loaded(next);
       current = next;
@@ -185,9 +191,10 @@ export function configReloader(path: string, processEnv: NodeJS.ProcessEnv, even
   };
   return {
     get current(): LoadedConfig { return current; },
-    async start(): Promise<LoadedConfig> { current = await loadServerConfig(path, processEnv); return current; },
+    async start(): Promise<LoadedConfig> { current = await load(path, processEnv); return current; },
     reload(): Promise<LoadedConfig> {
-      const done = queue.then(reload);
+      // a reload that failed outright still lets the next one run
+      const done = queue.then(reload, reload);
       queue = done;
       return done;
     },

@@ -732,7 +732,8 @@ export async function main(): Promise<void> {
   await configuration.start();
   const env = liveEnv();
   bound = { port: listenPort(env), runtime: env.LEVERET_CONTAINER_RUNTIME };
-  const fromEnvironment = CONFIG_VARIABLES.filter((name) => process.env[name] !== undefined);
+  // PORT is often the platform's to set (systemd, container hosts), so it is not one to move
+  const fromEnvironment = CONFIG_VARIABLES.filter((name) => name !== "PORT" && process.env[name] !== undefined);
   if (fromEnvironment.length > 0) process.stdout.write(`${formatLine("warn", "settings come from the environment; move them to the configuration file", { component: "app", path: CONFIG_PATH, variables: fromEnvironment })}\n`);
   process.on("SIGHUP", () => { void configuration.reload(); });
   let creds = await loadCredentials(DATA_DIR, process.env);

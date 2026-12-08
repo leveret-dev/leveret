@@ -126,6 +126,9 @@ review:
     // a routing file from the environment holds its own routes, checked by the runner at each review
     await expect(load("schema: leveret.server-config/v1\nreview: { maxEffort: low }\n", { LEVERET_RUNNER_EFFORT: "medium", LEVERET_RUNNER_MODEL: "m", LEVERET_MODEL_ROUTING: "/r.json" }))
       .resolves.toMatchObject({ env: { LEVERET_MAX_EFFORT: "low" } });
+    // and so does its harness choice, which the runner holds to the web policy at each review
+    await expect(load("schema: leveret.server-config/v1\nreview: { web: off, discovery: { mode: specialized/v1 } }\n", { LEVERET_RUNNER_HARNESS: "antigravity", LEVERET_RUNNER_MODEL: "m", LEVERET_MODEL_ROUTING: "/r.json" }))
+      .resolves.toMatchObject({ env: { LEVERET_WEB: "off" } });
   });
 
   it("lists every variable the file can set", () => {
@@ -172,14 +175,30 @@ describe("configReloader", () => {
     expect(rejected).toEqual([expect.stringContaining("is missing")]);
   });
 
-  it("applies reloads in the order they were asked for", async () => {
-    const reloader = configReloader(path, {}, { loaded: () => {}, rejected: () => {} });
-    await writeFile(path, "schema: leveret.server-config/v1\nreview: { harness: codex, model: m, effort: low }\n");
-    const first = reloader.reload();
-    await writeFile(path, "schema: leveret.server-config/v1\nreview: { harness: codex, model: m, effort: high }\n");
-    const second = reloader.reload();
-    await Promise.all([first, second]);
+  it("applies reloads in the order they were asked for, however long each read takes", async () => {
+    // the first read is the slow one: run side by side, it would land last and put the older file back
+    const reads = [200, 0];
+    const config = (effort: string, sha256: string) => ({ path, sha256, env: { LEVERET_RUNNER_EFFORT: effort }, routing: null });
+    const slowFirst = async () => {
+      const [delay, effort] = reads.length === 2 ? [reads.shift()!, "low"] : [reads.shift()!, "high"];
+      await new Promise((resolve) => setTimeout(resolve, delay));
+      return config(effort, effort === "low" ? "a".repeat(64) : "b".repeat(64));
+    };
+    const reloader = configReloader(path, {}, { loaded: () => {}, rejected: () => {} }, slowFirst);
+    await Promise.all([reloader.reload(), reloader.reload()]);
     expect(reloader.current.env.LEVERET_RUNNER_EFFORT).toBe("high");
+  });
+
+  it("keeps reloading after a reload failed outright", async () => {
+    let fail = true;
+    const reloader = configReloader(path, {}, {
+      loaded: () => {},
+      rejected: () => { if (fail) { fail = false; throw new Error("log write failed"); } },
+    });
+    await writeFile(path, "schema: leveret.server-config/v1\nreview: { efort: high }\n");
+    await expect(reloader.reload()).rejects.toThrow("log write failed");
+    await writeFile(path, "schema: leveret.server-config/v1\nreview: { harness: codex, model: m, effort: high }\n");
+    expect((await reloader.reload()).env.LEVERET_RUNNER_EFFORT).toBe("high");
   });
 
   it("refuses to start on a file that does not load", async () => {
