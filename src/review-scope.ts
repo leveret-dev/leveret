@@ -5,10 +5,10 @@ import { run } from "./exec.js";
 import type { FindingLifecycle, FindingSnapshot, FindingState } from "./review-cache.js";
 
 /**
- * The pull request's own change, per file: `git diff -U0 <base>...<head>` without hunk line numbers, blob ids or
- * similarity scores, so a rebase that leaves the change alone leaves this equal. The hunk header's function context
- * stays: it tells an edit moved to another function, at the cost of a review when the base adds a function line
- * between the PR's edit and its enclosing function (an extra review, never a missed one).
+ * The pull request's own change, per file: `git diff <base>...<head>` without hunk line numbers, blob ids or
+ * similarity scores, so a rebase that leaves the change alone leaves this equal. The three context lines and the hunk
+ * header's function context stay: they tell an edit moved elsewhere, in the same function or another, at the cost of
+ * a review when the base changes lines next to the PR's edit (an extra review, never a missed one).
  */
 export type PrChange = Record<string, string>;
 
@@ -39,7 +39,7 @@ async function git(repo: string, args: string[]): Promise<string> {
 export async function prChange(repo: string, base: string, head: string): Promise<PrChange> {
   const range = `${base}...${head}`;
   const names = (await git(repo, ["diff", "--name-only", "-z", ...DIFF_FLAGS, range])).split("\0").filter(Boolean);
-  const patch = await git(repo, ["diff", "-U0", "--full-index", ...DIFF_FLAGS, range]);
+  const patch = await git(repo, ["diff", "-U3", "--full-index", ...DIFF_FLAGS, range]);
   // git prints one `diff --git` section per file, in the order --name-only lists them; a type change (file to
   // symlink) prints two sections with the same header line for its one name
   const sections: string[] = [];
@@ -134,8 +134,9 @@ export function unchangedSinceReview(scope: ReviewScope): boolean {
 }
 
 /**
- * An incremental review does not look at files outside its scope, so a prior finding there that it did not report
- * again is not resolved: it is left out of this review's lifecycle and carried over to the next one as it was.
+ * An incremental review looks only at what changed, so a prior finding it did not report again is not resolved,
+ * wherever it is: it is left out of this review's lifecycle and carried over to the next one as it was. A finding the
+ * change fixed is closed through its review thread's resolution, and a full review settles the rest.
  */
 export function scopeLifecycle(
   scope: ReviewScope,
@@ -143,7 +144,7 @@ export function scopeLifecycle(
   previous: Array<{ finding: FindingSnapshot; state: FindingState }> = [],
 ): { lifecycle: FindingLifecycle[]; carried: Array<{ finding: FindingSnapshot; state: FindingState }> } {
   if (scope.mode === "full") return { lifecycle, carried: [] };
-  const unreviewed = (item: FindingLifecycle): boolean => item.state === "resolved" && !scope.files.includes(item.finding.file);
+  const unreviewed = (item: FindingLifecycle): boolean => item.state === "resolved";
   return {
     lifecycle: lifecycle.filter((item) => !unreviewed(item)),
     carried: lifecycle.filter(unreviewed).flatMap((item) => previous.filter((prior) => prior.finding === item.finding)),
@@ -157,7 +158,7 @@ export function incrementalScopeText(scope: ReviewScope): string {
     `This pull request was already reviewed at ${scope.from}. Review only what changed since then: the files listed`,
     "below, and in them the changes the interdiff shows. The rest of the pull request is context you may read, not",
     "scope: report nothing in it unless the new changes cause it. The interdiff compares the pull request's own diff",
-    "(`git diff -U0`, without line numbers) at the last reviewed head (`reviewed`) with its diff now (`current`).\n",
+    "(`git diff`, without line numbers) at the last reviewed head (`reviewed`) with its diff now (`current`).\n",
     JSON.stringify({ from: scope.from, head: scope.head, files: scope.files }, null, 1),
     "\n### Interdiff\n",
     scope.interdiff,

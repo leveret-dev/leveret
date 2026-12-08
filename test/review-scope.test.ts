@@ -58,10 +58,10 @@ describe("reviewScope", () => {
 
   it("finds nothing to review after a rebase onto a moved base that leaves the change alone", async () => {
     git("switch", "-q", "-c", "pr");
-    const old = await commit({ "a.ts": lines(40, { 3: "changed" }) }, "pr");
+    const old = await commit({ "a.ts": lines(40, { 20: "changed" }) }, "pr");
     git("switch", "-q", "main");
-    // the base moves next to the PR's lines and in another file
-    const base = await commit({ "a.ts": `inserted upstream\n${lines(40, { 6: "upstream" })}`, "c.ts": lines(40, { 1: "upstream" }) }, "upstream");
+    // the base shifts the PR's lines, edits the same file away from them, and edits another file
+    const base = await commit({ "a.ts": `inserted upstream\n${lines(40, { 30: "upstream" })}`, "c.ts": lines(40, { 1: "upstream" }) }, "upstream");
     git("switch", "-q", "pr");
     git("rebase", "-q", "main");
     const head = git("rev-parse", "HEAD");
@@ -121,6 +121,15 @@ describe("reviewScope", () => {
     expect(Object.keys(await prChange(repo, base, old)).sort()).toEqual(["c.ts", "f.ts"]);
     const head = await commit({ "f.ts": "function first() {\n  allow();\n}\n\nfunction second() {\n  deny();\n}\n" }, "deny second");
     expect(await scopeOf(base, old, head, true)).toMatchObject({ mode: "incremental", files: ["f.ts"] });
+  });
+
+  it("tells an edit moved within the same function", async () => {
+    const body = (admin: string, user: string) => `function check(admin) {\n  if (admin) {\n    ${admin};\n  } else {\n    ${user};\n  }\n}\n`;
+    const base = await commit({ "g.ts": body("allow()", "allow()") }, "check");
+    git("switch", "-q", "-c", "pr");
+    const old = await commit({ "g.ts": body("privileged()", "allow()") }, "admin only");
+    const head = await commit({ "g.ts": body("allow()", "privileged()") }, "everyone");
+    expect(await scopeOf(base, old, head, true)).toMatchObject({ mode: "incremental", files: ["g.ts"] });
   });
 
   it("finds nothing to review after a rebase of a renamed file", async () => {
@@ -202,7 +211,7 @@ describe("scopeLifecycle", () => {
   const snapshot = (id: string, file: string) => ({ id, file }) as unknown as FindingSnapshot;
   const scope = { schema: "leveret.review-scope/v1", mode: "incremental", from: "a", head: "b", files: ["b.ts"], interdiff: "x", reason: "" } as const;
 
-  it("carries prior findings outside an incremental scope over instead of resolving them", () => {
+  it("carries every prior finding an incremental review did not report again, in scope or not", () => {
     const outside = { finding: snapshot("F1", "a.ts"), state: "new" as const };
     const inside = { finding: snapshot("F2", "b.ts"), state: "new" as const };
     const lifecycle: FindingLifecycle[] = [
@@ -210,8 +219,8 @@ describe("scopeLifecycle", () => {
       { finding: inside.finding, state: "resolved", previousId: "F2", reason: "" },
     ];
     const result = scopeLifecycle(scope, lifecycle, [outside, inside]);
-    expect(result.lifecycle.map((item) => item.finding.id)).toEqual(["F2"]);
-    expect(result.carried).toEqual([outside]);
+    expect(result.lifecycle).toEqual([]);
+    expect(result.carried).toEqual([outside, inside]);
     expect(scopeLifecycle({ ...scope, mode: "full" }, lifecycle, [outside, inside])).toEqual({ lifecycle, carried: [] });
   });
 });
