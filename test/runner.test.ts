@@ -103,6 +103,8 @@ describe("runner configuration and tools", () => {
     expect(() => runtimeConfig({ harness: "pi" }, {})).toThrow(/--harness must be one of/);
     // without a model every harness runs its own default
     expect(runtimeConfig({ harness: "antigravity" }, {}).model).toBeUndefined();
+    // an empty model is a typo, not a request for the default
+    expect(() => runtimeConfig(cliParams(["--model="]), {})).toThrow("--model needs a value");
     // the route comes from the flags (the App passes the configuration file's review.harness, model and effort as them)
     for (const [name, flag] of [["HARNESS", "--harness"], ["MODEL", "--model"], ["EFFORT", "--effort"]]) {
       expect(() => runtimeConfig({}, { [`LEVERET_RUNNER_${name}`]: "x" })).toThrow(`LEVERET_RUNNER_${name} was removed: pass ${flag}`);

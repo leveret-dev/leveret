@@ -205,6 +205,7 @@ export function runtimeConfig(params: RunnerParams, env: Record<string, string |
   if (!HARNESS_IDS.includes(harness as HarnessId)) throw new Error(`--harness must be one of ${HARNESS_IDS.join(", ")}, not ${harness}`);
   // without one, the harness runs its own default model
   const model = params.model;
+  if (model === "") throw new Error("--model needs a value: leave it out for the harness's default");
   const effort = params.effort ?? "high";
   if (!EFFORT_LEVELS.includes(effort as ModelRoute["effort"])) throw new Error(`--effort must be one of ${EFFORT_LEVELS.join(", ")}, not ${effort}`);
   // With a routing file the routes name their own harnesses, and loadModelRouting checks each one's effort.
@@ -828,7 +829,7 @@ export async function runPhase(options: RunPhaseOptions): Promise<unknown> {
       await failOver(error, "start_failed");
       continue;
     }
-    /** The model as records name it. */
+    // the model as records name it
     const model = modelLabel(route.model, runtime.cli);
     // The turn prompt: the phase's instructions, then its input, after the standing instructions when work/ has no file for them.
     const prompt = runtime.run.turnPrompt(`${options.instructions}\n${options.prompt}`);

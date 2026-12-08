@@ -163,6 +163,12 @@ review:
     expect(CONFIG_VARIABLES).not.toEqual(expect.arrayContaining(["LEVERET_RUNNER_HARNESS"]));
   });
 
+  it("refuses route flags in the runner command, from the file or the environment: the file names the route", async () => {
+    await expect(load("schema: leveret.server-config/v1\nrunner: { command: node runner.js --model=gpt-x }\n")).rejects.toThrow("the runner command sets --model: set review.model in the file instead");
+    await expect(load("schema: leveret.server-config/v1\n", { LEVERET_RUNNER: "node runner.js --harness claude" })).rejects.toThrow("sets --harness: set review.harness");
+    await expect(load("schema: leveret.server-config/v1\n", { LEVERET_RUNNER: "node runner.js --max-time 20m --docs node=/d" })).resolves.toBeDefined();
+  });
+
   it("refuses unknown keys and values the runner would refuse", async () => {
     await expect(load("schema: leveret.server-config/v1\nreview: { efort: low }\n")).rejects.toThrow(/efort/);
     await expect(load("schema: leveret.server-config/v1\nreview: { discovery: { scheduler: fastest/v9 } }\n")).rejects.toThrow("invalid discovery scheduler");

@@ -167,8 +167,10 @@ export async function loadServerConfig(path: string, processEnv: NodeJS.ProcessE
   if (conflicts.length > 0) throw new Error(`${path} and the environment both set ${conflicts.join(", ")}: keep one`);
   // the checks a review would make, made now: a file that loads is a file every review accepts
   const effective = { ...processEnv, ...env };
-  const { harness, model, effort: defaultEffort } = config.review ?? {};
-  const route: Partial<ModelRoute> = { ...(harness ? { harness } : {}), ...(model ? { model } : {}), ...(defaultEffort ? { effort: defaultEffort } : {}) };
+  const route: Partial<ModelRoute> = { harness: config.review?.harness, model: config.review?.model, effort: config.review?.effort };
+  // one source for the route: flags in the runner command would silently lose to the file's, or stand in for it
+  const inline = effective.LEVERET_RUNNER?.split(" ").find((arg) => /^--(harness|model|effort)(=|$)/.test(arg));
+  if (inline) throw new Error(`${path}: the runner command sets ${inline.split("=")[0]}: set review.${inline.slice(2).split("=")[0]} in the file instead`);
   const runtime = runtimeConfig(route, effective);
   if (env.LEVERET_CONTAINER_RUNTIME) resolveSandbox({ runtime: env.LEVERET_CONTAINER_RUNTIME });
   // single discovery runs every phase on the verifier's route, so only that one may be named
@@ -198,9 +200,9 @@ export async function loadServerConfig(path: string, processEnv: NodeJS.ProcessE
   // Every member a review may run on: the named pools, and the pools of the agents this mode launches.
   const checked = [...new Set([...Object.keys(named ?? {}), ...checkedAgents(runtime.discoveryMode)])];
   for (const phase of checked) {
-    for (const route of pools[phase]?.routes ?? []) {
+    for (const member of pools[phase]?.routes ?? []) {
       try {
-        checkEffort(route.harness, route.effort);
+        checkEffort(member.harness, member.effort);
       } catch (error) {
         throw new Error(`${path}: review.routes.${phase}: ${(error as Error).message}`);
       }
