@@ -25,8 +25,8 @@ interface ThreadsResponse {
             path: string | null;
             line: number | null;
             originalLine?: number | null;
-            comments?: { nodes?: { databaseId?: number; author?: { login?: string } | null; body?: string }[] };
-            latest?: { nodes?: { author?: { login?: string } | null; body?: string }[] };
+            comments?: { nodes?: { databaseId?: number; author?: Author | null; body?: string }[] };
+            latest?: { nodes?: { author?: Author | null; body?: string }[] };
           }[];
         };
       };
@@ -37,20 +37,24 @@ interface ThreadsResponse {
 /** The bot's own UNRESOLVED threads: those are the findings a new push answers (or, with `resolved`, the threads
  * already resolved, which close their cached findings). Threads stay open on GitHub (resolving them needs
  * `contents: write`, #140), so a thread whose latest comment is the bot's own verification counts as resolved;
- * a reply after it reopens it.
+ * a reply after it reopens it. A bare "Unresolve" click, with no reply, does not.
  * GraphQL spells a Bot login without the [bot] suffix REST uses — this exact
  * mismatch silently emptied the prior list on the first live incremental run,
  * so both sides are normalized before comparing. */
 const bare = (login: string) => login.replace(/\[bot\]$/, "");
+interface Author { __typename?: string; login?: string }
+// a user account could share the App's bare login, so only a Bot actor is the App
+const isBot = (author: Author | null | undefined, botLogin: string): boolean =>
+  author?.__typename === "Bot" && bare(author.login ?? "") === bare(botLogin);
 
 export function parsePriorThreads(res: ThreadsResponse, botLogin: string, resolved = false): PriorFinding[] {
   const nodes = res.data?.repository?.pullRequest?.reviewThreads?.nodes ?? [];
   const out: PriorFinding[] = [];
   for (const t of nodes) {
     const first = t.comments?.nodes?.[0];
-    if (!first || bare(first.author?.login ?? "") !== bare(botLogin)) continue;
+    if (!first || !isBot(first.author, botLogin)) continue;
     const latest = t.latest?.nodes?.[0];
-    const verified = latest !== undefined && bare(latest.author?.login ?? "") === bare(botLogin) && (latest.body ?? "").startsWith(VERIFIED);
+    const verified = latest !== undefined && isBot(latest.author, botLogin) && (latest.body ?? "").startsWith(VERIFIED);
     if ((t.isResolved || verified) !== resolved) continue;
     out.push({
       threadId: t.id,

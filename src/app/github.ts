@@ -111,8 +111,8 @@ export async function fetchReviewThreads(
               path
               line
               originalLine
-              comments(first: 1) { nodes { databaseId author { login } body } }
-              latest: comments(last: 1) { nodes { author { login } body } }
+              comments(first: 1) { nodes { databaseId author { __typename login } body } }
+              latest: comments(last: 1) { nodes { author { __typename login } body } }
             }
           }
         }
