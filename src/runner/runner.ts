@@ -75,7 +75,8 @@ import {
   mergeRole,
   ALWAYS_RUN,
   ENGINE_LENS,
-  ENGINE_TOOLS,
+  ENGINE_OUTPUT_TOOLS,
+  engineReportsText,
   LENS_STAGE_SCHEMAS,
   parseSelection,
   prewalkList,
@@ -1023,7 +1024,7 @@ export interface LensOptions {
   selectionBrief: string;
   /** Every session's tools, without the engine-output tools. */
   tools: LeveretTool[];
-  /** The engine-output tools (`ENGINE_TOOLS`): only the `ENGINE_LENS` lens's session gets them. */
+  /** The engine-output tools (`ENGINE_OUTPUT_TOOLS`): only the `ENGINE_LENS` lens's session gets them. */
   engineTools: LeveretTool[];
   scheduler: DiscoveryScheduler;
   /** The review's usage ledger, which `run` appends to. */
@@ -1548,11 +1549,11 @@ export async function runReview(options: ReviewOptions): Promise<void> {
     const scopedFiles = scope?.files.every((path) => changePaths.has(path)) ? scope.files : undefined;
     // Lens, merge and probe sessions get the single review's tools: every lens reads the whole change. Only the
     // static-analysis lens also gets the engines' output.
-    const lensTools = bundle.tools.filter((tool) => !ENGINE_TOOLS.includes(tool.name));
-    const engineTools = bundle.tools.filter((tool) => ENGINE_TOOLS.includes(tool.name));
+    const lensTools = bundle.tools.filter((tool) => !ENGINE_OUTPUT_TOOLS.includes(tool.name));
+    const engineTools = bundle.tools.filter((tool) => ENGINE_OUTPUT_TOOLS.includes(tool.name));
     const lensSubmissions = Object.fromEntries(Object.entries(LENS_STAGE_SCHEMAS).map(([stage, schema]) => [stage, zodPhaseSubmission<unknown>(schema as z.ZodType)]));
     const identityDiscoveryTools = runtime.discoveryMode === "single"
-      ? phaseToolIdentityWithSubmission(bundle.tools.filter((tool) => tool.name !== "leveret_scan"), reviewSubmission)
+      ? phaseToolIdentityWithSubmission(lensTools, reviewSubmission)
       : lensMode
       ? {
           ...Object.fromEntries(Object.entries(lensSubmissions).map(([stage, submission]) => [stage, phaseToolIdentityWithSubmission(lensTools, submission)])),
@@ -1651,7 +1652,7 @@ export async function runReview(options: ReviewOptions): Promise<void> {
     let singleDiscoveryIdentity: { prompt_sha256: string; system_prompt_sha256: string; tools: { names: string[]; schema_sha256: string } } | undefined;
     if (runtime.discoveryMode === "single") {
       const discoveryInput = singleDiscoveryInput(evidencePack, guidance);
-      const discoveryTools = bundle.tools.filter((tool) => tool.name !== "leveret_scan");
+      const discoveryTools = bundle.tools.filter((tool) => !ENGINE_OUTPUT_TOOLS.includes(tool.name));
       const discoveryToolIdentity = phaseToolIdentityWithSubmission(discoveryTools, reviewSubmission);
       const discoverySystemPrompt = buildPhaseInstructions(discoveryToolIdentity.names);
       const reviewPrompt = [
@@ -1696,7 +1697,7 @@ export async function runReview(options: ReviewOptions): Promise<void> {
       lenses = await runLenses({
         brief: brief(workItemContext.mode === "review-context" ? workItemContext.workItem : { context_mode: "diff-only", availability: "unavailable" }),
         // the host's own scan: selection cannot run the engines, and the static-analysis lens has nothing without reports
-        selectionBrief: `${brief({ withheld: "selection decides from the change itself, not from its description" })}\n\nEngine reports on this change (the static-analysis lens's inventory): ${evidencePack.leads.totalAfterSuppression}; engines that failed or ran degraded: ${evidencePack.analyzers.filter((analyzer) => analyzer.lifecycle === "failed" || analyzer.lifecycle === "degraded").map((analyzer) => analyzer.id).join(", ") || "none"}.`,
+        selectionBrief: `${brief({ withheld: "selection decides from the change itself, not from its description" })}\n\n${engineReportsText(evidencePack)}`,
         tools: lensTools,
         engineTools,
         scheduler: runtime.discoveryScheduler,

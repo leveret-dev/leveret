@@ -3,10 +3,11 @@
 **What correct means.** Every report that Leveret's engines make on the change is settled against the code: what
 it points at is a defect the change introduces or makes worse, or it is not, and the reason is written down.
 
-This is the only lens that sees the engines' output. Get it with `leveret_scan`: without `files`, it scans the
-whole change against its base and returns the findings the change introduced, reminders of existing findings
-next to the changed lines, and each engine's status. An engine matches patterns and knows nothing of the code's
-intent: a report is a lead, never a verdict, and a clean scan says nothing about the code.
+This is the only lens that sees the engines' output. Get it with `leveret_scan`, passing the changed files the
+brief lists as `files` (a few at a time on a large change, so that no result is too long to read whole). It
+scans them against the change's base and returns the findings the change introduced, reminders of existing
+findings next to the changed lines, and each engine's status. An engine matches patterns and knows nothing of
+the code's intent: a report is a lead, never a verdict, and a clean scan says nothing about the code.
 
 ## Inventory
 
@@ -25,8 +26,8 @@ intent: a report is a lead, never a verdict, and a clean scan says nothing about
 2. **The condition the rule needs is reachable.** Trace the values at the reported point back to their sources.
    Establish whether an outside input reaches it, whether a guard, type or invariant already rules the condition
    out, and whether the path runs in production, only in tests, or never. Name the code that makes it so.
-3. **A report that holds has a stated consequence.** Follow it to what a user, an operator or another component
-   sees, loses or pays. A report that is true but minor here is still a candidate; say why it is minor.
+3. **A report that holds is filed, however small.** Its consequence is what the code does here, not the severity
+   the engine gives the rule.
 4. **A report that does not hold says why.** Name the guard, type, invariant or context that makes it wrong,
    with `file:line`. "The engine is noisy" and "probably intended" are not reasons.
 5. **A mechanism that holds is followed past its report.** Look for the same mechanism elsewhere in the change,

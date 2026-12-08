@@ -1359,11 +1359,13 @@ describe("runReview with a scripted harness", () => {
     expect(selectPrompt).toContain("selection decides from the change itself, not from its description");
     expect(lensPrompts.get("security")).not.toContain("selection decides from the change itself");
     // selection learns whether the engines reported anything, so it can choose the static-analysis lens
-    expect(selectPrompt).toMatch(/Engine reports on this change \(the static-analysis lens's inventory\): \d+; engines that failed or ran degraded: /);
-    // the engines' output reaches the static-analysis lens's session and no other session
-    expect(toolLists.get("lens-static-analysis")).toContain("leveret_scan");
+    expect(selectPrompt).toContain("## Engine reports (the host's own scan of the whole change)");
+    // the engines' output reaches the static-analysis lens's session, and its instructions name it, and no other session
     expect(toolLists.get("lens-security")).toContain("leveret_read");
-    for (const step of ["select", "prewalk-static-analysis", "lens-security", "merge", "probe"]) expect(toolLists.get(step), step).not.toContain("leveret_scan");
+    expect([...toolLists].filter(([, names]) => names.includes("leveret_scan")).map(([step]) => step)).toEqual(["lens-static-analysis"]);
+    expect(lensPrompts.get("static-analysis")).toMatch(/^- leveret_scan$/m);
+    expect(lensPrompts.get("security")).not.toMatch(/^- leveret_scan$/m);
+    expect([...toolLists.keys()]).toEqual(expect.arrayContaining(["select", "prewalk-static-analysis", "merge", "probe"]));
     expect([...lensTurns.keys()].sort()).toEqual([...selected].sort());
     expect(peak).toBe(4);
     expect(stages).toEqual(["merge", "probe", "verify"]);

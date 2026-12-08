@@ -242,8 +242,8 @@ The pieces, top to bottom:
   the lenses: it errs toward running, so a lens it leaves out or skips without a reason
   runs, `claims-vs-code` and `project-rules` always run (and `security` when the change
   touches `.gitattributes` or `.github/linguist.yml`), and a failed selection runs every
-  lens. Selection is told how many reports the host's own scan made and which engines
-  failed, so it can skip `static-analysis` when there is nothing to settle. Each chosen lens then gets a pre-walk scout (`prewalk` pool) whose file list
+  lens. Selection is told how many reports the host's own scan made, so it can skip
+  `static-analysis` when there is nothing to settle. Each chosen lens then gets a pre-walk scout (`prewalk` pool) whose file list
   is a head start for that lens, and its own session; a failed scout leaves its lens
   without a list. Without a `select` or `prewalk` pool, that step runs on the default
   harness's small model (Claude Code: `haiku`, Codex: `gpt-6-luna`); a harness with no known small model

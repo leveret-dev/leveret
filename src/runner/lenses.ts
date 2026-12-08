@@ -18,8 +18,11 @@ const LENS_NAME = /^[a-z][a-z0-9-]*$/;
  * The tools that return the engines' output, and the one lens whose session gets them: no other lens leans on what
  * the engines happened to flag (`docs/research/review-lenses/README.md`, "A static-analysis lens").
  */
-export const ENGINE_TOOLS: readonly string[] = ["leveret_scan"];
+export const ENGINE_OUTPUT_TOOLS: readonly string[] = ["leveret_scan"];
 export const ENGINE_LENS = "static-analysis";
+/** Selection's one host fact about the engines, which it cannot run: how many reports the host's own scan made. */
+export const engineReportsText = (pack: { leads: { totalAfterSuppression: number } }): string =>
+  `## Engine reports (the host's own scan of the whole change)\n\n${pack.leads.totalAfterSuppression} reports: the inventory of the \`${ENGINE_LENS}\` lens.`;
 /** Merge and probe run as the verifier, selection as `select` and the pre-walk scouts as `prewalk`: no lens may take those names. */
 const RESERVED = new Set(["verifier", "select", "prewalk"]);
 
