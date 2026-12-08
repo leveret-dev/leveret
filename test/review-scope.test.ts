@@ -208,7 +208,7 @@ describe("reviewScope", () => {
 });
 
 describe("scopeLifecycle", () => {
-  const snapshot = (id: string, file: string) => ({ id, file }) as unknown as FindingSnapshot;
+  const snapshot = (id: string, file: string) => ({ id, file, range: { start: 7, end: 7 } }) as unknown as FindingSnapshot;
   const scope = { schema: "leveret.review-scope/v1", mode: "incremental", from: "a", head: "b", files: ["b.ts"], interdiff: "x", reason: "" } as const;
 
   it("carries every prior finding an incremental review did not report again, in scope or not", () => {
@@ -222,5 +222,8 @@ describe("scopeLifecycle", () => {
     expect(result.lifecycle).toEqual([]);
     expect(result.carried).toEqual([outside, inside]);
     expect(scopeLifecycle({ ...scope, mode: "full" }, lifecycle, [outside, inside])).toEqual({ lifecycle, carried: [] });
+    // a thread the verifier resolved at a carried finding's location carries it as resolved, so a regression reopens
+    expect(scopeLifecycle(scope, lifecycle, [outside, inside], [{ file: "b.ts", line: 7 }]).carried)
+      .toEqual([outside, { finding: inside.finding, state: "resolved" }]);
   });
 });

@@ -492,7 +492,10 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
           grade,
         });
       });
-      const { lifecycle, carried } = scopeLifecycle(scope, reconcileFindings(snapshots, lastCompleted?.findings), lastCompleted?.findings);
+      // threads the verifier resolved close the carried findings at their locations
+      const resolvedThreads = (verify.resolutions ?? []).filter((resolution) => resolution.status === "resolved")
+        .flatMap((resolution) => prior.filter((thread) => thread.threadId === resolution.threadId).map((thread) => ({ file: thread.path, line: thread.line })));
+      const { lifecycle, carried } = scopeLifecycle(scope, reconcileFindings(snapshots, lastCompleted?.findings), lastCompleted?.findings, resolvedThreads);
       const findingPublications = publicationDecisions(lifecycle);
       for (const publication of findingPublications) await audit?.record("app", "finding_publication_decision", publication);
       const publishedIds = new Set(findingPublications.filter((item) => item.publish).map((item) => item.id));

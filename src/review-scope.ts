@@ -134,20 +134,23 @@ export function unchangedSinceReview(scope: ReviewScope): boolean {
 }
 
 /**
- * An incremental review looks only at what changed, so a prior finding it did not report again is not resolved,
- * wherever it is: it is left out of this review's lifecycle and carried over to the next one as it was. A finding the
- * change fixed is closed through its review thread's resolution, and a full review settles the rest.
+ * An incremental review looks only at what changed, so a prior finding it did not report again is not resolved by
+ * that alone: it is left out of this review's lifecycle and carried over to the next one as it was, unless the
+ * verifier resolved the review thread at its location (`resolved`), which carries it as resolved.
  */
 export function scopeLifecycle(
   scope: ReviewScope,
   lifecycle: FindingLifecycle[],
   previous: Array<{ finding: FindingSnapshot; state: FindingState }> = [],
+  resolved: Array<{ file: string; line: number | null }> = [],
 ): { lifecycle: FindingLifecycle[]; carried: Array<{ finding: FindingSnapshot; state: FindingState }> } {
   if (scope.mode === "full") return { lifecycle, carried: [] };
-  const unreviewed = (item: FindingLifecycle): boolean => item.state === "resolved";
+  const unreported = (item: FindingLifecycle): boolean => item.state === "resolved";
+  const threadResolved = (finding: FindingSnapshot): boolean => resolved.some((thread) => thread.file === finding.file && thread.line === finding.range.start);
   return {
-    lifecycle: lifecycle.filter((item) => !unreviewed(item)),
-    carried: lifecycle.filter(unreviewed).flatMap((item) => previous.filter((prior) => prior.finding === item.finding)),
+    lifecycle: lifecycle.filter((item) => !unreported(item)),
+    carried: lifecycle.filter(unreported).flatMap((item) => previous.filter((prior) => prior.finding === item.finding))
+      .map((prior) => threadResolved(prior.finding) ? { finding: prior.finding, state: "resolved" as const } : prior),
   };
 }
 
