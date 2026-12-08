@@ -107,6 +107,16 @@ describe("selection facts", () => {
     expect(result.attributeChanges).toEqual([{ path: "vendor/moved.ts", added: ["vendored"], removed: [] }, { path: "vendor/new.js", added: ["vendored"], removed: [] }]);
   });
 
+  it("forces security when only an attribute file changed, and lets a deleted generated file keep its marks", async () => {
+    const result = await facts(
+      { ".gitattributes": "gen/** linguist-generated=true\n# a\n", "gen/old.js": "1\n", "gen/api.js": "1\n", "README.md": "r\n" },
+      { ".gitattributes": "gen/** linguist-generated=true\n# b\n", "gen/old.js": null, "gen/api.js": "2\n", "README.md": "s\n" },
+    );
+    expect(result.attributeChanges).toEqual([]);
+    expect(result.readingMaterial.sort()).toEqual(["gen/api.js", "gen/old.js"]);
+    expect(result.forced).toContain("security");
+  });
+
   it("lets an explicit false attribute overrule Linguist's path rules", async () => {
     const result = await facts({ ".gitattributes": "vendor/** linguist-vendored=false\n", "vendor/lib.js": "1\n" }, { "vendor/lib.js": "2\n" });
     expect(result.labels["vendor/lib.js"]).toBe("uncertain");
