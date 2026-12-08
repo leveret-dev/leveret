@@ -46,7 +46,6 @@ import {
   findingSnapshot,
   incrementalDependencyBoundary,
   publicationDecisions,
-  reconcileFindings,
   projectFactsCacheSchema,
   scanResultCacheSchema,
   stableJson,
@@ -225,7 +224,8 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
       let scope: ReviewScope;
       try {
         change = await prChange(work, base, job.headSha);
-        scope = await reviewScope(work, base, job.headSha, change, lastCompleted, (sha) =>
+        // a disabled cache is a cold run: the last review's record narrows nothing
+        scope = await reviewScope(work, base, job.headSha, change, cache.enabled ? lastCompleted : null, (sha) =>
           mustRun("git", ["fetch", "--quiet", "origin", sha], work, { env: gitEnv, timeoutMs: APP_CHILD_TIMEOUT_MS }));
       } catch (error) {
         log.warn("review scope failed; reviewing the whole change", { err: error });
@@ -495,7 +495,7 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
       // threads the verifier resolved close the carried findings at their locations
       const resolvedThreads = (verify.resolutions ?? []).filter((resolution) => resolution.status === "resolved")
         .flatMap((resolution) => prior.filter((thread) => thread.threadId === resolution.threadId));
-      const { lifecycle, carried } = scopeLifecycle(scope, reconcileFindings(snapshots, lastCompleted?.findings), lastCompleted?.findings, resolvedThreads);
+      const { lifecycle, carried } = scopeLifecycle(scope, snapshots, lastCompleted?.findings, resolvedThreads);
       const findingPublications = publicationDecisions(lifecycle);
       for (const publication of findingPublications) await audit?.record("app", "finding_publication_decision", publication);
       const publishedIds = new Set(findingPublications.filter((item) => item.publish).map((item) => item.id));

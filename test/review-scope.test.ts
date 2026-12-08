@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { prChange, reviewScope, scopeLifecycle, unchangedSinceReview } from "../src/review-scope.js";
-import type { FindingLifecycle, FindingSnapshot } from "../src/review-cache.js";
+import { findingSnapshot } from "../src/review-cache.js";
 
 // #135: a reviewed pull request is re-reviewed only on what its own change gained since the last reviewed head.
 
@@ -175,15 +175,19 @@ describe("reviewScope", () => {
     expect(scope.interdiff).toContain('### "two\\nlines.ts" (new to the pull request)');
   });
 
-  it("truncates a large interdiff inside the file, not before it", async () => {
+  it("truncates a large interdiff inside the file, not before it, and still names every file past the limit", async () => {
     const base = git("rev-parse", "HEAD");
     git("switch", "-q", "-c", "pr");
-    const old = await commit({}, "empty");
-    const head = await commit({ "big.ts": `${"x".repeat(100)}\n`.repeat(4000) }, "big");
+    const old = await commit({ "zgone.ts": "gone\n" }, "empty");
+    git("rm", "-q", "zgone.ts");
+    const head = await commit({ "big.ts": `${"x".repeat(100)}\n`.repeat(4000), "small.ts": "small\n" }, "big");
     const scope = await scopeOf(base, old, head, true);
     expect(scope.interdiff).toContain('### "big.ts" (new to the pull request)');
     expect(scope.interdiff).toContain("+x");
-    expect(scope.interdiff).toContain("(interdiff truncated at 262144 bytes");
+    expect(scope.interdiff).toContain("(interdiff truncated at 262144 bytes)");
+    expect(scope.interdiff).toContain('### Files past the interdiff size limit');
+    expect(scope.interdiff).toContain('- "small.ts" (new to the pull request)');
+    expect(scope.interdiff).toContain('- "zgone.ts" (no longer in the pull request)');
   });
 
   it("fetches the last reviewed head when the clone lacks it", async () => {
@@ -208,29 +212,40 @@ describe("reviewScope", () => {
 });
 
 describe("scopeLifecycle", () => {
-  const snapshot = (id: string, file: string) => ({ id, file, range: { start: 7, end: 7 } }) as unknown as FindingSnapshot;
+  const snapshot = (id: string, file: string, start = 7) =>
+    findingSnapshot({ id, concernSource: "F1", rule: "rule", file, start, context: `${file}:${start}`, grade: "confirmed" });
   const scope = { schema: "leveret.review-scope/v1", mode: "incremental", from: "a", head: "b", files: ["b.ts"], interdiff: "x", reason: "" } as const;
+  const outside = { finding: snapshot("F1", "a.ts"), state: "new" as const };
+  const inside = { finding: snapshot("F2", "b.ts"), state: "new" as const };
 
   it("carries every prior finding an incremental review did not report again, in scope or not", () => {
-    const outside = { finding: snapshot("F1", "a.ts"), state: "new" as const };
-    const inside = { finding: snapshot("F2", "b.ts"), state: "new" as const };
-    const lifecycle: FindingLifecycle[] = [
-      { finding: outside.finding, state: "resolved", previousId: "F1", reason: "" },
-      { finding: inside.finding, state: "resolved", previousId: "F2", reason: "" },
-    ];
-    const result = scopeLifecycle(scope, lifecycle, [outside, inside]);
+    const result = scopeLifecycle(scope, [], [outside, inside]);
     expect(result.lifecycle).toEqual([]);
     expect(result.carried).toEqual([outside, inside]);
-    expect(scopeLifecycle({ ...scope, mode: "full" }, lifecycle, [outside, inside])).toEqual({ lifecycle, carried: [] });
-    // a thread the verifier resolved at a carried finding's location carries it as resolved, so a regression reopens
-    expect(scopeLifecycle(scope, lifecycle, [outside, inside], [{ path: "b.ts", line: 7 }]).carried)
+    expect(scopeLifecycle({ ...scope, mode: "full" }, [], [outside, inside]).carried).toEqual([]);
+    expect(scopeLifecycle({ ...scope, mode: "full" }, [], [outside, inside]).lifecycle.map((item) => item.state)).toEqual(["resolved", "resolved"]);
+  });
+
+  it("never takes a finding in scope for a prior one in a file the review did not look at", () => {
+    // same concern source and rule, so the same mechanism: only the file tells them apart
+    const result = scopeLifecycle(scope, [snapshot("N1", "b.ts", 20)], [outside]);
+    expect(result.lifecycle.map((item) => [item.finding.id, item.state])).toEqual([["N1", "new"]]);
+    expect(result.carried).toEqual([outside]);
+    // a finding the review reported outside its scope still meets its own prior there
+    const caused = scopeLifecycle(scope, [snapshot("N2", "a.ts")], [outside]);
+    expect(caused.lifecycle.map((item) => [item.finding.id, item.state])).toEqual([["N2", "persisting"]]);
+    expect(caused.carried).toEqual([]);
+  });
+
+  it("carries a finding as resolved when the verifier resolved the thread opened at its line", () => {
+    expect(scopeLifecycle(scope, [], [outside, inside], [{ path: "b.ts", line: 7 }]).carried)
       .toEqual([outside, { finding: inside.finding, state: "resolved" }]);
     // the thread moved with the code, or went outdated: the line it was opened at still names the finding
     for (const line of [9, null]) {
-      expect(scopeLifecycle(scope, lifecycle, [outside, inside], [{ path: "b.ts", line, originalLine: 7 }]).carried)
+      expect(scopeLifecycle(scope, [], [outside, inside], [{ path: "b.ts", line, originalLine: 7 }]).carried)
         .toEqual([outside, { finding: inside.finding, state: "resolved" }]);
     }
     // a thread opened elsewhere that has moved onto the finding's old line is another finding's thread
-    expect(scopeLifecycle(scope, lifecycle, [outside, inside], [{ path: "b.ts", line: 7, originalLine: 5 }]).carried).toEqual([outside, inside]);
+    expect(scopeLifecycle(scope, [], [outside, inside], [{ path: "b.ts", line: 7, originalLine: 5 }]).carried).toEqual([outside, inside]);
   });
 });

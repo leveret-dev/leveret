@@ -2,7 +2,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { run } from "./exec.js";
-import type { FindingLifecycle, FindingSnapshot, FindingState } from "./review-cache.js";
+import { reconcileFindings, type FindingLifecycle, type FindingSnapshot, type FindingState } from "./review-cache.js";
 
 /**
  * The pull request's own change, per file: `git diff <base>...<head>` without hunk line numbers, blob ids or
@@ -68,24 +68,35 @@ async function interdiff(old: Map<string, string>, now: Map<string, string>, pat
   const dir = await mkdtemp(join(tmpdir(), "leveret-interdiff-"));
   try {
     const parts: string[] = [];
+    const omitted: string[] = [];
     let left = MAX_INTERDIFF_BYTES;
     for (const path of paths) {
+      const status = now.has(path) ? (old.has(path) ? "changed" : "new to the pull request") : "no longer in the pull request";
+      // past the budget, each remaining file is still named, so none drops out of the review unseen
+      if (left === 0) { omitted.push(`- ${JSON.stringify(path)} (${status})`); continue; }
       await writeFile(join(dir, "reviewed"), old.get(path) ?? "");
       await writeFile(join(dir, "current"), now.get(path) ?? "");
       const result = await run("git", ["diff", "--no-index", "--no-color", "--no-ext-diff", "reviewed", "current"], dir, { timeoutMs: GIT_TIMEOUT_MS, maxBuffer: 64 * 1024 * 1024 });
       if (result.code > 1) throw new Error(`git diff --no-index failed with exit ${result.code}`);
-      const status = now.has(path) ? (old.has(path) ? "changed" : "new to the pull request") : "no longer in the pull request";
       // drop the diff --git, index, --- and +++ lines naming the two temp files
       const body = result.stdout.split("\n").slice(4).join("\n");
       // a path is checkout content: quoted, it cannot add lines to the prompt
       const part = `### ${JSON.stringify(path)} (${status})\n${body}`;
       const bytes = Buffer.byteLength(part);
       if (bytes > left) {
-        parts.push(`${Buffer.from(part).subarray(0, left).toString("utf8")}\n(interdiff truncated at ${MAX_INTERDIFF_BYTES} bytes; read the remaining changes in the current diff)`);
-        break;
+        parts.push(`${Buffer.from(part).subarray(0, left).toString("utf8")}\n(interdiff truncated at ${MAX_INTERDIFF_BYTES} bytes)`);
+        left = 0;
+        continue;
       }
       parts.push(part);
       left -= bytes;
+    }
+    if (omitted.length > 0) {
+      parts.push([
+        "### Files past the interdiff size limit",
+        "Their interdiff is left out. Review their current changes in the current diff; a file no longer in the pull request has no change left in it to review.",
+        ...omitted,
+      ].join("\n"));
     }
     return parts.join("\n");
   } finally {
@@ -134,24 +145,29 @@ export function unchangedSinceReview(scope: ReviewScope): boolean {
 }
 
 /**
- * An incremental review looks only at what changed, so a prior finding it did not report again is not resolved by
- * that alone: it is left out of this review's lifecycle and carried over to the next one as it was, unless the
- * verifier resolved the review thread at its location (`resolved`), which carries it as resolved. A thread matches at
- * the line it was opened at, where the finding was reported, whatever line the code has moved to since.
+ * The finding lifecycle of a review against the last one. An incremental review looks only at what changed, so a prior
+ * finding it did not report again is not resolved by that alone: it is left out of this review's lifecycle and carried
+ * over to the next one as it was, unless the verifier resolved the review thread at its location (`resolved`), which
+ * carries it as resolved. A thread matches at the line it was opened at, where the finding was reported, whatever line
+ * the code has moved to since. Only prior findings in a file this review looked at (in scope, or holding one of its
+ * findings) are reconciled, so a finding elsewhere is never taken for one of them.
  */
 export function scopeLifecycle(
   scope: ReviewScope,
-  lifecycle: FindingLifecycle[],
+  current: FindingSnapshot[],
   previous: Array<{ finding: FindingSnapshot; state: FindingState }> = [],
   resolved: Array<{ path: string; line: number | null; originalLine?: number | null }> = [],
 ): { lifecycle: FindingLifecycle[]; carried: Array<{ finding: FindingSnapshot; state: FindingState }> } {
-  if (scope.mode === "full") return { lifecycle, carried: [] };
+  if (scope.mode === "full") return { lifecycle: reconcileFindings(current, previous), carried: [] };
+  const looked = new Set([...scope.files, ...current.map((finding) => finding.file)]);
+  const lifecycle = reconcileFindings(current, previous.filter((prior) => looked.has(prior.finding.file)));
   const unreported = (item: FindingLifecycle): boolean => item.state === "resolved";
   const threadResolved = (finding: FindingSnapshot): boolean => resolved.some((thread) =>
     thread.path === finding.file && (thread.originalLine ?? thread.line) === finding.range.start);
+  const unreportedFindings = new Set(lifecycle.filter(unreported).map((item) => item.finding));
   return {
     lifecycle: lifecycle.filter((item) => !unreported(item)),
-    carried: lifecycle.filter(unreported).flatMap((item) => previous.filter((prior) => prior.finding === item.finding))
+    carried: previous.filter((prior) => unreportedFindings.has(prior.finding) || !looked.has(prior.finding.file))
       .map((prior) => threadResolved(prior.finding) ? { finding: prior.finding, state: "resolved" as const } : prior),
   };
 }
