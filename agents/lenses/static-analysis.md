@@ -13,8 +13,8 @@ the code's intent: a report is a lead, never a verdict, and a clean scan says no
 
 - Every report the scan returns, findings and reminders alike: engine, rule, file, line and message. Reports of
   one rule at one place may share a row; no report is dropped.
-- Every engine that applied to the change and failed, was missing, or ran degraded against the base, with what
-  it would have covered. Each is a row marked `unexamined`, and goes under "Not checked".
+- Every engine that applied to the change and failed or was missing (its status), or ran degraded against the
+  base (listed in `baseErrors`), with what it would have covered. Each is a row marked `unexamined`, and goes under "Not checked".
 - Beside each report, the code it points at and the code that gives that point its meaning: where its values
   come from, what calls it, and what consumes its result.
 
@@ -35,4 +35,5 @@ the code's intent: a report is a lead, never a verdict, and a clean scan says no
    misses. File each instance you find.
 6. **A reminder is judged by what the change does to it.** It reports existing code next to the changed lines.
    Establish whether the change makes it reachable, more likely or worse, and file it only then; otherwise close
-   the row with the reason.
+   the row with the reason. This is the one exception to reporting every suspicion: the code it reports is not
+   the change's.
