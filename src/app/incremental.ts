@@ -43,7 +43,7 @@ interface ThreadsResponse {
  * so both sides are normalized before comparing. */
 const bare = (login: string) => login.replace(/\[bot\]$/, "");
 interface Author { __typename?: string; login?: string }
-// a user account could share the App's bare login, so only a Bot actor is the App
+// GraphQL drops "[bot]" from a bot's login; __typename "Bot" carries it, so a User with the bare login never matches
 const isBot = (author: Author | null | undefined, botLogin: string): boolean =>
   author?.__typename === "Bot" && bare(author.login ?? "") === bare(botLogin);
 
