@@ -400,17 +400,20 @@ describe("runPhase through a harness", () => {
     const harness: Harness = {
       id: "codex",
       async open() {
-        await new Promise((resolve) => setTimeout(resolve, 300));
+        await new Promise((resolve) => setTimeout(resolve, 1_000));
         return {
           async *runTurn() { ran = true; yield { type: "terminal", status: "completed", usage: { input: 0, cachedInput: 0, output: 0 } }; },
           async close() { closed = true; },
         };
       },
     };
+    // time the phase only: building the runtime is not part of the deadline and is slow on a busy CI runner
+    const runtime = await scriptedRuntime(harness);
     const started = Date.now();
-    await expect(runPhase(phaseOptions(await scriptedRuntime(harness), { deadlineMs: 100, terminalGraceMs: 20 }))).rejects.toThrow(/phase exceeded \d+ms and was aborted/);
-    expect(Date.now() - started).toBeLessThan(250);
-    await new Promise((resolve) => setTimeout(resolve, 400));
+    await expect(runPhase(phaseOptions(runtime, { deadlineMs: 100, terminalGraceMs: 20 }))).rejects.toThrow(/phase exceeded \d+ms and was aborted/);
+    // well under the 1s open: the deadline, not the open, ended the phase, with room for a slow runner
+    expect(Date.now() - started).toBeLessThan(800);
+    await new Promise((resolve) => setTimeout(resolve, 1_100));
     expect(closed).toBe(true);
     expect(ran).toBe(false);
   });
@@ -894,6 +897,20 @@ describe("runReview with a scripted harness", () => {
     const { repo: headOnly, base: headOnlyBase } = fixtureRepo({ head: { ".leveret.yml": "review:\n  web: off\n" } });
     const fromHead = await review([], {}, headOnly, headOnlyBase);
     expect(Object.values(fromHead.result.run_configuration.web)).toEqual(Array(4).fill({ web: "on", source: "default" }));
+  });
+
+  it("refuses a route above the host's maximum effort before any harness starts", async () => {
+    const { repo, base } = fixtureRepo();
+    const harness = scripted(reviewer);
+    await expect(runReview({
+      runtimeDir: scratch("leveret-runner-runtime-"),
+      env: { PATH: process.env.PATH, LEVERET_REPO: repo, LEVERET_BASE: base, CODEX_API_KEY: "test-key", LEVERET_MAX_EFFORT: "medium" },
+      argv: ["--model", "gpt-test", "--effort", "high"],
+      factory: () => harness,
+      container: fakeReviewContainer().container,
+      write: () => {},
+    })).rejects.toThrow("effort high is above the host's maximum effort medium");
+    expect(harness.opened).toHaveLength(0);
   });
 
   it("rejects unknown web agents and Antigravity without web access", async () => {
