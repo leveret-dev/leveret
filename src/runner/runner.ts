@@ -737,7 +737,7 @@ function toolServer(name: string): ToolMetric["server"] {
 }
 
 /** Wraps a tool so each call becomes a phase-attributed metric and audit record under its evidence id. */
-function measuredTool(tool: LeveretTool, options: RunPhaseOptions, attempt: number, runtime: HarnessRuntime): LeveretTool {
+function measuredTool(tool: LeveretTool, options: RunPhaseOptions, attempt: number): LeveretTool {
   return {
     ...tool,
     async execute(params, ctx) {
@@ -748,8 +748,7 @@ function measuredTool(tool: LeveretTool, options: RunPhaseOptions, attempt: numb
       let result: ToolResult | undefined;
       let failure: unknown;
       try {
-        const { container } = runtime;
-        result = await tool.execute(params, { ...ctx, container: { launcher: container.launcher, checkout: posix.join(runtime.run.harness.cwd, "project") } });
+        result = await tool.execute(params, ctx);
         return result;
       } catch (error) {
         failure = error;
@@ -857,7 +856,7 @@ export async function runPhase(options: RunPhaseOptions): Promise<unknown> {
     const flag = `${socket}.submitted`;
     const harnessMcpDir = posix.dirname(runtime.run.harness.socketPath);
     const mcp = await startLeveretMcp({
-      tools: options.tools.map((tool) => measuredTool(tool, options, attempt, runtime)),
+      tools: options.tools.map((tool) => measuredTool(tool, options, attempt)),
       submission: options.submission,
       onSubmit: (value) => {
         if (submitted) throw new Error(`${PHASE_SUBMISSION_TOOL} accepts one result per phase`);
@@ -1497,7 +1496,6 @@ export async function runReview(options: ReviewOptions): Promise<void> {
     bundle = await buildLeveretTools({
       repo,
       sandboxed: true,
-      probeInContainer: true,
       serena,
       inspectJava,
       profilePath: trusted.profilePath,
@@ -1506,6 +1504,7 @@ export async function runReview(options: ReviewOptions): Promise<void> {
       base: pinnedBase,
       evidence,
       runtime: containerRuntime,
+      limits: runtime.limits,
     });
     // Antigravity has no switch for its web tools: without web access it would keep them, and they may run at the provider.
     const webless = active.find((agent) => web[agent].web === "off" && phaseRoutes(routing, agent).some((route) => route.harness === "antigravity"));

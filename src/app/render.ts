@@ -139,7 +139,7 @@ export function renderWalkthrough(
           ? "LSP: unavailable — startup failed; details are retained in the private run artifact."
           : "LSP: unavailable — no staged server for this checkout.",
       capabilities.probe
-        ? "Behavioral probe: available inside the declared review sandbox."
+        ? "Behavioral probe: available, in a separate container per call."
         : "Behavioral probe: unavailable — no review sandbox was declared.",
     );
   }

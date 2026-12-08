@@ -1,4 +1,4 @@
-export const PHASE_INSTRUCTIONS_VERSION = "14";
+export const PHASE_INSTRUCTIONS_VERSION = "15";
 
 /**
  * A phase's instructions: the review runtime's rules, the Leveret tools active in the phase and, for a
@@ -29,7 +29,7 @@ Tool routing (Leveret's tools take paths relative to the checkout root, without 
 - lsp_*: definitions, implementations, semantic references, symbols, and diagnostics.
 - leveret_java_references: when available for a changed Java method, select its exact declaration name token on base or head; checked calls and method-reference expressions are distinct. Follow delivery cursors, disclose unresolved/skipped scope, and treat zero checked references only as zero within stated coverage, never proof of safety. A failed or unavailable analysis is not an empty result.
 - leveret_ast_search: syntax-shaped occurrences and repeated structural patterns.
-- leveret_probe: bounded runtime evidence when available.
+- leveret_probe: runtime evidence when available: runs the project's tests, builds or one of its commands in a separate offline container on a fresh writable copy of the checkout, and returns the exit, bounded output and an optional report file. It is the only way to run the project's code.
 - leveret_read, leveret_grep, leveret_find, and leveret_ls: contained discovery with evidence IDs; do not recreate available LSP results file by file. Your own read and search tools may browse project/ as well.
 
 Choose the surface whose semantics match the question. Use only active tools. Account honestly for omissions and unavailable capabilities. Stop when the phase contract's evidence and accounting obligations are complete.

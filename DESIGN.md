@@ -341,8 +341,12 @@ stdio MCP server that forwards to that socket, so no network path to the host is
 needed. Tools that need host binaries (engines, ast-grep) run in the runner,
 outside the harness sandbox; the Serena proxy runs there too, talking over stdio to
 Serena in its own no-network container. Every call's evidence id is the runner's own.
-The exception is `leveret_probe`, which runs the checkout's code inside the review's
-container as the harness user, never on the host. Native harness tools return no
+`leveret_probe` runs the checkout's code (its tests, a build) in a fresh container of its
+own per call, never on the host nor in the harness container: confined like an engine
+sandbox (no capabilities, read-only root, memory, CPU and pids limits, a timeout), with no
+network, no credentials, no run directory and no MCP socket, on a writable copy of the
+checkout in its `/tmp` and the tools volume's toolchains. Its exit, bounded output and an
+optional report file go back to the reviewer as evidence. Native harness tools return no
 evidence id; the instructions tell the reviewer to read code it cites through
 `leveret_read`.
 

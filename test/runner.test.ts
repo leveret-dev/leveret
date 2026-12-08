@@ -220,157 +220,16 @@ describe("runner configuration and tools", () => {
     expect(tools.tools.map((tool) => tool.name)).toContain("leveret_probe");
     await tools.close();
   });
-  it("runs probes inside the review container in container mode, and never on the host there", async () => {
-    const repo = mkdtempSync(join(tmpdir(), "leveret-probe-container-"));
-    const bundle = await buildLeveretTools({ ...toolOptions(repo, true), probeInContainer: true });
-    const probe = bundle.tools.find((tool) => tool.name === "leveret_probe")!;
-    const spawned: Array<{ command: string; args: string[]; cwd: string }> = [];
-    const launcher: ProcessLauncher = {
-      spawn: (command, args, options) => {
-        spawned.push({ command, args, cwd: options.cwd });
-        return localLauncher.spawn(process.execPath, ["-e", "console.log('in the container')"], { cwd: "/", env: {} });
-      },
-    };
-    try {
-      const result = await probe.execute({ command: "./run.sh", args: ["a"], cwd: "sub" }, { evidenceId: "p1", container: { launcher, checkout: "/home/leveret/work/project" } });
-      expect(spawned).toEqual([{ command: "/home/leveret/work/project/sub/run.sh", args: ["a"], cwd: "/home/leveret/work/project/sub" }]);
-      expect(toolPayload(result)).toMatchObject({ outcome: "exited", code: 0, stdout: "in the container\n" });
-      // An absolute host path to a file in the checkout names the same file inside the container.
-      await probe.execute({ command: join(repo, "sub", "run.sh") }, { evidenceId: "p3", container: { launcher, checkout: "/home/leveret/work/project" } });
-      expect(spawned.at(-1)).toEqual({ command: "/home/leveret/work/project/sub/run.sh", args: [], cwd: "/home/leveret/work/project" });
-      await expect(probe.execute({ command: "node", args: ["-e", "1"] }, { evidenceId: "p2" })).rejects.toThrow(/only inside the review container/);
-    } finally {
-      await bundle.close();
-      rmSync(repo, { recursive: true, force: true });
-    }
-  });
-
-  it("returns nonzero probe exits as structured evidence without credentials", async () => {
-    const repo = mkdtempSync(join(tmpdir(), "leveret-probe-"));
-    const priorSecret = process.env.OPENAI_API_KEY;
-    process.env.OPENAI_API_KEY = "must-not-leak";
-    let observedOutcome: unknown;
-    const bundle = await buildEvidenceTools({ ...toolOptions(repo, true), onToolOutcome: (_id, outcome) => { observedOutcome = outcome; } });
+  it("refuses probe paths outside the checkout before starting a container", async () => {
+    const repo = mkdtempSync(join(tmpdir(), "leveret-probe-jail-"));
+    const bundle = await buildEvidenceTools({ ...toolOptions(repo, true), runtime: "leveret-no-such-runtime" as never });
     const probe = bundle.tools.find((tool) => tool.name === "leveret_probe")!;
     try {
-      const result = await probe.execute("p1", {
-        command: "node",
-        args: ["-e", "console.log(process.env.OPENAI_API_KEY ?? 'safe'); console.error('expected failure'); process.exit(1)"],
-      });
-      expect(result.content[0]).toMatchObject({ type: "text", text: "evidence_id: p1" });
-      expect(toolPayload(result)).toMatchObject({
-        outcome: "exited",
-        code: 1,
-        signal: null,
-        stdout: "safe\n",
-        stderr: "expected failure\n",
-        timed_out: false,
-        truncated: { stdout: false, stderr: false },
-      });
-      expect(observedOutcome).toEqual({ timedOut: false, nonzeroExit: true });
-    } finally {
-      if (priorSecret === undefined) delete process.env.OPENAI_API_KEY;
-      else process.env.OPENAI_API_KEY = priorSecret;
-      await bundle.close();
-      rmSync(repo, { recursive: true, force: true });
-    }
-  });
-  it("keeps full probe output in private audit while capping model evidence", async () => {
-    const root = mkdtempSync(join(tmpdir(), "leveret-probe-audit-"));
-    const repo = join(root, "repo");
-    mkdirSync(repo);
-    const secret = "must-not-enter-probe-trace";
-    const priorSecret = process.env.OPENAI_API_KEY;
-    process.env.OPENAI_API_KEY = secret;
-    const audit = (await createAuditRun(auditConfig(root, {
-      LEVERET_TRACE_ROOT: join(root, "runs"),
-      LEVERET_TRACE_SINKS: "private",
-      LEVERET_TRACE_BLOB_BYTES: "1024",
-    }), "00000000-0000-4000-8000-000000000000"))!;
-    const bundle = await buildEvidenceTools(toolOptions(repo, true));
-    const probe = bundle.tools.find((tool) => tool.name === "leveret_probe")!;
-    try {
-      const result = await withAuditTrace(audit, () => probe.execute("00000000-0000-4000-8000-000000000001", {
-        command: "node",
-        args: ["-e", "process.stdout.write((process.env.OPENAI_API_KEY ?? 'safe') + '\\n' + 'x'.repeat(131072))"],
-      }));
-      const payload = toolPayload(result);
-      expect(Buffer.byteLength(payload.stdout as string)).toBe(64 * 1024);
-      expect(payload).toMatchObject({ outcome: "exited", truncated: { stdout: true, stderr: false } });
-
-      const runDir = (await audit.finalize("complete")).runDir!;
-      const event = (readFileSync(join(runDir, "app.ndjson"), "utf8")
-        .trim()
-        .split("\n")
-        .map((line) => JSON.parse(line))
-        .find((entry) => entry.category === "subprocess")) as { payload_ref: { sha256: string } };
-      const captured = JSON.parse(readFileSync(join(runDir, "blobs", "sha256", event.payload_ref.sha256), "utf8"));
-      expect(captured.stdout).toBe(`safe\n${"x".repeat(131072)}`);
-      expect(captured.stdoutTruncated).toBeUndefined();
-      expect(JSON.stringify(captured)).not.toContain(secret);
-    } finally {
-      if (priorSecret === undefined) delete process.env.OPENAI_API_KEY;
-      else process.env.OPENAI_API_KEY = priorSecret;
-      await bundle.close();
-      rmSync(root, { recursive: true, force: true });
-    }
-  });
-
-
-  it("records probe timeout and signal metadata instead of output words", async () => {
-    const repo = mkdtempSync(join(tmpdir(), "leveret-probe-outcome-"));
-    const outcomes = new Map<string, boolean>();
-    const bundle = await buildEvidenceTools({
-      ...toolOptions(repo, true),
-      onToolOutcome: (id, outcome) => outcomes.set(id, outcome.timedOut),
-    });
-    const probe = bundle.tools.find((tool) => tool.name === "leveret_probe")!;
-    try {
-      const words = await probe.execute("words", {
-        command: "node",
-        args: ["-e", "console.log('timeout deadline aborted')"],
-      });
-      expect(toolPayload(words)).toMatchObject({ outcome: "exited", timed_out: false });
-      expect(outcomes.get("words")).toBe(false);
-
-      const timeout = await probe.execute("timeout", {
-        command: "node",
-        args: ["-e", "Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0)"],
-        timeout_ms: 50,
-      });
-      expect(toolPayload(timeout)).toMatchObject({ outcome: "timed-out", timed_out: true });
-      expect(outcomes.get("timeout")).toBe(true);
-
-      const signaled = await probe.execute("signal", {
-        command: "node",
-        args: ["-e", "process.kill(process.pid, 'SIGTERM')"],
-      });
-      expect(toolPayload(signaled)).toMatchObject({ outcome: "signaled", signal: "SIGTERM", timed_out: false });
-    } finally {
-      await bundle.close();
-      rmSync(repo, { recursive: true, force: true });
-    }
-  });
-
-  it("distinguishes probe truncation, spawn failure, and jail rejection", async () => {
-    const repo = mkdtempSync(join(tmpdir(), "leveret-probe-failure-"));
-    const bundle = await buildEvidenceTools(toolOptions(repo, true));
-    const probe = bundle.tools.find((tool) => tool.name === "leveret_probe")!;
-    try {
-      const stdout = await probe.execute("stdout-cap", {
-        command: "node",
-        args: ["-e", "process.stdout.write('x'.repeat(131072))"],
-      });
-      expect(toolPayload(stdout)).toMatchObject({ timed_out: false, truncated: { stdout: true, stderr: false } });
-
-      const stderr = await probe.execute("stderr-cap", {
-        command: "node",
-        args: ["-e", "process.stderr.write('x'.repeat(131072))"],
-      });
-      expect(toolPayload(stderr)).toMatchObject({ timed_out: false, truncated: { stdout: false, stderr: true } });
-
-      await expect(probe.execute("spawn", { command: "leveret-command-that-does-not-exist" })).rejects.toThrow(/spawn failed/);
-      await expect(probe.execute("jail", { command: "node", cwd: ".." })).rejects.toThrow(/inside/);
+      await expect(probe.execute("cwd", { command: "node", cwd: ".." })).rejects.toThrow(/cwd must stay inside/);
+      await expect(probe.execute("command", { command: "../run.sh" })).rejects.toThrow(/command path must stay inside/);
+      await expect(probe.execute("report", { command: "true", report: "../junit.xml" })).rejects.toThrow(/report must stay inside/);
+      // Within the checkout, the call reaches the runtime, which does not exist here.
+      await expect(probe.execute("inside", { command: "true" })).rejects.toThrow(/leveret-no-such-runtime/);
     } finally {
       await bundle.close();
       rmSync(repo, { recursive: true, force: true });

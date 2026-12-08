@@ -186,7 +186,7 @@ async function checkMemoryLimit(runtime: ContainerRuntime, user: string, name: s
 
 export const DEFAULT_CONTAINER_LIMITS: ContainerLimits = { memory: "4g" };
 
-function withDefaultCpus(limits: ContainerLimits, daemonCpus: number | undefined): ContainerLimits {
+export function withDefaultCpus(limits: ContainerLimits, daemonCpus: number | undefined): ContainerLimits {
   return limits.cpus || !daemonCpus ? limits : { ...limits, cpus: String(Math.min(2, daemonCpus)) };
 }
 
@@ -308,7 +308,7 @@ export async function availableToolchains(runtime: ContainerRuntime, image = LEV
 const TOOLS_MOUNT = ["--mount", `type=volume,src=${TOOLS_VOLUME},dst=${LSP_ROOT},readonly`];
 
 /** A missing named volume would be created empty by a `run` that mounts it. */
-const toolsVolumeExists = (runtime: ContainerRuntime): Promise<boolean> => runtimeCall(runtime, ["volume", "inspect", TOOLS_VOLUME]).then(() => true, () => false);
+export const toolsVolumeExists = (runtime: ContainerRuntime): Promise<boolean> => runtimeCall(runtime, ["volume", "inspect", TOOLS_VOLUME]).then(() => true, () => false);
 
 /**
  * The `run` argv of the helper that blocks local networks: it joins the harness container's network
