@@ -9,6 +9,7 @@ import { promisify } from "node:util";
 import type { Harness, ProcessLauncher } from "./harness.js";
 import { HARNESS_CLI_PATHS, HARNESS_PROVIDER_HOSTS } from "./harness-env.js";
 import { CONTAINER_HOME, CONTAINER_MCP_DIR, type RunDir } from "./run-dir.js";
+import { LSP_ROOT, PYTHON_LINK, TOOLCHAINS, toolchainEnvironment } from "./serena-catalog.js";
 
 export type ContainerRuntime = "docker" | "podman";
 const RUNTIMES: readonly ContainerRuntime[] = ["podman", "docker"];
@@ -150,6 +151,8 @@ export interface ContainerSpec {
   nodeModules: string;
   /** The harness CLI: each of `paths` is mounted read-only under the home from folder `name` of `CLI_VOLUME`. */
   cli?: { name: string; paths: readonly string[] };
+  /** Set when `TOOLS_VOLUME` exists: it is mounted read-only at `LSP_ROOT`, and this is the container's environment (`harnessToolsEnvironment`). */
+  tools?: Record<string, string>;
   limits: ContainerLimits;
 }
 
@@ -233,8 +236,9 @@ export function runArgs(spec: ContainerSpec): string[] {
     "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--user", spec.user,
     ...(spec.keepId ? ["--userns", "keep-id"] : []),
     // A hostile checkout can make the harness fork, fill /tmp or read without end (a file linked to /dev/zero): the
-    // processes, /tmp and memory (with no swap past it) are bounded, so the host's are not exhausted.
-    "--read-only", "--tmpfs", "/tmp:size=1g", "--pids-limit", "1024",
+    // processes, /tmp and memory (with no swap past it) are bounded, so the host's are not exhausted. /tmp is
+    // executable, as the home is: test runners (`go test` among them) build and run their binaries there.
+    "--read-only", "--tmpfs", "/tmp:size=1g,exec", "--pids-limit", "1024",
     "--memory", spec.limits.memory, "--memory-swap", spec.limits.memory,
     ...(spec.limits.cpus ? ["--cpus", spec.limits.cpus] : []),
     // The home is writable (the harness keeps its transcripts there); the working directory beneath it is not, so the
@@ -257,9 +261,47 @@ export function runArgs(spec: ContainerSpec): string[] {
     ...volume(join(spec.packageDir, "dist"), `${LEVERET_PACKAGE_MOUNT}/dist`, true),
     ...volume(spec.nodeModules, `${LEVERET_PACKAGE_MOUNT}/node_modules`, true),
     ...volume(join(spec.packageDir, "package.json"), `${LEVERET_PACKAGE_MOUNT}/package.json`, true),
+    // The toolchains the reviewed project's tests may need; the values are paths and switches, no secrets.
+    ...(spec.tools ? ["--mount", `type=volume,src=${TOOLS_VOLUME},dst=${LSP_ROOT},readonly`, ...Object.entries(spec.tools).flatMap(([name, value]) => ["-e", `${name}=${value}`])] : []),
     spec.image, "sleep", "infinity",
   ];
 }
+
+/**
+ * A harness container's environment for the tools volume's toolchains (`toolchainEnvironment`): their PATH after
+ * the harness CLIs', cargo's registry in the writable home, and the offline switches only without web access, so
+ * a project's tests can fetch their dependencies when the web is on.
+ */
+export function harnessToolsEnvironment(web: "on" | "off"): Record<string, string> {
+  const env = toolchainEnvironment();
+  if (web === "on") {
+    delete env.GOPROXY;
+    delete env.CARGO_NET_OFFLINE;
+  }
+  return { ...env, CARGO_HOME: `${CONTAINER_HOME}/.cargo`, PATH: `${CONTAINER_HOME}/.local/bin:${env.PATH}` };
+}
+
+/**
+ * The tools volume's toolchains a harness container gets: `TOOLCHAINS` names whose command is installed, then
+ * `python` (`PYTHON_LINK`) and `uv`. None without the volume, or when it cannot be read: the harness runs without them.
+ */
+export async function availableToolchains(runtime: ContainerRuntime, image = LEVERET_IMAGE): Promise<string[]> {
+  const commands: Record<string, string> = {
+    ...Object.fromEntries(Object.entries(TOOLCHAINS).map(([name, toolchain]) => [name, `${toolchain.path[0]}/${toolchain.command}`])),
+    python: PYTHON_LINK,
+    uv: `${LSP_ROOT}/bin/uv`,
+  };
+  if (!(await toolsVolumeExists(runtime))) return [];
+  const found = await runtimeCall(runtime, [
+    "run", "--rm", "--pull", "never", "--network", "none", "--mount", `type=volume,src=${TOOLS_VOLUME},dst=${LSP_ROOT},readonly`, image,
+    "sh", "-c", 'for command; do [ ! -x "$command" ] || echo "$command"; done', "sh", ...Object.values(commands),
+  ]).catch(() => "");
+  const present = found.split("\n");
+  return Object.keys(commands).filter((name) => present.includes(commands[name]!));
+}
+
+/** A missing named volume would be created empty by a `run` that mounts it. */
+const toolsVolumeExists = (runtime: ContainerRuntime): Promise<boolean> => runtimeCall(runtime, ["volume", "inspect", TOOLS_VOLUME]).then(() => true, () => false);
 
 /**
  * The `run` argv of the helper that blocks local networks: it joins the harness container's network
@@ -308,7 +350,7 @@ const PID_WRAPPER = 'echo $$ > "$0" && exec "$@"';
 /**
  * The `exec` argv of one harness process and the environment of the `exec` client. Values never go on the
  * argv (`ps` shows it): each variable is named with `-e NAME`, which the client reads from its own environment.
- * `PATH` stays the image's; `HOME` is a fixed container path and goes by value, since the client needs its own.
+ * `PATH` stays the container's (`runArgs`); `HOME` is a fixed container path and goes by value, since the client needs its own.
  */
 export function execArgs(
   spec: Pick<ContainerSpec, "name" | "user">, command: string, args: string[], options: { cwd: string; env: Record<string, string> }, pidFile: string,
@@ -478,6 +520,7 @@ export async function startContainer(options: StartContainerOptions): Promise<Co
     user: identity.user,
     nodeModules: await realpath(join(packageDir, "node_modules")),
     cli,
+    ...(await toolsVolumeExists(runtime) ? { tools: harnessToolsEnvironment(web) } : {}),
     limits: withDefaultCpus(options.limits ?? DEFAULT_CONTAINER_LIMITS, identity.cpus),
   };
   const allow = web === "off" ? [...HARNESS_PROVIDER_HOSTS[options.harness], ...(options.allow ?? [])] : undefined;

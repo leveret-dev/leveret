@@ -72,6 +72,7 @@ function fakeReviewContainer() {
       start: fakeStartContainer(runs),
       clis: async () => ({}),
       limits: async (_runtime: unknown, limits: { memory: string; cpus?: string }) => limits,
+      toolchains: async () => ["go", "python"],
       serena: async (): Promise<SerenaBridge> => { throw new Error("no Serena in tests"); },
     },
   };
@@ -1236,7 +1237,7 @@ describe("runReview with a scripted harness", () => {
         client: "leveret-runner",
         harness: "codex",
         harnesses: ["codex"],
-        sandbox: { level: "container", runtime: "docker" },
+        sandbox: { level: "container", runtime: "docker", toolchains: ["go", "python"] },
         model: "codex/gpt-test",
         thinking: "low",
         model_routing: { schema: "leveret.model-routing/v3", routes: { verifier: { harness: "codex", model: "gpt-test", effort: "low" } } },

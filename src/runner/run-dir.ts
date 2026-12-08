@@ -5,6 +5,7 @@ import type { Harness } from "./harness.js";
 import { HARNESS_HOME_INSTRUCTIONS, HARNESS_INSTRUCTIONS_FILE, HARNESS_SETTINGS_DIR } from "./harness-env.js";
 import { ANTIGRAVITY_TMPDIR } from "./harness-antigravity.js";
 import { codexUserConfig } from "./harness-codex.js";
+import { TOOLCHAINS } from "./serena-catalog.js";
 
 /** The harness user's home inside the container: the per-run home, with the working directory `work/` beneath it. */
 export const CONTAINER_HOME = "/home/leveret";
@@ -43,13 +44,18 @@ export interface PrepareRunOptions {
   docs?: Record<string, string>;
   /** `off`: the standing instructions say the web is out of reach, so the agent spends no turns on it. */
   web?: "on" | "off";
+  /** The tools volume's toolchains the container has (`availableToolchains`), which the standing instructions name. */
+  toolchains?: readonly string[];
 }
+
+/** The command an agent runs for a toolchain `availableToolchains` names. */
+const toolchainCommand = (name: string): string => TOOLCHAINS[name]?.command ?? (name === "python" ? "python3" : name);
 
 /**
  * Leveret's standing instructions: the same for every phase of every review, short, and only what holds
  * regardless of phase. Every harness keeps its own system prompt; the phase's instructions open its turn prompt.
  */
-export function standingInstructions(docs: readonly string[], web: "on" | "off" = "on"): string {
+export function standingInstructions(docs: readonly string[], web: "on" | "off" = "on", toolchains: readonly string[] = []): string {
   return [
     "# Leveret review",
     "",
@@ -58,6 +64,7 @@ export function standingInstructions(docs: readonly string[], web: "on" | "off" 
     "- Use Leveret's `leveret_*` MCP tools for review evidence; their paths are relative to the checkout root, without the `project/` prefix.",
     "- Submit results only through `leveret_submit_phase`, never as assistant text.",
     ...(docs.length ? [`- Local documentation, read-only, is under \`docs/\`: ${[...docs].sort().map((name) => `\`docs/${name}/\``).join(", ")}.${web === "off" ? "" : " Prefer it over the web for what it covers."}`] : []),
+    `- Runtimes on PATH: ${["node", ...toolchains.map(toolchainCommand)].map((command) => `\`${command}\``).join(", ")}. You may build the project and run its tests: this container is a sandbox. The runtimes are read-only and so is the checkout: copy the project under your home or \`/tmp\` when its build writes into it, and install packages or virtual environments there too.${web === "off" ? " Package registries are out of reach, so only dependencies the checkout or the runtimes already hold are available." : ""}`,
     ...(web === "off" ? ["- Web access is off for this review: no web search or fetch, and no host but the model provider is reachable. Do not try to look anything up online; work from the checkout, Leveret's tools and any local documentation, and say what you could not verify."] : []),
     "",
   ].join("\n");
@@ -108,7 +115,7 @@ export async function prepareRun(options: PrepareRunOptions): Promise<RunDir> {
     if (options.harness === "antigravity") await mkdir(join(home, ANTIGRAVITY_TMPDIR), { recursive: true, mode: 0o700 });
     await mkdir(work);
     await mkdir(mcpDir, { mode: 0o700 });
-    const standing = standingInstructions(Object.keys(docs), options.web);
+    const standing = standingInstructions(Object.keys(docs), options.web, options.toolchains);
     const instructions = HARNESS_INSTRUCTIONS_FILE[options.harness];
     const pinned = HARNESS_HOME_INSTRUCTIONS[options.harness].map((path) => path.replace(/\/$/, ""));
     // Codex's user config: Leveret's Stop hook and its trust entry, at the paths the container gives `$CODEX_HOME`.

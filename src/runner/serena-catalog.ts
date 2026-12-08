@@ -31,6 +31,8 @@ export interface SerenaServer {
 
 /** Where the volume is mounted, in the install container and the review's Serena container alike. */
 export const LSP_ROOT = "/lsp";
+/** uv's managed Python 3.13, linked beside uv by `leveret-serena install`: the `python3` harness containers run. */
+export const PYTHON_LINK = `${LSP_ROOT}/bin/python3`;
 /** Where `leveret-serena install` records what it installed and verified. */
 export const TOOLS_MANIFEST = `${LSP_ROOT}/home/leveret-lsp-manifest.json`;
 const TOOLCHAIN_ROOT = `${LSP_ROOT}/toolchains`;
@@ -40,6 +42,8 @@ export interface Toolchain {
   install: string;
   /** Directories it adds to PATH. */
   path: string[];
+  /** The command in the first `path` directory whose presence shows the toolchain installed. */
+  command: string;
   /** Environment it needs at run time. */
   env?: Record<string, string>;
 }
@@ -57,11 +61,13 @@ echo "$2  /tmp/go.tgz" | sha256sum -c -
 rm -rf ${TOOLCHAIN_ROOT}/go && mkdir -p ${TOOLCHAIN_ROOT}/go && tar -xzf /tmp/go.tgz -C ${TOOLCHAIN_ROOT}/go --strip-components=1 && rm /tmp/go.tgz
 GOBIN=${TOOLCHAIN_ROOT}/go/bin GOPATH=/tmp/gopath GOTOOLCHAIN=local ${TOOLCHAIN_ROOT}/go/bin/go install golang.org/x/tools/gopls@latest`,
     path: [`${TOOLCHAIN_ROOT}/go/bin`],
+    command: "go",
     env: { GOROOT: `${TOOLCHAIN_ROOT}/go`, GOTOOLCHAIN: "local", GOPROXY: "off", CGO_ENABLED: "0" },
   },
   rust: {
     install: `curl -fsSL https://sh.rustup.rs | RUSTUP_HOME=${TOOLCHAIN_ROOT}/rustup CARGO_HOME=${TOOLCHAIN_ROOT}/cargo sh -s -- -y --no-modify-path --profile minimal --component rust-analyzer,rust-src`,
     path: [`${TOOLCHAIN_ROOT}/cargo/bin`],
+    command: "cargo",
     env: { RUSTUP_HOME: `${TOOLCHAIN_ROOT}/rustup`, CARGO_HOME: `${TOOLCHAIN_ROOT}/cargo`, CARGO_NET_OFFLINE: "true" },
   },
   java: {
@@ -69,6 +75,7 @@ GOBIN=${TOOLCHAIN_ROOT}/go/bin GOPATH=/tmp/gopath GOTOOLCHAIN=local ${TOOLCHAIN_
 curl -fsSLo /tmp/jdk.tgz "https://api.adoptium.net/v3/binary/latest/21/ga/linux/$a/jdk/hotspot/normal/eclipse"
 rm -rf ${TOOLCHAIN_ROOT}/java && mkdir -p ${TOOLCHAIN_ROOT}/java && tar -xzf /tmp/jdk.tgz -C ${TOOLCHAIN_ROOT}/java --strip-components=1 && rm /tmp/jdk.tgz`,
     path: [`${TOOLCHAIN_ROOT}/java/bin`],
+    command: "java",
     env: { JAVA_HOME: `${TOOLCHAIN_ROOT}/java` },
   },
   dotnet: {
@@ -78,11 +85,13 @@ rm -rf ${TOOLCHAIN_ROOT}/dotnet.new
 DOTNET_CLI_TELEMETRY_OPTOUT=1 bash /tmp/dotnet-install.sh --channel 10.0 --install-dir ${TOOLCHAIN_ROOT}/dotnet.new --no-path || { rm -rf ${TOOLCHAIN_ROOT}/dotnet.new; exit 1; }
 rm -rf ${TOOLCHAIN_ROOT}/dotnet && mv ${TOOLCHAIN_ROOT}/dotnet.new ${TOOLCHAIN_ROOT}/dotnet`,
     path: [`${TOOLCHAIN_ROOT}/dotnet`],
+    command: "dotnet",
     env: { DOTNET_ROOT: `${TOOLCHAIN_ROOT}/dotnet`, DOTNET_CLI_TELEMETRY_OPTOUT: "1", DOTNET_SYSTEM_GLOBALIZATION_INVARIANT: "1", DOTNET_NOLOGO: "1" },
   },
   deno: {
     install: `curl -fsSL https://deno.land/install.sh | DENO_INSTALL=${TOOLCHAIN_ROOT}/deno sh -s -- -y --no-modify-path`,
     path: [`${TOOLCHAIN_ROOT}/deno/bin`],
+    command: "deno",
     env: { DENO_NO_UPDATE_CHECK: "1" },
   },
   lean: {
@@ -94,6 +103,7 @@ ELAN_HOME=${TOOLCHAIN_ROOT}/elan.new sh /tmp/elan-init.sh -y --no-modify-path --
 ELAN_HOME=${TOOLCHAIN_ROOT}/elan.new ${TOOLCHAIN_ROOT}/elan.new/bin/elan toolchain install stable || { rm -rf ${TOOLCHAIN_ROOT}/elan.new; exit 1; }
 rm -rf ${TOOLCHAIN_ROOT}/elan && mv ${TOOLCHAIN_ROOT}/elan.new ${TOOLCHAIN_ROOT}/elan`,
     path: [`${TOOLCHAIN_ROOT}/elan/bin`],
+    command: "lean",
     env: { ELAN_HOME: `${TOOLCHAIN_ROOT}/elan` },
   },
 };

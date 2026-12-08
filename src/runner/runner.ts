@@ -119,7 +119,7 @@ import { ClaudeHarness } from "./harness-claude.js";
 import { CodexHarness } from "./harness-codex.js";
 import { grokConfig, GrokHarness } from "./harness-grok.js";
 import { AntigravityHarness, ANTIGRAVITY_APP_DIR } from "./harness-antigravity.js";
-import { CONTAINER_MCP_COMMAND, containerLimits, effectiveLimits, EGRESS_PROXY_ENV, type ContainerLimits, type ContainerRuntime, type HarnessCli, LEVERET_IMAGE, onPath, onSignal, resolveSandbox, startContainer, type Container } from "./container.js";
+import { availableToolchains, CONTAINER_MCP_COMMAND, containerLimits, effectiveLimits, EGRESS_PROXY_ENV, type ContainerLimits, type ContainerRuntime, type HarnessCli, LEVERET_IMAGE, onPath, onSignal, resolveSandbox, startContainer, type Container } from "./container.js";
 import { latestClis } from "./harness-install.js";
 import { prepareRun, type RunDir } from "./run-dir.js";
 import { incrementalScopeText, type ReviewScope } from "../review-scope.js";
@@ -558,6 +558,8 @@ export interface HarnessPoolOptions {
   clis?: Partial<Record<HarnessId, HarnessCli>>;
   /** The accounts pool members name. */
   accounts?: Record<string, Account>;
+  /** The tools volume's toolchains (`availableToolchains`), named in the standing instructions. */
+  toolchains?: readonly string[];
 }
 
 /**
@@ -612,7 +614,7 @@ export class HarnessPool {
     const { options } = this;
     const env = options.env ?? process.env;
     const named = account ? options.accounts?.[account] : undefined;
-    const run = await prepareRun({ harness: id, checkout: options.checkout, docs: options.docs, web });
+    const run = await prepareRun({ harness: id, checkout: options.checkout, docs: options.docs, web, toolchains: options.toolchains });
     let container: Container | undefined;
     try {
       const found = named && "login" in named ? accountLogin(id, account as string, named.login) : account === false ? undefined : loginFile(id, env);
@@ -1314,7 +1316,7 @@ export interface ReviewOptions {
   /** Replaces the harness adapters (tests). */
   factory?: HarnessFactory;
   /** Replaces container runtime calls (tests). */
-  container?: { runtime?: ContainerRuntime; start?: typeof startContainer; clis?: typeof latestClis; limits?: typeof effectiveLimits; serena?: typeof connectSerenaContainer };
+  container?: { runtime?: ContainerRuntime; start?: typeof startContainer; clis?: typeof latestClis; limits?: typeof effectiveLimits; toolchains?: typeof availableToolchains; serena?: typeof connectSerenaContainer };
   write?: (text: string) => void;
 }
 
@@ -1504,7 +1506,9 @@ export async function runReview(options: ReviewOptions): Promise<void> {
     // Resolved once, so the record shows the default CPUs the containers get. An unreachable daemon fails the
     // first container start instead, and records only the configured limits.
     const limits = await (options.container?.limits ?? effectiveLimits)(containerRuntime, runtime.limits).catch(() => runtime.limits);
-    const sandboxIdentity = { level: "container", runtime: containerRuntime, image: LEVERET_IMAGE, harnesses: clis, limits, ...(egressAllowlist ? { egress_allowlist: egressAllowlist } : {}) };
+    // The tools volume's toolchains every harness container of the review gets; none when it is missing.
+    const toolchains = await (options.container?.toolchains ?? availableToolchains)(containerRuntime);
+    const sandboxIdentity = { level: "container", runtime: containerRuntime, image: LEVERET_IMAGE, harnesses: clis, limits, toolchains, ...(egressAllowlist ? { egress_allowlist: egressAllowlist } : {}) };
     const docNames = Object.keys(runtime.docs).sort();
     await audit?.writeCapabilities({
       provider_visibility: Object.fromEntries(harnesses.map((harness) => [harness, {
@@ -1624,7 +1628,7 @@ export async function runReview(options: ReviewOptions): Promise<void> {
       }, null, 2));
       return;
     }
-    pool = new HarnessPool({ checkout: repo, docs: runtime.docs, runtime: containerRuntime, env, factory: options.factory, startContainer: options.container?.start, limits, clis, accounts });
+    pool = new HarnessPool({ checkout: repo, docs: runtime.docs, runtime: containerRuntime, env, factory: options.factory, startContainer: options.container?.start, limits, clis, toolchains, accounts });
     /** Runs a phase as `agent`: on its pool, in the runtime of the member's harness and the agent's web policy, or within container scope `key`. */
     const phaseRun = async (phase: string, agent: RoutedPhase, extra: Omit<RunPhaseOptions, "phase" | "pool" | "metrics" | "usage" | "harnessTools" | "deadlineMs" | "audit">, key?: string) => runPhase({
       phase,

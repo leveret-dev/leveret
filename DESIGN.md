@@ -406,8 +406,14 @@ runtime only when both match. The image tag and each version's name and the SHA-
 reviewer identity. A review starts each harness's
 container on first use, reuses it across that harness's phases and legs, and removes
 it at the end or on abort. The container runs with every capability dropped, a
-read-only root, and only the run directory, the checkout, the docs mounts and
-Leveret's package (`dist/`, `node_modules/` and `package.json`, read-only) mounted. The
+read-only root, and only the run directory, the checkout, the docs mounts,
+Leveret's package (`dist/`, `node_modules/` and `package.json`, read-only) and, when
+it exists, the `leveret-tools` volume (read-only) mounted. The volume's toolchains
+(Python 3.13 with uv, Go, Rust, JDK 21, .NET, Deno, Lean) are on the harness's `PATH`
+with their environment, so reviewers may run the project's tests in the container;
+what they install goes to the writable home or an executable `/tmp`, and the
+toolchains found are recorded in the sandbox identity and named in the standing
+instructions. A missing volume or toolchain only leaves it out. The
 harness runs as the host user, mapped to the same uid under rootless Podman; as `0:0`
 under rootless Docker, where container root is the host user; and as the fixed
 non-root uid 10001 when Leveret runs as root, which the run's home, `work/` and socket
