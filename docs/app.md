@@ -312,7 +312,8 @@ server:
   publicUrl: https://leveret.example.ts.net
 runner:
   command: node /opt/leveret/dist/runner/runner.js
-  timeout: 100m                  # the whole runner (LEVERET_RUNNER_TIMEOUT_MS)
+  timeout: 100m                  # the whole runner (LEVERET_RUNNER_TIMEOUT_MS); raise it for lenses/v1,
+                                 # which runs a scout and a session per lens, `concurrency` at a time
   phaseMaxTime: 30m              # each phase (LEVERET_RUNNER_MAX_TIME)
   containerRuntime: docker
   containerMemory: 8g
@@ -341,10 +342,11 @@ review:
   the server warns about each setting still made in the environment; move it into the file.
   Secrets (provider tokens, the App key) stay in the environment or their own files, never in
   this one.
-- **Maximum effort.** `review.maxEffort` (`LEVERET_MAX_EFFORT`) caps every phase's effort, the
-  default and every route alike, so it must be at or above `review.effort` (or the runner's
-  default, `high`, when that is unset). A file that breaks the cap does not load, and the runner
-  also refuses a review that would exceed it.
+- **Maximum effort.** `review.maxEffort` (`LEVERET_MAX_EFFORT`) caps the effort of every agent
+  the discovery mode runs, on its own route or the default one: the four legs in `single` and
+  `specialized/v1`; every lens, `select`, `prewalk` and the verifier in `lenses/v1`. A route for
+  an agent the mode never runs is not held to it. A file that breaks the cap does not load, and
+  the runner also refuses a review that would exceed it.
 - **Audit.** Each review records the file's path and SHA-256 in its effective configuration.
 
 ### Runner reference

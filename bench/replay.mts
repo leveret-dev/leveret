@@ -441,8 +441,9 @@ export async function runTrial(plan: TrialPlan, rows: CorpusRow[], options: RunT
         const inherited = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("LEVERET_TRACE_")));
         const experimentConfiguration = plan.experiment?.configuration;
         const selectedDiscoveryMode = experimentConfiguration?.discovery_mode ?? options.discoveryMode ?? "single";
-        const selectedScheduler = experimentConfiguration?.scheduler.id ?? options.discoveryScheduler ?? "serial/v1";
-        const selectedConcurrency = experimentConfiguration?.scheduler.concurrency_bound ?? options.discoveryConcurrency ?? 1;
+        const lensDefault = selectedDiscoveryMode === "lenses/v1";
+        const selectedScheduler = experimentConfiguration?.scheduler.id ?? options.discoveryScheduler ?? (lensDefault ? "bounded-concurrent/v1" : "serial/v1");
+        const selectedConcurrency = experimentConfiguration?.scheduler.concurrency_bound ?? options.discoveryConcurrency ?? (lensDefault ? 3 : 1);
         const env = {
           ...inherited,
           ...traceEnvironment,
@@ -566,7 +567,8 @@ async function main(): Promise<void> {
   const expectedCapabilities = capabilitiesPath ? resultRecord(JSON.parse(await readFile(capabilitiesPath, "utf8"))) ?? (() => { throw new Error("capabilities file must contain an object"); })() : undefined;
   const discoveryMode = option(args, "--discovery-mode", "single");
   if (discoveryMode !== "single" && discoveryMode !== "specialized/v1" && discoveryMode !== "lenses/v1") throw new Error(`invalid discovery mode: ${discoveryMode}`);
-  const discoveryScheduler = option(args, "--discovery-scheduler", "serial/v1");
+  // as in the runner, lens discovery runs its lenses three at a time unless told otherwise
+  const discoveryScheduler = option(args, "--discovery-scheduler", discoveryMode === "lenses/v1" ? "bounded-concurrent/v1" : "serial/v1");
   if (discoveryScheduler !== "serial/v1" && discoveryScheduler !== "bounded-concurrent/v1") throw new Error(`invalid discovery scheduler: ${discoveryScheduler}`);
   const discoveryConcurrency = Number(option(args, "--discovery-concurrency", discoveryScheduler === "serial/v1" ? "1" : "3"));
   const configurationId = option(args, "--configuration");

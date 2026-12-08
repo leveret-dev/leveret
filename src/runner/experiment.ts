@@ -44,6 +44,10 @@ export type ModelRoute = z.infer<typeof routeSchema>;
 export function discoveryAgents(mode: string): readonly RoutedPhase[] {
   return mode === "single" ? ["verifier"] : mode === "lenses/v1" ? [...LENS_NAMES, ...LENS_STEPS, "verifier"] : LEG_PHASES;
 }
+/** The agents whose routes a review holds to the harness's efforts and the host's cap: the legs as before, but in lens mode only what it launches. */
+export function checkedAgents(mode: string): readonly RoutedPhase[] {
+  return mode === "lenses/v1" ? discoveryAgents(mode) : LEG_PHASES;
+}
 export type ModelRoutingConfig = z.infer<typeof routingSchema>;
 
 /** Effort levels, least first. */
@@ -162,7 +166,7 @@ export async function loadModelRouting(
     const route = (config.mode === "routed" ? config.routes[step] : undefined) ?? small;
     if (route) routes[step] = route;
   }
-  for (const [phase, route] of Object.entries(routes).filter(([phase]) => (LEG_PHASES as readonly string[]).includes(phase) || agents.includes(phase))) {
+  for (const [phase, route] of Object.entries(routes).filter(([phase]) => agents.includes(phase))) {
     try { checkEffort(route.harness, route.effort); } catch (error) { throw new Error(`model routing route ${phase}: ${(error as Error).message}`); }
   }
   return { config, sha256: actualSha256, source, routes };

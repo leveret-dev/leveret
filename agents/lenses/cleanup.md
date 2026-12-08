@@ -30,6 +30,6 @@ describes how things were before the change.
 ## Reporting
 
 These findings are about what the code carries, not about what it does wrong, so reach does not apply: write
-`n/a`. As the consequence, say what the author would remove, merge or shrink, and roughly how much. When an
+`default`. As the consequence, say what the author would remove, merge or shrink, and roughly how much. When an
 unused, duplicated or superseded piece also behaves wrongly, or two copies differ in a way that changes a
 result, that is a defect: file it as a candidate of its own with a scenario, like any other.

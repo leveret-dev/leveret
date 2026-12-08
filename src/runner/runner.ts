@@ -55,6 +55,7 @@ import {
   discoveryAgents,
   EFFORT_LEVELS,
   LEG_PHASES,
+  checkedAgents,
   LENS_STEPS,
   runScheduled,
 } from "./experiment.js";
@@ -1109,6 +1110,8 @@ export async function runLenses(options: LensOptions): Promise<LensResult> {
   });
   const reports = new Map(selected.map((lens, index) => [lens.name, discovery.outputs[index]!]));
   const candidates = [...reports.values()].reduce((sum, report) => sum + report.candidates.length, 0);
+  const unexamined = new Map<string, string[]>();
+  for (const [lens, report] of reports) for (const file of report.not_checked ?? []) unexamined.set(file, [...unexamined.get(file) ?? [], lens]);
   const mergeSubmission = zodPhaseSubmission(mergeSchema, (value) => parseMerge(value, reports));
   const mergeStarted = performance.now();
   const entries = candidates === 0 ? [] : await options.run("merge", "verifier", {
@@ -1169,7 +1172,7 @@ export async function runLenses(options: LensOptions): Promise<LensResult> {
     selection,
     entries,
     rows,
-    findings: lensFindings(entries, rows, options.hunks, options.changedFiles, options.reviewedFiles),
+    findings: lensFindings(entries, rows, options.hunks, options.changedFiles, options.reviewedFiles, unexamined),
     coverage,
     runs,
     wall_duration_ms: Math.max(0, performance.now() - started),
@@ -1236,7 +1239,7 @@ export async function runReview(options: ReviewOptions): Promise<void> {
     env.LEVERET_MODEL_ROUTING,
     env.LEVERET_MODEL_ROUTING_SHA256,
     { harness: runtime.harness, model: runtime.model, effort: runtime.effort },
-    discoveryAgents(runtime.discoveryMode),
+    checkedAgents(runtime.discoveryMode),
   );
   if (runtime.discoveryMode === "single" && routing.config.mode === "routed") throw new Error("per-phase model routing requires specialized/v1 or lenses/v1 discovery");
   const unrouted = runtime.discoveryMode === LENS_DISCOVERY.id ? LENS_STEPS.filter((step) => !routing.routes[step]) : [];
@@ -1244,7 +1247,7 @@ export async function runReview(options: ReviewOptions): Promise<void> {
     throw new Error(`lenses/v1 needs a route for ${unrouted.join(" and ")}: ${runtime.harness} has no small model Leveret knows for them; route them in the model routing file or review.routes`);
   }
   // the routes the mode can launch, and the legs' as before: a lens's default route never holds a leg review back
-  checkEffortCap(Object.fromEntries([...new Set([...LEG_PHASES, ...discoveryAgents(runtime.discoveryMode)])].map((agent) => [agent, routing.routes[agent]!])), env.LEVERET_MAX_EFFORT);
+  checkEffortCap(Object.fromEntries(checkedAgents(runtime.discoveryMode).map((agent) => [agent, routing.routes[agent]!])), env.LEVERET_MAX_EFFORT);
   const containerRuntime = options.container?.runtime ?? resolveSandbox({ runtime: runtime.containerRuntime }, (name) => onPath(name, env.PATH));
 
   const evidencePath = env.LEVERET_CHANGE_MANIFEST ?? join(runtimeDir, "change-evidence.v1.json");

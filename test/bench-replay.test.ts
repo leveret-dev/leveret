@@ -69,6 +69,9 @@ describe("frozen full replay", () => {
     expect(runner.mock.calls[0]![0].env.LEVERET_GUIDANCE_SHA256).toMatch(/^[a-f0-9]{64}$/);
     expect(handedPack).toMatchObject({ schema: "leveret.evidence-pack/v1", base: fixture.base, head: fixture.head });
     expect(handedGuidance).toMatchObject({ schema: "leveret.guidance-result/v1", base: fixture.base, head: fixture.head });
+    // lens discovery runs three lenses at a time by default, as the runner does
+    await runTrial(plan(fixture.base, fixture.head), [target], { repo: fixture.repo, traceRoot: join(fixture.root, "traces"), runner, scanFn: (async () => scanResult) as never, discoveryMode: "lenses/v1" });
+    expect(runner.mock.calls[1]![0].env).toMatchObject({ LEVERET_DISCOVERY_MODE: "lenses/v1", LEVERET_DISCOVERY_SCHEDULER: "bounded-concurrent/v1", LEVERET_DISCOVERY_CONCURRENCY: "3" });
   });
 
   it("uses one hash-pinned host memory file for scan and runner", async () => {

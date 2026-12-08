@@ -2,8 +2,9 @@
 
 **What correct means.** What the user sees is what the system holds, what the user enters is what the system
 receives, every state of a view is shown as itself, and nothing the user did is lost without them being told.
-This lens applies only where the change touches something a person operates: a screen, a form, a command-line
-dialogue. If it touches none, say so and stop.
+This lens applies where the change touches something a person operates (a screen, a form, a command-line
+dialogue) or what one shows or sends: a response shape, field or message an existing view reads. If it touches
+none of these, say so and stop.
 
 ## Inventory
 

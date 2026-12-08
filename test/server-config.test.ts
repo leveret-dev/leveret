@@ -1,3 +1,4 @@
+import { LENS_NAMES } from "../src/runner/lenses.js";
 import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -164,6 +165,9 @@ review:
     // only the agents the mode runs: lenses left on the default route do not hold back a review whose legs are all routed
     const leg = "{ harness: codex, model: gpt-6.2-sol, effort: medium }";
     await expect(load(`schema: leveret.server-config/v1\nreview:\n  harness: codex\n  model: gpt-6.2-sol\n  effort: high\n  maxEffort: medium\n  discovery: { mode: specialized/v1 }\n  routes: { correctness: ${leg}, test-honesty: ${leg}, contract-operability: ${leg}, verifier: ${leg} }\n`)).resolves.toBeDefined();
+    // in lens mode the legs other than the verifier never run: their default route is not held to the cap
+    const lensRoutes = [...LENS_NAMES, "select", "prewalk", "verifier"].map((agent) => `${agent}: ${leg}`).join(", ");
+    await expect(load(`schema: leveret.server-config/v1\nreview:\n  harness: codex\n  model: gpt-6.2-sol\n  effort: high\n  maxEffort: medium\n  discovery: { mode: lenses/v1 }\n  routes: { ${lensRoutes} }\n`)).resolves.toBeDefined();
     await expect(load("schema: leveret.server-config/v1\nreview: { maxEffort: low }\n", { LEVERET_RUNNER_EFFORT: "medium", LEVERET_RUNNER_MODEL: "m" }))
       .rejects.toThrow("above the host's maximum effort low");
     // a routing file from the environment holds its own routes, checked by the runner at each review

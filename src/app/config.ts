@@ -5,7 +5,7 @@ import { parse } from "yaml";
 import { z } from "zod";
 import { HARNESS_IDS } from "../runner/harness.js";
 import { checkEffort } from "../runner/harness-env.js";
-import { checkEffortCap, discoveryAgents, EFFORT_LEVELS, LEG_PHASES, LENS_STEPS, MODEL_ROUTING_SCHEMA, ROUTED_PHASES, routeSchema, stepDefault, type ModelRoute, type RoutedPhase } from "../runner/experiment.js";
+import { checkedAgents, checkEffortCap, discoveryAgents, EFFORT_LEVELS, LEG_PHASES, LENS_STEPS, MODEL_ROUTING_SCHEMA, ROUTED_PHASES, routeSchema, stepDefault, type ModelRoute, type RoutedPhase } from "../runner/experiment.js";
 import { resolveSandbox } from "../runner/container.js";
 import { parseDuration, runtimeConfig } from "../runner/runner.js";
 
@@ -162,7 +162,7 @@ export async function loadServerConfig(path: string, processEnv: NodeJS.ProcessE
   const webless = processEnv.LEVERET_MODEL_ROUTING ? undefined : active.find((phase) => runtime.web[phase].web === "off" && phases[phase].harness === "antigravity");
   if (webless) throw new Error(`${path}: ${webless} runs on antigravity, which cannot run without web access`);
   // a routing file from the environment carries its own routes, which the runner holds to the cap at each review
-  if (!processEnv.LEVERET_MODEL_ROUTING) checkEffortCap(Object.fromEntries([...new Set([...LEG_PHASES, ...active])].map((phase) => [phase, phases[phase]!])), effective.LEVERET_MAX_EFFORT);
+  if (!processEnv.LEVERET_MODEL_ROUTING) checkEffortCap(Object.fromEntries(checkedAgents(runtime.discoveryMode).map((phase) => [phase, phases[phase]!])), effective.LEVERET_MAX_EFFORT);
   return { path, sha256: createHash("sha256").update(body).digest("hex"), env, routing };
 }
 

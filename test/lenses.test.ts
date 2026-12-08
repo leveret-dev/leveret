@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { ALWAYS_RUN, LENS_NAMES, LENS_SET, lensBrief, lensFindings, lensRole, loadLensSet, parseMerge, parseProbe, parseSelection, PREWALK_NOTICE, prewalkList, probeSlices, type LensReport, type MergedEntry } from "../src/runner/lenses.js";
-import { discoveryAgents, loadModelRouting } from "../src/runner/experiment.js";
+import { checkedAgents, loadModelRouting } from "../src/runner/experiment.js";
 
 function lensDir(files: Record<string, string>): string {
   const dir = mkdtempSync(join(tmpdir(), "leveret-lenses-"));
@@ -71,8 +71,8 @@ describe("the pre-walk", () => {
       writeFileSync(path, body);
       return loadModelRouting(process.cwd(), path, createHash("sha256").update(body).digest("hex"), { harness: "codex", model: "m", effort: "max" as never }, agents);
     };
-    await expect(routed(discoveryAgents("specialized/v1"))).resolves.toBeDefined();
-    await expect(routed(discoveryAgents("lenses/v1"))).rejects.toThrow("model routing route claims-vs-code: codex takes effort");
+    await expect(routed(checkedAgents("specialized/v1"))).resolves.toBeDefined();
+    await expect(routed(checkedAgents("lenses/v1"))).rejects.toThrow("model routing route claims-vs-code: codex takes effort");
   });
 });
 
@@ -162,6 +162,9 @@ describe("merge and probe", () => {
     ]);
     expect(found.report[1]).toMatchObject({ correlation: "scenario M3" });
     expect(found.report[1]!.evidence).toContain("Not confirmed");
+    // M1a is a part of a split M1: it does not carry the whole entry's scenario, which may hold the refuted part
+    expect(found.report[0]!.evidence).not.toContain("scenario M1");
+    expect(found.report[1]!.evidence).toContain("Scenario: scenario M3");
     expect(found.report[0]!.evidence).toContain("Lenses: security.");
     expect(found.verdicts).toEqual([
       { id: "M1a", grade: "actionable" },
@@ -178,6 +181,9 @@ describe("merge and probe", () => {
     // a finding on an unchanged line of a changed file cannot anchor inline: it is out of the diff
     const outside = lensFindings(entries, [row("M1", "confirmed", "src/b.ts", "High"), row("M2", "refuted"), row("M3", "refuted")], hunks, ["src/a.ts", "src/b.ts"]).report[0]!;
     expect(outside).toMatchObject({ file: "src/b.ts", scope: "out-of-diff", correlation: "scenario M1" });
+    // a file a lens says it did not examine is not called fine either
+    expect(lensFindings(entries, [row("M1", "refuted"), row("M2", "refuted"), row("M3", "refuted")], hunks, ["src/a.ts", "src/b.ts"], undefined, new Map([["src/b.ts", ["security"]]])).files)
+      .toEqual([{ file: "src/a.ts", verdict: "considered-fine" }, { file: "src/b.ts", verdict: "not-examined", note: "not examined by the security lens" }]);
     // a file whose findings were all priced is not called fine
     expect(lensFindings(entries, [row("M1", "declinable", "src/b.ts"), row("M2", "disclosed", "src/a.ts"), row("M3", "confirmed", "src/a.ts", "Low")], hunks, ["src/a.ts", "src/b.ts"]).priced).toEqual(new Set(["src/b.ts"]));
   });

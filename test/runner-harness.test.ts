@@ -902,6 +902,8 @@ describe("runReview with a scripted harness", () => {
         lensTurns.set(lens, { model: turn.options.model, web: turn.options.web ?? "on" });
         // hold the first lenses until four containers are live, so a slow start under load cannot hide the bound; a serial run never gets there
         for (let waited = 0; peak < 4 && waited < 3000; waited += 10) await new Promise((resolve) => setTimeout(resolve, 10));
+        // and every lens takes a known time, so the sessions' sum is well above the wall time of four at once
+        await new Promise((resolve) => setTimeout(resolve, 40));
         const candidates = lens === "security" || lens === "local-logic"
           ? [{ id: "C1", file: "src/app.js", line: 3, title: "Off by one", reach: "default", confidence: "sure", scenario: "items [1, 2]", consequence: "total 1, not 3", reasoning: "the bound stops one short" }]
           : [];
@@ -983,8 +985,10 @@ describe("runReview with a scripted harness", () => {
     expect(result.run_configuration.web).toHaveProperty("external-contracts");
     expect(result.run_configuration.web).not.toHaveProperty("correctness");
     expect(result.coverage.lenses.find((lens: { lens: string }) => lens.lens === "security").outcome).toMatch(/^1 candidates in \d+s; codex\/sec-model at low effort; web off; 1060 tokens; pre-walk list supplied by codex\/scout-model at low effort in \d+s, 1060 tokens$/);
-    // four lenses at a time: the sessions' summed time is well above the discovery's wall time
-    expect(result.run_configuration.timings.summed_worker_compute_ms).toBeGreaterThan(2 * result.run_configuration.timings.discovery_ms);
+    // worker time counts every session, not the discovery's wall time: at least selection, each scout and each lens
+    const discoveryRecord = result.run_configuration.discovery;
+    const sessions = discoveryRecord.selection.duration_ms + discoveryRecord.lenses.reduce((sum: number, run: { duration_ms: number; prewalk: { duration_ms: number } }) => sum + run.duration_ms + run.prewalk.duration_ms, 0);
+    expect(result.run_configuration.timings.summed_worker_compute_ms).toBeGreaterThanOrEqual(sessions);
     expect(Object.keys(result.run_configuration.usage.phases)).toEqual(expect.arrayContaining(["select", "prewalk-security", "lens-security", "merge", "probe-M1-M1"]));
   });
 
@@ -1004,7 +1008,8 @@ describe("runReview with a scripted harness", () => {
       if (!/^# Your lens: /m.test(turn.prompt)) stepPrompts.push(turn.prompt);
       if (turn.prompt.includes("# Selection: choose the lenses that run")) value = { lenses: LENS_NAMES.map((lens) => ({ lens, decision: "skip", reason: "nothing to find" })) };
       else if (/^# The lens file you scout for: /m.test(turn.prompt)) value = { list: "- src/app.js" };
-      else { lensPrompts.push(turn.prompt); value = { candidates: [], report: "nothing found" }; }
+      // one lens ran out of time for the only changed file
+      else { lensPrompts.push(turn.prompt); value = { candidates: [], report: "nothing found", ...(/^# Your lens: security$/m.test(turn.prompt) ? { not_checked: ["src/app.js"] } : {}) }; }
       const reply = await turn.call("leveret_submit_phase", value);
       if (reply.isError) throw new Error(reply.text);
     });
@@ -1018,8 +1023,11 @@ describe("runReview with a scripted harness", () => {
         container: fakeReviewContainer().container,
         write: (text) => { output += text; },
       });
-      return JSON.parse(output).run_configuration;
+      const result = JSON.parse(output);
+      coverage = result.coverage.files;
+      return result.run_configuration;
     };
+    let coverage: unknown[] = [];
     const [a, b] = [await run("gpt-a"), await run("gpt-b")];
     // the host's taught convention reaches every lens session, as it reaches the review and verify contracts
     expect(lensPrompts.length).toBeGreaterThan(0);
@@ -1030,6 +1038,8 @@ describe("runReview with a scripted harness", () => {
     // the same routing file, but the unrouted lenses ran on another default model: a pinned experiment must see it
     expect(a.model_routing.sha256).toBe(b.model_routing.sha256);
     expect(a.identities.prompt_sha256).not.toBe(b.identities.prompt_sha256);
+    // a file a lens did not examine is published as not examined, not as fine
+    expect(coverage).toContainEqual({ file: "src/app.js", verdict: "not-examined", note: "not examined by the security lens" });
   });
 
   it("skips merge and probe when no lens reports a candidate, and still has the verifier judge prior findings", async () => {

@@ -74,6 +74,8 @@ export const lensReportSchema = z.object({
   candidates: z.array(candidateSchema),
   /** The inventory with its verdicts, "Outside my lens" and "Not checked". */
   report: text,
+  /** The changed files the lens did not examine: coverage must not call them fine. */
+  not_checked: z.array(text).optional(),
 }).strict();
 export type LensReport = z.infer<typeof lensReportSchema>;
 
@@ -172,7 +174,7 @@ export function lensBrief(options: { base: string; head: string; files: readonly
   ].join("\n");
 }
 
-const RETURN_NOTE = "Return through `leveret_submit_phase`: each candidate as one row of `candidates` (number them C1, C2, ...), and the inventory with its verdicts, \"Outside my lens\" and \"Not checked\" as Markdown in `report`.";
+const RETURN_NOTE = "Return through `leveret_submit_phase`: each candidate as one row of `candidates` (number them C1, C2, ...), and the inventory with its verdicts, \"Outside my lens\" and \"Not checked\" as Markdown in `report`; list every changed file you did not examine in `not_checked`.";
 
 /** A lens reviewer's role (RUN.md stage 1): the shared rules and exactly one lens. */
 export function lensRole(set: LensSet, lens: Lens): string {
@@ -280,6 +282,8 @@ export function lensFindings(
   hunks: ReadonlyMap<string, ReadonlyArray<readonly [number, number]>>,
   changedFiles: readonly string[],
   reviewedFiles: readonly string[] = changedFiles,
+  /** file -> the lenses that did not examine it */
+  unexamined: ReadonlyMap<string, readonly string[]> = new Map(),
 ) {
   const byId = new Map(entries.map((entry) => [entry.id, entry]));
   const sorted = [...rows].sort((a, b) => ORDER[a.verdict] - ORDER[b.verdict]);
@@ -288,6 +292,8 @@ export function lensFindings(
     const entry = byId.get(row.id.replace(/[a-z]$/, ""))!;
     const { tier, severity } = row.verdict === "cleanup" ? TIER.Nit : TIER[row.impact!];
     const lenses = entry.sources.map((source) => source.lens);
+    // a part of a split entry stands on its own evidence: the entry's scenario may hold the part the probe refuted
+    const split = row.id !== entry.id;
     return {
       id: row.id,
       file: row.file,
@@ -296,12 +302,11 @@ export function lensFindings(
       tier,
       severity,
       // in-diff only on a changed line: GitHub refuses an inline comment elsewhere, and with it the whole review's
-      ...(hunks.get(row.file)?.some(([start, end]) => row.line >= start && row.line <= end) ? { scope: "in-diff" as const } : { scope: "out-of-diff" as const, correlation: entry.scenario }),
+      ...(hunks.get(row.file)?.some(([start, end]) => row.line >= start && row.line <= end) ? { scope: "in-diff" as const } : { scope: "out-of-diff" as const, correlation: split ? row.title : entry.scenario }),
       evidence: [
         ...(row.verdict === "suspicious" ? ["Not confirmed: the probe could not settle it."] : []),
         row.evidence,
-        `Scenario: ${entry.scenario}`,
-        `Consequence: ${entry.consequence}`,
+        ...(split ? [] : [`Scenario: ${entry.scenario}`, `Consequence: ${entry.consequence}`]),
         `Reach: ${row.reach}. Lenses: ${[...new Set(lenses)].join(", ")}.`,
       ].join("\n\n"),
       evidence_ids: [] as string[],
@@ -312,7 +317,11 @@ export function lensFindings(
     return { id: row.id, grade: row.verdict === "refuted" ? "false-positive" as const : "priced-noise" as const, reason: `${row.verdict}: ${row.evidence}` };
   });
   const withFindings = new Set(report.map((item) => item.file));
-  const files = [...new Set([...reviewedFiles, ...withFindings])].map((file) => ({ file, verdict: withFindings.has(file) ? "findings" as const : "considered-fine" as const }));
+  const files = [...new Set([...reviewedFiles, ...withFindings])].map((file) => withFindings.has(file)
+    ? { file, verdict: "findings" as const }
+    : unexamined.has(file)
+    ? { file, verdict: "not-examined" as const, note: `not examined by the ${unexamined.get(file)!.join(", ")} lens` }
+    : { file, verdict: "considered-fine" as const });
   /** Files whose only findings were priced as declinable or disclosed. */
   const priced = new Set(rows.filter((row) => (row.verdict === "declinable" || row.verdict === "disclosed") && !withFindings.has(row.file)).map((row) => row.file));
   return { report, verdicts, files, priced };
