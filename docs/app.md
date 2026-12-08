@@ -234,8 +234,16 @@ The pieces, top to bottom:
   discovery phase (five lenses and cross-file blast radius). The opt-in
   `specialized/v1` mode runs exactly three packaged discovery legs. The opt-in
   `lenses/v1` mode runs the review lenses of the lens research (one file each under
-  `agents/lenses/`, fifteen today): one session per lens, each in a container of its
-  own that the runner removes when the lens is done, at most
+  `agents/lenses/`, fifteen today). A selection session (`select` route) first chooses
+  the lenses: it errs toward running, so a lens it leaves out or skips without a reason
+  runs, `claims-vs-code` and `project-rules` always run (and `security` when the change
+  touches `.gitattributes` or `.github/linguist.yml`), and a failed selection runs every
+  lens. Each chosen lens then gets a pre-walk scout (`prewalk` route) whose file list
+  is a head start for that lens, and its own session; a failed scout leaves its lens
+  without a list. Without a `select` or `prewalk` route, that step runs on the default
+  harness's small model (Claude Code: `haiku`); a harness with no known small model
+  needs both routes. Each scout, lens and the selection run in a container of
+  their own that the runner removes when the step is done, at most
   `LEVERET_DISCOVERY_CONCURRENCY` at once (default 3, `bounded-concurrent/v1` by
   default); then one merge session and one probe session per twenty merged entries,
   both on the verifier's route, whose verdicts are the published findings
@@ -381,7 +389,7 @@ has the full isolation model.
 
 Web access is set per agent. An agent is one harness launch, named as the model
 routing file names its route: `correctness`, `test-honesty` and
-`contract-operability` (the discovery legs), `verifier`, and each lens of `lenses/v1`
+`contract-operability` (the discovery legs), `verifier`, `select` and `prewalk`, and each lens of `lenses/v1`
 (named after its file in `agents/lenses/`, such as `external-contracts`; the lens
 `test-honesty` shares the leg's name and setting). Merge and probe run as the
 verifier. Single discovery runs its
