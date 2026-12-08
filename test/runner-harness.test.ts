@@ -1599,6 +1599,25 @@ describe("runReview with a scripted harness", () => {
     expect(Object.values(fromHead.result.run_configuration.web)).toEqual(Array(4).fill({ web: "on", source: "default" }));
   });
 
+  it("never runs the profile's custom engines on the host, where they would execute the reviewed head's files", async () => {
+    const marker = join(scratch("leveret-custom-engine-"), "ran");
+    const { repo, base } = fixtureRepo({
+      base: { ".leveret.yml": 'custom:\n  - id: local-check\n    command: ["sh", "./check.sh"]\n    files: ["src/**"]\n' },
+      head: { "check.sh": `touch '${marker}'\n` },
+    });
+    let output = "";
+    await runReview({
+      runtimeDir: scratch("leveret-runner-runtime-"),
+      env: { PATH: process.env.PATH, LEVERET_REPO: repo, LEVERET_BASE: base, CODEX_API_KEY: "test-key" },
+      argv: ["--model", "gpt-test", "--effort", "low"],
+      factory: () => scripted(reviewer),
+      container: fakeReviewContainer().container,
+      write: (text) => { output += text; },
+    });
+    expect(JSON.parse(output).run_configuration).toBeDefined();
+    expect(existsSync(marker)).toBe(false);
+  });
+
   it("runs a phase on a pool from the routing file, records the member that served it and reports the limited one", async () => {
     const { repo, base } = fixtureRepo();
     const dir = scratch("leveret-pool-");

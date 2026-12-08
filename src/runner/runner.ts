@@ -1401,6 +1401,8 @@ export async function runReview(options: ReviewOptions): Promise<void> {
               rulesRoot: trusted.root,
               memoryRepo: trusted.root,
               runtime: containerRuntime,
+              // custom engines run on the host in the reviewed checkout, so a relative command runs the head's file
+              allowCustomEngines: false,
             }),
           ]);
           const pack = await createEvidencePack({
