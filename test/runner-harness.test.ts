@@ -898,7 +898,8 @@ describe("runReview with a scripted harness", () => {
       } else if (lens) {
         lensPrompts.set(lens, turn.prompt);
         lensTurns.set(lens, { model: turn.options.model, web: turn.options.web ?? "on" });
-        await new Promise((resolve) => setTimeout(resolve, 20));
+        // hold the first lenses until four containers are live, so a slow start under load cannot hide the bound; a serial run never gets there
+        for (let waited = 0; peak < 4 && waited < 3000; waited += 10) await new Promise((resolve) => setTimeout(resolve, 10));
         const candidates = lens === "security" || lens === "local-logic"
           ? [{ id: "C1", file: "src/app.js", line: 3, title: "Off by one", reach: "default", confidence: "sure", scenario: "items [1, 2]", consequence: "total 1, not 3", reasoning: "the bound stops one short" }]
           : [];
