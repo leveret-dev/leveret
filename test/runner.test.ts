@@ -110,10 +110,9 @@ describe("runner configuration and tools", () => {
       expect(() => runtimeConfig({}, { [`LEVERET_RUNNER_${name}`]: "x" })).toThrow(`LEVERET_RUNNER_${name} was removed: pass ${flag}`);
     }
     expect(() => runtimeConfig({ effort: "extreme" }, {})).toThrow(/--effort/);
-    // Each harness takes its own effort levels; Grok and Antigravity check theirs themselves.
-    expect(() => runtimeConfig({ harness: "codex", effort: "max" }, {})).toThrow(/codex takes effort off, minimal, low, medium, high or xhigh, not max/);
-    expect(() => runtimeConfig({ harness: "claude", effort: "minimal" }, {})).toThrow(/claude takes effort low, medium, high, xhigh or max, not minimal/);
-    expect(() => runtimeConfig({ harness: "claude", effort: "off" }, {})).toThrow(/claude takes effort/);
+    // Any level on Leveret's scale loads, whatever the harness takes: harnessEffort maps it at launch.
+    expect(runtimeConfig({ harness: "codex", effort: "max" }, {}).effort).toBe("max");
+    expect(runtimeConfig({ harness: "claude", effort: "minimal" }, {}).effort).toBe("minimal");
     expect(runtimeConfig({ harness: "codex", effort: "off" }, {}).effort).toBe("off");
     expect(runtimeConfig({ harness: "grok", model: "g", effort: "max" }, {}).effort).toBe("max");
     // A routing file names each route's harness and effort, checked there (loadModelRouting), not against the default harness.

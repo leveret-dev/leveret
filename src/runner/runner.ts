@@ -57,11 +57,10 @@ import {
   type PoolMember,
   type RoutedPhase,
   type RoutePool,
-  checkEffortCap,
+  effortCap,
   discoveryAgents,
   EFFORT_LEVELS,
   LEG_PHASES,
-  checkedAgents,
   LENS_STEPS,
   runScheduled,
 } from "./experiment.js";
@@ -116,7 +115,7 @@ import {
   type SpecializedDiscoveryResult,
 } from "./discovery-legs.js";
 import { addUsage, HARNESS_IDS, ZERO_USAGE, type Harness, type HarnessEvent, type ProcessLauncher, type Usage } from "./harness.js";
-import { checkEffort, DEFAULT_HARNESS, modelLabel, HARNESS_LOGIN_VARS, HARNESS_PROVIDER_HOSTS, HARNESS_SETTINGS_DIR, harnessEnv, harnessTelemetry } from "./harness-env.js";
+import { DEFAULT_HARNESS, type Effort, harnessEffort, modelLabel, HARNESS_LOGIN_VARS, HARNESS_PROVIDER_HOSTS, HARNESS_SETTINGS_DIR, harnessEnv, harnessTelemetry } from "./harness-env.js";
 import { ClaudeHarness } from "./harness-claude.js";
 import { CodexHarness } from "./harness-codex.js";
 import { grokConfig, GrokHarness } from "./harness-grok.js";
@@ -211,8 +210,6 @@ export function runtimeConfig(params: RunnerParams, env: Record<string, string |
   if (model === "") throw new Error("--model needs a value: leave it out for the harness's default");
   const effort = params.effort ?? "high";
   if (!EFFORT_LEVELS.includes(effort as ModelRoute["effort"])) throw new Error(`--effort must be one of ${EFFORT_LEVELS.join(", ")}, not ${effort}`);
-  // With a routing file the routes name their own harnesses, and loadModelRouting checks each one's effort.
-  if (!env.LEVERET_MODEL_ROUTING) checkEffort(harness as HarnessId, effort);
   for (const id of HARNESS_IDS) harnessTelemetry(id, env);
   const containerRuntime = params.containerRuntime ?? env.LEVERET_CONTAINER_RUNTIME;
   const mode = discoveryMode(params.discoveryMode ?? env.LEVERET_DISCOVERY_MODE);
@@ -288,7 +285,9 @@ export interface PhaseUsage extends Usage {
   attempt: number;
   harness: HarnessId;
   model: string;
+  /** The route's effort, and the level the harness ran at after the host's cap and the harness's map (`harnessEffort`). */
   effort: ModelRoute["effort"];
+  effectiveEffort: Effort;
   status: "completed" | "interrupted" | "failed" | "missing";
   /** The pool member the attempt ran on: its pool's strategy, its index and account name. */
   strategy: RoutePool["strategy"];
@@ -714,7 +713,7 @@ export interface RunPhaseOptions {
   phase: string;
   prompt: string;
   /** The pool the phase runs on, and how a member gets its runtime and environment (`HarnessPool.member`). */
-  pool: { pool: RoutePool; selector: PoolSelector; open(member: PoolMember): Promise<{ runtime: HarnessRuntime; env: Record<string, string> }> };
+  pool: { pool: RoutePool; selector: PoolSelector; open(member: PoolMember): Promise<{ runtime: HarnessRuntime; env: Record<string, string> }>; maxEffort?: Effort };
   /** The phase's instructions (`buildPhaseInstructions`); they open the turn prompt. */
   instructions: string;
   tools: LeveretTool[];
@@ -813,6 +812,8 @@ export async function runPhase(options: RunPhaseOptions): Promise<unknown> {
     if (options.attemptCounter) options.attemptCounter.count = attempt;
     const member = pool.pool.routes[index]!;
     const route: ModelRoute = routeOf(member);
+    /** The effort the harness runs at: the route's, capped by the host, mapped to a level the harness takes. */
+    const effectiveEffort = harnessEffort(route.harness, route.effort, pool.maxEffort);
     /** Which pool member serves the attempt, by its account's name: never a secret. */
     const served = { strategy: pool.pool.strategy, member: index, ...(member.account ? { account: member.account } : {}) };
     /** Takes the member out and moves the phase on to another, after a rate limit or a failed start. */
@@ -896,6 +897,7 @@ export async function runPhase(options: RunPhaseOptions): Promise<unknown> {
         harness: route.harness,
         model,
         effort: route.effort,
+        effective_effort: effectiveEffort,
         sandbox: "container",
         web: runtime.web,
         prompt_sha256: promptSha,
@@ -910,7 +912,7 @@ export async function runPhase(options: RunPhaseOptions): Promise<unknown> {
         cwd: runtime.run.harness.cwd,
         home: runtime.run.harness.home,
         model: route.model,
-        effort: route.effort,
+        effort: effectiveEffort,
         mcp: {
           ...runtime.mcpCommand,
           env: { LEVERET_MCP_SOCKET: posix.join(harnessMcpDir, socket), LEVERET_MCP_TOKEN: mcp.token },
@@ -985,7 +987,7 @@ export async function runPhase(options: RunPhaseOptions): Promise<unknown> {
       await mcp.close();
       const usage: Usage = terminal?.usage ?? { ...ZERO_USAGE };
       const status = terminal?.status ?? "missing";
-      options.usage.push({ phase: options.phase, attempt, harness: route.harness, model, effort: route.effort, status, ...served, ...usage });
+      options.usage.push({ phase: options.phase, attempt, harness: route.harness, model, effort: route.effort, effectiveEffort, status, ...served, ...usage });
       await options.audit?.record("provider", "response_metadata", {
         harness: route.harness,
         model,
@@ -1046,7 +1048,7 @@ export interface LensOptions {
 
 /** One step's record: the route (and pool member) that served it, its web policy, and how long and how much it took. */
 interface StepRecord {
-  route: ModelRoute & { strategy?: RoutePool["strategy"]; member?: number; account?: string };
+  route: ModelRoute & { effectiveEffort?: Effort; strategy?: RoutePool["strategy"]; member?: number; account?: string };
   web: { web: Web; source: string };
   duration_ms: number;
   usage: Usage;
@@ -1090,8 +1092,8 @@ export async function runLenses(options: LensOptions): Promise<LensResult> {
   const served = (phase: string, agent: string): StepRecord["route"] => {
     const last = options.usage.findLast((item) => item.phase === phase);
     if (!last) return options.route(agent);
-    const { harness, model, effort, strategy, member, account } = last;
-    return { harness, model, effort, strategy, member, ...(account ? { account } : {}) };
+    const { harness, model, effort, effectiveEffort, strategy, member, account } = last;
+    return { harness, model, effort, effectiveEffort, strategy, member, ...(account ? { account } : {}) };
   };
   const lensSubmission = zodPhaseSubmission(lensReportSchema, parseLensReport);
   const prewalkSubmission = zodPhaseSubmission(prewalkSchema, prewalkList);
@@ -1330,15 +1332,13 @@ export async function runReview(options: ReviewOptions): Promise<void> {
     env.LEVERET_MODEL_ROUTING,
     env.LEVERET_MODEL_ROUTING_SHA256,
     { harness: runtime.harness, model: runtime.model, effort: runtime.effort },
-    checkedAgents(runtime.discoveryMode),
   );
   if (runtime.discoveryMode === "single" && routing.config.mode === "routed") throw new Error("per-phase model routing requires specialized/v1 or lenses/v1 discovery");
   const unrouted = runtime.discoveryMode === LENS_DISCOVERY.id ? LENS_STEPS.filter((step) => !routing.pools[step]) : [];
   if (unrouted.length) {
     throw new Error(`lenses/v1 needs a route for ${unrouted.join(" and ")}: ${runtime.harness} has no small model Leveret knows for them; route them in the model routing file or review.routes`);
   }
-  // every member of the pools the mode can launch, and the legs' as before: a lens's default route never holds a leg review back
-  checkEffortCap(Object.fromEntries(checkedAgents(runtime.discoveryMode).flatMap((agent) => phaseRoutes(routing, agent).map((route, index) => [`${agent}#${index + 1}`, route]))), env.LEVERET_MAX_EFFORT);
+  const maxEffort = effortCap(env.LEVERET_MAX_EFFORT);
   /** Each agent's pool (strategy and members, accounts by name); which member served each attempt is in the usage record. */
   const { pools, accounts } = reviewPools(routing, env);
   // The host's pool state, shared with every other review on the host.
@@ -1629,7 +1629,7 @@ export async function runReview(options: ReviewOptions): Promise<void> {
     /** Runs a phase as `agent`: on its pool, in the runtime of the member's harness and the agent's web policy, or within container scope `key`. */
     const phaseRun = async (phase: string, agent: RoutedPhase, extra: Omit<RunPhaseOptions, "phase" | "pool" | "metrics" | "usage" | "harnessTools" | "deadlineMs" | "audit">, key?: string) => runPhase({
       phase,
-      pool: { pool: pools[agent]!, selector, open: (member: PoolMember) => pool!.member(member, web[agent]!.web, key) },
+      pool: { pool: pools[agent]!, selector, open: (member: PoolMember) => pool!.member(member, web[agent]!.web, key), maxEffort },
       metrics,
       usage,
       harnessTools,
@@ -1639,11 +1639,11 @@ export async function runReview(options: ReviewOptions): Promise<void> {
     });
     const prior = env.LEVERET_PRIOR ? await readFile(env.LEVERET_PRIOR, "utf8") : "";
     /** The member that served the phase's last session, or the agent's first route when the phase never ran (a lens review with nothing to verify). */
-    const servedBy = (phase: string, agent?: RoutedPhase): ModelRoute & { strategy?: string; member?: number; account?: string } => {
+    const servedBy = (phase: string, agent?: RoutedPhase): ModelRoute & { effectiveEffort?: Effort; strategy?: string; member?: number; account?: string } => {
       const last = usage.findLast((item) => item.phase === phase);
       if (!last) return routing.routes[agent!]!;
-      const { harness, model, effort, strategy, member, account } = last;
-      return { harness, model, effort, strategy, member, ...(account ? { account } : {}) };
+      const { harness, model, effort, effectiveEffort, strategy, member, account } = last;
+      return { harness, model, effort, effectiveEffort, strategy, member, ...(account ? { account } : {}) };
     };
     const changedFiles = runtime.discoveryMode === "single" ? evidencePack.files.map((file) => file.path) : evidence.manifest.files.map((file) => file.path);
     let specialized: SpecializedDiscoveryResult | undefined;

@@ -4,7 +4,7 @@ import { isAbsolute, resolve } from "node:path";
 import { z } from "zod";
 import { pathIsInside } from "../path.js";
 import { HARNESS_IDS } from "./harness.js";
-import { checkEffort, HARNESS_LOGIN_VARS, SMALL_MODELS } from "./harness-env.js";
+import { EFFORT_LEVELS, HARNESS_LOGIN_VARS, SMALL_MODELS, type Effort } from "./harness-env.js";
 import { LENS_NAMES } from "./lenses.js";
 
 export const DISCOVERY_SCHEDULERS = ["serial/v1", "bounded-concurrent/v1"] as const;
@@ -14,7 +14,7 @@ export interface DiscoveryScheduler { id: DiscoverySchedulerId; concurrency_boun
 export const MAX_DISCOVERY_CONCURRENCY = 16;
 
 const sha256 = z.string().regex(/^[a-f0-9]{64}$/);
-const effort = z.enum(["off", "minimal", "low", "medium", "high", "xhigh", "max"]);
+const effort = z.enum(EFFORT_LEVELS);
 
 /** A route names the harness that runs the phase; the harness implies the model provider. Without a model, the harness runs its own default. */
 export const routeSchema = z.object({ harness: z.enum(HARNESS_IDS), model: z.string().min(1).optional(), effort }).strict();
@@ -93,24 +93,16 @@ export type ModelRoute = z.infer<typeof routeSchema>;
 export function discoveryAgents(mode: string): readonly RoutedPhase[] {
   return mode === "single" ? ["verifier"] : mode === "lenses/v1" ? [...LENS_NAMES, ...LENS_STEPS, "verifier"] : LEG_PHASES;
 }
-/** The agents whose routes a review holds to the harness's efforts and the host's cap: the legs as before, but in lens mode only what it launches. */
-export function checkedAgents(mode: string): readonly RoutedPhase[] {
-  return mode === "lenses/v1" ? discoveryAgents(mode) : LEG_PHASES;
-}
 export type ModelRoutingConfig = z.infer<typeof routingSchema>;
 
-/** Effort levels, least first. */
-export const EFFORT_LEVELS = effort.options;
+export { EFFORT_LEVELS };
 
-/** The host's effort cap (`LEVERET_MAX_EFFORT`): no route may think harder than it. */
-export function checkEffortCap(routes: Record<string, ModelRoute>, cap: string | undefined): void {
+/** The host's effort cap (`LEVERET_MAX_EFFORT`), which every route is held to at launch (`harnessEffort`). */
+export function effortCap(cap: string | undefined): Effort | undefined {
   // unset is no cap; a blank value is a typo, refused like any other unknown level
-  if (cap === undefined) return;
-  const limit = EFFORT_LEVELS.indexOf(cap as ModelRoute["effort"]);
-  if (limit < 0) throw new Error(`LEVERET_MAX_EFFORT must be one of ${EFFORT_LEVELS.join(", ")}, not ${cap}`);
-  for (const [phase, route] of Object.entries(routes)) {
-    if (EFFORT_LEVELS.indexOf(route.effort) > limit) throw new Error(`${phase} effort ${route.effort} is above the host's maximum effort ${cap}`);
-  }
+  if (cap === undefined) return undefined;
+  if (!EFFORT_LEVELS.includes(cap as Effort)) throw new Error(`LEVERET_MAX_EFFORT must be one of ${EFFORT_LEVELS.join(", ")}, not ${cap}`);
+  return cap as Effort;
 }
 
 export function discoveryScheduler(value: string | undefined, boundValue: string | undefined, fallback: DiscoverySchedulerId = "serial/v1"): DiscoveryScheduler {
@@ -191,8 +183,6 @@ export async function loadModelRouting(
   path: string | undefined,
   expectedSha256: string | undefined,
   fallback: ModelRoute,
-  /** The agents the discovery mode launches: only their routes are checked, so an unused fallback never fails a review. */
-  agents: readonly string[] = ROUTED_PHASES,
 ): Promise<LoadedRouting> {
   if (Boolean(path) !== Boolean(expectedSha256)) throw new Error("model routing path and SHA-256 must be supplied together");
   let config: ModelRoutingConfig;
@@ -226,13 +216,7 @@ export async function loadModelRouting(
     if (pool) pools[step] = pool;
   }
   const routes = Object.fromEntries(Object.entries(pools).map(([phase, pool]) => [phase, routeOf(pool!.routes[0]!)])) as Record<RoutedPhase, ModelRoute>;
-  const loaded = { config, sha256: actualSha256, source, routes, pools, accounts: config.accounts ?? {} };
-  for (const phase of agents) {
-    for (const route of phaseRoutes(loaded, phase)) {
-      try { checkEffort(route.harness, route.effort); } catch (error) { throw new Error(`model routing route ${phase}: ${(error as Error).message}`); }
-    }
-  }
-  return loaded;
+  return { config, sha256: actualSha256, source, routes, pools, accounts: config.accounts ?? {} };
 }
 
 const identitiesSchema = z.object({

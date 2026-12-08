@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { ALWAYS_RUN, engineReportsText, LENS_NAMES, LENS_SET, lensBrief, lensFindings, lensRole, loadLensSet, parseMerge, parseProbe, parseSelection, PREWALK_NOTICE, prewalkList, probeSlices, type LensReport, type MergedEntry } from "../src/runner/lenses.js";
-import { checkedAgents, loadModelRouting } from "../src/runner/experiment.js";
+import { loadModelRouting } from "../src/runner/experiment.js";
 
 function lensDir(files: Record<string, string>): string {
   const dir = mkdtempSync(join(tmpdir(), "leveret-lenses-"));
@@ -65,15 +65,6 @@ describe("the pre-walk", () => {
     // a misspelt lens would otherwise run silently on the default route
     const legs = Object.fromEntries(["correctness", "test-honesty", "contract-operability", "verifier"].map((leg) => [leg, pool(claude)]));
     await expect(file({ mode: "routed", routes: { ...legs, secuirty: pool(claude) } })).rejects.toThrow("unknown agent secuirty");
-    // a fallback no agent of the mode runs on is not checked: Codex takes no "max", but specialized/v1 never launches a lens
-    const routed = async (agents?: readonly string[]) => {
-      const path = join(mkdtempSync(join(tmpdir(), "leveret-routing-")), "routing.json");
-      const body = JSON.stringify({ schema: "leveret.model-routing/v3", mode: "routed", routes: legs });
-      writeFileSync(path, body);
-      return loadModelRouting(process.cwd(), path, createHash("sha256").update(body).digest("hex"), { harness: "codex", model: "m", effort: "max" as never }, agents);
-    };
-    await expect(routed(checkedAgents("specialized/v1"))).resolves.toBeDefined();
-    await expect(routed(checkedAgents("lenses/v1"))).rejects.toThrow("model routing route architecture: codex takes effort");
   });
 });
 

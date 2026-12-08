@@ -4,13 +4,11 @@ import { join } from "node:path";
 import { parse } from "yaml";
 import { z } from "zod";
 import { HARNESS_IDS } from "../runner/harness.js";
-import { checkEffort } from "../runner/harness-env.js";
 import {
   accountIssues,
   accountSchema,
-  checkedAgents,
-  checkEffortCap,
   discoveryAgents,
+  effortCap,
   EFFORT_LEVELS,
   LEG_PHASES,
   LENS_STEPS,
@@ -196,17 +194,6 @@ export async function loadServerConfig(path: string, processEnv: NodeJS.ProcessE
     throw new Error(`${path}: lenses/v1 needs review.routes for ${unrouted.join(" and ")}: ${runtime.harness} has no small model Leveret knows for them`);
   }
   const active = discoveryAgents(runtime.discoveryMode);
-  // Every member a review may run on: the named pools, and the pools of the agents this mode launches.
-  const checked = [...new Set([...Object.keys(named ?? {}), ...checkedAgents(runtime.discoveryMode)])];
-  for (const phase of checked) {
-    for (const member of pools[phase]?.routes ?? []) {
-      try {
-        checkEffort(member.harness, member.effort);
-      } catch (error) {
-        throw new Error(`${path}: review.routes.${phase}: ${(error as Error).message}`);
-      }
-    }
-  }
   let routing: LoadedConfig["routing"] = null;
   if (named) {
     const used = [...new Set(Object.values(named).flatMap((pool) => pool!.routes.flatMap((member) => member.account ?? [])))].sort();
@@ -222,8 +209,7 @@ export async function loadServerConfig(path: string, processEnv: NodeJS.ProcessE
   // Antigravity keeps its web tools whatever the policy: the runner refuses it for an agent without web access.
   const webless = active.find((phase) => runtime.web[phase].web === "off" && pools[phase]?.routes.some((route) => route.harness === "antigravity"));
   if (webless) throw new Error(`${path}: ${webless} runs on antigravity, which cannot run without web access`);
-  const all = checkedAgents(runtime.discoveryMode).flatMap((phase) => (pools[phase]?.routes ?? []).map((member, index, list) => [list.length > 1 ? `${phase} route ${index + 1}` : phase, member] as const));
-  checkEffortCap(Object.fromEntries(all), effective.LEVERET_MAX_EFFORT);
+  effortCap(effective.LEVERET_MAX_EFFORT);
   return { path, sha256: createHash("sha256").update(body).digest("hex"), env, route, routing };
 }
 

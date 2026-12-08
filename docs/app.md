@@ -330,7 +330,7 @@ review:
   harness: codex
   model: gpt-6.2-sol
   effort: medium
-  maxEffort: medium              # no phase may think harder, whatever its route says
+  maxEffort: medium              # no phase thinks harder, whatever its route says
   discovery: { mode: specialized/v1, scheduler: bounded-concurrent/v1, concurrency: 3 }
   web: on
   webAgents: { correctness: off }
@@ -372,11 +372,16 @@ accounts:                        # where each secret lives, never the secret its
   stay apart; the App's acknowledgement and effective-configuration record, written before the
   runner starts, say `harness default`. Lens selection and the pre-walk still default to the harness's small
   model (`haiku` on Claude Code, `gpt-6-luna` on Codex).
-- **Maximum effort.** `review.maxEffort` (`LEVERET_MAX_EFFORT`) caps the effort of every agent
-  the discovery mode runs, on its own pool or the default route, every member of a pool alike: the four legs in `single` and
-  `specialized/v1`; every lens, `select`, `prewalk` and the verifier in `lenses/v1`. A route for
-  an agent the mode never runs is not held to it. A file that breaks the cap does not load, and
-  the runner also refuses a review that would exceed it.
+- **Maximum effort.** `review.maxEffort` (`LEVERET_MAX_EFFORT`) caps the effort of every agent,
+  on its own pool or the default route, every member of a pool alike: a route above it runs at
+  the cap. Only a value off Leveret's scale (`off`, `minimal`, `low`, `medium`, `high`, `xhigh`,
+  `max`) is refused.
+- **Effort per harness.** After the cap, the runner maps each route's effort to the nearest
+  level its harness takes, never above it unless the harness takes nothing that low: Codex
+  takes `off` to `xhigh` (so `max` runs at `xhigh`), Claude Code `low` to `max` (so `off` and
+  `minimal` run at `low`), Grok Build and Antigravity `low` to `xhigh`. Each attempt in the run
+  configuration's `usage.attempts`, and the audit's `request_metadata`, records the route's
+  `effort` and the level the harness ran at (`effectiveEffort`, `effective_effort`).
 - **Routes are pools.** Every route is a `strategy` and a list of `routes` (members), each a
   harness, optional model, effort and optional account; a phase without an entry runs on the default
   harness, model and effort as a one-member pool. The strategy picks the member for each
@@ -416,7 +421,7 @@ configuration file's `review.harness`, `review.model` and `review.effort` as the
 | --- | --- | --- |
 | `--harness` | none | `codex` (`claude`, `codex`, `grok`, `antigravity`) |
 | `--model` | none | the harness's own default model |
-| `--effort` | none | `high` (Codex: `off`, `minimal` to `xhigh`; Claude Code: `low` to `max`) |
+| `--effort` | none | `high` (`off`, `minimal`, `low`, `medium`, `high`, `xhigh` or `max`, mapped to the harness's nearest level) |
 | `--max-time` | `LEVERET_RUNNER_MAX_TIME` | `30m` per phase |
 | `--container-runtime` | `LEVERET_CONTAINER_RUNTIME` | detected: `podman`, then `docker` |
 | none | `LEVERET_CLAUDE_AUTOUPDATE`, `LEVERET_CODEX_AUTOUPDATE`, `LEVERET_GROK_AUTOUPDATE`, `LEVERET_ANTIGRAVITY_AUTOUPDATE` | `never`; `hourly` or `daily` makes the App server run `leveret-harness install <harness>` on that interval (any other value refuses to start) |
@@ -581,7 +586,7 @@ Discovery mode is host-owned: only `single` and opt-in `specialized/v1` and
 default, `bounded-concurrent/v1` the lenses default; `bounded-concurrent/v1` uses a bound from one through sixteen and invokes
 the same required legs once with stable output order. Routing config must remain
 outside the reviewed checkout, match its declared SHA-256, and name a known
-harness and effort for every route before any call. Repository or
+harness and an effort on Leveret's scale for every route before any call. Repository or
 work-item data cannot select any of these variables. Specialized discovery,
 concurrency, and routing remain experiments until the frozen parity decision
 passes.
