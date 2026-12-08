@@ -5,6 +5,8 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { ALWAYS_RUN, engineReportsText, LENS_NAMES, LENS_SET, lensBrief, lensFindings, lensRole, loadLensSet, parseMerge, parseProbe, parseSelection, PREWALK_NOTICE, prewalkList, probeSlices, type LensReport, type MergedEntry } from "../src/runner/lenses.js";
 import { loadModelRouting } from "../src/runner/experiment.js";
+import { ZERO_USAGE } from "../src/runner/harness.js";
+import { runLenses, type PhaseUsage } from "../src/runner/runner.js";
 
 function lensDir(files: Record<string, string>): string {
   const dir = mkdtempSync(join(tmpdir(), "leveret-lenses-"));
@@ -202,5 +204,33 @@ describe("merge and probe", () => {
       .toEqual([{ file: "src/a.ts", verdict: "considered-fine" }, { file: "src/b.ts", verdict: "not-examined", note: "not examined by the security lens" }]);
     // a file whose findings were all priced is not called fine
     expect(lensFindings(entries, [row("M1", "declinable", "src/b.ts"), row("M2", "disclosed", "src/a.ts"), row("M3", "confirmed", "src/a.ts", "Low")], hunks, ["src/a.ts", "src/b.ts"]).priced).toEqual(new Set(["src/b.ts"]));
+  });
+});
+
+describe("lens summary", () => {
+  it("names every route the probe slices ran on, with their tokens", async () => {
+    const usage: PhaseUsage[] = [];
+    const entries = Array.from({ length: 21 }, (_, index) => ({ id: `M${index + 1}`, file: "src/app.js", line: 3, title: "Off by one", scenario: "s", consequence: "c", reach: "default", confidence: "sure", sources: [{ lens: "security", candidate: "C1" }] }));
+    const ran = (phase: string, model: string) => usage.push({ ...ZERO_USAGE, input: 10, phase, attempt: 1, harness: "codex", model, effort: "high", effectiveEffort: "high", status: "completed", strategy: "round-robin", member: model === "a" ? 0 : 1 });
+    const result = await runLenses({
+      brief: "b", selectionBrief: "b", tools: [], engineTools: [], scheduler: { id: "serial/v1", concurrency_bound: 1 }, usage,
+      route: () => ({ harness: "codex", model: "a", effort: "high" }),
+      web: () => ({ web: "on", source: "default" }),
+      run: async (phase) => {
+        if (phase === "select" || phase.startsWith("prewalk-")) throw new Error("not in this test");
+        if (phase.startsWith("lens-")) return { candidates: phase === "lens-security" ? [{ id: "C1" }] : [], report: "r" };
+        ran(phase, phase === "probe-M21-M21" ? "b" : "a");
+        if (phase === "merge") return entries;
+        const [first, last] = phase.slice("probe-".length).split("-").map((id) => Number(id.slice(1)));
+        return entries.slice(first! - 1, last).map(({ id }) => ({ id, verdict: "refuted", impact: "Low", reach: "default", file: "src/app.js", line: 3, title: "t", evidence: "e" }));
+      },
+      release: async () => {},
+      changedFiles: ["src/app.js"],
+      hunks: new Map([["src/app.js", [[1, 9]]]]),
+      prior: "",
+    });
+    const outcome = (lens: string) => result.coverage.find((row) => row.lens === lens)!.outcome;
+    expect(outcome("merge")).toMatch(/^21 entries from 1 candidates in \d+s; codex\/a at high effort; web on; 10 tokens$/);
+    expect(outcome("probe")).toMatch(/^21 rows in 2 sessions, \d+s; codex\/a at high effort, codex\/b at high effort; web on; 20 tokens$/);
   });
 });

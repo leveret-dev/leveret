@@ -1334,14 +1334,14 @@ describe("runReview with a scripted harness", () => {
         if (reply.isError) throw new Error(reply.text);
       } else if (turn.prompt.includes("## Your entries: M1 to M1")) {
         stages.push("probe");
-        stageModels.set("probe", turn.options.model);
+        stageModels.set("probe", `${turn.options.model} web ${turn.options.web ?? "on"}`);
         probePrompt = turn.prompt;
         toolLists.set("probe", await turn.listTools());
         const reply = await turn.call("leveret_submit_phase", { rows: [{ id: "M1", verdict: "confirmed", impact: "High", reach: "default", file: "src/app.js", line: 3, title: "Off by one", evidence: "read the loop bound" }] });
         if (reply.isError) throw new Error(reply.text);
       } else if (turn.prompt.includes("## Lens reports")) {
         stages.push("merge");
-        stageModels.set("merge", turn.options.model);
+        stageModels.set("merge", `${turn.options.model} web ${turn.options.web ?? "on"}`);
         toolLists.set("merge", await turn.listTools());
         lensRunsAtMerge = fake.runs.filter(existsSync);
         // a merge that drops a candidate is refused, and the reviewer completes it
@@ -1364,7 +1364,7 @@ describe("runReview with a scripted harness", () => {
     let output = "";
     await runReview({
       runtimeDir: scratch("leveret-runner-runtime-"),
-      env: { PATH: process.env.PATH, LEVERET_REPO: repo, LEVERET_BASE: base, CODEX_API_KEY: "test-key", LEVERET_PRIOR: priorFile, LEVERET_WEB_AGENTS: "security=off", LEVERET_MODEL_ROUTING: routingFile, LEVERET_MODEL_ROUTING_SHA256: createHash("sha256").update(readFileSync(routingFile)).digest("hex") },
+      env: { PATH: process.env.PATH, LEVERET_REPO: repo, LEVERET_BASE: base, CODEX_API_KEY: "test-key", LEVERET_PRIOR: priorFile, LEVERET_WEB_AGENTS: "security=off,verifier=off,merge=on", LEVERET_MODEL_ROUTING: routingFile, LEVERET_MODEL_ROUTING_SHA256: createHash("sha256").update(readFileSync(routingFile)).digest("hex") },
       argv: ["--discovery-mode", "lenses/v1", "--discovery-concurrency", "4", "--model", "gpt-test", "--effort", "low"],
       factory: () => harness,
       container: fake.container,
@@ -1388,12 +1388,12 @@ describe("runReview with a scripted harness", () => {
     expect([...lensTurns.keys()].sort()).toEqual([...selected].sort());
     expect(peak).toBe(4);
     expect(stages).toEqual(["merge", "probe", "verify"]);
-    // the merge and the probe ran on their own routes; the verifier on its own
-    expect(Object.fromEntries(stageModels)).toEqual({ merge: "merge-model", probe: "probe-model" });
+    // the merge and the probe ran on their own routes; the probe took the verifier's web setting, the merge its own
+    expect(Object.fromEntries(stageModels)).toEqual({ merge: "merge-model web on", probe: "probe-model web off" });
     expect(result.run_configuration.model_routing.routes).toMatchObject({ merge: { model: "merge-model" }, probe: { model: "probe-model" }, verifier: { model: "gpt-test" } });
-    expect(result.run_configuration.web).toMatchObject({ merge: { web: "on" }, probe: { web: "on" } });
-    expect(result.coverage.lenses.find((lens: { lens: string }) => lens.lens === "merge").outcome).toMatch(/^1 entries from 2 candidates in \d+s; codex\/merge-model at low effort; web on; \d+ tokens$/);
-    expect(result.coverage.lenses.find((lens: { lens: string }) => lens.lens === "probe").outcome).toMatch(/^1 rows in 1 sessions, \d+s; codex\/probe-model at low effort; web on; \d+ tokens$/);
+    expect(result.run_configuration.web).toMatchObject({ merge: { web: "on", source: "env" }, probe: { web: "off", source: "env" } });
+    expect(result.coverage.lenses.find((lens: { lens: string }) => lens.lens === "merge").outcome).toMatch(/^1 entries from 2 candidates in \d+s; codex\/merge-model at low effort; web on; 1060 tokens$/);
+    expect(result.coverage.lenses.find((lens: { lens: string }) => lens.lens === "probe").outcome).toMatch(/^1 rows in 1 sessions, \d+s; codex\/probe-model at low effort; web off; 1060 tokens$/);
     // the probe, the lenses' publication gate, sees the open threads, so it does not post one of them again
     expect(probePrompt).toContain("## Already posted on this PR (open review threads)");
     expect(probePrompt).toContain('"threadId":"T1"');

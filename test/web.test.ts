@@ -69,6 +69,8 @@ describe("web policy", () => {
     const operator = operatorWeb({}, {});
     expect(() => narrowWeb(operator, { web: false })).toThrow(/\.leveret\.yml review\.web must be on or off, not false/);
     expect(() => narrowWeb(operator, { webAgents: { review: "off" } })).toThrow(/\.leveret\.yml review\.webAgents: unknown agent review/);
+    // a misspelt name is refused whatever its value, so it cannot hide an intended setting
+    expect(() => narrowWeb(operator, { webAgents: { verifier: "off", porbe: "on" } })).toThrow(/\.leveret\.yml review\.webAgents: unknown agent porbe/);
     expect(() => narrowWeb(operator, { webAgents: ["verifier"] })).toThrow(/\.leveret\.yml review\.webAgents must map agents to on or off/);
   });
 });

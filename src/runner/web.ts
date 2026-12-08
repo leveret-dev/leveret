@@ -60,12 +60,12 @@ export function narrowWeb(policy: WebPolicy, review: { web?: unknown; webAgents?
   if (review.web !== undefined && web(review.web, ".leveret.yml review.web") === "off") for (const name of WEB_AGENTS) off.add(name);
   if (review.webAgents !== undefined) {
     if (!review.webAgents || typeof review.webAgents !== "object" || Array.isArray(review.webAgents)) throw new Error(".leveret.yml review.webAgents must map agents to on or off");
-    const named = review.webAgents as Record<string, unknown>;
-    for (const [name, value] of Object.entries(named)) {
+    for (const [name, value] of Object.entries(review.webAgents)) {
       const what = ".leveret.yml review.webAgents";
-      if (web(value, what) === "off") off.add(agent(name, what));
+      const named = agent(name, what);
+      if (web(value, what) === "off") off.add(named);
     }
-    if (off.has("verifier")) for (const step of VERIFIER_STEPS) if (!(step in named)) off.add(step);
+    if (off.has("verifier")) for (const step of VERIFIER_STEPS) if (!(step in review.webAgents)) off.add(step);
   }
   return Object.fromEntries(WEB_AGENTS.map((name) => [name,
     off.has(name) && policy[name].web === "on" ? { web: "off", source: ".leveret.yml" } : policy[name],

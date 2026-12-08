@@ -1270,7 +1270,7 @@ export async function runLenses(options: LensOptions): Promise<LensResult> {
     {
       lens: "probe",
       outcome: entries.length === 0 ? "skipped: no entries"
-        : `${rows.length} rows in ${probed.outputs.length} sessions, ${seconds(probed.wall_duration_ms)}; ${by(served(probePhases.at(-1)!, "probe"))}; web ${options.web("probe").web}; ${tokens(probeUsage)} tokens`,
+        : `${rows.length} rows in ${probed.outputs.length} sessions, ${seconds(probed.wall_duration_ms)}; ${[...new Set(probePhases.map((phase) => by(served(phase, "probe"))))].join(", ")}; web ${options.web("probe").web}; ${tokens(probeUsage)} tokens`,
     },
   ];
   return {

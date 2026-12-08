@@ -336,7 +336,7 @@ review:
   discovery: { mode: specialized/v1, scheduler: bounded-concurrent/v1, concurrency: 3 }
   web: on
   webAgents: { correctness: off }
-  routes:                        # each a pool; specialized/v1 or lenses/v1 (a lens, select, prewalk, merge and probe are phases too); unlisted phases use the default route
+  routes:                        # each a pool; specialized/v1 or lenses/v1 (a lens, select, prewalk, merge and probe are phases too); unlisted phases use the default route (merge and probe: the verifier's)
     verifier:
       strategy: failover         # failover, round-robin or load-balance
       routes:                    # at least one
