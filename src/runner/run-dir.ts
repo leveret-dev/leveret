@@ -1,4 +1,5 @@
-import { mkdir, mkdtemp, rm, stat, writeFile } from "node:fs/promises";
+import { copyFile, lstat, mkdir, mkdtemp, rm, stat, writeFile } from "node:fs/promises";
+import { run, safeChildEnvironment } from "../exec.js";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import type { Harness } from "./harness.js";
@@ -46,6 +47,51 @@ export interface PrepareRunOptions {
   web?: "on" | "off";
   /** The tools volume's toolchains the container has (`availableToolchains`), which the standing instructions name. */
   toolchains?: readonly string[];
+  /** The reviewed change, for Claude Code's `work/change/` (`changeRepo`). */
+  change?: { base: string; head: string };
+}
+
+/** Where `changeRepo` puts the change as a branch, relative to `work/`. */
+export const CHANGE_REPO = "change";
+
+/**
+ * Claude Code's bundled `security-review` skill reviews "the pending changes on the current branch": it runs git in
+ * its working directory against `origin/HEAD`, which the read-only checkout need not have, nor at the base. So
+ * `work/change/.git` is a repository of Leveret's own (read-only in the container, owned by the harness user, so git's
+ * ownership check passes even where the checkout's fails): HEAD at the head, `origin/HEAD` at the base, the checkout's
+ * objects through `alternates` and its shallow list, an index of the head's tree, and the checkout as its work
+ * tree. Nothing is written to the checkout, and no file of its `.git` is copied but a regular `shallow`. A checkout
+ * whose `.git` is not a directory (a linked worktree) keeps its objects outside the mount, so it gets none: the
+ * skill then fails and the lens says so.
+ */
+async function changeRepo(work: string, checkout: string, change: { base: string; head: string }): Promise<void> {
+  if (![change.base, change.head].every((sha) => /^[0-9a-f]{40}([0-9a-f]{24})?$/.test(sha))) throw new Error("the change's base and head must be full commit IDs");
+  if (change.base.length !== change.head.length) throw new Error("the change's base and head must use one object format");
+  const source = join(checkout, ".git");
+  if (!(await lstat(source).catch(() => undefined))?.isDirectory()) return;
+  const git = join(work, CHANGE_REPO, ".git");
+  await mkdir(join(git, "objects", "info"), { recursive: true });
+  await mkdir(join(git, "refs", "remotes", "origin"), { recursive: true });
+  // Relative paths: alternates from objects/, core.worktree from the git directory, so they hold on the host and in the container alike.
+  const sha256 = change.head.length === 64 ? "\n[extensions]\n\tobjectformat = sha256" : "";
+  await writeFile(join(git, "config"), `[core]\n\trepositoryformatversion = ${sha256 ? 1 : 0}\n\tbare = false\n\tworktree = ../../project${sha256}\n`);
+  await writeFile(join(git, "HEAD"), `${change.head}\n`);
+  await writeFile(join(git, "refs", "remotes", "origin", "HEAD"), `${change.base}\n`);
+  const shallow = join(source, "shallow");
+  if ((await lstat(shallow).catch(() => undefined))?.isFile()) await copyFile(shallow, join(git, "shallow"));
+  // The head's tree as the index, so the skill's `git status` shows the checkout as it is. It has no stat data: git in
+  // the container hashes the files when it compares them, under no config but this repository's (no filter runs).
+  // The host's git reads only objects, under no config of the host's either, with the checkout's own objects as its
+  // alternate.
+  const env = { ...safeChildEnvironment(), GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_ALTERNATE_OBJECT_DIRECTORIES: join(source, "objects") };
+  const read = await run("git", ["--git-dir", git, "read-tree", change.head], work, { timeoutMs: 120_000, env });
+  // written after the host's git ran: work/project is only a mount point on the host
+  await writeFile(join(git, "objects", "info", "alternates"), "../../../project/.git/objects\n");
+  // the lens says so when the skill fails; the other phases need no work/change
+  if (read.code !== 0) {
+    process.stderr.write(`leveret-runner: no work/${CHANGE_REPO} for Claude Code's security review: git read-tree ${read.timedOut ? "timed out" : `exited ${read.code}`}: ${read.stderr.trim().slice(0, 500)}\n`);
+    await rm(join(work, CHANGE_REPO), { recursive: true, force: true });
+  }
 }
 
 /** The command an agent runs for a toolchain `availableToolchains` names. */
@@ -89,6 +135,7 @@ async function directory(path: string, what: string): Promise<string> {
  * <run>/work/AGENTS.md       Leveret's standing instructions for Codex
  * <run>/work/project/        the checkout bind mount point
  * <run>/work/docs/<name>/    local documentation
+ * <run>/work/change/.git/    Claude Code only: the change as a branch (`changeRepo`)
  * <run>/mcp/mcp.sock         Leveret's MCP server (container: /run/leveret/mcp.sock)
  * ```
  *
@@ -139,6 +186,7 @@ export async function prepareRun(options: PrepareRunOptions): Promise<RunDir> {
     // In the container these are mount points; read-only mounts cannot create them, so they exist up front.
     await mkdir(join(home, "work"));
     await mkdir(join(work, "project"));
+    if (options.harness === "claude" && options.change) await changeRepo(work, checkout, options.change);
     if (Object.keys(docs).length) {
       await mkdir(join(work, "docs"));
       for (const name of Object.keys(docs)) await mkdir(join(work, "docs", name));

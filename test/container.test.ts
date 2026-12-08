@@ -157,6 +157,73 @@ describe("prepareRun", () => {
     expect((await stat(join(run.home, ANTIGRAVITY_TMPDIR))).isDirectory()).toBe(true);
   });
 
+  /** A two-commit checkout (`app.py` changed) and a Claude run with its work/project mount point replaced by a symlink to it. */
+  async function changeRun(format = "sha1", prepare?: (git: (...args: string[]) => string, checkout: string) => void) {
+    const checkout = await mkdtemp(join(tmpdir(), "leveret-checkout-"));
+    const git = (...args: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...args], { cwd: checkout, encoding: "utf8" }).trim();
+    git("init", "-q", "-b", "main", `--object-format=${format}`);
+    writeFileSync(join(checkout, "app.py"), "import os\n");
+    git("add", "-A");
+    git("commit", "-qm", "base");
+    const base = git("rev-parse", "HEAD");
+    writeFileSync(join(checkout, "app.py"), "import os\nos.system(input())\n");
+    git("commit", "-qam", "head");
+    const head = git("rev-parse", "HEAD");
+    prepare?.(git, checkout);
+    const refs = git("for-each-ref");
+    const run = await prepareRun({ harness: "claude", checkout, change: { base, head } });
+    runs.push(run);
+    expect((await readdir(run.work)).sort()).toEqual(["change", "project"]);
+    // The container mounts the checkout at work/project; here a symlink stands in for the mount.
+    execFileSync("rmdir", [join(run.work, "project")]);
+    symlinkSync(checkout, join(run.work, "project"));
+    const change = (...args: string[]) => execFileSync("git", args, { cwd: join(run.work, "change"), encoding: "utf8", env: { PATH: process.env.PATH, HOME: run.home } }).trim();
+    return { checkout, git, base, head, refs, run, change };
+  }
+
+  it("gives Claude Code the change as a branch in work/change, writing nothing to the checkout", async () => {
+    const { checkout, git, base, head, refs, run, change } = await changeRun();
+    // The skill's own commands: origin/HEAD is the base, and the work tree is the checkout, clean.
+    expect(change("rev-parse", "origin/HEAD", "HEAD")).toBe(`${base}\n${head}`);
+    expect(change("diff", "--name-only", "origin/HEAD...")).toBe("app.py");
+    expect(change("diff", "origin/HEAD...")).toContain("+os.system(input())");
+    expect(change("log", "--format=%s", "origin/HEAD...")).toBe("head");
+    expect(change("status", "--porcelain")).toBe("");
+    expect(git("for-each-ref")).toBe(refs);
+    expect(git("status", "--porcelain")).toBe("");
+    expect(existsSync(join(run.work, "change", ".git", "shallow"))).toBe(false);
+    // Only Claude Code's run gets it; a full commit ID is required.
+    const codex = await prepareRun({ harness: "codex", checkout, change: { base, head } });
+    runs.push(codex);
+    expect((await readdir(codex.work)).sort()).toEqual(["AGENTS.md", "project"]);
+    await expect(prepareRun({ harness: "claude", checkout, change: { base: "HEAD", head } })).rejects.toThrow(/full commit IDs/);
+    await expect(prepareRun({ harness: "claude", checkout, change: { base, head: "b".repeat(64) } })).rejects.toThrow(/one object format/);
+    // a head the checkout lacks leaves the run without work/change, not without a harness
+    const warn = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    try {
+      const missing = await prepareRun({ harness: "claude", checkout, change: { base, head: "b".repeat(40) } });
+      runs.push(missing);
+      expect(await readdir(missing.work)).toEqual(["project"]);
+      expect(warn.mock.calls.map(([line]) => String(line))).toContainEqual(expect.stringMatching(/no work\/change .*read-tree exited 128: fatal: failed to unpack tree object b{40}/));
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("builds work/change for a SHA-256 or split-index checkout, and copies no symlink from its .git", async () => {
+    const sha256 = await changeRun("sha256");
+    expect(sha256.change("diff", "--name-only", "origin/HEAD...")).toBe("app.py");
+    expect(sha256.change("status", "--porcelain")).toBe("");
+    const secret = join(mkdtempSync(join(tmpdir(), "leveret-secret-")), "secret");
+    writeFileSync(secret, "RUNNER_ONLY\n");
+    const split = await changeRun("sha1", (git, checkout) => {
+      git("update-index", "--split-index");
+      symlinkSync(secret, join(checkout, ".git", "shallow"));
+    });
+    expect(split.change("status", "--porcelain")).toBe("");
+    expect(existsSync(join(split.run.work, "change", ".git", "shallow"))).toBe(false);
+  });
+
   it("rejects a docs name that would leave docs/ and a checkout that is not a directory", async () => {
     const checkout = await mkdtemp(join(tmpdir(), "leveret-checkout-"));
     for (const name of ["..", ".", "a/b", "../x", ""]) {

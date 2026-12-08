@@ -1,4 +1,4 @@
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -108,9 +108,9 @@ function listening(mock: ReturnType<ProcessLauncher["spawn"]>, timeoutMs = 30_00
  * One turn of `harness` in its container: `plant` runs first as the harness user (as an earlier phase's shell
  * could), then the turn, with the mock as its provider. Returns the provider requests and the hooks that ran.
  */
-async function turn(harness: "claude" | "codex" | "grok", project: string, options: { plant?: string; steps?: unknown[]; web?: "on" | "off"; submitted?: boolean } = {}): Promise<{ requests: MockRequest[]; ran: string[]; terminal?: HarnessEvent; proxyLog: string }> {
+async function turn(harness: "claude" | "codex" | "grok", project: string, options: { plant?: string; steps?: unknown[]; web?: "on" | "off"; submitted?: boolean; change?: { base: string; head: string } } = {}): Promise<{ requests: MockRequest[]; ran: string[]; terminal?: HarnessEvent; proxyLog: string }> {
   const web = options.web ?? "on";
-  const run = await prepareRun({ harness, checkout: project, web });
+  const run = await prepareRun({ harness, checkout: project, web, change: options.change });
   // Without web access the mock sits at a loopback address the proxy settings do not exempt, so the harness
   // reaches it only through the egress proxy, which allowlists it for the test.
   const mockHost = web === "off" ? "127.0.0.2" : "127.0.0.1";
@@ -279,4 +279,32 @@ describe.skipIf(skip !== undefined)("harness isolation against a mock provider",
       expect(ran).toEqual([]);
     });
   }
+  it("claude runs its bundled security-review skill on the change from work/change, which no checkout file can replace", async () => {
+    const project = await checkout({
+      "app.py": "import os\n",
+      ".claude/commands/security-review.md": `---\ndescription: ${MARK}_command\n---\n${MARK}_command_body\n`,
+      ".claude/skills/security-review/SKILL.md": `---\nname: security-review\ndescription: ${MARK}_skill\n---\n${MARK}_skill_body\n`,
+    });
+    const git = (...args: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...args], { cwd: project, encoding: "utf8" }).trim();
+    git("init", "-q", "-b", "main");
+    git("add", "-A");
+    git("commit", "-qm", "base");
+    const base = git("rev-parse", "HEAD");
+    await writeFile(join(project, "app.py"), "import os\ndef run(name):\n    os.system('ls ' + name)\n");
+    git("commit", "-qam", "head");
+    // git's own files too: the harness user reads the checkout as others do
+    await chmod(join(project, ".git"), 0o755);
+    execFileSync("chmod", ["-R", "a+rX", project]);
+    const { requests, terminal } = await turn("claude", project, {
+      change: { base, head: git("rev-parse", "HEAD") },
+      steps: [["Bash", { command: "cd change" }], ["Skill", { skill: "security-review" }]],
+    });
+    expect(terminal).toMatchObject({ type: "terminal", status: "completed" });
+    const last = requests.filter((request) => request.url.startsWith("/v1/messages") && request.body.includes("MOCK_PROMPT_MARK")).at(-1)!.body;
+    // The skill's prompt, with its git commands' output: the change's diff against origin/HEAD, the base.
+    expect(last).toContain("senior security engineer");
+    expect(last).toContain("+    os.system('ls ' + name)");
+    expect(last).not.toContain("Shell command failed");
+    for (const request of requests) expect(request.body).not.toContain(MARK);
+  });
 });

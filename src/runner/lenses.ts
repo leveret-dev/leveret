@@ -3,6 +3,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
+import { CHANGE_REPO, CONTAINER_HOME } from "./run-dir.js";
 
 /**
  * The review lenses of the lens research (`docs/research/review-lenses/lenses/v6/`), run as discovery mode
@@ -185,10 +186,24 @@ export function lensBrief(options: { base: string; head: string; files: readonly
 
 const RETURN_NOTE = "Return through `leveret_submit_phase`: each candidate as one row of `candidates` (number them C1, C2, ...), and the inventory with its verdicts, \"Outside my lens\" and \"Not checked\" as Markdown in `report`; list every changed file you did not examine in `not_checked`.";
 
+/**
+ * The security lens on Claude Code runs Anthropic's own security review first: the bundled `security-review` skill,
+ * on the change as `work/change/` presents it (`changeRepo`). Instructions are fixed before a pool member is
+ * chosen, and a pool may fail over to another harness, so the paragraph names its harness. Only the lens session
+ * gets it: selection and the pre-walk scouts read the lens file.
+ */
+export const CLAUDE_SECURITY_REVIEW = [
+  "If you run in Claude Code, run its built-in security review before your own pass; for that review alone, it lifts the rule against review skills and subagents.",
+  `\`cd ${CHANGE_REPO}\` (a git repository of the change, \`origin/HEAD\` at the base, whose work tree is the checkout at \`${CONTAINER_HOME}/work/project\`), invoke the bundled \`security-review\` skill and follow it, telling its sub-tasks where the checkout is, then \`cd ..\`.`,
+  "Its Markdown report is not your return: each vulnerability it reports becomes a candidate in your lens's format. Then do the lens yourself.",
+  "If the skill is missing or fails, say so under \"Not checked\" and do the lens alone. In any other harness, ignore this paragraph.",
+].join(" ");
+
 /** A lens reviewer's role (RUN.md stage 1): the shared rules and exactly one lens. */
 export function lensRole(set: LensSet, lens: Lens): string {
   return [
     "You are a focused code reviewer in the discovery stage. Follow the shared rules and your one lens below. Do not load review skills; the lens text replaces them. Start no subagent.",
+    ...(lens.name === "security" ? [CLAUDE_SECURITY_REVIEW] : []),
     RETURN_NOTE,
     `\n# Shared rules (COMMON.md)\n\n${set.common}`,
     `\n# Your lens: ${lens.name}\n\n${lens.text}`,

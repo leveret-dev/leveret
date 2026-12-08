@@ -3,7 +3,7 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { ALWAYS_RUN, engineReportsText, LENS_NAMES, LENS_SET, lensBrief, lensFindings, lensRole, loadLensSet, parseMerge, parseProbe, parseSelection, PREWALK_NOTICE, prewalkList, probeSlices, type LensReport, type MergedEntry } from "../src/runner/lenses.js";
+import { ALWAYS_RUN, CLAUDE_SECURITY_REVIEW, engineReportsText, LENS_NAMES, LENS_SET, lensBrief, lensFindings, lensRole, loadLensSet, parseMerge, parseProbe, parseSelection, PREWALK_NOTICE, prewalkList, probeSlices, type LensReport, type MergedEntry } from "../src/runner/lenses.js";
 import { loadModelRouting } from "../src/runner/experiment.js";
 import { ZERO_USAGE } from "../src/runner/harness.js";
 import { runLenses, type PhaseUsage } from "../src/runner/runner.js";
@@ -38,6 +38,17 @@ describe("the lens set", () => {
     expect(role).toContain(LENS_SET.common);
     expect(role).toContain(LENS_SET.lenses.find((lens) => lens.name === "security")!.text);
     expect(role).not.toContain(LENS_SET.lenses.find((lens) => lens.name === "concurrency")!.text);
+  });
+
+  it("has only the security lens run Claude Code's bundled security review, in the lens session alone", () => {
+    const security = LENS_SET.lenses.find((lens) => lens.name === "security")!;
+    expect(lensRole(LENS_SET, security)).toContain(CLAUDE_SECURITY_REVIEW);
+    expect(CLAUDE_SECURITY_REVIEW).toMatch(/`cd change`.*`security-review` skill/);
+    // the skill's report is not the return: its findings reach the merge as candidates
+    expect(CLAUDE_SECURITY_REVIEW).toMatch(/each vulnerability it reports becomes a candidate/);
+    for (const lens of LENS_SET.lenses.filter((other) => other !== security)) expect(lensRole(LENS_SET, lens)).not.toContain("security-review");
+    // selection and the scouts read the lens file, which must not send them to the skill
+    expect(security.text).not.toContain("security-review");
   });
 });
 

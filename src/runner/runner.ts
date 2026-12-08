@@ -560,6 +560,8 @@ export interface HarnessPoolOptions {
   accounts?: Record<string, Account>;
   /** The tools volume's toolchains (`availableToolchains`), named in the standing instructions. */
   toolchains?: readonly string[];
+  /** The reviewed change, which Claude Code's runs get as `work/change/` (`prepareRun`). */
+  change?: { base: string; head: string };
 }
 
 /**
@@ -614,7 +616,7 @@ export class HarnessPool {
     const { options } = this;
     const env = options.env ?? process.env;
     const named = account ? options.accounts?.[account] : undefined;
-    const run = await prepareRun({ harness: id, checkout: options.checkout, docs: options.docs, web, toolchains: options.toolchains });
+    const run = await prepareRun({ harness: id, checkout: options.checkout, docs: options.docs, web, toolchains: options.toolchains, change: options.change });
     let container: Container | undefined;
     try {
       const found = named && "login" in named ? accountLogin(id, account as string, named.login) : account === false ? undefined : loginFile(id, env);
@@ -1642,7 +1644,7 @@ export async function runReview(options: ReviewOptions): Promise<void> {
       }, null, 2));
       return;
     }
-    pool = new HarnessPool({ checkout: repo, docs: runtime.docs, runtime: containerRuntime, env, factory: options.factory, startContainer: options.container?.start, limits, clis, toolchains, accounts });
+    pool = new HarnessPool({ checkout: repo, docs: runtime.docs, runtime: containerRuntime, env, factory: options.factory, startContainer: options.container?.start, limits, clis, toolchains, accounts, change: { base: evidence.manifest.base, head: evidence.manifest.head } });
     /** Runs a phase as `agent`: on its pool, in the runtime of the member's harness and the agent's web policy, or within container scope `key`. */
     const phaseRun = async (phase: string, agent: RoutedPhase, extra: Omit<RunPhaseOptions, "phase" | "pool" | "metrics" | "usage" | "harnessTools" | "deadlineMs" | "audit">, key?: string) => runPhase({
       phase,
