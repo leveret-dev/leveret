@@ -896,6 +896,20 @@ describe("runReview with a scripted harness", () => {
     expect(Object.values(fromHead.result.run_configuration.web)).toEqual(Array(4).fill({ web: "on", source: "default" }));
   });
 
+  it("refuses a route above the host's maximum effort before any harness starts", async () => {
+    const { repo, base } = fixtureRepo();
+    const harness = scripted(reviewer);
+    await expect(runReview({
+      runtimeDir: scratch("leveret-runner-runtime-"),
+      env: { PATH: process.env.PATH, LEVERET_REPO: repo, LEVERET_BASE: base, CODEX_API_KEY: "test-key", LEVERET_MAX_EFFORT: "medium" },
+      argv: ["--model", "gpt-test", "--effort", "high"],
+      factory: () => harness,
+      container: fakeReviewContainer().container,
+      write: () => {},
+    })).rejects.toThrow("effort high is above the host's maximum effort medium");
+    expect(harness.opened).toHaveLength(0);
+  });
+
   it("rejects unknown web agents and Antigravity without web access", async () => {
     const { repo, base } = fixtureRepo();
     const review = (argv: string[], extra: Record<string, string> = {}) => runReview({

@@ -49,6 +49,7 @@ import {
   type DiscoveryScheduler,
   type ModelRoute,
   type RoutedPhase,
+  checkEffortCap,
 } from "./experiment.js";
 import { narrowWeb, operatorWeb, WEB_AGENTS, type Web, type WebPolicy } from "./web.js";
 import {
@@ -927,6 +928,7 @@ export async function runReview(options: ReviewOptions): Promise<void> {
     { harness: runtime.harness, model: runtime.model, effort: runtime.effort },
   );
   if (runtime.discoveryMode === "single" && routing.config.mode === "routed") throw new Error("per-phase model routing requires specialized/v1 discovery");
+  checkEffortCap(routing.routes, env.LEVERET_MAX_EFFORT);
   const containerRuntime = options.container?.runtime ?? resolveSandbox({ runtime: runtime.containerRuntime }, (name) => onPath(name, env.PATH));
 
   const evidencePath = env.LEVERET_CHANGE_MANIFEST ?? join(runtimeDir, "change-evidence.v1.json");

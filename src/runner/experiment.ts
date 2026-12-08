@@ -14,7 +14,7 @@ const sha256 = z.string().regex(/^[a-f0-9]{64}$/);
 const effort = z.enum(["off", "minimal", "low", "medium", "high", "xhigh", "max"]);
 
 /** A route names the harness that runs the phase; the harness implies the model provider. */
-const routeSchema = z.object({ harness: z.enum(HARNESS_IDS), model: z.string().min(1), effort }).strict();
+export const routeSchema = z.object({ harness: z.enum(HARNESS_IDS), model: z.string().min(1), effort }).strict();
 export const MODEL_ROUTING_SCHEMA = "leveret.model-routing/v2";
 const routingSchema = z.discriminatedUnion("mode", [
   z.object({ schema: z.literal(MODEL_ROUTING_SCHEMA), mode: z.literal("fixed"), route: routeSchema }).strict(),
@@ -25,6 +25,19 @@ const routingSchema = z.discriminatedUnion("mode", [
   }).strict(),
 ]);
 export type ModelRoute = z.infer<typeof routeSchema>;
+
+/** Effort levels, least first. */
+export const EFFORT_LEVELS = effort.options;
+
+/** The host's effort cap (`LEVERET_MAX_EFFORT`): no route may think harder than it. */
+export function checkEffortCap(routes: Record<string, ModelRoute>, cap: string | undefined): void {
+  if (!cap) return;
+  const limit = EFFORT_LEVELS.indexOf(cap as ModelRoute["effort"]);
+  if (limit < 0) throw new Error(`LEVERET_MAX_EFFORT must be one of ${EFFORT_LEVELS.join(", ")}, not ${cap}`);
+  for (const [phase, route] of Object.entries(routes)) {
+    if (EFFORT_LEVELS.indexOf(route.effort) > limit) throw new Error(`${phase} effort ${route.effort} is above the host's maximum effort ${cap}`);
+  }
+}
 export type ModelRoutingConfig = z.infer<typeof routingSchema>;
 export type RoutedPhase = "correctness" | "test-honesty" | "contract-operability" | "verifier";
 

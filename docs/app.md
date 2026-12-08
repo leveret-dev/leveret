@@ -272,6 +272,50 @@ LEVERET_RUNNER="node $PWD/dist/runner/runner.js" \
 node dist/app/server.js
 ```
 
+### Server configuration file
+
+The server reads its settings from one YAML file, `$LEVERET_DATA/config.yml` (or the path in
+`LEVERET_CONFIG`). The file is host-owned: nothing in a reviewed repository can change it. Every
+setting stands for one environment variable documented below, and the runner's own checks
+validate it.
+
+```yaml
+schema: leveret.server-config/v1
+server:
+  port: 8090                     # PORT; read at startup, a change needs a restart
+  publicUrl: https://leveret.example.ts.net
+runner:
+  command: node /opt/leveret/dist/runner/runner.js
+  timeout: 100m                  # the whole runner (LEVERET_RUNNER_TIMEOUT_MS)
+  phaseMaxTime: 30m              # each phase (LEVERET_RUNNER_MAX_TIME)
+  containerRuntime: docker
+  containerMemory: 8g
+  containerCpus: 2
+  requireIndexes: true
+review:
+  harness: codex
+  model: gpt-6.2-sol
+  effort: medium
+  maxEffort: medium              # no phase may think harder, whatever its route says
+  discovery: { mode: specialized/v1, scheduler: bounded-concurrent/v1, concurrency: 3 }
+  web: on
+  webAgents: { correctness: off }
+  routes:                        # specialized/v1 only; unlisted phases use the default route
+    verifier: { harness: claude, model: claude-opus-5-5, effort: medium }
+  cache: true
+```
+
+- **Reload without a restart.** The server re-reads the file at the start of every review and
+  on `SIGHUP`. A review in flight keeps the settings it started with. A file that does not load
+  is rejected whole: the server keeps the last good settings and logs why. Only `server.port`
+  needs a restart, and the log says so when it changes.
+- **One source per setting.** A setting made both in the file and in the environment stops the
+  server from starting (or a reload from applying) instead of silently picking one. Secrets
+  (provider tokens, the App key) stay in the environment or their own files, never in this one.
+- **Maximum effort.** `review.maxEffort` (`LEVERET_MAX_EFFORT`) caps every phase's effort, the
+  default and every route alike; the runner refuses a review that would exceed it.
+- **Audit.** Each review records the file's path and SHA-256 in its effective configuration.
+
 ### Runner reference
 
 `leveret-runner` accepts CLI args (or the env vars below; CLI wins):
