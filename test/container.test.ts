@@ -230,7 +230,7 @@ describe("container argv", () => {
     expect(on).not.toHaveProperty("GOPROXY");
     expect(on.GOTOOLCHAIN).toBe("local");
     expect(on).not.toHaveProperty("CARGO_NET_OFFLINE");
-    expect(harnessToolsEnvironment("off")).toMatchObject({ GOPROXY: "off", CARGO_NET_OFFLINE: "true", CARGO_HOME: "/home/leveret/.cargo" });
+    expect(harnessToolsEnvironment("off")).toMatchObject({ RUSTUP_TOOLCHAIN: "stable", GOPROXY: "off", CARGO_NET_OFFLINE: "true", CARGO_HOME: "/home/leveret/.cargo" });
   });
 
   it("bounds memory at 4g, and CPUs only by default, unless LEVERET_CONTAINER_MEMORY and LEVERET_CONTAINER_CPUS say otherwise", () => {
@@ -332,7 +332,7 @@ case "$1 $2" in
   "info --format") case "$3" in *CPU*) echo "\${FAKE_CPUS:-1}" ;; *) echo "$FAKE_INFO" ;; esac ;;
   "run -d") echo 0123abcd ;;
   "volume inspect") [ -z "\${FAKE_NO_TOOLS:-}" ] || { echo "no such volume" >&2; exit 1; } ;;
-  "run --rm") case "$*" in *"dst=/lsp,readonly"*"for command"*) printf '%s\n' \${FAKE_TOOLS:-} ;; esac ;;
+  "run --rm") case "$*" in *"dst=/lsp,readonly"*"for command"*) [ -z "\${FAKE_PROBE_ERROR:-}" ] || { echo "probe failed" >&2; exit 1; }; printf '%s\n' \${FAKE_TOOLS:-} ;; esac ;;
   "exec --user") case "$*" in *memory.max*) echo "\${FAKE_MEMORY_MAX:-1048576}"; exit 0 ;; esac
     if [ -n "\${FAKE_EXEC_ERROR:-}" ]; then echo "$FAKE_EXEC_ERROR" >&2; exit 1; fi ;;
 esac
@@ -353,7 +353,7 @@ esac
     Object.assign(process.env, { PATH: `${fake}:${saved.PATH}`, FAKE_RUNTIME_LOG: log, FAKE_INFO: '["name=seccomp,profile=builtin"]', FAKE_IMAGE_ERROR: "", FAKE_EXEC_ERROR: "" });
   });
   afterEach(() => {
-    for (const name of ["PATH", "FAKE_RUNTIME_LOG", "FAKE_INFO", "FAKE_CPUS", "FAKE_MEMORY_MAX", "FAKE_IMAGE_ERROR", "FAKE_EXEC_ERROR", "FAKE_NO_TOOLS", "FAKE_TOOLS"]) {
+    for (const name of ["PATH", "FAKE_RUNTIME_LOG", "FAKE_INFO", "FAKE_CPUS", "FAKE_MEMORY_MAX", "FAKE_IMAGE_ERROR", "FAKE_EXEC_ERROR", "FAKE_NO_TOOLS", "FAKE_TOOLS", "FAKE_PROBE_ERROR"]) {
       if (saved[name] === undefined) delete process.env[name];
       else process.env[name] = saved[name];
     }
@@ -529,6 +529,9 @@ esac
     expect(readFileSync(join(runs.at(-1)!.home, ".profile"), "utf8")).toMatch(/^export PATH='\/home\/leveret\/\.local\/bin:\/lsp\/bin:.*':"\$PATH"\n$/);
     process.env.FAKE_TOOLS = "/lsp/toolchains/go/bin/go /lsp/bin/python3 /lsp/bin/uv";
     expect(await availableToolchains("docker")).toEqual(["go", "python", "uv"]);
+    process.env.FAKE_PROBE_ERROR = "1";
+    await expect(availableToolchains("docker")).rejects.toThrow(/probe failed/);
+    delete process.env.FAKE_PROBE_ERROR;
     process.env.FAKE_NO_TOOLS = "1";
     writeFileSync(log, "");
     await (await startContainer({ runtime: "docker", harness: "codex", run: await newRun(), packageDir: pkg })).stop();

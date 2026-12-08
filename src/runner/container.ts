@@ -288,7 +288,7 @@ export function harnessToolsEnvironment(web: "on" | "off"): Record<string, strin
 
 /**
  * The tools volume's toolchains a harness container gets: `TOOLCHAINS` names whose command is installed, then
- * `python` (`PYTHON_LINK`) and `uv`. None without the volume, or when it cannot be read: the harness runs without them.
+ * `python` (`PYTHON_LINK`) and `uv`. None without the volume; a failed probe fails, rather than record an empty list.
  */
 export async function availableToolchains(runtime: ContainerRuntime, image = LEVERET_IMAGE): Promise<string[]> {
   if (!(await toolsVolumeExists(runtime))) return [];
@@ -300,7 +300,7 @@ export async function availableToolchains(runtime: ContainerRuntime, image = LEV
   const found = await runtimeCall(runtime, [
     "run", "--rm", "--pull", "never", "--network", "none", ...TOOLS_MOUNT, image,
     "sh", "-c", 'for command; do [ ! -x "$command" ] || echo "$command"; done', "sh", ...Object.values(commands),
-  ]).catch(() => "");
+  ]);
   const present = found.split("\n");
   return Object.keys(commands).filter((name) => present.includes(commands[name]!));
 }
