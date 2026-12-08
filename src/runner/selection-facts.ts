@@ -144,7 +144,7 @@ export async function selectionFacts(repo: string, manifest: ChangeManifest): Pr
     // a file the change newly marks stays a target, whatever else marks it
     const label: FileLabel = added.length ? pathLabel(path)
       // Git's own binary detection drops an asset only when it was one before too: text renamed to `.png` stays
-      : both("binary") || (file.binary && ASSET.test(path) && (!file.old.exists || ASSET.test(file.oldPath))) ? "binary"
+      : both("binary") || (file.binary && ASSET.test(path) && (file.status === "add" || file.status === "copy" || ASSET.test(file.oldPath))) ? "binary"
       : both("generated") ? "generated"
       : both("vendored") ? "vendored"
       // `linguist-documentation` does not make code docs: only the path does
@@ -157,7 +157,7 @@ export async function selectionFacts(repo: string, manifest: ChangeManifest): Pr
   return { labels, readingMaterial, binary, attributeChanges, attributeFiles, forced: forcedLenses(labels, attributesChanged) };
 }
 
-/** At most `LIST_CAP` lines per list: a broad pattern can reach every file of a large tree, and every brief carries the list (the record keeps it whole). */
+/** At most `LIST_CAP` lines per list of files the change leaves alone, which a broad pattern can make every file of a large tree (the record keeps them all); changed files are listed in full, as the brief lists them anyway. */
 const LIST_CAP = 100;
 const capped = (lines: readonly string[]) => [...lines.slice(0, LIST_CAP), ...lines.length > LIST_CAP ? [`- and ${lines.length - LIST_CAP} more`] : []].join("\n");
 const list = (paths: readonly string[]) => capped(paths.map((path) => `- ${JSON.stringify(path)}`));
