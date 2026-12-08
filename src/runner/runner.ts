@@ -1504,6 +1504,7 @@ export async function runReview(options: ReviewOptions): Promise<void> {
       base: pinnedBase,
       evidence,
       runtime: containerRuntime,
+      limits: runtime.limits,
     });
     // Antigravity has no switch for its web tools: without web access it would keep them, and they may run at the provider.
     const webless = active.find((agent) => web[agent].web === "off" && phaseRoutes(routing, agent).some((route) => route.harness === "antigravity"));

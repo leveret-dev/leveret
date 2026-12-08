@@ -1,4 +1,4 @@
-import type { ContainerRuntime } from "./container.js";
+import type { ContainerLimits, ContainerRuntime } from "./container.js";
 import { Type, type Static, type TSchema } from "typebox";
 import { createHash } from "node:crypto";
 import { isAbsolute, posix, relative, resolve } from "node:path";
@@ -34,6 +34,10 @@ function presentProbeOutput(value: string): { text: string; truncated: boolean }
   };
 }
 
+function presentReport({ path, content, bytes }: { path: string; content: string; bytes: number }) {
+  const shown = presentProbeOutput(content);
+  return { path, content: shown.text, truncated: shown.truncated || bytes > PROBE_PRESENTATION_MAX_BYTES };
+}
 
 async function jailedPath(root: string, requested = "."): Promise<string> {
   if (isAbsolute(requested)) throw new Error("tool paths must be relative to the reviewed checkout");
@@ -147,6 +151,8 @@ export interface LeveretToolsOptions {
   evidence: ChangeEvidence;
   /** The runtime `leveret_scan`'s engines and `leveret_probe`'s commands run under. */
   runtime?: ContainerRuntime;
+  /** The memory and CPUs of `leveret_probe`'s containers, as the harness containers get them. */
+  limits?: ContainerLimits;
 }
 
 export interface LeveretToolsBundle {
@@ -367,7 +373,7 @@ export async function buildLeveretTools(options: LeveretToolsOptions): Promise<L
   if (options.sandboxed) {
     tools.push(tool({
       name: "leveret_probe",
-      description: "Run one command of the reviewed project (its tests, a build, a script) in a separate container: a throwaway writable copy of the checkout, the toolchains on PATH, no network and no credentials; every call starts from a fresh copy. Not a shell: pass `sh` with `-c` for one. Exit, timeout, bounded stdout and stderr, and an optional report file the command wrote (such as a JUnit XML) are returned as structured evidence.",
+      description: "Run one command of the reviewed project (its tests, a build, a script) in a separate container: a throwaway writable copy of the checkout, the toolchains on PATH, no network and no credentials; every call starts from a fresh copy. Not a shell: pass `sh` with `-c` for one. Exit, timeout, bounded stdout and stderr, and an optional report file the command wrote (such as a JUnit XML) are returned as structured evidence. Exit codes come from the container runtime: 126 or 127 for a command that cannot run, 128 plus the signal for a killed one (137: killed, such as out of memory).",
       inputSchema: Type.Object({
         command: Type.String(),
         args: Type.Optional(Type.Array(Type.String())),
@@ -375,16 +381,15 @@ export async function buildLeveretTools(options: LeveretToolsOptions): Promise<L
         timeout_ms: Type.Optional(Type.Number({ minimum: 1, maximum: 600_000 })),
         report: Type.Optional(Type.String()),
       }),
-      async execute(params) {
+      async execute(params, ctx) {
         const cwd = resolve(repo, params.cwd ?? ".");
         if (!pathIsInside(repo, cwd)) throw new Error("probe cwd must stay inside the reviewed checkout");
-        // The same place in the container's copy of the checkout.
-        const inCopy = (path: string) => posix.join(PROJECT_COPY, relative(repo, path));
         let command = params.command;
         if (command.includes("/") || command.includes("\\")) {
           command = resolve(cwd, command);
           if (!pathIsInside(repo, command)) throw new Error("probe command path must stay inside the reviewed checkout");
-          command = inCopy(command);
+          // The same place in the container's copy of the checkout.
+          command = posix.join(PROJECT_COPY, relative(repo, command));
         }
         const report = params.report === undefined ? undefined : resolve(repo, params.report);
         if (report !== undefined && !pathIsInside(repo, report)) throw new Error("probe report must stay inside the reviewed checkout");
@@ -397,6 +402,8 @@ export async function buildLeveretTools(options: LeveretToolsOptions): Promise<L
           maxBuffer: PROBE_AUDIT_MAX_BYTES,
           ...(report !== undefined ? { report: relative(repo, report) } : {}),
           reportMaxBytes: PROBE_PRESENTATION_MAX_BYTES,
+          ...(ctx.signal ? { signal: ctx.signal } : {}),
+          ...(options.limits ? { limits: options.limits } : {}),
         }, options.runtime);
         if (result.spawnError) throw new ToolExecutionError(`probe spawn failed: ${result.spawnError}`);
         const timedOut = result.timedOut === true;
@@ -414,7 +421,7 @@ export async function buildLeveretTools(options: LeveretToolsOptions): Promise<L
             stdout: stdout.truncated || result.stdoutTruncated === true,
             stderr: stderr.truncated || result.stderrTruncated === true,
           },
-          ...(written ? { report: written } : {}),
+          ...(written ? { report: "error" in written ? written : presentReport(written) } : {}),
         }, { timedOut, nonzeroExit: !timedOut && !result.signal && result.code !== 0 });
       },
     }));

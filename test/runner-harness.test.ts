@@ -820,7 +820,6 @@ for (let i = 0; i < 200; i++) selector.take({ strategy: "round-robin", routes: [
     expect(late!.text).not.toContain("Phase result accepted");
   });
 
-
   it("keeps the usage a turn reports after its phase deadline aborted it", async () => {
     const usage = { input: 7, cachedInput: 70, cacheWrite: 0, output: 3, reasoning: 1 };
     let closed = false;

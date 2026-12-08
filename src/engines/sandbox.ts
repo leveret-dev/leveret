@@ -3,7 +3,7 @@ import { existsSync, readFileSync, statSync } from "node:fs";
 import { join, posix, resolve } from "node:path";
 import { run, runStreaming, type ExecResult, type ExecutableIdentity } from "../exec.js";
 import {
-  CONTAINER_UID, containerIdentity, DEFAULT_CONTAINER_LIMITS, EGRESS_PROXY_ENV, EGRESS_PROXY_PORT, egressProxyArgs, hostAddresses, LEVERET_IMAGE, LEVERET_PACKAGE_DIR,
+  CONTAINER_UID, containerIdentity, DEFAULT_CONTAINER_LIMITS, toolsVolumeExists, withDefaultCpus, type ContainerLimits, EGRESS_PROXY_ENV, EGRESS_PROXY_PORT, egressProxyArgs, hostAddresses, LEVERET_IMAGE, LEVERET_PACKAGE_DIR,
   netLockArgs, PROXY_READY, PROXY_UID, resolveSandbox, runtimeCall, TOOLS_VOLUME, trackContainer, volume, type ContainerIdentity, type ContainerRuntime,
 } from "../runner/container.js";
 import { LSP_ROOT, toolchainEnvironment, TOOLS_MANIFEST } from "../runner/serena-catalog.js";
@@ -122,16 +122,18 @@ function unreadableMount(id: ContainerIdentity, dirs: readonly string[]): string
   return undefined;
 }
 
-function confinement(id: ContainerIdentity, mounts: string[]): string[] {
-  const memory = DEFAULT_CONTAINER_LIMITS.memory;
+function confinement(id: ContainerIdentity, mounts: string[], limits: ContainerLimits = DEFAULT_CONTAINER_LIMITS, tools = true): string[] {
+  const { memory, cpus } = limits;
   return [
     "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--user", id.user, ...(id.keepId ? ["--userns", "keep-id"] : []),
-    "--read-only", "--tmpfs", "/tmp:size=2g,exec", "--pids-limit", "512", "--memory", memory, "--memory-swap", memory,
-    "--mount", `type=volume,src=${TOOLS_VOLUME},dst=${LSP_ROOT},readonly`, ...mounts,
+    "--read-only", "--tmpfs", "/tmp:size=2g,exec", "--pids-limit", "512", "--memory", memory, "--memory-swap", memory, ...(cpus ? ["--cpus", cpus] : []),
+    ...(tools ? ["--mount", `type=volume,src=${TOOLS_VOLUME},dst=${LSP_ROOT},readonly`] : []), ...mounts,
   ];
 }
 
-export const engineEnvironmentArgs = (extra?: Record<string, string>): string[] => Object.entries({ ...ENGINE_ENVIRONMENT, ...extra }).flatMap(([key, value]) => ["-e", `${key}=${value}`]);
+const environmentArgs = (env: Record<string, string>): string[] => Object.entries(env).flatMap(([key, value]) => ["-e", `${key}=${value}`]);
+
+export const engineEnvironmentArgs = (extra?: Record<string, string>): string[] => environmentArgs({ ...ENGINE_ENVIRONMENT, ...extra });
 
 // The runtime client keeps its own connection settings (DOCKER_HOST and the like), which a sanitized child environment drops.
 const runtimeEnv = { env: process.env };
@@ -173,8 +175,19 @@ async function runWithEgress(runtime: ContainerRuntime, id: ContainerIdentity, m
   }
 }
 
-/** Where a project command's throwaway copy of the checkout lives in its container. */
+/** Where a project command's container mounts the checkout, read-only, and where it puts the throwaway copy. */
+const PROJECT_SOURCE = "/checkout";
 export const PROJECT_COPY = "/tmp/project";
+
+/**
+ * Copies the checkout to "$1", except a `.git` directory, which can be far larger than the files (a full clone's
+ * history) and is linked read-only instead. A linked worktree's `.git` file is copied: its git directory is not mounted.
+ */
+const PROJECT_COPY_SCRIPT = `mkdir -p "$HOME" "$1" && cd ${PROJECT_SOURCE} && for f in .[!.]* ..?* *; do
+  { [ -e "$f" ] || [ -L "$f" ]; } || continue
+  if [ "$f" = .git ] && [ -d .git ] && [ ! -L .git ]; then ln -s ${PROJECT_SOURCE}/.git "$1/.git" || exit
+  else cp -R --preserve=mode,timestamps -- "$f" "$1/" || exit; fi
+done`;
 
 /** A project command's environment: the tools volume's toolchains, offline, with a home and caches in /tmp. */
 const PROJECT_ENVIRONMENT: Readonly<Record<string, string>> = {
@@ -182,13 +195,17 @@ const PROJECT_ENVIRONMENT: Readonly<Record<string, string>> = {
   HOME: "/tmp/home",
   XDG_CACHE_HOME: "/tmp/home/.cache",
   CARGO_HOME: "/tmp/home/.cargo",
-  // Go makes its module cache read-only, which tmpfs cleanup does not mind, but `go clean` would.
-  GOFLAGS: "-modcacherw",
-  // The copy belongs to the sandbox's uid, its linked worktree's git directory to another.
+  // The linked .git belongs to another uid than the copy's.
   GIT_CONFIG_COUNT: "1",
   GIT_CONFIG_KEY_0: "safe.directory",
   GIT_CONFIG_VALUE_0: "*",
+  // Docker adds the client's configured proxies and Podman the host's proxy variables, unless the container sets them:
+  // a proxy URL can carry credentials.
+  ...Object.fromEntries(["HTTP_PROXY", "HTTPS_PROXY", "FTP_PROXY", "NO_PROXY", "ALL_PROXY"].flatMap((key) => [[key, ""], [key.toLowerCase(), ""]])),
 };
+
+/** How long copying the checkout into the container may take. */
+const PROJECT_COPY_TIMEOUT_MS = 120_000;
 
 export interface ProjectCommand {
   command: string;
@@ -200,49 +217,62 @@ export interface ProjectCommand {
   /** A file relative to the checkout root to return after the command, such as a JUnit report. */
   report?: string;
   reportMaxBytes: number;
+  /** Removes the container, ending the command, when aborted. */
+  signal?: AbortSignal;
+  /** The container's memory and CPUs; default `DEFAULT_CONTAINER_LIMITS`, with the default CPUs on a rootful runtime. */
+  limits?: ContainerLimits;
 }
 
 export interface ProjectCommandResult {
   result: ExecResult;
-  report?: { path: string; content: string; truncated: boolean } | { path: string; error: string };
+  /** The report's first `reportMaxBytes` bytes and its whole size, or why it could not be read. */
+  report?: { path: string; content: string; bytes: number } | { path: string; error: string };
 }
 
 /**
  * Runs a command of the reviewed project (its tests, a build) in a fresh container of its own, confined like an
- * engine's and without network, on a writable copy of `checkout` in the container's /tmp that goes with it. The
- * container gets no credentials, no run directory and no MCP socket: only the checkout, read-only, and the tools volume.
+ * engine's (plus a CPU limit) and without network, on a writable copy of `checkout` in the container's /tmp that goes
+ * with it. The container gets no credentials, no run directory and no MCP socket: only the checkout, read-only at
+ * `PROJECT_SOURCE`, and the tools volume when there is one.
  */
 export async function runProjectCommand(checkout: string, request: ProjectCommand, runtime?: ContainerRuntime): Promise<ProjectCommandResult> {
   const chosen = runtime ?? defaultRuntime();
-  // A missing named volume would be created empty by the run below.
-  await runtimeCall(chosen, ["volume", "inspect", TOOLS_VOLUME]).catch(() => {
-    throw new Error(`no ${TOOLS_VOLUME} volume: run \`leveret-serena install\``);
-  });
+  // A missing named volume would be created empty by the run below: without it, only the image's runtimes are there.
+  const tools = await toolsVolumeExists(chosen);
   const id = await sandboxIdentity(chosen);
-  const dirs = engineMounts([checkout]);
-  const unreadable = unreadableMount(id, dirs);
+  const source = resolve(checkout);
+  const unreadable = unreadableMount(id, [source]);
   if (unreadable) throw new Error(unreadable);
+  request.signal?.throwIfAborted();
   const name = `leveret-project-${randomBytes(6).toString("hex")}`;
-  const remove = trackContainer(name, chosen);
+  const untrack = trackContainer(name, chosen);
+  // Once: a later call would return before an abort's removal finished.
+  let removal: Promise<void> | undefined;
+  const remove = () => (removal ??= untrack());
+  const abort = () => void remove();
+  request.signal?.addEventListener("abort", abort, { once: true });
   try {
     await runtimeCall(chosen, [
       "run", "-d", "--rm", "--init", "--pull", "never", "--name", name, "--network", "none",
-      ...confinement(id, dirs.flatMap((path) => volume(path, path, true))),
-      ...Object.entries(PROJECT_ENVIRONMENT).flatMap(([key, value]) => ["-e", `${key}=${value}`]),
+      ...confinement(id, volume(source, PROJECT_SOURCE, true), withDefaultCpus(request.limits ?? DEFAULT_CONTAINER_LIMITS, id.cpus), tools),
+      ...environmentArgs(PROJECT_ENVIRONMENT),
       LEVERET_IMAGE, "sleep", "infinity",
     ]);
-    // Ownership cannot be kept as a non-root user, and need not be.
-    await runtimeCall(chosen, ["exec", name, "sh", "-c", 'mkdir -p "$HOME" && cp -R --preserve=mode,timestamps -- "$1/." "$2"', "sh", resolve(checkout), PROJECT_COPY]);
+    const copy = await run(chosen, ["exec", name, "sh", "-c", PROJECT_COPY_SCRIPT, "sh", PROJECT_COPY], "/", { ...runtimeEnv, timeoutMs: PROJECT_COPY_TIMEOUT_MS });
+    if (copy.code !== 0) throw new Error(`copying the checkout into the project container failed${copy.timedOut ? " (timed out)" : ""}: ${copy.stderr.trim().slice(0, 500)}`);
     const result = await runStreaming(chosen, ["exec", "-w", posix.join(PROJECT_COPY, request.cwd), name, request.command, ...request.args], "/", {
       ...runtimeEnv, timeoutMs: request.timeoutMs, maxBuffer: request.maxBuffer,
     });
     if (request.report === undefined) return { result };
     const path = request.report;
-    const report = await run(chosen, ["exec", name, "head", "-c", String(request.reportMaxBytes + 1), "--", posix.join(PROJECT_COPY, path)], "/", { ...runtimeEnv, timeoutMs: 30_000 });
+    if (result.timedOut) return { result, report: { path, error: "not read: the command timed out" } };
+    // The size first, on a line of its own, then the bounded content.
+    const report = await run(chosen, ["exec", name, "sh", "-c", 'wc -c < "$1" && head -c "$2" -- "$1"', "sh", posix.join(PROJECT_COPY, path), String(request.reportMaxBytes)], "/", { ...runtimeEnv, timeoutMs: 30_000 });
     if (report.code !== 0) return { result, report: { path, error: report.stderr.trim().slice(0, 500) || `exit ${report.code}` } };
-    const bytes = Buffer.from(report.stdout);
-    return { result, report: { path, content: bytes.subarray(0, request.reportMaxBytes).toString("utf8"), truncated: bytes.length > request.reportMaxBytes } };
+    const newline = report.stdout.indexOf("\n");
+    return { result, report: { path, content: report.stdout.slice(newline + 1), bytes: Number(report.stdout.slice(0, newline)) } };
   } finally {
+    request.signal?.removeEventListener("abort", abort);
     await remove();
   }
 }

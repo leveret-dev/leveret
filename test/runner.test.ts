@@ -228,8 +228,8 @@ describe("runner configuration and tools", () => {
       await expect(probe.execute("cwd", { command: "node", cwd: ".." })).rejects.toThrow(/cwd must stay inside/);
       await expect(probe.execute("command", { command: "../run.sh" })).rejects.toThrow(/command path must stay inside/);
       await expect(probe.execute("report", { command: "true", report: "../junit.xml" })).rejects.toThrow(/report must stay inside/);
-      // Within the checkout, the call reaches the runtime, which does not exist here: the volume check fails.
-      await expect(probe.execute("inside", { command: "true" })).rejects.toThrow(/no leveret-tools volume/);
+      // Within the checkout, the call reaches the runtime, which does not exist here.
+      await expect(probe.execute("inside", { command: "true" })).rejects.toThrow(/leveret-no-such-runtime/);
     } finally {
       await bundle.close();
       rmSync(repo, { recursive: true, force: true });

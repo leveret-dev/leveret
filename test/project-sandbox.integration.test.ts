@@ -1,11 +1,12 @@
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { auditConfig, createAuditRun, withAuditTrace } from "../src/audit.js";
 import type { ChangeEvidence } from "../src/change-evidence.js";
-import { availableToolchains, LEVERET_IMAGE, resolveSandbox, TOOLS_VOLUME, type ContainerRuntime } from "../src/runner/container.js";
+import { runProjectCommand } from "../src/engines/sandbox.js";
+import { availableToolchains, containerIdentity, LEVERET_IMAGE, resolveSandbox, TOOLS_VOLUME, type ContainerRuntime } from "../src/runner/container.js";
 import { buildEvidenceTools } from "./evidence-tools.js";
 import { engineTmp } from "./engine-tmp.js";
 
@@ -88,6 +89,68 @@ describe.skipIf(!runtime)("leveret_probe in the project container", () => {
     expect(root.stdout).toMatch(/CapEff:\s+0+\n/);
   });
 
+  it("is bounded in processes, memory and CPUs", async () => {
+    const limits = payload(await probe("limits", { command: "cat", args: ["/sys/fs/cgroup/pids.max", "/sys/fs/cgroup/memory.max", "/sys/fs/cgroup/cpu.max"] }));
+    const [pids, memory, cpu] = (limits.stdout as string).trim().split("\n");
+    expect(pids).toBe("512");
+    expect(memory).toBe(String(4 * 1024 ** 3));
+    // A rootless runtime cannot limit CPUs: then it stays unbounded, as the harness containers do.
+    if ((await containerIdentity(runtime!)).cpus === undefined) return;
+    expect(cpu).toMatch(/^\d+ 100000$/);
+  });
+
+  it("drops the proxies the runtime would pass in, which can carry credentials", async () => {
+    const config = engineTmp(join(tmpdir(), "leveret-docker-config-"));
+    const prior = { DOCKER_CONFIG: process.env.DOCKER_CONFIG, HTTP_PROXY: process.env.HTTP_PROXY };
+    writeFileSync(join(config, "config.json"), JSON.stringify({ proxies: { default: { httpProxy: "http://user:proxy-secret@proxy:3128", httpsProxy: "http://user:proxy-secret@proxy:3128" } } }));
+    process.env.DOCKER_CONFIG = config;
+    process.env.HTTP_PROXY = "http://user:proxy-secret@proxy:3128";
+    try {
+      const env = payload(await probe("proxy", { command: "env" }));
+      expect(env.code).toBe(0);
+      expect(env.stdout).not.toContain("proxy-secret");
+    } finally {
+      for (const [key, value] of Object.entries(prior)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+      rmSync(config, { recursive: true, force: true });
+    }
+  });
+
+  it("links a clone's git directory read-only, and mounts no linked worktree's shared one", async () => {
+    const root = engineTmp(join(tmpdir(), "leveret-project-git-"));
+    const git = (cwd: string, ...args: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...args], { cwd, stdio: "pipe" }).toString();
+    try {
+      const main = join(root, "main");
+      mkdirSync(main, { mode: 0o755 });
+      git(main, "init", "-q");
+      writeFileSync(join(main, "f"), "x\n", { mode: 0o644 });
+      git(main, "add", "f");
+      git(main, "commit", "-qm", "c");
+      git(main, "config", "http.https://github.com/.extraheader", "AUTHORIZATION: basic FAKE");
+      git(main, "worktree", "add", "-q", join(root, "wt"));
+      execFileSync("chmod", ["-R", "a+rX", root]);
+      const head = git(main, "rev-parse", "HEAD").trim();
+      const clone = await runProjectCommand(main, { command: "git", args: ["rev-parse", "HEAD"], cwd: "", timeoutMs: 30_000, maxBuffer: 1 << 20, reportMaxBytes: 1 }, runtime);
+      expect(clone.result).toMatchObject({ code: 0, stdout: `${head}\n` });
+      const worktree = await runProjectCommand(join(root, "wt"), { command: "sh", args: ["-c", `cat ${join(main, ".git", "config")}; git config --get-regexp extraheader; cat f`], cwd: "", timeoutMs: 30_000, maxBuffer: 1 << 20, reportMaxBytes: 1 }, runtime);
+      expect(worktree.result.stdout).toBe("x\n");
+      expect(worktree.result.stderr).not.toContain("FAKE");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("removes the container when the call is aborted", async () => {
+    const controller = new AbortController();
+    setTimeout(() => controller.abort(), 1_000);
+    const started = Date.now();
+    await runProjectCommand(repo, { command: "sleep", args: ["60"], cwd: "", timeoutMs: 60_000, maxBuffer: 1 << 20, reportMaxBytes: 1, signal: controller.signal }, runtime);
+    expect(Date.now() - started).toBeLessThan(20_000);
+    expect(execFileSync(runtime!, ["ps", "-q", "--filter", "name=leveret-project-"]).toString().trim()).toBe("");
+  });
+
   it("returns exit, timeout and bounded output as evidence, and the report the command wrote", async () => {
     const failed = await probe("fail", { command: "sh", args: ["-c", "echo out; echo err >&2; mkdir -p r && echo '<testsuite failures=\"1\"/>' > r/junit.xml; exit 1"], report: "r/junit.xml" });
     expect(failed.content[0]).toMatchObject({ text: "evidence_id: fail" });
@@ -97,6 +160,9 @@ describe.skipIf(!runtime)("leveret_probe in the project container", () => {
       report: { path: "r/junit.xml", content: "<testsuite failures=\"1\"/>\n", truncated: false },
     });
     expect(outcomes.get("fail")).toEqual({ timedOut: false, nonzeroExit: true });
+    const long = payload(await probe("long", { command: "sh", args: ["-c", "yes x | head -c 70000 > big.xml"], report: "big.xml" }));
+    expect(long.report).toMatchObject({ path: "big.xml", truncated: true });
+    expect(long.report.content).toHaveLength(64 * 1024);
     expect(payload(await probe("noreport", { command: "true", report: "missing.xml" })).report).toMatchObject({ path: "missing.xml", error: expect.stringMatching(/No such file/) });
 
     const timeout = payload(await probe("timeout", { command: "sleep", args: ["30"], timeout_ms: 500 }));
