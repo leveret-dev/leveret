@@ -954,6 +954,10 @@ export interface LensOptions {
   changedFiles: readonly string[];
   /** The files the lenses were assigned, when a later push narrows the review; default: every changed file. */
   reviewedFiles?: readonly string[];
+  /** Head-side changed lines per file: only a finding on one of them can anchor inline. */
+  hunks: ReadonlyMap<string, ReadonlyArray<readonly [number, number]>>;
+  /** The PR's still-open review threads (`LEVERET_PRIOR`), which the probe must not post again. */
+  prior: string;
 }
 
 /** One step's record: its route and web policy, and how long and how much it took. */
@@ -1126,6 +1130,10 @@ export async function runLenses(options: LensOptions): Promise<LensResult> {
         "\n## Merged list\n",
         merged,
         `\n## Your entries: ${first} to ${last}\n`,
+        // the probe is the lenses' publication gate: a defect already posted in an open thread is not posted again
+        ...(options.prior
+          ? ["## Already posted on this PR (open review threads)\n", "An entry that is the same defect as one of these threads, still present, gets the verdict `disclosed`, with evidence naming the thread's `threadId`.", options.prior]
+          : []),
         "## Lens reports for detail\n",
         JSON.stringify(Object.fromEntries([...reports].filter(([lens]) => cited.has(lens))), null, 1),
       ].join("\n"),
@@ -1161,7 +1169,7 @@ export async function runLenses(options: LensOptions): Promise<LensResult> {
     selection,
     entries,
     rows,
-    findings: lensFindings(entries, rows, options.changedFiles, options.reviewedFiles),
+    findings: lensFindings(entries, rows, options.hunks, options.changedFiles, options.reviewedFiles),
     coverage,
     runs,
     wall_duration_ms: Math.max(0, performance.now() - started),
@@ -1524,6 +1532,7 @@ export async function runReview(options: ReviewOptions): Promise<void> {
       audit,
       ...extra,
     });
+    const prior = env.LEVERET_PRIOR ? await readFile(env.LEVERET_PRIOR, "utf8") : "";
     const changedFiles = runtime.discoveryMode === "single" ? evidencePack.files.map((file) => file.path) : evidence.manifest.files.map((file) => file.path);
     let specialized: SpecializedDiscoveryResult | undefined;
     let lenses: LensResult | undefined;
@@ -1588,6 +1597,8 @@ export async function runReview(options: ReviewOptions): Promise<void> {
         release: (key) => pool!.release(key),
         changedFiles: evidence.manifest.files.map((file) => file.path),
         reviewedFiles: scopedFiles,
+        hunks: new Map(evidence.manifest.files.map((file) => [file.path, file.hunks.map((hunk) => [hunk.newStart, hunk.newStart + Math.max(hunk.newLines, 1) - 1] as const)])),
+        prior,
       });
       // the lenses examined the whole change; files the probe left findings on say so
       reviewOutput = { concerns: [], coverage: { lenses: lenses.coverage, files: lenses.findings.files } };
@@ -1677,7 +1688,6 @@ export async function runReview(options: ReviewOptions): Promise<void> {
     });
     await audit?.record("result", "post_walk_leads_overflow", postWalkLeads.overflow);
     const concerns = JSON.stringify(reviewOutput.concerns, null, 1);
-    const prior = env.LEVERET_PRIOR ? await readFile(env.LEVERET_PRIOR, "utf8") : "";
     const priorValues = prior ? JSON.parse(prior) as { threadId?: unknown }[] : [];
     if (!Array.isArray(priorValues)) throw new Error("LEVERET_PRIOR must contain an array");
     const priorThreadIds = priorValues.map((item, index) => {

@@ -274,9 +274,14 @@ const ORDER: Record<ProbeRow["verdict"], number> = { confirmed: 0, suspicious: 1
  * noise, refuted ones false positives. Shaped as the verifier's result, so publication is unchanged.
  */
 /** `reviewedFiles` are the files the lenses were given; the rest of the change is left for coverage to mark not examined. */
-export function lensFindings(entries: readonly MergedEntry[], rows: readonly ProbeRow[], changedFiles: readonly string[], reviewedFiles: readonly string[] = changedFiles) {
+export function lensFindings(
+  entries: readonly MergedEntry[],
+  rows: readonly ProbeRow[],
+  hunks: ReadonlyMap<string, ReadonlyArray<readonly [number, number]>>,
+  changedFiles: readonly string[],
+  reviewedFiles: readonly string[] = changedFiles,
+) {
   const byId = new Map(entries.map((entry) => [entry.id, entry]));
-  const changed = new Set(changedFiles);
   const sorted = [...rows].sort((a, b) => ORDER[a.verdict] - ORDER[b.verdict]);
   const reported = sorted.filter((row) => row.verdict === "confirmed" || row.verdict === "suspicious" || row.verdict === "cleanup");
   const report = reported.map((row) => {
@@ -290,7 +295,8 @@ export function lensFindings(entries: readonly MergedEntry[], rows: readonly Pro
       title: row.title,
       tier,
       severity,
-      ...(changed.has(row.file) ? { scope: "in-diff" as const } : { scope: "out-of-diff" as const, correlation: entry.scenario }),
+      // in-diff only on a changed line: GitHub refuses an inline comment elsewhere, and with it the whole review's
+      ...(hunks.get(row.file)?.some(([start, end]) => row.line >= start && row.line <= end) ? { scope: "in-diff" as const } : { scope: "out-of-diff" as const, correlation: entry.scenario }),
       evidence: [
         ...(row.verdict === "suspicious" ? ["Not confirmed: the probe could not settle it."] : []),
         row.evidence,

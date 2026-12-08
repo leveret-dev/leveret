@@ -909,6 +909,7 @@ describe("runReview with a scripted harness", () => {
         if (reply.isError) throw new Error(reply.text);
       } else if (turn.prompt.includes("## Your entries: M1 to M1")) {
         stages.push("probe");
+        probePrompt = turn.prompt;
         const reply = await turn.call("leveret_submit_phase", { rows: [{ id: "M1", verdict: "confirmed", impact: "High", reach: "default", file: "src/app.js", line: 3, title: "Off by one", evidence: "read the loop bound" }] });
         if (reply.isError) throw new Error(reply.text);
       } else if (turn.prompt.includes("## Lens reports")) {
@@ -930,6 +931,7 @@ describe("runReview with a scripted harness", () => {
     const priorFile = join(scratch("leveret-prior-"), "prior.json");
     writeFileSync(priorFile, JSON.stringify([{ threadId: "T1", file: "src/app.js", line: 9, title: "Stale comment" }]));
     let verifyPrompt = "";
+    let probePrompt = "";
     let output = "";
     await runReview({
       runtimeDir: scratch("leveret-runner-runtime-"),
@@ -949,6 +951,9 @@ describe("runReview with a scripted harness", () => {
     expect([...lensTurns.keys()].sort()).toEqual([...selected].sort());
     expect(peak).toBe(4);
     expect(stages).toEqual(["merge", "probe", "verify"]);
+    // the probe, the lenses' publication gate, sees the open threads, so it does not post one of them again
+    expect(probePrompt).toContain("## Already posted on this PR (open review threads)");
+    expect(probePrompt).toContain('"threadId":"T1"');
     // the verifier sees what the lenses already publish, so it can drop a lead for the same defect
     expect(verifyPrompt).toContain("## Findings the lens probe already confirmed");
     expect(verifyPrompt).toMatch(/"id": "M1",\s*"file": "src\/app.js",\s*"line": 3,\s*"title": "Off by one"/);

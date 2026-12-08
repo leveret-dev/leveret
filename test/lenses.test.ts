@@ -151,8 +151,10 @@ describe("merge and probe", () => {
 
   it("publishes confirmed, suspicious and cleanup rows, confirmed first, and prices or refutes the rest", () => {
     const entries = [entry("M1", [{ lens: "security", candidate: "C1" }]), entry("M2", [{ lens: "cleanup", candidate: "C1" }]), entry("M3", [{ lens: "local-logic", candidate: "C1" }], "src/elsewhere.ts")];
+    // src/a.ts changed lines 2 to 4; src/b.ts changed, but not at line 3
+    const hunks = new Map([["src/a.ts", [[2, 4]] as const], ["src/b.ts", [[10, 12]] as const]]);
     const row = (id: string, verdict: string, file = "src/a.ts", impact?: string) => ({ id, verdict, reach: "default" as const, file, line: 3, title: `row ${id}`, evidence: `evidence ${id}`, ...(impact ? { impact } : {}) }) as Parameters<typeof lensFindings>[1][number];
-    const found = lensFindings(entries, [row("M3", "suspicious", "src/elsewhere.ts", "Low"), row("M2", "cleanup"), row("M1a", "confirmed", "src/a.ts", "High"), row("M1b", "declinable"), row("M1c", "refuted")], ["src/a.ts", "src/b.ts"]);
+    const found = lensFindings(entries, [row("M3", "suspicious", "src/elsewhere.ts", "Low"), row("M2", "cleanup"), row("M1a", "confirmed", "src/a.ts", "High"), row("M1b", "declinable"), row("M1c", "refuted")], hunks, ["src/a.ts", "src/b.ts"]);
     expect(found.report.map((item) => [item.id, item.tier, item.severity, item.scope])).toEqual([
       ["M1a", "major", "error", "in-diff"],
       ["M3", "minor", "info", "out-of-diff"],
@@ -173,7 +175,10 @@ describe("merge and probe", () => {
       { file: "src/b.ts", verdict: "considered-fine" },
       { file: "src/elsewhere.ts", verdict: "findings" },
     ]);
+    // a finding on an unchanged line of a changed file cannot anchor inline: it is out of the diff
+    const outside = lensFindings(entries, [row("M1", "confirmed", "src/b.ts", "High"), row("M2", "refuted"), row("M3", "refuted")], hunks, ["src/a.ts", "src/b.ts"]).report[0]!;
+    expect(outside).toMatchObject({ file: "src/b.ts", scope: "out-of-diff", correlation: "scenario M1" });
     // a file whose findings were all priced is not called fine
-    expect(lensFindings(entries, [row("M1", "declinable", "src/b.ts"), row("M2", "disclosed", "src/a.ts"), row("M3", "confirmed", "src/a.ts", "Low")], ["src/a.ts", "src/b.ts"]).priced).toEqual(new Set(["src/b.ts"]));
+    expect(lensFindings(entries, [row("M1", "declinable", "src/b.ts"), row("M2", "disclosed", "src/a.ts"), row("M3", "confirmed", "src/a.ts", "Low")], hunks, ["src/a.ts", "src/b.ts"]).priced).toEqual(new Set(["src/b.ts"]));
   });
 });
