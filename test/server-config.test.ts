@@ -79,7 +79,7 @@ review:
     // a route without a model is a route on the harness's default
     const routed = await load("schema: leveret.server-config/v1\nreview:\n  discovery: { mode: specialized/v1 }\n  routes: { verifier: { strategy: failover, routes: [{ harness: claude, effort: high }] } }\n");
     expect(routed.routing?.routes.verifier).toEqual({ strategy: "failover", routes: [{ harness: "claude", effort: "high" }] });
-    expect(routed.routing?.routes.correctness).toEqual({ strategy: "failover", routes: [{ harness: "codex", effort: "high" }] });
+    expect(routed.routing?.routes.correctness).toEqual({ strategy: "failover", routes: [{ harness: "codex", effort: "medium" }] });
   });
 
   it("fills unrouted phases with the default route", async () => {
