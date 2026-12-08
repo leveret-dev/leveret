@@ -159,7 +159,7 @@ describe.skipIf(!runtime)("leveret_probe in the project container", () => {
     const controller = new AbortController();
     setTimeout(() => controller.abort(), 1_000);
     const started = Date.now();
-    await runProjectCommand(repo, { command: "sleep", args: ["60"], cwd: "", timeoutMs: 60_000, maxBuffer: 1 << 20, reportMaxBytes: 1, signal: controller.signal }, runtime);
+    await expect(runProjectCommand(repo, { command: "sleep", args: ["60"], cwd: "", timeoutMs: 60_000, maxBuffer: 1 << 20, reportMaxBytes: 1, signal: controller.signal }, runtime)).rejects.toThrow(/aborted/);
     expect(Date.now() - started).toBeLessThan(20_000);
     expect(execFileSync(runtime!, ["ps", "-q", "--filter", "name=leveret-project-"]).toString().trim()).toBe("");
   });
@@ -176,7 +176,7 @@ describe.skipIf(!runtime)("leveret_probe in the project container", () => {
     const long = payload(await probe("long", { command: "sh", args: ["-c", "yes x | head -c 70000 > big.xml"], report: "big.xml" }));
     expect(long.report).toMatchObject({ path: "big.xml", truncated: true });
     expect(long.report.content).toHaveLength(64 * 1024);
-    expect(payload(await probe("noreport", { command: "true", report: "missing.xml" })).report).toMatchObject({ path: "missing.xml", error: "not a regular file" });
+    expect(payload(await probe("noreport", { command: "true", report: "missing.xml" })).report).toMatchObject({ path: "missing.xml", error: "no such file" });
 
     const timeout = payload(await probe("timeout", { command: "sleep", args: ["30"], timeout_ms: 500 }));
     expect(timeout).toMatchObject({ outcome: "timed-out", timed_out: true });
