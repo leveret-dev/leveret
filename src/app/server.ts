@@ -16,7 +16,7 @@ import { ENGINES } from "../engines/registry.js";
 import { engineIdentity, engineVersions } from "../engines/sandbox.js";
 import { projectFacts, type ProjectFacts } from "../project-facts.js";
 import { appAccess, fetchReviewThreads, makeApp, postComment, postReview, replyInThread, resolveThread, tokenAccess, updateComment, type GitHubAccess } from "./github.js";
-import { parsePriorThreads, resolvedReply, type PriorFinding } from "./incremental.js";
+import { parsePriorThreads, resolvedReply, resolvedThreads, type PriorFinding } from "./incremental.js";
 import { prChange, reviewScope, scopeLifecycle, unchangedSinceReview, type PrChange, type ReviewScope } from "../review-scope.js";
 import {
   convertManifestCode,
@@ -499,10 +499,7 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
         });
       });
       // threads the verifier resolved close the carried findings at their locations
-      const resolvedThreads = (verify.resolutions ?? []).filter((resolution) => resolution.status === "resolved")
-        .flatMap((resolution) => prior.filter((thread) => thread.threadId === resolution.threadId))
-        .concat(resolvedBefore);
-      const { lifecycle, carried } = scopeLifecycle(scope, snapshots, lastCompleted?.findings, resolvedThreads);
+      const { lifecycle, carried } = scopeLifecycle(scope, snapshots, lastCompleted?.findings, resolvedThreads(prior, resolvedBefore, verify.resolutions ?? []));
       const findingPublications = publicationDecisions(lifecycle);
       for (const publication of findingPublications) await audit?.record("app", "finding_publication_decision", publication);
       const publishedIds = new Set(findingPublications.filter((item) => item.publish).map((item) => item.id));

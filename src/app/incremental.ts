@@ -65,6 +65,18 @@ export interface Resolution {
   note: string;
 }
 
+/**
+ * The bot's threads that are resolved after this review: those the verifier resolved now and those resolved before
+ * it. A location that still has an open thread is left out: a finding fixed once and reintroduced there has a newer
+ * thread, and it is that thread's state that counts.
+ */
+export function resolvedThreads(open: PriorFinding[], resolvedBefore: PriorFinding[], resolutions: Resolution[]): PriorFinding[] {
+  const resolvedNow = new Set(resolutions.filter((resolution) => resolution.status === "resolved").map((resolution) => resolution.threadId));
+  const at = (thread: PriorFinding): string => JSON.stringify([thread.path, thread.originalLine ?? thread.line]);
+  const stillOpen = new Set(open.filter((thread) => !resolvedNow.has(thread.threadId)).map(at));
+  return [...open.filter((thread) => resolvedNow.has(thread.threadId)), ...resolvedBefore].filter((thread) => !stillOpen.has(at(thread)));
+}
+
 export function resolvedReply(note: string, headSha: string): string {
   return `🐇 Verified at \`${headSha.slice(0, 7)}\`: ${note} — resolving.`;
 }
