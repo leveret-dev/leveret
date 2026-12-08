@@ -150,6 +150,8 @@ export const lastCompletedSchema = z.object({
   range: z.string(),
   artifact_keys: z.partialRecord(z.enum(CACHE_ARTIFACTS), sha256Schema),
   findings: z.array(z.object({ finding: findingSnapshotSchema, state: z.enum(FINDING_STATES) }).strict()),
+  /** The pull request's own change at `head`, per file (`src/review-scope.ts`): the next review's incremental scope. */
+  change: z.record(z.string(), z.string()).optional(),
   completed_at: z.string().datetime(),
 }).strict();
 export type LastCompleted = z.infer<typeof lastCompletedSchema>;

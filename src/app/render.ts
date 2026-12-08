@@ -1,6 +1,7 @@
 import { renderResolutions } from "./incremental.js";
 import type { Finding, ScanResult } from "../findings.js";
 import type { PostWalkLeadAccounting } from "../runner/post-walk-leads.js";
+import type { ReviewScope } from "../review-scope.js";
 
 // Rendering the verify output + scan result into the published review: tier-grouped
 // inline comments and the what-was-checked walkthrough. Pure functions — the App's
@@ -62,10 +63,17 @@ const byTier = (a: ReportItem, b: ReportItem) => TIER_ORDER[a.tier] - TIER_ORDER
 export function renderWalkthrough(
   v: VerifyOutput,
   scan: ScanResult,
+  scope?: ReviewScope,
 ): string {
   const all = [...v.report].sort(byTier);
   const outOfDiff = all.filter((r) => r.scope === "out-of-diff");
   const s: string[] = ["## Leveret review", ""];
+  if (scope) {
+    const range = `\`${scope.from.slice(0, 7)}..${scope.head.slice(0, 7)}\``;
+    s.push(scope.mode === "incremental"
+      ? `Reviewed ${range}: what changed since the last review, in ${scope.files.length} file${scope.files.length === 1 ? "" : "s"}.`
+      : `Reviewed ${range}: the whole change (${scope.reason}).`, "");
+  }
 
   if (all.length === 0) {
     s.push("No actionable findings.", "");
@@ -224,6 +232,14 @@ export function failMessage(err: unknown, runId?: string): string {
     "",
     `Run \`${runId ?? "unknown"}\` — the server logs carry that id on every line;`,
     `push a new commit or re-open to retry.`,
+  ].join("\n");
+}
+
+export function unchangedMessage(scope: ReviewScope): string {
+  return [
+    `🐇 **Nothing new to review.** This push leaves the pull request's own change as it was at`,
+    `\`${scope.from.slice(0, 7)}\`, the last reviewed head (a rebase, an empty commit, or only dropped`,
+    `changes), so the previous review still stands.`,
   ].join("\n");
 }
 

@@ -17,6 +17,7 @@ import { engineIdentity, engineVersions } from "../engines/sandbox.js";
 import { projectFacts, type ProjectFacts } from "../project-facts.js";
 import { appAccess, fetchReviewThreads, makeApp, postComment, postReview, replyInThread, resolveThread, tokenAccess, updateComment, type GitHubAccess } from "./github.js";
 import { parsePriorThreads, resolvedReply, type PriorFinding } from "./incremental.js";
+import { inReviewScope, prChange, reviewScope } from "../review-scope.js";
 import {
   convertManifestCode,
   loadCredentials,
@@ -28,7 +29,7 @@ import {
   saveCredentials,
   type AppCredentials,
 } from "./manifest.js";
-import { ackMessage, doneMessage, failMessage, renderInline, renderWalkthrough, skipMessage, type Tier, type VerifyOutput } from "./render.js";
+import { ackMessage, doneMessage, failMessage, renderInline, renderWalkthrough, skipMessage, unchangedMessage, type Tier, type VerifyOutput } from "./render.js";
 import { markPostWalkLeadPublication } from "../runner/post-walk-leads.js";
 import { formatLine, makeLogger } from "./log.js";
 import { materializeTrustedReviewState, type TrustedReviewState } from "../trusted-state.js";
@@ -220,6 +221,22 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
       await audit?.record("repository", "cache_metadata", cache.lastCompletedDecision);
       const boundary = await incrementalDependencyBoundary(work, lastCompleted?.head ?? null, job.headSha);
       await audit?.record("repository", "incremental_range", boundary);
+      const change = await prChange(work, base, job.headSha);
+      const scope = await reviewScope(work, base, job.headSha, change, lastCompleted, (sha) =>
+        mustRun("git", ["fetch", "--quiet", "origin", sha], work, { env: gitEnv, timeoutMs: APP_CHILD_TIMEOUT_MS }));
+      await audit?.record("repository", "review_scope", scope);
+      if (scope.mode === "incremental" && scope.files.length === 0) {
+        log.info("review skipped: no change since the last reviewed head", { from: scope.from });
+        if (access) {
+          try {
+            if (ackId) await updateComment(access, job.repo, ackId, unchangedMessage(scope));
+            else await postComment(access, job.repo, job.pr, unchangedMessage(scope));
+          } catch (error) {
+            await audit?.record("app", "publication_failed", { action: "unchanged-comment", error });
+          }
+        }
+        return;
+      }
       const evidencePath = join(runnerWork, "change-evidence.v1.json");
       const manifestKey = cache.key("change-manifest", base, job.headSha, {
         schema_version: 1,
@@ -396,6 +413,8 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
           throw new Error("LEVERET_RUNNER_TIMEOUT_MS must be a positive number");
         }
         const cacheRunPath = join(runnerWork, "cache-run.v1.json");
+        const scopePath = join(runnerWork, "review-scope.v1.json");
+        await writeFile(scopePath, `${JSON.stringify(scope)}\n`);
         await writeFile(cacheRunPath, `${stableJson({
           schema: "leveret.review-cache-run/v1",
           enabled: cache.enabled,
@@ -416,6 +435,7 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
           LEVERET_GUIDANCE_SHA256: guidanceFile.sha256,
           LEVERET_REQUIRE_INDEXES: process.env.LEVERET_REQUIRE_INDEXES ?? "1",
           ...(prior.length > 0 ? { LEVERET_PRIOR: join(runnerWork, "prior.json") } : {}),
+          ...(scope.mode === "incremental" ? { LEVERET_SCOPE: scopePath } : {}),
           ...(audit ? { LEVERET_TRACE_DIR: audit.partialDir, LEVERET_RUN_ID: runId, LEVERET_DATA: DATA_DIR } : {}),
         };
         await audit?.record("lifecycle", "runner_started", { argv: [cmd, ...args], cwd: runnerWork, environment_names: Object.keys(runnerEnv).sort() });
@@ -468,7 +488,7 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
       const findingPublications = publicationDecisions(lifecycle);
       for (const publication of findingPublications) await audit?.record("app", "finding_publication_decision", publication);
       const publishedIds = new Set(findingPublications.filter((item) => item.publish).map((item) => item.id));
-      const publicationVerify: VerifyOutput = { ...verify, report: verify.report.filter((item) => publishedIds.has(item.id)) };
+      const publicationVerify: VerifyOutput = { ...verify, report: verify.report.filter((item) => publishedIds.has(item.id) && inReviewScope(scope, item)) };
       const runConfiguration = (verify.run_configuration ??= {}) as Record<string, unknown>;
       const cacheConfiguration = {
         schema: "leveret.review-cache-run/v1",
@@ -515,6 +535,7 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
         range: boundary.range ?? `${base}..${job.headSha}`,
         artifact_keys: {},
         findings: lifecycle.map((item) => ({ finding: item.finding, state: item.state })),
+        change,
       };
       await audit?.writeResult(verify);
       const recordLeadPublication = async (published: boolean): Promise<void> => {
@@ -539,7 +560,7 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
             job.repo,
             job.pr,
             job.headSha,
-            renderWalkthrough(publicationVerify, result),
+            renderWalkthrough(publicationVerify, result, scope),
             renderInline(publicationVerify),
           );
         } catch (error) {
@@ -586,7 +607,7 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
           findings: publicationVerify.report.length,
         });
       } else {
-        const walkthrough = renderWalkthrough(publicationVerify, result);
+        const walkthrough = renderWalkthrough(publicationVerify, result, scope);
         log.info("review completed without GitHub publication", {
           findings: publicationVerify.report.length,
           walkthroughBytes: Buffer.byteLength(walkthrough),

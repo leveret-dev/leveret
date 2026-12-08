@@ -1,0 +1,121 @@
+import { execFileSync } from "node:child_process";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { inReviewScope, prChange, reviewScope } from "../src/review-scope.js";
+
+// #135: a reviewed pull request is re-reviewed only on what its own change gained since the last reviewed head.
+
+let repo: string;
+const git = (...args: string[]): string => execFileSync("git", args, { cwd: repo, encoding: "utf8" }).trim();
+const write = (path: string, body: string): Promise<void> => writeFile(join(repo, path), body);
+const commit = async (files: Record<string, string>, message: string): Promise<string> => {
+  for (const [path, body] of Object.entries(files)) await write(path, body);
+  git("add", "-A");
+  git("commit", "-q", "--allow-empty", "-m", message);
+  return git("rev-parse", "HEAD");
+};
+const lines = (count: number, change: Record<number, string> = {}): string =>
+  Array.from({ length: count }, (_, index) => change[index] ?? `line ${index}`).join("\n") + "\n";
+const noFetch = async (): Promise<void> => { throw new Error("not reachable"); };
+
+beforeEach(async () => {
+  repo = await mkdtemp(join(tmpdir(), "leveret-scope-"));
+  git("init", "-q", "-b", "main");
+  git("config", "user.email", "t@example.invalid");
+  git("config", "user.name", "t");
+  await commit({ "a.ts": lines(40), "b.ts": lines(40), "c.ts": lines(40) }, "base");
+});
+afterEach(async () => { await rm(repo, { recursive: true, force: true }); });
+
+async function scopeOf(base: string, oldHead: string, head: string, cached: boolean) {
+  const old = await prChange(repo, base, oldHead);
+  return reviewScope(repo, base, head, await prChange(repo, base, head), { head: oldHead, ...(cached ? { change: old } : {}) }, noFetch);
+}
+
+describe("reviewScope", () => {
+  it("reviews the whole change on a first review", async () => {
+    const base = git("rev-parse", "HEAD");
+    git("switch", "-q", "-c", "pr");
+    const head = await commit({ "a.ts": lines(40, { 3: "changed" }) }, "pr");
+    const scope = await reviewScope(repo, base, head, await prChange(repo, base, head), null, noFetch);
+    expect(scope).toMatchObject({ mode: "full", from: base, head, files: [], reason: "first review of this pull request" });
+  });
+
+  it("scopes a plain push to the files it touched", async () => {
+    const base = git("rev-parse", "HEAD");
+    git("switch", "-q", "-c", "pr");
+    const old = await commit({ "a.ts": lines(40, { 3: "changed" }), "b.ts": lines(40, { 5: "changed" }) }, "pr");
+    const head = await commit({ "b.ts": lines(40, { 5: "changed", 20: "fixed" }) }, "fix");
+    const scope = await scopeOf(base, old, head, true);
+    expect(scope).toMatchObject({ mode: "incremental", from: old, head, files: ["b.ts"] });
+    expect(scope.interdiff).toContain("### b.ts (changed)");
+    expect(scope.interdiff).toContain("+fixed");
+    expect(scope.interdiff).not.toContain("a.ts");
+  });
+
+  it("finds nothing to review after a rebase onto a moved base that leaves the change alone", async () => {
+    git("switch", "-q", "-c", "pr");
+    const old = await commit({ "a.ts": lines(40, { 3: "changed" }) }, "pr");
+    git("switch", "-q", "main");
+    // the base moves next to the PR's lines and in another file
+    const base = await commit({ "a.ts": lines(40, { 6: "upstream" }), "c.ts": lines(40, { 1: "upstream" }) }, "upstream");
+    git("switch", "-q", "pr");
+    git("rebase", "-q", "main");
+    const head = git("rev-parse", "HEAD");
+    expect(head).not.toBe(old);
+    const scope = await scopeOf(base, old, head, true);
+    expect(scope).toMatchObject({ mode: "incremental", files: [], interdiff: "" });
+  });
+
+  it("scopes a rebase that also changes the PR to that change only", async () => {
+    git("switch", "-q", "-c", "pr");
+    const old = await commit({ "a.ts": lines(40, { 3: "changed" }) }, "pr");
+    git("switch", "-q", "main");
+    const base = await commit({ "c.ts": lines(40, { 1: "upstream" }) }, "upstream");
+    git("switch", "-q", "pr");
+    git("rebase", "-q", "main");
+    const head = await commit({ "a.ts": lines(40, { 3: "changed again" }), "b.ts": lines(40, { 9: "new" }) }, "more");
+    const scope = await scopeOf(base, old, head, true);
+    expect(scope).toMatchObject({ mode: "incremental", files: ["a.ts", "b.ts"] });
+    expect(scope.interdiff).toContain("### b.ts (new to the pull request)");
+    expect(scope.interdiff).toContain("+changed again");
+    expect(scope.interdiff).not.toContain("c.ts");
+  });
+
+  it("uses the cached change when a force-push left the old head unreadable", async () => {
+    const base = git("rev-parse", "HEAD");
+    git("switch", "-q", "-c", "pr");
+    const old = await commit({ "a.ts": lines(40, { 3: "changed" }) }, "pr");
+    const cached = await prChange(repo, base, old);
+    git("reset", "-q", "--hard", base);
+    const head = await commit({ "a.ts": lines(40, { 3: "changed" }), "b.ts": lines(40, { 2: "new" }) }, "rewritten");
+    git("reflog", "expire", "--expire=now", "--all");
+    git("gc", "-q", "--prune=now");
+    expect(() => git("cat-file", "-e", `${old}^{commit}`)).toThrow();
+    const change = await prChange(repo, base, head);
+    expect(await reviewScope(repo, base, head, change, { head: old, change: cached }, noFetch))
+      .toMatchObject({ mode: "incremental", files: ["b.ts"] });
+    // without the cached change and with GitHub no longer serving the commit, the review covers the whole change
+    expect(await reviewScope(repo, base, head, change, { head: old }, noFetch))
+      .toMatchObject({ mode: "full", from: base, reason: `the last reviewed head ${old} is no longer available` });
+  });
+
+  it("reads the last reviewed head from git when no change was cached", async () => {
+    const base = git("rev-parse", "HEAD");
+    git("switch", "-q", "-c", "pr");
+    const old = await commit({ "a.ts": lines(40, { 3: "changed" }) }, "pr");
+    const head = await commit({ "c.ts": lines(40, { 7: "new" }) }, "more");
+    expect(await scopeOf(base, old, head, false)).toMatchObject({ mode: "incremental", files: ["c.ts"] });
+  });
+
+  it("keeps in-diff findings of an incremental review to the files in scope", () => {
+    const scope = { schema: "leveret.review-scope/v1", mode: "incremental", from: "a", head: "b", files: ["b.ts"], interdiff: "", reason: "" } as const;
+    expect(inReviewScope(scope, { file: "b.ts", scope: "in-diff" })).toBe(true);
+    expect(inReviewScope(scope, { file: "a.ts", scope: "in-diff" })).toBe(false);
+    expect(inReviewScope(scope, { file: "a.ts" })).toBe(false);
+    expect(inReviewScope(scope, { file: "z.ts", scope: "out-of-diff" })).toBe(true);
+    expect(inReviewScope({ ...scope, mode: "full" }, { file: "a.ts", scope: "in-diff" })).toBe(true);
+  });
+});

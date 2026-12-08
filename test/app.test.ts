@@ -191,6 +191,15 @@ describe("rendering", () => {
     expect(md).toContain("Discovery: specialized/v1.");
   });
 
+  it("states the reviewed range, and says why a push with nothing new got no review", async () => {
+    const { unchangedMessage } = await import("../src/app/render.js");
+    const scope = { schema: "leveret.review-scope/v1", mode: "incremental", from: "1".repeat(40), head: "2".repeat(40), files: ["a.ts"], interdiff: "", reason: "changes since the last review" } as const;
+    expect(renderWalkthrough(verifyOutput, scanResult, scope)).toContain("Reviewed `1111111..2222222`: what changed since the last review, in 1 file.");
+    expect(renderWalkthrough(verifyOutput, scanResult, { ...scope, mode: "full", reason: "first review of this pull request" }))
+      .toContain("Reviewed `1111111..2222222`: the whole change (first review of this pull request).");
+    expect(unchangedMessage({ ...scope, files: [] })).toContain("as it was at\n`1111111`, the last reviewed head");
+  });
+
   it("inline comments cover only in-diff findings, tier-tagged", () => {
     const inline = renderInline(verifyOutput);
     expect(inline).toHaveLength(2);

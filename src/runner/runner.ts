@@ -76,6 +76,7 @@ import { AntigravityHarness, ANTIGRAVITY_APP_DIR } from "./harness-antigravity.j
 import { CONTAINER_MCP_COMMAND, containerLimits, effectiveLimits, EGRESS_PROXY_ENV, type ContainerLimits, type ContainerRuntime, type HarnessCli, LEVERET_IMAGE, onPath, onSignal, resolveSandbox, startContainer, type Container } from "./container.js";
 import { latestClis } from "./harness-install.js";
 import { prepareRun, type RunDir } from "./run-dir.js";
+import { incrementalScopeText, type ReviewScope } from "../review-scope.js";
 
 export type HarnessId = Harness["id"];
 
@@ -1118,6 +1119,10 @@ export async function runReview(options: ReviewOptions): Promise<void> {
     const discoveryLegSubmission = zodPhaseSubmission(localOutputSchema);
     const verifierSubmissionShape = zodPhaseSubmission(verifierModelOutputSchema);
     const javaContext = `\n## Host Java reference evidence availability and coverage\n${JSON.stringify(bundle.capabilities.java_references, null, 1)}\n`;
+    // #135: a reviewed pull request is reviewed again only on what changed since its last reviewed head
+    const scope = env.LEVERET_SCOPE ? JSON.parse(await readFile(env.LEVERET_SCOPE, "utf8")) as ReviewScope : undefined;
+    if (scope && (scope.mode !== "incremental" || !Array.isArray(scope.files))) throw new Error("LEVERET_SCOPE must hold an incremental review scope");
+    const scopeText = scope ? incrementalScopeText(scope) : "";
     const identityDiscoveryTools = runtime.discoveryMode === "single"
       ? phaseToolIdentityWithSubmission(bundle.tools.filter((tool) => tool.name !== "leveret_scan"), reviewSubmission)
       : SPECIALIZED_LEG_DEFINITIONS.map((definition) => ({
@@ -1207,6 +1212,7 @@ export async function runReview(options: ReviewOptions): Promise<void> {
       const discoverySystemPrompt = buildPhaseInstructions(discoveryToolIdentity.names);
       const reviewPrompt = [
         contractText(await loadContract("review", { repo, base: pinnedBase, rulingsRepo: trusted.root })),
+        scopeText,
         "\n## Bounded deterministic scope, applicability, and workflow facts (no routed leads)\n",
         javaContext,
         JSON.stringify(discoveryInput, null, 1),
@@ -1234,7 +1240,8 @@ export async function runReview(options: ReviewOptions): Promise<void> {
       reviewOutput = parseReviewOutput(review);
     } else {
       specialized = await runSpecializedDiscovery(
-        evidence.manifest,
+        // the legs are assigned only the files in scope; the whole change stays readable through the tools
+        scope ? { ...evidence.manifest, files: evidence.manifest.files.filter((file) => scope.files.includes(file.path)) } : evidence.manifest,
         evidencePack,
         guidance,
         workItemContext,
@@ -1250,7 +1257,7 @@ export async function runReview(options: ReviewOptions): Promise<void> {
           const startedAt = performance.now();
           const route = routing.routes[plan.definition.id];
           const output = await phaseRun(`discovery-${plan.definition.id}`, plan.definition.id, {
-            prompt: `${plan.prompt}\n${javaContext}`,
+            prompt: `${plan.prompt}\n${javaContext}${scopeText}`,
             instructions: legSystemPrompt,
             signal,
             tools,

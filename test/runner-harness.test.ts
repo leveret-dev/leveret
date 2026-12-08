@@ -854,6 +854,36 @@ describe("runReview with a scripted harness", () => {
     });
   }
 
+  it("narrows discovery to an incremental scope while the whole change stays context", async () => {
+    const { repo, base } = fixtureRepo({ head: { "src/other.js": "export const other = 1;\n" } });
+    const scopeFile = join(scratch("leveret-scope-"), "review-scope.v1.json");
+    writeFileSync(scopeFile, JSON.stringify({ schema: "leveret.review-scope/v1", mode: "incremental", from: "a".repeat(40), head: "b".repeat(40), files: ["src/app.js"], interdiff: "### src/app.js (changed)\n+INTERDIFF-LINE", reason: "changes since the last review" }));
+    for (const mode of ["single", "specialized/v1"] as const) {
+      const prompts: string[] = [];
+      const harness = scripted(async (turn) => { prompts.push(turn.prompt); await reviewer(turn); });
+      let output = "";
+      await runReview({
+        runtimeDir: scratch("leveret-runner-runtime-"),
+        env: { PATH: process.env.PATH, LEVERET_REPO: repo, LEVERET_BASE: base, CODEX_API_KEY: "test-key", LEVERET_SCOPE: scopeFile },
+        argv: ["--discovery-mode", mode, "--model", "gpt-test", "--effort", "low"],
+        factory: () => harness,
+        container: fakeReviewContainer().container,
+        write: (text) => { output += text; },
+      });
+      const discovery = prompts.filter((prompt) => !prompt.includes("## Bounded routed post-walk lead stream"));
+      expect(discovery.length).toBe(mode === "single" ? 1 : 3);
+      for (const prompt of discovery) {
+        expect(prompt).toContain(`already reviewed at ${"a".repeat(40)}`);
+        expect(prompt).toContain("+INTERDIFF-LINE");
+      }
+      if (mode === "specialized/v1") {
+        // the legs are assigned only the file in scope, though the change also adds src/other.js
+        const legs = JSON.parse(output).coverage.discovery_legs as Array<{ assigned: string[] }>;
+        expect([...new Set(legs.flatMap((leg) => leg.assigned))]).toEqual(["src/app.js"]);
+      }
+    }
+  });
+
   it("runs each agent under its own web policy, records it with its source, and lets the base .leveret.yml narrow it", async () => {
     const { repo, base } = fixtureRepo();
     const review = async (argv: string[], extra: Record<string, string> = {}, repoPath = repo, baseSha = base) => {

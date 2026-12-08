@@ -245,6 +245,16 @@ The pieces, top to bottom:
 - **The review.** In-diff findings become inline comments grouped by tier;
   out-of-diff findings, reminders, coverage, and the engine table land in the
   walkthrough summary.
+- **Later pushes.** A pull request Leveret has not reviewed yet gets its whole change
+  reviewed. Once a review completes, the review cache keeps the pull request's own
+  change at that head, per file. A later push is reviewed only on the files whose own
+  change differs from it, compared without line numbers so that a rebase that leaves
+  the change alone is not a change; the agents get those files and the interdiff, and
+  read the rest of the pull request as context. A push that changes nothing (a clean
+  rebase, an empty commit) gets a short comment instead of a review. When the cache has
+  no copy and GitHub no longer serves the last reviewed head (a force-push), the review
+  covers the whole change and the walkthrough says so; it always states the range it
+  reviewed.
 - **The learn feed.** Human replies on findings are captured raw to
   `learn-feed.jsonl` in the data dir; an agent session later ingests rulings into
   the repo's review memory via the `learn` tool.
