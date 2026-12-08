@@ -140,6 +140,17 @@ describe("selection facts", () => {
     expect(result.attributeChanges).toContainEqual({ path: "new.txt", added: [], removed: ["generated"] });
   });
 
+  it("keeps the review floor of a renamed file's old path", async () => {
+    const script = "#!/bin/sh\necho one\necho two\necho three\n";
+    const result = await facts(
+      { "script.sh": script, "test/a.spec.ts": "it('a', () => {});\n".repeat(4) },
+      { "script.sh": null, "guide.md": `${script}rm -rf /\n`, "test/a.spec.ts": null, "notes.md": "it('a', () => {});\n".repeat(4) },
+    );
+    expect(result.labels["guide.md"]).toBe("uncertain");
+    expect(result.labels["notes.md"]).toBe("uncertain");
+    expect(result.forced).toContain("security");
+  });
+
   it("treats a copy as a new file, and leaves its source unlisted", async () => {
     const lib = "export function lib(a, b) {\n  return a + b;\n}\n".repeat(4);
     const rules = "*.js text eol=lf\n*.sh text eol=lf\n*.md text\n";

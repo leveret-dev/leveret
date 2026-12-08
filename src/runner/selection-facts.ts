@@ -141,14 +141,16 @@ export async function selectionFacts(repo: string, manifest: ChangeManifest): Pr
     if (added.length || removed.length) attributeChanges.push({ path, added, removed });
     if (!file) continue;
     const both = (mark: Mark) => before.has(mark) && after.has(mark);
+    // a rename keeps a sure label only when its old path had the same one: `script.sh` moved to `guide.md` is not docs
+    const named = file.status === "rename" && pathLabel(file.oldPath) !== pathLabel(path) ? "uncertain" : pathLabel(path);
     // a file the change newly marks stays a target, whatever else marks it
-    const label: FileLabel = added.length ? pathLabel(path)
+    const label: FileLabel = added.length ? named
       // Git's own binary detection drops an asset only when it was one before too: text renamed to `.png` stays
       : both("binary") || (file.binary && ASSET.test(path) && (file.status === "add" || file.status === "copy" || ASSET.test(file.oldPath))) ? "binary"
       : both("generated") ? "generated"
       : both("vendored") ? "vendored"
       // `linguist-documentation` does not make code docs: only the path does
-      : pathLabel(path);
+      : named;
     labels[path] = label;
     if (label === "binary") binary.push(path);
     else if (label === "generated" || label === "vendored") readingMaterial.push(path);
