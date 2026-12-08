@@ -1532,7 +1532,7 @@ describe("runReview with a scripted harness", () => {
     expect(result.report).toEqual([]);
     expect(result.resolutions).toEqual([{ threadId: "T1", status: "resolved", note: "the loop bound is fixed" }]);
     expect(result.coverage.files).toContainEqual({ file: "src/app.js", verdict: "considered-fine" });
-    expect(result.run_configuration.discovery.scheduler).toEqual({ id: "bounded-concurrent/v1", concurrency_bound: 3 });
+    expect(result.run_configuration.discovery.scheduler).toEqual({ id: "bounded-concurrent/v1", concurrency_bound: 9 });
     // a harness with no small model Leveret knows needs a prewalk route
     await expect(runReview({
       runtimeDir: scratch("leveret-runner-runtime-"),
