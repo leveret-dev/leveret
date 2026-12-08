@@ -48,11 +48,14 @@ function scratch(prefix: string): string {
 const mcpDirs: string[] = [];
 const resolveSocket = (socket: string) => mcpDirs.map((dir) => join(dir, basename(socket))).find(existsSync) ?? socket;
 
-function fakeStartContainer(runs?: string[]): typeof startContainer {
+function fakeStartContainer(runs?: string[], changes?: string[]): typeof startContainer {
   let count = 0;
   return async ({ runtime, run, web }) => {
     mcpDirs.push(run.mcpDir);
     runs?.push(run.dir);
+    // what each container's work/change makes the head, as Claude Code's security review would see it
+    const head = join(run.work, "change", ".git", "HEAD");
+    if (existsSync(head)) changes?.push(readFileSync(head, "utf8").trim());
     return {
       runtime,
       name: `fake-${++count}`,
@@ -65,11 +68,13 @@ function fakeStartContainer(runs?: string[]): typeof startContainer {
 
 function fakeReviewContainer() {
   const runs: string[] = [];
+  const changes: string[] = [];
   return {
     runs,
+    changes,
     container: {
       runtime: "docker" as const,
-      start: fakeStartContainer(runs),
+      start: fakeStartContainer(runs, changes),
       clis: async () => ({}),
       limits: async (_runtime: unknown, limits: { memory: string; cpus?: string }) => limits,
       toolchains: async () => ["go", "python"],
@@ -1512,16 +1517,21 @@ describe("runReview with a scripted harness", () => {
       if (reply.isError) throw new Error(reply.text);
     });
     let output = "";
+    const containers = fakeReviewContainer();
     await runReview({
       runtimeDir: scratch("leveret-runner-runtime-"),
       env: { PATH: process.env.PATH, LEVERET_REPO: repo, LEVERET_BASE: base, ANTHROPIC_API_KEY: "test-key", LEVERET_PRIOR: priorFile },
       argv: ["--discovery-mode", "lenses/v1", "--harness", "claude", "--model", "opus-test", "--effort", "low"],
       factory: () => harness,
-      container: fakeReviewContainer().container,
+      container: containers.container,
       write: (text) => { output += text; },
     });
     const result = JSON.parse(output);
     expect(stages).toEqual(["verify"]);
+    // every Claude container gets the reviewed head as work/change's HEAD
+    const head = execFileSync("git", ["rev-parse", "HEAD"], { cwd: repo, encoding: "utf8" }).trim();
+    expect(containers.changes.length).toBe(containers.runs.length);
+    expect(new Set(containers.changes)).toEqual(new Set([head]));
     // selection (two attempts), a scout and a session per lens, and the verifier
     expect(harness.opened).toHaveLength(2 + 2 * LENS_NAMES.length + 1);
     // without select and prewalk routes both steps run on the default harness's small model, not on a lens's route
