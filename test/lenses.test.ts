@@ -44,6 +44,8 @@ describe("the lens set", () => {
     const security = LENS_SET.lenses.find((lens) => lens.name === "security")!;
     expect(lensRole(LENS_SET, security)).toContain(CLAUDE_SECURITY_REVIEW);
     expect(CLAUDE_SECURITY_REVIEW).toMatch(/`cd change`.*`security-review` skill/);
+    // the skill's report is not the return: its findings reach the merge as candidates
+    expect(CLAUDE_SECURITY_REVIEW).toMatch(/each vulnerability it reports becomes a candidate/);
     for (const lens of LENS_SET.lenses.filter((other) => other !== security)) expect(lensRole(LENS_SET, lens)).not.toContain("security-review");
     // selection and the scouts read the lens file, which must not send them to the skill
     expect(security.text).not.toContain("security-review");

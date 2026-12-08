@@ -1,4 +1,5 @@
-import { copyFile, mkdir, mkdtemp, rm, stat, writeFile } from "node:fs/promises";
+import { copyFile, lstat, mkdir, mkdtemp, rm, stat, writeFile } from "node:fs/promises";
+import { run, safeChildEnvironment } from "../exec.js";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import type { Harness } from "./harness.js";
@@ -58,26 +59,34 @@ export const CHANGE_REPO = "change";
  * its working directory against `origin/HEAD`, which the read-only checkout need not have, nor at the base. So
  * `work/change/.git` is a repository of Leveret's own (read-only in the container, owned by the harness user, so git's
  * ownership check passes even where the checkout's fails): HEAD at the head, `origin/HEAD` at the base, the checkout's
- * objects through `alternates`, its index and shallow list copied, and the checkout as its work tree. Nothing is
- * written to the checkout. A checkout whose `.git` is not a directory (a linked worktree) keeps its objects outside
- * the mount, so it gets none.
+ * objects through `alternates` and its shallow list, an index of the head built here, and the checkout as its work
+ * tree. Nothing is written to the checkout, and no file of its `.git` is copied but a regular `shallow`. A checkout
+ * whose `.git` is not a directory (a linked worktree) keeps its objects outside the mount, so it gets none: the
+ * skill then fails and the lens says so.
  */
 async function changeRepo(work: string, checkout: string, change: { base: string; head: string }): Promise<void> {
   if (![change.base, change.head].every((sha) => /^[0-9a-f]{40}([0-9a-f]{24})?$/.test(sha))) throw new Error("the change's base and head must be full commit IDs");
   const source = join(checkout, ".git");
-  if (!(await stat(source).catch(() => undefined))?.isDirectory()) return;
+  if (!(await lstat(source).catch(() => undefined))?.isDirectory()) return;
   const git = join(work, CHANGE_REPO, ".git");
   await mkdir(join(git, "objects", "info"), { recursive: true });
   await mkdir(join(git, "refs", "remotes", "origin"), { recursive: true });
   // Relative paths: alternates from objects/, core.worktree from the git directory, so they hold on the host and in the container alike.
-  // shortcut: no extensions copied, so a SHA-256 checkout gets none; copy them when one is reviewed.
-  await writeFile(join(git, "config"), "[core]\n\trepositoryformatversion = 0\n\tbare = false\n\tworktree = ../../project\n");
+  const sha256 = change.head.length === 64 ? "\n[extensions]\n\tobjectformat = sha256" : "";
+  await writeFile(join(git, "config"), `[core]\n\trepositoryformatversion = ${sha256 ? 1 : 0}\n\tbare = false\n\tworktree = ../../project${sha256}\n`);
   await writeFile(join(git, "objects", "info", "alternates"), "../../../project/.git/objects\n");
   await writeFile(join(git, "HEAD"), `${change.head}\n`);
   await writeFile(join(git, "refs", "remotes", "origin", "HEAD"), `${change.base}\n`);
-  for (const file of ["index", "shallow"]) {
-    await copyFile(join(source, file), join(git, file)).catch((error: NodeJS.ErrnoException) => { if (error.code !== "ENOENT") throw error; });
-  }
+  const shallow = join(source, "shallow");
+  if ((await lstat(shallow).catch(() => undefined))?.isFile()) await copyFile(shallow, join(git, "shallow"));
+  // The head's tree as the index, its stat data refreshed from the checkout (the container sees the same files), so
+  // the skill's `git status` shows the checkout as it is. On the host the alternate is the checkout's own objects.
+  const env = { ...safeChildEnvironment(), GIT_ALTERNATE_OBJECT_DIRECTORIES: join(source, "objects") };
+  const gitRun = (...args: string[]) => run("git", ["--git-dir", git, "--work-tree", checkout, ...args], checkout, { timeoutMs: 120_000, env });
+  const read = await gitRun("read-tree", change.head);
+  if (read.code !== 0) throw new Error(`cannot index the head for work/${CHANGE_REPO}: ${read.stderr.slice(0, 500)}`);
+  // exits 1 when the checkout differs from the head, which status then shows
+  await gitRun("update-index", "-q", "--refresh");
 }
 
 /** The command an agent runs for a toolchain `availableToolchains` names. */
