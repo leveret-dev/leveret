@@ -95,6 +95,7 @@ import {
   type MergedEntry,
   type ProbeRow,
 } from "./lenses.js";
+import { selectionFacts, selectionFactsText, selectionLabelsText, type SelectionFacts } from "./selection-facts.js";
 import { accountVariables, PoolSelector, reviewPools, withoutLogins } from "./pools.js";
 import { narrowWeb, operatorWeb, type Web, type WebPolicy } from "./web.js";
 import {
@@ -1106,6 +1107,8 @@ export interface LensOptions {
   hunks: ReadonlyMap<string, ReadonlyArray<readonly [number, number]>>;
   /** The PR's still-open review threads (`LEVERET_PRIOR`), which the probe must not post again. */
   prior: string;
+  /** The host's selection facts (`selectionFacts`), logged with the selection; without them `ALWAYS_RUN` is the floor. */
+  selectionFacts?: SelectionFacts;
 }
 
 /** One step's record: the route (and pool member) that served it, its web policy, and how long and how much it took. */
@@ -1127,7 +1130,7 @@ export interface LensRun extends StepRecord {
 }
 
 export interface LensResult {
-  selection: StepRecord & { status: "completed" | "failed"; decisions: LensDecision[] };
+  selection: StepRecord & { status: "completed" | "failed"; decisions: LensDecision[]; facts?: SelectionFacts };
   entries: MergedEntry[];
   rows: ProbeRow[];
   findings: ReturnType<typeof lensFindings>;
@@ -1199,7 +1202,7 @@ export async function runLenses(options: LensOptions): Promise<LensResult> {
   // Selection (#104 section 1): one session, in a container of its own, that chooses the lenses. It only narrows the
   // review: when it fails or its selection is refused, every lens runs.
   const selectionStarted = performance.now();
-  const selectionSubmission = zodPhaseSubmission(selectionSchema, (value) => parseSelection(value, names, ALWAYS_RUN));
+  const selectionSubmission = zodPhaseSubmission(selectionSchema, (value) => parseSelection(value, names, options.selectionFacts?.forced ?? ALWAYS_RUN));
   let chosen: LensDecision[] | undefined;
   let selectionError: string | undefined;
   try {
@@ -1223,6 +1226,8 @@ export async function runLenses(options: LensOptions): Promise<LensResult> {
     usage: total("select"),
     ...(selectionError ? { error: selectionError } : {}),
     decisions,
+    // every label, attribute difference and decision with its reason, so later runs can measure where selection chose wrong
+    ...(options.selectionFacts ? { facts: options.selectionFacts } : {}),
   };
   await options.audit?.record("lifecycle", "lens_selection", selection, { phase: "select" });
   const selected = set.lenses.filter((lens) => decisions.find((decision) => decision.lens === lens.name)!.run);
@@ -1766,18 +1771,25 @@ export async function runReview(options: ReviewOptions): Promise<void> {
     } else if (lensMode) {
       // the rulings come from the trusted state, as the review and verify contracts' do: never from the checkout
       const rulings = await rulingsText(trusted.root);
+      // only narrows the review: without the facts every changed file is a target and ALWAYS_RUN is the floor
+      const facts = await selectionFacts(repo, evidence.manifest).catch(async (error: unknown) => {
+        await audit?.record("lifecycle", "selection_facts_failed", { error: String(error) }, { phase: "select" });
+        return undefined;
+      });
+      const notTargets = new Set([...facts?.readingMaterial ?? [], ...facts?.binary ?? []]);
+      const targets = (scopedFiles ?? evidence.manifest.files.map((file) => file.path)).filter((path) => !notTargets.has(path));
       const brief = (workItem: unknown) => lensBrief({
         base: pinnedBase,
         head: evidence.manifest.head,
-        files: scopedFiles ?? evidence.manifest.files.map((file) => file.path),
+        files: targets,
         workItem,
-        scopeText: `${javaContext}${scopeText}`,
+        scopeText: `${javaContext}${scopeText}${facts ? selectionFactsText(facts) : ""}`,
         rulings,
       });
       lenses = await runLenses({
         brief: brief(workItemContext.mode === "review-context" ? workItemContext.workItem : { context_mode: "diff-only", availability: "unavailable" }),
         // the host's own scan: selection cannot run the engines, and the static-analysis lens has nothing without reports
-        selectionBrief: `${brief({ withheld: "selection decides from the change itself, not from its description" })}\n\n${engineReportsText(evidencePack)}`,
+        selectionBrief: `${brief({ withheld: "selection decides from the change itself, not from its description" })}\n\n${engineReportsText(evidencePack)}${facts ? `\n${selectionLabelsText(facts)}` : ""}`,
         tools: lensTools,
         engineTools,
         scheduler: runtime.discoveryScheduler,
@@ -1788,9 +1800,10 @@ export async function runReview(options: ReviewOptions): Promise<void> {
         run: phaseRun,
         release: (key) => pool!.release(key),
         changedFiles: evidence.manifest.files.map((file) => file.path),
-        reviewedFiles: scopedFiles,
+        reviewedFiles: targets,
         hunks: new Map(evidence.manifest.files.map((file) => [file.path, file.hunks.map((hunk) => [hunk.newStart, hunk.newStart + Math.max(hunk.newLines, 1) - 1] as const)])),
         prior,
+        selectionFacts: facts,
       });
       // the lenses examined the whole change; files the probe left findings on say so
       reviewOutput = { concerns: [], coverage: { lenses: lenses.coverage, files: lenses.findings.files } };

@@ -211,8 +211,9 @@ export function lensRole(set: LensSet, lens: Lens): string {
 }
 
 /**
- * Lenses selection can never skip: a docs-only change can still state something false (#104 section 1.6), and
- * selection reads a hostile checkout, so no text in it may turn the security lens off.
+ * Lenses selection can never skip when the host's selection facts are missing (`selectionFacts` sets the floor
+ * otherwise): a docs-only change can still state something false (#104 section 1.6), and selection reads a hostile
+ * checkout, so no text in it may turn the security lens off.
  */
 export const ALWAYS_RUN: readonly string[] = ["claims-vs-code", "project-rules", "security"];
 
