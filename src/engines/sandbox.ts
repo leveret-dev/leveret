@@ -181,8 +181,8 @@ export const PROJECT_COPY = "/tmp/project";
 
 /**
  * Copies the checkout to "$1", skipping what the sandbox's uid cannot read (cp reports it on stderr). A `.git`
- * directory is copied without its object stores, which can be far larger than the files (a full clone's history,
- * LFS, annex and submodule objects): the copy borrows the repository's objects read-only as alternates, and writes
+ * directory is copied without its object store and LFS cache, which can be far larger than the files (a full clone's
+ * history): the copy borrows the repository's objects read-only as alternates, and writes
  * new ones of its own. A linked worktree's `.git` file is copied as it is: its git directory is not mounted.
  */
 const PROJECT_COPY_SCRIPT = `copy() {
@@ -194,7 +194,7 @@ const PROJECT_COPY_SCRIPT = `copy() {
 mkdir -p "$HOME" "$1" || exit
 copy ${PROJECT_SOURCE} "$1" .git
 if [ -d ${PROJECT_SOURCE}/.git ] && [ ! -L ${PROJECT_SOURCE}/.git ]; then
-  mkdir -p "$1/.git/objects/info" && copy ${PROJECT_SOURCE}/.git "$1/.git" "objects lfs annex modules" && echo ${PROJECT_SOURCE}/.git/objects > "$1/.git/objects/info/alternates"
+  mkdir -p "$1/.git/objects/info" && copy ${PROJECT_SOURCE}/.git "$1/.git" "objects lfs" && echo ${PROJECT_SOURCE}/.git/objects > "$1/.git/objects/info/alternates"
 elif [ -e ${PROJECT_SOURCE}/.git ] || [ -L ${PROJECT_SOURCE}/.git ]; then
   cp -R --preserve=mode,timestamps -- ${PROJECT_SOURCE}/.git "$1/" || :
 fi`;
@@ -209,6 +209,9 @@ const PROJECT_ENVIRONMENT: Readonly<Record<string, string>> = {
   // a proxy URL can carry credentials.
   ...Object.fromEntries(["HTTP_PROXY", "HTTPS_PROXY", "FTP_PROXY", "NO_PROXY", "ALL_PROXY"].flatMap((key) => [[key, ""], [key.toLowerCase(), ""]])),
 };
+
+/** cp's report of a checkout file or directory the sandbox's uid cannot read. */
+const UNREADABLE_SOURCE = new RegExp(`^cp: cannot (open|open directory|access|stat) '${PROJECT_SOURCE}/.*'( for reading)?: Permission denied$`);
 
 /** How long copying the checkout into the container may take. */
 const PROJECT_COPY_TIMEOUT_MS = 120_000;
@@ -271,8 +274,9 @@ export async function runProjectCommand(checkout: string, request: ProjectComman
     request.signal?.throwIfAborted();
     const copy = await run(chosen, ["exec", name, "sh", "-c", PROJECT_COPY_SCRIPT, "sh", PROJECT_COPY], "/", { ...runtimeEnv, timeoutMs: PROJECT_COPY_TIMEOUT_MS });
     request.signal?.throwIfAborted();
-    // Only an unreadable file may be left out: anything else (a full /tmp) would leave a copy the command misreports.
-    const failures = copy.stderr.split("\n").filter((line) => line && !line.endsWith(": Permission denied"));
+    // Only an unreadable source may be left out: any other cp error (a full /tmp) would leave a copy the command
+    // misreports. Other stderr lines are the runtime client's own, such as a rootless Podman's warnings.
+    const failures = copy.stderr.split("\n").filter((line) => line.startsWith("cp: ") && !UNREADABLE_SOURCE.test(line));
     if (copy.code !== 0 || failures.length) throw new Error(`copying the checkout into the project container failed${copy.timedOut ? " (timed out)" : ""}: ${(failures.join("\n") || copy.stderr).trim().slice(0, 500)}`);
     const copyErrors = copy.stderr.trim().slice(0, 2000);
     const result = await runStreaming(chosen, ["exec", "-w", posix.join(PROJECT_COPY, request.cwd), name, request.command, ...request.args], "/", {

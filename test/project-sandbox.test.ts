@@ -20,7 +20,7 @@ printf '%s\\0' "$@" >> '${log}'; printf '\\n' >> '${log}'
 case "$1" in
   info) case "$3" in *SecurityOptions*) echo '["name=seccomp"]' ;; *) echo 8 ;; esac ;;
   run) echo container-id ;;
-  exec) case "$*" in *"wc -c"*) printf '3\\nabc' ;; *" -w "*) echo ran ;; esac ;;
+  exec) case "$*" in *"wc -c"*) printf '3\\nabc' ;; *" -w "*) echo ran ;; *"copy()"*) printf '%s' "$FAKE_COPY_STDERR" >&2 ;; esac ;;
 esac
 `, { mode: 0o755 });
     process.env.PATH = `${bin}:${process.env.PATH}`;
@@ -63,5 +63,20 @@ esac
     const exec = calls.find((call) => call[0] === "exec" && call.includes("pytest"))!;
     expect(exec).toEqual(["exec", "-w", `${PROJECT_COPY}/sub`, expect.stringMatching(/^leveret-project-/), "pytest", "-q"]);
     expect(calls.at(-1)?.slice(0, 2)).toEqual(["rm", "-f"]);
+  });
+
+  it("leaves out only unreadable checkout files, and fails on any other copy error", async () => {
+    const request = { command: "true", args: [], cwd: "", timeoutMs: 10_000, maxBuffer: 1 << 20, reportMaxBytes: 1 };
+    const unreadable = "cp: cannot open '/checkout/private.key' for reading: Permission denied";
+    process.env.FAKE_COPY_STDERR = `WARN[0000] a runtime warning\n${unreadable}\n`;
+    try {
+      expect((await runProjectCommand(repo, request, "docker")).copyErrors).toContain(unreadable);
+      process.env.FAKE_COPY_STDERR = `${unreadable}\ncp: error writing '/tmp/project/big': No space left on device\n`;
+      await expect(runProjectCommand(repo, request, "docker")).rejects.toThrow(/No space left on device/);
+      process.env.FAKE_COPY_STDERR = "cp: cannot create regular file '/tmp/project/f': Permission denied\n";
+      await expect(runProjectCommand(repo, request, "docker")).rejects.toThrow(/cannot create regular file/);
+    } finally {
+      delete process.env.FAKE_COPY_STDERR;
+    }
   });
 });
