@@ -1615,8 +1615,11 @@ export async function runReview(options: ReviewOptions): Promise<void> {
     });
     const prior = env.LEVERET_PRIOR ? await readFile(env.LEVERET_PRIOR, "utf8") : "";
     /** The route (and pool member) of a finished phase's last attempt: the one that served it. */
-    const servedBy = (phase: string) => {
-      const { harness, model, effort, strategy, member, account } = usage.findLast((item) => item.phase === phase)!;
+    /** The member that served the phase's last session, or the agent's first route when the phase never ran (a lens review with nothing to verify). */
+    const servedBy = (phase: string, agent?: RoutedPhase): ModelRoute & { strategy?: string; member?: number; account?: string } => {
+      const last = usage.findLast((item) => item.phase === phase);
+      if (!last) return routing.routes[agent!]!;
+      const { harness, model, effort, strategy, member, account } = last;
       return { harness, model, effort, strategy, member, ...(account ? { account } : {}) };
     };
     const changedFiles = runtime.discoveryMode === "single" ? evidencePack.files.map((file) => file.path) : evidence.manifest.files.map((file) => file.path);
@@ -1874,7 +1877,7 @@ export async function runReview(options: ReviewOptions): Promise<void> {
         };
       });
     }
-    const verifierRoute = servedBy("verify");
+    const verifierRoute = servedBy("verify", "verifier");
     const out = verify as Record<string, unknown>;
     out.run_configuration = {
       harness: verifierRoute.harness,

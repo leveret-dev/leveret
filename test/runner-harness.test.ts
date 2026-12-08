@@ -1,5 +1,4 @@
 import type { SerenaBridge } from "../src/runner/serena.js";
-import { createHash } from "node:crypto";
 import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
@@ -1244,7 +1243,8 @@ describe("runReview with a scripted harness", () => {
     const fake = fakeReviewContainer();
     const routingFile = join(scratch("leveret-routing-"), "routing.json");
     const route = { harness: "codex", model: "gpt-test", effort: "low" };
-    writeFileSync(routingFile, JSON.stringify({ schema: "leveret.model-routing/v2", mode: "routed", routes: { correctness: route, "test-honesty": route, "contract-operability": route, verifier: route, security: { ...route, model: "sec-model" }, prewalk: { ...route, model: "scout-model" }, select: { ...route, model: "select-model" } } }));
+    const pool = (member: object) => ({ strategy: "failover", routes: [member] });
+    writeFileSync(routingFile, JSON.stringify({ schema: "leveret.model-routing/v3", mode: "routed", routes: { correctness: pool(route), "test-honesty": pool(route), "contract-operability": pool(route), verifier: pool(route), security: pool({ ...route, model: "sec-model" }), prewalk: pool({ ...route, model: "scout-model" }), select: pool({ ...route, model: "select-model" }) } }));
     let selectModel = "";
     let selectPrompt = "";
     const lensTurns = new Map<string, { model: string; web: string }>();
@@ -1379,7 +1379,8 @@ describe("runReview with a scripted harness", () => {
     writeFileSync(join(dir, "memory.jsonl"), memory);
     const route = { harness: "codex", model: "gpt-routed", effort: "low" };
     const routingFile = join(dir, "routing.json");
-    writeFileSync(routingFile, JSON.stringify({ schema: "leveret.model-routing/v2", mode: "routed", routes: { correctness: route, "test-honesty": route, "contract-operability": route, verifier: route, select: route, prewalk: route } }));
+    const pool = { strategy: "failover", routes: [route] };
+    writeFileSync(routingFile, JSON.stringify({ schema: "leveret.model-routing/v3", mode: "routed", routes: { correctness: pool, "test-honesty": pool, "contract-operability": pool, verifier: pool, select: pool, prewalk: pool } }));
     const sha = (path: string) => createHash("sha256").update(readFileSync(path)).digest("hex");
     const lensPrompts: string[] = [];
     const stepPrompts: string[] = [];
@@ -1459,7 +1460,7 @@ describe("runReview with a scripted harness", () => {
     expect(harness.opened).toHaveLength(2 + 2 * LENS_NAMES.length + 1);
     // without select and prewalk routes both steps run on the default harness's small model, not on a lens's route
     expect(harness.opened.filter((options) => options.model === "haiku")).toHaveLength(2 + LENS_NAMES.length);
-    expect(result.run_configuration.discovery.lenses[0].prewalk.route).toEqual({ harness: "claude", model: "haiku", effort: "low" });
+    expect(result.run_configuration.discovery.lenses[0].prewalk.route).toEqual({ harness: "claude", model: "haiku", effort: "low", strategy: "failover", member: 0 });
     expect(result.run_configuration.discovery.selection).toMatchObject({ status: "failed", route: { model: "haiku" }, error: expect.stringContaining("selection crashed") });
     expect(result.run_configuration.discovery.lenses).toHaveLength(LENS_NAMES.length);
     expect(result.report).toEqual([]);

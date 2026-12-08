@@ -234,19 +234,19 @@ The pieces, top to bottom:
   discovery phase (five lenses and cross-file blast radius). The opt-in
   `specialized/v1` mode runs exactly three packaged discovery legs. The opt-in
   `lenses/v1` mode runs the review lenses of the lens research (one file each under
-  `agents/lenses/`, fifteen today). A selection session (`select` route) first chooses
+  `agents/lenses/`, fifteen today). A selection session (`select` pool) first chooses
   the lenses: it errs toward running, so a lens it leaves out or skips without a reason
   runs, `claims-vs-code` and `project-rules` always run (and `security` when the change
   touches `.gitattributes` or `.github/linguist.yml`), and a failed selection runs every
-  lens. Each chosen lens then gets a pre-walk scout (`prewalk` route) whose file list
+  lens. Each chosen lens then gets a pre-walk scout (`prewalk` pool) whose file list
   is a head start for that lens, and its own session; a failed scout leaves its lens
-  without a list. Without a `select` or `prewalk` route, that step runs on the default
+  without a list. Without a `select` or `prewalk` pool, that step runs on the default
   harness's small model (Claude Code: `haiku`); a harness with no known small model
-  needs both routes. Each scout, lens and the selection run in a container of
+  needs both pools. Each scout, lens and the selection run in a container of
   their own that the runner removes when the step is done, at most
   `LEVERET_DISCOVERY_CONCURRENCY` at once (default 3, `bounded-concurrent/v1` by
   default); then one merge session and one probe session per twenty merged entries,
-  both on the verifier's route, whose verdicts are the published findings
+  both on the verifier's pool, whose verdicts are the published findings
   (`confirmed`, `suspicious` and `cleanup` are reported). The verifier then runs only
   when post-walk leads or prior findings need it. Its scheduler
   is a separate host-owned variable: `serial/v1` remains the default and

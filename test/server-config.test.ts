@@ -92,11 +92,11 @@ review:
     });
     // the runner accepts the file the App hands it, under the digest it is handed
     const handed = await routingOverlay(loaded, dir);
-    const fallback = { harness: "codex" as const, model: "gpt-6.2-sol", effort: "medium" as const };
-    const routing = await loadModelRouting(process.cwd(), handed.LEVERET_MODEL_ROUTING, handed.LEVERET_MODEL_ROUTING_SHA256, fallback);
+    const defaults = { harness: "codex" as const, model: "gpt-6.2-sol", effort: "medium" as const };
+    const routing = await loadModelRouting(process.cwd(), handed.LEVERET_MODEL_ROUTING, handed.LEVERET_MODEL_ROUTING_SHA256, defaults);
     expect(routing.pools).toMatchObject(loaded.routing!.routes);
     // a lens without a route runs on the runner's default route, the same as the file's default
-    expect(routing.pools.security).toEqual({ strategy: "failover", routes: [fallback] });
+    expect(routing.pools.security).toEqual({ strategy: "failover", routes: [defaults] });
   });
 
   it("routes each lens and sets its web access, and caps the concurrent lenses", async () => {
@@ -251,7 +251,7 @@ accounts:
     await expect(load(pools().replace("account: codex-main", "account: claude-work"), { BRAIT_TOKEN: "s" })).rejects.toThrow("account claude-work is a claude account, not codex");
     await expect(load(pools().replace("account: codex-main", "account: nobody"), { BRAIT_TOKEN: "s" })).rejects.toThrow("account nobody is not defined");
     await expect(load(pools().replace("model: opus, effort: high, account: claude-work", "model: opus, effort: minimal, account: claude-work"), { BRAIT_TOKEN: "s" })).rejects.toThrow("review.routes.verifier: claude takes effort");
-    await expect(load(pools().replace("  effort: low\n", "  effort: low\n  maxEffort: medium\n"), { BRAIT_TOKEN: "s" })).rejects.toThrow("verifier route 1 effort high is above the host's maximum effort medium");
+    await expect(load(pools().replace("  effort: low\n", "  effort: low\n  maxEffort: medium\n"), { BRAIT_TOKEN: "s" })).rejects.toThrow("correctness route 1 effort high is above the host's maximum effort medium");
     await expect(load(pools(), { BRAIT_TOKEN: "s", LEVERET_MODEL_ROUTING: "/r.json" })).rejects.toThrow("both set LEVERET_MODEL_ROUTING");
     // paths are absolute (the runner reads them from another directory), and a login is a file
     await expect(load(pools().replace(join(dir, "codex.json"), "codex.json"), { BRAIT_TOKEN: "s" })).rejects.toThrow("an absolute path");
