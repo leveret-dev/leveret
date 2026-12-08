@@ -557,10 +557,13 @@ reachable, so a prompt-injected reviewer can still send what it reads to its own
 provider account. The proxy's uid rule is tested under Docker; under rootless Podman
 the helper and the proxy share the default user namespace so the rule names the same
 uid, but this is untested. Leveret refuses to run without web access when the
-harness itself would run as uid 10002. A harness whose agents run under both policies runs
-in two containers, each with its own copy of a subscription login; when both refresh
-it during one review, the provider may refuse the second refresh, and only the first
-rotation is written back.
+harness itself would run as uid 10002. A harness runs in several containers of one review
+(both web policies, one per lens), each with its own copy of a subscription login. A
+Codex login whose access token expires within a day is refreshed once, in the first
+Codex container, and written back before any other container copies it, so the copies
+never each spend the same refresh token, which the provider refuses as reuse. This needs
+a writable host login file whose account Leveret can check; otherwise the copies refresh
+on their own, as before.
 
 #### Logins
 

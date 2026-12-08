@@ -20,11 +20,13 @@ import type { LeveretTool } from "../src/runner/tools.js";
 import { aborted, ScriptedHarness, type ScriptedTurn } from "./scripted-harness.js";
 
 // Root ignores directory permissions and tests cannot bind-mount, so a failing rename or write is injected.
-const failing = vi.hoisted(() => ({ rename: undefined as NodeJS.ErrnoException | undefined, writeFile: undefined as string | undefined }));
+const failing = vi.hoisted(() => ({ rename: undefined as NodeJS.ErrnoException | undefined, writeFile: undefined as string | undefined, access: undefined as string | undefined }));
 vi.mock("node:fs/promises", async (original) => {
   const actual = await original<typeof import("node:fs/promises")>();
   return {
     ...actual,
+    access: (...args: Parameters<typeof actual.access>) =>
+      (failing.access && String(args[0]).endsWith(failing.access) ? Promise.reject(Object.assign(new Error("EROFS: read-only file system"), { code: "EROFS" })) : actual.access(...args)),
     rename: (...args: Parameters<typeof actual.rename>) => (failing.rename ? Promise.reject(failing.rename) : actual.rename(...args)),
     writeFile: (...args: Parameters<typeof actual.writeFile>) =>
       (args[0] === failing.writeFile ? Promise.reject(Object.assign(new Error("EACCES: permission denied"), { code: "EACCES" })) : actual.writeFile(...args)),
@@ -1131,6 +1133,110 @@ setInterval(() => {}, 1000);`;
         runtime.container = { stop: async () => { throw new Error("stop failed"); } } as unknown as Container;
       });
       expect(readFileSync(auth, "utf8")).toBe(codexLogin("new"));
+    });
+
+    describe("refresh before the fan-out", () => {
+      const expiring = (hours: number, tag: string) => {
+        const access = `h.${Buffer.from(JSON.stringify({ exp: Math.floor(Date.now() / 1000) + hours * 3600, "https://api.openai.com/auth": { chatgpt_account_id: "acct-1" } })).toString("base64url")}.s`;
+        return JSON.stringify({ OPENAI_API_KEY: null, auth_mode: "chatgpt", tokens: { account_id: "acct-1", id_token: jwt("acct-1"), access_token: access, refresh_token: `r-${tag}` }, last_refresh: `t-${tag}` });
+      };
+      const fresh = expiring(240, "fresh");
+
+      /**
+       * Starts `scopes` Codex containers of one review at once; each container's `codex app-server` refreshes its copy
+       * to `fresh` when asked to force a refresh, or answers with an error when `fail`. With `alias`, every other
+       * container takes the login through an account naming a symlink to the host file.
+       */
+      async function fanOut(host: string, scopes: number, { fail = false, alias = false, failFirstStart = false } = {}): Promise<{ auth: string; refreshes: string[][]; copies: string[]; notices: string[] }> {
+        const dir = scratch("leveret-login-");
+        const auth = join(dir, "auth.json");
+        writeFileSync(auth, host);
+        symlinkSync(auth, join(dir, "alias.json"));
+        const refreshes: string[][] = [];
+        const server = `require("readline").createInterface({ input: process.stdin }).on("line", (line) => { const m = JSON.parse(line); if (m.method !== "account/read") return;
+          if (process.env.FAIL) return console.log(JSON.stringify({ id: m.id, error: { code: -32603, message: "refresh failed" } }));
+          if (m.params?.refreshToken === true) require("fs").writeFileSync(process.env.COPY, process.env.FRESH);
+          console.log(JSON.stringify({ id: m.id, result: {} })); });`;
+        const start = fakeStartContainer();
+        let starts = 0;
+        const pool = new HarnessPool({
+          checkout: scratch("leveret-pool-checkout-"), docs: {}, runtime: "docker", env: { PATH: "/bin", LEVERET_CODEX_AUTH: auth },
+          accounts: { aliased: { harness: "codex", login: join(dir, "alias.json") } },
+          factory: (harness) => scripted(async () => {}, undefined, harness),
+          startContainer: async (options) => ({
+            ...await (failFirstStart && starts++ === 0 ? Promise.reject(new Error("daemon restarting")) : start(options)),
+            launcher: {
+              spawn: (command, args, { env }) => {
+                refreshes.push([command, ...args, `HOME=${env.HOME}`, `CODEX_HOME=${env.CODEX_HOME}`]);
+                return spawn(process.execPath, ["-e", server], { env: { COPY: join(options.run.home, ".codex", "auth.json"), FRESH: fresh, ...(fail ? { FAIL: "1" } : {}) } });
+              },
+            },
+          }),
+        });
+        const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+        try {
+          const started = await Promise.allSettled(Array.from({ length: scopes }, (_, i) => pool.get("codex", "on", alias && i % 2 ? "aliased" : undefined, `lens-${i}`)));
+          const copies = started.flatMap((result) => result.status === "fulfilled" ? [readFileSync(result.value.login!.copy, "utf8")] : []);
+          await pool.close();
+          return { auth, refreshes, copies, notices: stderr.mock.calls.map(([text]) => String(text)) };
+        } finally {
+          stderr.mockRestore();
+        }
+      }
+
+      it("refreshes a login that expires within a day once, writes it back, and gives every other container the fresh copy", async () => {
+        const { auth, refreshes, copies, notices } = await fanOut(expiring(2, "stale"), 4);
+        expect(refreshes).toEqual([["codex", "app-server", "--disable", "plugins", "--disable", "apps", "--disable", "memories", "HOME=/home/leveret", "CODEX_HOME=/home/leveret/.codex"]]);
+        expect(readFileSync(auth, "utf8")).toBe(fresh);
+        expect(copies).toEqual([fresh, fresh, fresh, fresh]);
+        expect(notices).toEqual([]);
+      });
+
+      it("refreshes once when accounts reach the same host login through a symlink", async () => {
+        const { refreshes, copies } = await fanOut(expiring(2, "stale"), 4, { alias: true });
+        expect(refreshes).toHaveLength(1);
+        expect(copies).toEqual([fresh, fresh, fresh, fresh]);
+      });
+
+      it("hands the refresh to a waiting start when the first start fails before it", async () => {
+        const { refreshes, copies } = await fanOut(expiring(2, "stale"), 4, { failFirstStart: true });
+        expect(refreshes).toHaveLength(1);
+        expect(copies).toEqual([fresh, fresh, fresh]);
+      });
+
+      it("leaves a login that stays valid for the review alone", async () => {
+        const host = expiring(48, "valid");
+        const { auth, refreshes, copies } = await fanOut(host, 3);
+        expect(refreshes).toEqual([]);
+        expect(readFileSync(auth, "utf8")).toBe(host);
+        expect(copies).toEqual([host, host, host]);
+      });
+
+      it("says so when the refresh fails, and still starts every container on the host login", async () => {
+        const host = expiring(2, "stale");
+        const { auth, refreshes, copies, notices } = await fanOut(host, 3, { fail: true });
+        expect(refreshes).toHaveLength(1);
+        expect(readFileSync(auth, "utf8")).toBe(host);
+        expect(copies).toEqual([host, host, host]);
+        expect(notices.join("")).toMatch(/did not refresh its login before the review/);
+      });
+
+      it("never refreshes a login it could not write back, which would leave the host holding a used refresh token", async () => {
+        const stale = JSON.parse(expiring(2, "stale")) as { tokens: Record<string, unknown> };
+        const host = JSON.stringify({ ...stale, tokens: { ...stale.tokens, account_id: "acct-2" } });
+        const unnamed = await fanOut(host, 2);
+        expect(unnamed.refreshes).toEqual([]);
+        expect(readFileSync(unnamed.auth, "utf8")).toBe(host);
+        failing.access = "/auth.json";
+        try {
+          const unwritable = expiring(2, "stale");
+          const readOnly = await fanOut(unwritable, 2);
+          expect(readOnly.refreshes).toEqual([]);
+          expect(readFileSync(readOnly.auth, "utf8")).toBe(unwritable);
+        } finally {
+          failing.access = undefined;
+        }
+      });
     });
   });
 
