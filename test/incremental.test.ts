@@ -76,12 +76,35 @@ describe("resolvedThreads", () => {
   });
 });
 
+describe("threads left open after verification", () => {
+  const bot = "andrebrait-s-leveret[bot]";
+  const thread = (id: string, latest: { login: string; body: string }) => ({
+    id, isResolved: false, path: "a.ts", line: 3,
+    comments: { nodes: [{ databaseId: 1, author: { login: bot }, body: "**[major]** finding" }] },
+    latest: { nodes: [{ author: { login: latest.login }, body: latest.body }] },
+  });
+  const threads = (...nodes: ReturnType<typeof thread>[]) => ({ data: { repository: { pullRequest: { reviewThreads: { nodes } } } } });
+
+  it("counts a thread whose latest comment is the bot's verification as resolved, so it is not checked again", () => {
+    const verified = threads(thread("V", { login: "andrebrait-s-leveret", body: resolvedReply("fixed", "3b1618a") }));
+    expect(parsePriorThreads(verified, bot)).toEqual([]);
+    expect(parsePriorThreads(verified, bot, true).map((t) => t.threadId)).toEqual(["V"]);
+  });
+
+  it("checks it again once someone replies after the verification", () => {
+    const disputed = threads(thread("D", { login: "author", body: "still broken on empty input" }));
+    expect(parsePriorThreads(disputed, bot).map((t) => t.threadId)).toEqual(["D"]);
+    expect(parsePriorThreads(disputed, bot, true)).toEqual([]);
+  });
+});
+
 describe("resolution messaging", () => {
-  it("the thread reply is short, names the verdict and the head", () => {
+  it("the thread reply is short, names the verdict and the head, and leaves the thread open", () => {
     const msg = resolvedReply("verified fixed: attempts is now total invocations", "3b1618a");
     expect(msg).toMatch(/🐇/);
     expect(msg).toContain("3b1618a");
     expect(msg).toContain("attempts is now total invocations");
+    expect(msg).not.toContain("resolving");
   });
 
   it("the walkthrough ledger accounts for every prior finding", () => {

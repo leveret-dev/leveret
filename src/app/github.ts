@@ -112,6 +112,7 @@ export async function fetchReviewThreads(
               line
               originalLine
               comments(first: 1) { nodes { databaseId author { login } body } }
+              latest: comments(last: 1) { nodes { author { login } body } }
             }
           }
         }
@@ -119,17 +120,6 @@ export async function fetchReviewThreads(
     }`,
     { owner, name, pr },
   ).then((data) => ({ data }));
-}
-
-export async function resolveThread(
-  access: GitHubAccess,
-  threadId: string,
-): Promise<void> {
-  const octokit = await access.octokit();
-  await octokit.graphql(
-    `mutation($id: ID!) { resolveReviewThread(input: { threadId: $id }) { thread { id } } }`,
-    { id: threadId },
-  );
 }
 
 export async function replyInThread(

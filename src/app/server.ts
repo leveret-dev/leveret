@@ -15,7 +15,7 @@ import type { Finding, ScanResult } from "../findings.js";
 import { ENGINES } from "../engines/registry.js";
 import { engineIdentity, engineVersions } from "../engines/sandbox.js";
 import { projectFacts, type ProjectFacts } from "../project-facts.js";
-import { appAccess, fetchReviewThreads, makeApp, postComment, postReview, replyInThread, resolveThread, tokenAccess, updateComment, type GitHubAccess } from "./github.js";
+import { appAccess, fetchReviewThreads, makeApp, postComment, postReview, replyInThread, tokenAccess, updateComment, type GitHubAccess } from "./github.js";
 import { CONFIG_VARIABLES, configReloader, routingOverlay } from "./config.js";
 import { parsePriorThreads, resolvedReply, resolvedThreads, type PriorFinding } from "./incremental.js";
 import { prChange, reviewScope, scopeLifecycle, unchangedSinceReview, type PrChange, type ReviewScope } from "../review-scope.js";
@@ -626,7 +626,7 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
             await audit?.record("app", "publication_failed", { action: "ack-completion-edit", comment_id: ackId, error });
           }
         }
-        // act on the verifier's resolutions: short reply + resolve the thread
+        // act on the verifier's resolutions: a short reply, leaving the thread open (resolving needs contents: write, #140)
         for (const res of verify.resolutions ?? []) {
           if (res.status !== "resolved") continue;
           const pf = prior.find((p) => p.threadId === res.threadId);
@@ -634,11 +634,10 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
             if (pf?.commentId) {
               await replyInThread(access, job.repo, job.pr, pf.commentId, resolvedReply(res.note, job.headSha));
             }
-            await resolveThread(access, res.threadId);
-            await audit?.record("app", "review_thread_resolved", { thread_id: res.threadId, comment_id: pf?.commentId, note: res.note });
+            await audit?.record("app", "review_thread_verified", { thread_id: res.threadId, comment_id: pf?.commentId, note: res.note });
           } catch (err) {
-            await audit?.record("app", "publication_failed", { action: "thread-resolution", thread_id: res.threadId, error: err });
-            log.warn("thread resolution failed", { threadId: res.threadId, err });
+            await audit?.record("app", "publication_failed", { action: "thread-verification-reply", thread_id: res.threadId, error: err });
+            log.warn("thread verification reply failed", { threadId: res.threadId, err });
           }
         }
         log.info("review posted", {

@@ -1,5 +1,5 @@
 // Incremental re-review: on a new push, the bot re-judges its OWN previous
-// findings against the new head, resolves the fixed threads with a short reply,
+// findings against the new head, answers the fixed threads with a short reply,
 // and reports the ledger — the same previous-review discipline a careful human
 // reviewer follows, and the courtesy CodeRabbit users expect.
 
@@ -26,6 +26,7 @@ interface ThreadsResponse {
             line: number | null;
             originalLine?: number | null;
             comments?: { nodes?: { databaseId?: number; author?: { login?: string } | null; body?: string }[] };
+            latest?: { nodes?: { author?: { login?: string } | null; body?: string }[] };
           }[];
         };
       };
@@ -34,7 +35,9 @@ interface ThreadsResponse {
 }
 
 /** The bot's own UNRESOLVED threads: those are the findings a new push answers (or, with `resolved`, the threads
- * already resolved, which close their cached findings).
+ * already resolved, which close their cached findings). Threads stay open on GitHub (resolving them needs
+ * `contents: write`, #140), so a thread whose latest comment is the bot's own verification counts as resolved;
+ * a reply after it reopens it.
  * GraphQL spells a Bot login without the [bot] suffix REST uses — this exact
  * mismatch silently emptied the prior list on the first live incremental run,
  * so both sides are normalized before comparing. */
@@ -44,9 +47,11 @@ export function parsePriorThreads(res: ThreadsResponse, botLogin: string, resolv
   const nodes = res.data?.repository?.pullRequest?.reviewThreads?.nodes ?? [];
   const out: PriorFinding[] = [];
   for (const t of nodes) {
-    if (t.isResolved !== resolved) continue;
     const first = t.comments?.nodes?.[0];
     if (!first || bare(first.author?.login ?? "") !== bare(botLogin)) continue;
+    const latest = t.latest?.nodes?.[0];
+    const verified = latest !== undefined && bare(latest.author?.login ?? "") === bare(botLogin) && (latest.body ?? "").startsWith(VERIFIED);
+    if ((t.isResolved || verified) !== resolved) continue;
     out.push({
       threadId: t.id,
       path: t.path ?? "",
@@ -77,8 +82,10 @@ export function resolvedThreads(open: PriorFinding[], resolvedBefore: PriorFindi
   return [...open.filter((thread) => resolvedNow.has(thread.threadId)), ...resolvedBefore].filter((thread) => !stillOpen.has(at(thread)));
 }
 
+const VERIFIED = "🐇 Verified at ";
+
 export function resolvedReply(note: string, headSha: string): string {
-  return `🐇 Verified at \`${headSha.slice(0, 7)}\`: ${note} — resolving.`;
+  return `${VERIFIED}\`${headSha.slice(0, 7)}\`: ${note}.`;
 }
 
 export function renderResolutions(resolutions: Resolution[]): string {
