@@ -1,0 +1,50 @@
+stage	harness	model	effort	attempts	duration_s	input_uncached	cached_input	output	reasoning	candidates	est_usd
+select	codex	gpt-6-luna	low	1	25	32644	158848	802	0		0.09
+prewalk-architecture	codex	gpt-6-luna	low	1	97	92361	1287168	3883	0		0.35
+lens-architecture	codex	gpt-6.2-sol	medium	1	433	205115	4334080	17250	3531	15	1.02
+prewalk-claims-vs-code	codex	gpt-6-luna	low	1	63	85251	531712	2327	0		0.25
+lens-claims-vs-code	codex	gpt-6.2-sol	medium	1	546	216712	7194112	22350	4280	26	1.38
+prewalk-cleanup	codex	gpt-6-luna	low	1	64	89688	488064	2474	0		0.25
+lens-cleanup	codex	gpt-6.2-sol	medium	1	809	174321	6931072	34744	8763	29	1.39
+prewalk-concurrency	codex	gpt-6-luna	low	1	119	135293	2942464	3168	0		0.60
+lens-concurrency	codex	gpt-6.2-sol	medium	1	499	179027	4216832	21019	4294	23	0.99
+prewalk-external-contracts	codex	gpt-6-luna	low	1	80	77498	717440	3169	0		0.26
+lens-external-contracts	codex	gpt-6.2-sol	medium	1	467	180339	5298688	18713	3419	19	1.08
+prewalk-failure-paths	codex	gpt-6-luna	low	1	115	109777	3053440	3230	0		0.56
+lens-failure-paths	codex	gpt-6.2-sol	medium	1	494	137347	3137024	20879	5113	35	0.80
+prewalk-internal-interactions	codex	gpt-6-luna	low	1	67	58299	555776	2121	0		0.19
+lens-internal-interactions	codex	gpt-6.2-sol	medium	2	1041	207762	5070592	27773	5836	19	1.20
+prewalk-local-logic	codex	gpt-6-luna	low	1	56	51434	595200	1791	0		0.18
+lens-local-logic	codex	gpt-6.2-sol	medium	1	476	153642	3339008	15116	2914	20	0.79
+prewalk-project-rules	codex	gpt-6-luna	low	1	58	74346	328192	2289	0		0.20
+lens-project-rules	codex	gpt-6.2-sol	medium	1	475	168111	4376064	20258	3517	37	0.98
+prewalk-resources	codex	gpt-6-luna	low	1	96	63762	1348992	2840	0		0.29
+lens-resources	codex	gpt-6.2-sol	medium	1	374	152729	3341312	15004	2069	26	0.79
+prewalk-security	codex	gpt-6-luna	low	1	68	61360	353920	2809	0		0.19
+lens-security	codex	gpt-6.2-sol	medium	2	499	172527	3655552	15982	3812	18	0.87
+prewalk-sibling-parity	codex	gpt-6-luna	low	1	65	58435	726912	2219	0		0.21
+lens-sibling-parity	codex	gpt-6.2-sol	medium	1	444	226791	5485824	17238	3902	18	1.17
+prewalk-state-consistency	codex	gpt-6-luna	low	1	63	66957	561792	2507	0		0.22
+lens-state-consistency	codex	gpt-6.2-sol	medium	1	467	176513	4908288	18264	3093	29	1.03
+prewalk-static-analysis	codex	gpt-6-luna	low	1	51	48576	644224	1629	0		0.18
+lens-static-analysis	codex	gpt-6.2-sol	medium	1	258	170859	2991360	9699	2296	9	0.74
+prewalk-test-honesty	codex	gpt-6-luna	low	1	58	69771	977536	1954	0		0.26
+lens-test-honesty	codex	gpt-6.2-sol	medium	1	506	165950	4223872	21964	2609	46	0.97
+prewalk-test-soundness	codex	gpt-6-luna	low	1	71	61243	416256	2717	0		0.19
+lens-test-soundness	codex	gpt-6.2-sol	medium	1	480	201077	4130816	20175	4266	38	1.02
+prewalk-ui-behaviour	codex	gpt-6-luna	low	1	49	63962	385536	1863	0		0.19
+lens-ui-behaviour	codex	gpt-6.2-sol	medium	1	307	185014	3001216	11973	2328	12	0.79
+merge	codex	gpt-6.2-sol	medium	1	400	224095	2860672	18324	1590		0.92
+probe-M41-M60	codex	gpt-6.2-sol	medium	1	179	279290	3217024	7252	1277		0.95
+probe-M81-M100	codex	gpt-6.2-sol	medium	1	185	247859	3118848	7895	1321		0.89
+probe-M21-M40	codex	gpt-6.2-sol	medium	1	213	276435	2941184	8150	1335		0.93
+probe-M61-M80	codex	gpt-6.2-sol	medium	1	230	296879	5286912	8785	1558		1.21
+probe-M1-M20	codex	gpt-6.2-sol	medium	1	307	294806	6944512	12679	1579		1.41
+probe-M121-M140	codex	gpt-6.2-sol	medium	1	136	200575	1905024	5553	806		0.65
+probe-M141-M160	codex	gpt-6.2-sol	medium	1	161	133136	1418880	6996	727		0.48
+probe-M101-M120	codex	gpt-6.2-sol	medium	1	215	217301	2371328	8920	1212		0.76
+probe-M161-M180	codex	gpt-6.2-sol	medium	1	171	169015	2400000	7199	1340		0.65
+probe-M221-M224	codex	gpt-6.2-sol	medium	1	44	84992	604928	1530	102		0.25
+probe-M201-M220	codex	gpt-6.2-sol	medium	1	111	115461	917376	4707	777		0.37
+probe-M181-M200	codex	gpt-6.2-sol	medium	1	162	180682	1831680	6792	875		0.61
+TOTAL						7095019	127527552	476975			31.71

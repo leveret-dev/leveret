@@ -1,0 +1,47 @@
+pool_id	pool_severity	pool_status	merged	merged_entries	published	published_entries
+I1	minor	confirmed	missed		missed	
+I2	minor	valid_declined	found	M62	found	M62
+I3	nit	valid_declined	missed		missed	
+I4	major	confirmed	found	M37	found	M37
+I5	major	confirmed	found	M35	found	M35
+I6	minor	confirmed	found	M4	found	M4
+I7	minor	confirmed	found	M92,M107,M108,M109,M110	found	M92,M107,M108,M109,M110
+I8	nit	confirmed	found	M197,M198,M199,M201	found	M197,M198,M199,M201
+I9	nit	confirmed	found	M196	found	M196
+I10	nit	confirmed	found	M204	found	M204
+I11	minor	valid_declined	found	M52	mention	M6,M51
+I12	major	confirmed	found	M12	found	M12a,M12b
+I13	minor	confirmed	found	M9	found	M9
+I14	major	confirmed	found	M10	found	M10a
+I15	minor	confirmed	partial	M128	partial	M128
+I16	minor	confirmed	found	M144	found	M144
+I17	nit	valid_declined	missed		missed	
+I18	minor	confirmed	missed		missed	
+I19	nit	valid_declined	found	M63	found	M63
+I20	nit	valid_declined	missed		missed	
+I21	nit	valid_declined	found	M83	found	M83
+I23	nit	valid_declined	mention	M196	mention	M196
+I24	minor	confirmed	found	M39	found	M39
+I25	nit	valid_declined	missed		missed	
+I26	nit	confirmed	found	M203	found	M203
+I27	nit	valid_declined	missed		missed	
+I28	nit	confirmed	found	M188,M189	found	M188,M189
+I29	minor	confirmed	missed		missed	
+I30	minor	confirmed	found	M150	found	M150
+I31	minor	confirmed	found	M141	found	M141
+I32	minor	confirmed	missed		missed	
+I33	minor	confirmed	found	M131	found	M131
+I34	minor	confirmed	missed		missed	
+I35	nit	confirmed	found	M186	found	M186
+I36	nit	confirmed	found	M184	found	M184
+I37	minor	confirmed	found	M82,M187	missed	
+I38	nit	confirmed	missed		missed	
+I40	minor	confirmed	found	M136,M137	found	M136,M137
+I41	minor	confirmed	found	M130	found	M130
+I42	minor	confirmed	found	M91	found	M91
+I43	nit	confirmed	found	M178	found	M178
+I44	nit	valid_declined	mention	M139	mention	M139
+I45	nit	valid_declined	found	M70	found	M70
+I46	nit	valid_declined	missed		missed	
+I47	nit	valid_declined	missed		missed	
+I48	minor	confirmed	found	M128	found	M128

@@ -529,6 +529,12 @@ probe. The diff was cut to the brief's scope. One GPT-6.2 Astra scorer used the 
 
 Details: [`runs/pfb3517-runner-v1/RUN.md`](runs/pfb3517-runner-v1/RUN.md).
 
+**Rerun with toolchains in the review containers** (leveret-dev/leveret#156, same recipe at `c15a564`): 30 of 46
+merged, 28 published, majors 4 of 4, about USD 32 and 54 minutes. The gap to the Sol runs narrowed from 8 to 5,
+still just outside noise. Python worked and was used (21 `python3` probes, where the earlier run's 14 all failed),
+but none of the newly found issues cites a Python probe, and two new lenses also came with the commit. Details:
+[`runs/pfb3517-runner-v1-tools/RUN.md`](runs/pfb3517-runner-v1-tools/RUN.md).
+
 ### Is the cleanup lens any good? A check against later history
 
 A key made of defects cannot judge a lens that looks for unused and duplicated code. So its 67 candidates on the
@@ -677,6 +683,7 @@ The issue texts are in [`issues/`](issues/).
 | [`runs/pfb3517-gpt/`](runs/pfb3517-gpt/) | R11 with v8 and v9 on GPT-6.2 Sol (`sol/`) and GPT-6.2 Astra (`astra/`): `v8/` holds the two runs' lens reports (`A/`, `B/`), the merge inputs cut to candidate tables (`cand-A/`, `cand-B/`) and `MERGED-A.md`, `MERGED-B.md`; `v9/` holds the three area runs, their merges and `SCORING-gpt.*`, which scores both v8 and v9; `tasks-v8/` and `tasks-v9/` hold the task given to each reviewer, merger and scorer. |
 | [`runs/pfb3517-grok/`](runs/pfb3517-grok/) | R11 with v8 and v9 on Grok 4.7: same layout as `runs/pfb3517-gpt/sol/` (`v8/`, `v9/`, `tasks-v8/`, `tasks-v9/`, with `v9/SCORING-gpt.*` scoring both v8 and v9). |
 | [`runs/pfb3517-runner-v1/`](runs/pfb3517-runner-v1/) | R11 replayed by the production runner's `lenses/v1` mode on GPT-6.2 Sol: `RUN.md` (setup and result), lens and pre-walk outputs, `MERGED.md`, `PROBE.md`, `PUBLISHED.md`, `STAGES.tsv` (per-stage route, time, usage, cost) and the blind scoring. |
+| [`runs/pfb3517-runner-v1-tools/`](runs/pfb3517-runner-v1-tools/) | The same replay with the `leveret-tools` toolchains mounted in the review containers: same file layout as `pfb3517-runner-v1/`, with the comparison in `RUN.md`. |
 | [`reviews/`](reviews/) | The three outside critiques of this research, and under `judges/` the task, the claim lists and each judge's verdict table. |
 | [`literature/`](literature/) | The survey of published research and tooling: the report and the notes behind it. |
 | [`briefs/`](briefs/) | The review briefs: target, scope and replay rules for each pull request. |

@@ -1,0 +1,185 @@
+finding_id	label	note
+M1	real	The root case imports from a mode-0777 temporary directory. Another local user can replace its entries despite the files being 0644.
+M2	out-of-scope	True conditionally. The PHP move preserves other interface directives and assigns PROXY protocol by port. Exposure also requires a reachable socket and a permitted peer.
+M3	out-of-scope	True. PHP removes the rc file after a failed restore and the Keep Settings off uninstall sweep can delete the section containing the snapshot.
+M6	real	MODDONE runs on a forwarded REFUSED. The chase ignores its RCODE and an empty answer can select the baked address, converting refusal to success.
+M7	out-of-scope	The PHP-generated loopback listener has no process-specific check. The identity-trust concern is conditional on local access and appliance ACLs, which the source cannot establish.
+M8	out-of-scope	True. The shared pfb_unbound.py matcher can memoize a target verdict using the original alias's whitelist context. The proxy calls that matcher.
+M10b	real	Both local socket failures and upstream silence produce None. The consumer logs the same no-reply explanation for both.
+M11	valid-decline	The event loop flushes warnings synchronously. A blocked stderr sink can stall queries, but the duration and frequency on the appliance are unknown.
+M13	out-of-scope	True. The package checks PID liveness for wiring and status. Child startup can still be in progress, and individual listener binds may be skipped.
+M14	valid-decline	NEW can finish a listed name before Unbound evaluates its host override. The documented precedence explains the service consequence.
+M15	real	Non-ASCII text passed to b64decode raises ValueError outside the binascii.Error handler. The plain listener setup is still pending.
+M16a	unsettled	The stream drain has no timer. Whether one sequentially written DNS frame reaches sustained flow control with the shipped backend and buffer settings is unresolved.
+M16b	valid-decline	Connect, prefix and body reads each get a fresh timeout. The sum exceeds one interval, though each timed stage individually obeys its timeout.
+M17	real	Decimal validation accepts a string long enough for int() to raise ValueError on the target runtime, before the invalid-port fallback or plain bind.
+M18	real	The XML loader translates ParseError and OSError. An unknown encoding can raise LookupError before the plain listener starts.
+M19	out-of-scope	True. PHP emits local-port 53 for the redirect while it can launch the proxy on a different configured plain port.
+M20	out-of-scope	True when the saved TLS port coincides with a loopback backend port. The PHP move checks the plain port, and the Python listener skips occupied addresses.
+M21	out-of-scope	True. The shared module loads a snapshot, then its watcher independently reads and acknowledges the on-disk generation. Publication between those operations can be falsely acknowledged.
+M22	out-of-scope	True. The shared control watcher publishes its startup sequence as applied and only executes a later sequence. This can acknowledge a command published during startup.
+M23	out-of-scope	True as a source-level race. The rc launcher reads its snapshot before stop/launch, while the independent restore can clear it before the delayed launch.
+M24	real	Failure adopting a DoT socket enters the same finally block that stops already activated plaintext listeners.
+M25	out-of-scope	True. The generated rc command runs daemon with restart enabled and a five-second delay even for permanent child startup errors.
+M26	out-of-scope	True. The PHP move retains nonconflicting custom interface directives. Unbound can continue serving a configured extra listener under its ACL.
+M27	out-of-scope	True. The PHP replacement regex accepts end-of-input as a closing boundary. A cut-short marker can swallow unrelated following directives.
+M28	out-of-scope	True. PHP redirects to the assigned interface address without checking that the saved listener set includes it.
+M29	out-of-scope	True under the stated configuration. Package wiring selects 127.0.0.1 even when preserved Resolver options disable IPv4.
+M30	out-of-scope	True. The shared DNSBL decision cache keys the original alias by policy generation. Upstream CNAME TTL expiry does not invalidate its verdict.
+M31	valid-decline	The handler cap is enforced after asyncio accepts sockets. It bounds active handlers and handshakes, while short-lived accepted sockets can exceed it.
+M32	unsettled	The UDP counter falls as soon as sendto returns. The practical bound depends on whether the appliance transport queues would-block writes under sustained pressure.
+M33	valid-decline	init_standard handles a false registrar result but lets an exception propagate. A working supported Unbound provides the registrar.
+M34	unsettled	Parsing precedes listener setup, but neither an affected Expat build nor an externally controlled appliance configuration is established.
+M36a	real	Local answers construct a version-zero OPT without validating the client's EDNS version. Unsupported versions can receive ordinary policy success.
+M36b	real	The parser treats OPT data as opaque and the local reply uses the first Additional OPT. Duplicate or malformed options escape validation.
+M38	real	An upstream read failure on a reused connection retries after a completed write. The backend may already have processed the first copy.
+M40	valid-decline	The opcode forwarding branch propagates None without the ordinary query warning or SERVFAIL. This is observable when the backend stays silent.
+M41	valid-decline	A stream handler processes requests in order. A slow lookup delays later frames on that connection, while other connections can still run.
+M42	valid-decline	The dedicated TCP exchange takes the next complete frame without validating its question or ID. The configured local backend is expected to send the corresponding response.
+M43	out-of-scope	True conditionally. The generated service sends KILL after five seconds, while the hosted module can spend that interval joining a watcher before draining queues.
+M44	out-of-scope	True. The generated rc command contains the config path, while the child reads TLS settings at launch. Quiet apply can leave a changed port or certificate in memory.
+M45	valid-decline	The connected UDP socket accepts the first matching ID, including an invalid short reply bearing that ID. A conforming local backend normally sends a full corresponding reply.
+M46b	real	The chase reduces silence or SERVFAIL to an empty answer list. A rule without a baked address can return the planted CNAME as success.
+M47	real	NEW accepts the original question class, while the shipped policy synthesizes IN records. The response can mix an unrelated question class and answer class.
+M48	real	The CLI accepts unbounded or nonpositive float timeouts. They reach the asynchronous waits without a finite-positive check.
+M49	real	Observer unlink suppresses only FileNotFoundError. Other errors interrupt stop before task cancellation and can prevent module deinitialization.
+M51	valid-decline	A silent upstream deny and a lost upstream reply are indistinguishable here. Both produce the normal timeout SERVFAIL for ordinary queries.
+M53	valid-decline	Valid maximum-sized input can exceed the upstream datagram limit after the PROXY header is prepended. Ordinary DNS datagrams are far smaller.
+M54	unsettled	Stream length is packed into two bytes after rebuilding. The size limit is real, but a sufficiently large usable chase response from the supported Resolver was not established.
+M55	real	The separate chase always sets RD, including when the original client cleared it. The backend can therefore perform recursion the client did not request.
+M56	real	The readiness log is flushed before the SIGTERM handler is installed. A consumer immediately stopping the ready process can interrupt normal cleanup.
+M57	out-of-scope	True. The added root-only parameters skip under non-root pytest, and the external exact-ID CI allowlist contains only their older siblings.
+M58	valid-decline	Both default integrations deliberately require a real Docker daemon and fail without it. The actionable concern is discoverability of that test prerequisite.
+M59	out-of-scope	The new file is absent from the tracked graph. A failing graph-rebuild gate remains unverified without regenerating the graph.
+M60	valid-decline	The fixture relies on shared host loopback and bind-mounted Unix sockets. A reachable remote daemon alone does not meet those integration prerequisites.
+M61	real	Fixtures call real init before replacing the module log writer. Changing the fixture's working directory does not isolate the absolute host log paths.
+M64	real	install mutates the guard, builtins and sys.path before chdir, outside rollback. A failed chdir poisons a later install in the same interpreter.
+M65	real	The sender hex-encodes option data into one Unix datagram and ignores send errors. At the stated FreeBSD default a valid report can exceed the kernel limit.
+M66	real	The receiver rejects the whole report on option count or size, even if an earlier short option already carries a classifiable block signal.
+M67	real	MODDONE and the reply hook can both reach the report writer. Its suppression does not cover relabeled loopback replies or the second SERVFAIL path.
+M69	valid-decline	Signatures attach only to a covered RRset already encountered. Signature-first input can split a set, though the ordinary backend encoder groups them.
+M71	real	An error after Unix bind closes the descriptor before recording ownership and leaves the pathname behind.
+M72	valid-decline	The shim has no cache/local reply-origin signal. Reports therefore lose those distinctions and a category-filtered TTL aggregation can include cached replies.
+M73	real	type_str uses a limited table and falls back to TYPE plus the number. The shim passes those strings to reports for types with standard mnemonics.
+M74	valid-decline	The independent hop limit deliberately bounds parser work and can reject a short expanded name encoded as a long chain of backward pointers.
+M75	valid-decline	The observer takes only the head mesh client for a per-fetch report. Shared fetches have multiple waiters, and the native reporting model also selects one.
+M76	valid-decline	The CA walk ends on missing or repeated references. A missing required intermediate can break client trust, though some clients can complete the chain themselves.
+M77	real	The guard tests directory writability. If the error handler fails to open inside a writable directory, stderr can point back to a logger without a working sink.
+M78	out-of-scope	True. The shared reply logger derives SOA as the leading type and filters reply-x unless it sees AAAA for noAAAA. The proxy supplies the authority-only response.
+M79	out-of-scope	True. The shared reply logger assigns NXDOMAIN for no answers without considering TC on a NOERROR response. The proxy relays the original truncated wire reply.
+M80	valid-decline	The sender serializes an absent mesh client as empty and reporting substitutes loopback. This loses the distinction between an unknown origin and a resolver-originated query.
+M81	valid-decline	The cache hooks deliberately do not cache constructed answers. Repeated rewrites incur a second backend exchange even when the component answers are cached.
+M84	valid-decline	Two standalone instances sharing a module directory reuse a pathname, and stop unlinks it without checking ownership. The managed service expects one owner.
+M85	real	Prebound raw sockets awaiting adoption have no cleanup owner after activation begins. A retained startup exception can keep a port reserved on retry.
+M86	valid-decline	The receive callback charges capacity before scheduling the coroutine that refunds it. Cancellation before first execution matters when reusing the stopped frontend.
+M87	valid-decline	A failure late in initialization rolls back the shim without deinit. Already-started workers can survive in an embedding process, while the ordinary CLI exits.
+M88	valid-decline	A rejected second boot has already overwritten the saved stderr value. Overlapping installations are unsupported but the failed call can affect the first instance.
+M89	out-of-scope	True that the PHP fingerprint omits the observer. Whether an independent package lifecycle step reloads it on every observer-only upgrade is unresolved.
+M90	valid-decline	relay retains old bytes if a restart leaves the original message object and RCODE unchanged. The shipped SafeSearch first pass normally replaces that object.
+M93	real	The one-shot alarm raises ordinary TimeoutError. An exception handler in the code under test can consume it and leave the guard disarmed.
+M94	real	Both harnesses reuse a fixed image tag or build from mutable distro packages. Identical source checkouts can exercise different Resolver binaries.
+M95	real	The watchdog stays armed across yield and normal shutdown. Slow startup reduces the time available for an otherwise healthy exchange or exit.
+M96	real	TCP starts before UDP acquisition. Failure entering the context skips its exit method and can leave the TCP server accepting connections.
+M97	real	Each helper enters its cleanup block only after acquiring all clients. Failure partway through bypasses explicit cleanup of earlier endpoints.
+M98	valid-decline	Process-local fixtures can concurrently inspect and build the same absent tag. A shared daemon normally reuses layers, so the main cost is redundant work.
+M99	real	The clause test starts a cold image build inside the function alarm. The default 60-second guard preempts the separate 900-second build allowance.
+M100	valid-decline	Popen precedes Timer.start and its cleanup block. A failure to start the watchdog thread can strand the child, though that requires resource exhaustion or a broken test environment.
+M101	real	The test closes clients and stops the frontend only after assertions in the scenario. An earlier failure skips explicit release.
+M102	valid-decline	A stopped queue listener leaves its named logger and queue handler installed between boots. The next successful setup replaces the handler.
+M103	real	The authority and container can already be live before the cleanup block. Follower startup and teardown failures can strand those resources.
+M104	real	The handler is replaced before setitimer is validated. Zero silently disables the guard, and a rejected negative interval skips restoration.
+M105	real	The unmanaged module directory is created before cleanup registration. Failed child setup can leave a world-writable test tree on the host.
+M106	valid-decline	The guard saves the old handler and discards the old timer interval. An external pytest plugin sharing ITIMER_REAL could lose its deadline.
+M111	unsettled	Client connect completion is not an explicit admission signal. Overtaking by the second handler on this same listener has not been established.
+M112	valid-decline	Even the plain TCP parameter creates files and a TLS context. This is unnecessary for that parameter, though the complete suite already needs OpenSSL.
+M113	real	The log pump has no finished or failed state in the condition checked for readiness. Early container exit consumes the full wait and obscures the cause.
+M114	real	The warning releases the assertion before an uncounted queued forward must run. Immediate teardown can hide the extra query.
+M115	unsettled	The test observes the failed TLS client and raw ClientHello output. It does not instrument start_tls, but a normal successful handshake would fail the oracle. The proposed timer-only false pass is unestablished.
+M116	valid-decline	The excess TCP peer sends nothing, so consumption of available bytes is untested. The test still checks connection refusal and absence of another upstream connection.
+M117	real	A responder-thread exception stops its receive loop without notifying DNS waiters. Later cases sharing the fixture can time out on an already-dead authority.
+M118	real	The pinned selector transport suppresses empty writes. Calling its sendto with empty bytes leaves the empty-only test exercising silence.
+M119	real	The 4000-question builder ORs unbounded offsets into a 14-bit pointer. Later targets wrap, invalidating the advertised shape even though the count guard still fires.
+M121	valid-decline	The fixture carries option 15 with zero payload. It tests preservation of opaque bytes, but does not demonstrate preservation of a well-formed EDE.
+M122	real	The fixture enters the intended directory before install and the test module captures that same cwd. Removing the loader's chdir would still satisfy the assertion.
+M123	real	Socket inspection discards docker exec status and stderr. A failed proc read becomes an incomplete socket set and a misleading assertion.
+M124	valid-decline	The positive wait follows the TCP line. Failure of the subsequent UDP any() assertion reveals little about the rows observed, although it does detect the mismatch.
+M125	valid-decline	The module-scoped responder retains added zone entries, verdicts and query history. Fresh per-case names and finite rounds limit cross-case interference.
+M126	not-defect	The harness deliberately caches its tagged Docker image and reuses it on later runs. Retention alone is expected cache behavior.
+M127	not-defect	Pytest owns the temporary files and applies its normal scratch retention policy. The entries are test artifacts with bounded retention.
+M129	real	The partial-bind case checks the advertised DoT endpoint and queries plain UDP. It never completes a TLS query against the surviving listener.
+M132a	real	The fixture closes the socket directly. A broken observer deinit could pass even though module reloads would retain that socket.
+M132b	valid-decline	Only the expected registrar is intercepted. An erroneous additional registration could remain in the shared test registry after the assertion fails.
+M133	real	The next idle read uses the same timeout as drain. A reply followed by EOF can satisfy the test even if the patched drain is never entered.
+M134	real	Privilege failure tests assert the error and absence of boot. They do not reclaim the prebound ports or otherwise assert descriptor rollback.
+M135	real	The saturation matrix runs one stream type at a time. Separate TCP and DoT counters would satisfy it while doubling the intended joint capacity.
+M138	real	Neither UDP saturation test sends another request after all work drains. A permanently charged slot can therefore pass the assertions.
+M139	real	Removing the UDP reset would suppress warnings even after complete drain. The two-burst rearming test covers only TCP.
+M140	real	The guard adds three section counts, but the boundary cases only change ARCOUNT. They cannot catch dropping the Answer or Authority terms.
+M142	real	The successful synthetic-answer path copies CD independently of the error path. Its local-answer tests leave the client's CD bit clear.
+M143	real	The tests exercise idle frame prefixes and complete queries. A stalled body can retain the slot if only the second deadline regresses.
+M145	real	UDP silence and TCP EOF do not exercise a stream backend that stays connected without finishing the reply. Dropping TCP read deadlines can pass both.
+M146	valid-decline	Most timeout cases override the default. This is a true configuration coverage gap, though a sensible change to the default can be intentional.
+M147	real	Module deinit and shim restoration are separate operations. Tests checking restoration alone can miss omission of the worker shutdown call.
+M148	out-of-scope	True. The appliance smoke explicitly lacks an IPv6 LAN client and checks sockets and ACL configuration without sending an IPv6 client query.
+M149	valid-decline	The Group Policy and observer matrices omit DoT. Other tests cover encrypted transport and the shared stream path, so the added combination has narrower value.
+M151	valid-decline	One serialization failure cannot verify the sender's suppression flag across repeated failures. The receiver's independent flag has its own test.
+M152	real	The proxy report cases assert a row but do not observe its Upstream counter. Those two outputs can regress independently.
+M153	valid-decline	Proxy integration tests exercise reload and legacy TXT commands. Command-file delivery to the hosted module is covered only in parts.
+M154	valid-decline	Query-file handling is tested on its own. A live hosted-module round trip would cover additional wiring, at the cost of another integration scenario.
+M155	valid-decline	Separate NS and PTR layout-table entries lack compressed-name vectors. The common name expansion implementation is exercised by other RR types.
+M156	real	The late-suffix vector is already beyond 0x4000. It misses an inclusive-boundary regression exactly at the first unrepresentable offset.
+M157	real	The network test trusts its self-signed leaf and the chain test checks assembled bytes. Neither detects a loader that serves only the leaf of a multi-certificate chain.
+M158	real	The alleged mismatched key is a dummy PEM payload. Parse failure satisfies the same exception assertion as a valid unrelated key.
+M159	real	The explicit TTL case uses one RR and the multi-record case uses equal TTLs. A first-record or maximum implementation could pass.
+M160	valid-decline	The empty-client test starts at the receiver. It bypasses the sender's missing mesh-list conversion, although it verifies downstream attribution.
+M161	valid-decline	The parser returns None, and serve chooses loopback separately. Most startup tests pass explicit listen addresses, leaving the ordinary fallback unpinned.
+M162	real	The decimal escape parser and serializer are different directions. A dot escape test and a text rendering test do not verify decimal escape re-encoding.
+M163	valid-decline	The malformed vectors omit a complete RR with an undersized fixed-width tail. The final length check independently rejects that case even without the dedicated overrun check.
+M164	valid-decline	Bad endpoints are fed to the helper directly. Losing argparse's early error translation would not be detected by the valid CLI tests.
+M165	valid-decline	Count fixtures follow MAX_REPORT_OPTIONS. This deliberately checks the boundary but allows undocumented changes to the chosen count.
+M166	valid-decline	The option-size samples scale with MAX_REPORT_OPTION_HEX. This checks enforcement while leaving the exact configured threshold unpinned.
+M167	real	The child proof loads the guard plugin explicitly. Removing normal autouse registration can leave that proof green and ordinary tests without their alarm.
+M168	real	The fixture binds the absolute pytest path. A long but valid scratch root can exceed the Unix socket pathname limit before delivery is tested.
+M169	valid-decline	Proc address literals assume little-endian host words. This limits portability of the Docker test beyond its usual little-endian CI host.
+M170	valid-decline	The uncapped-client parameter requires TLS 1.3. A stricter local OpenSSL maximum can yield TLS 1.2 even though the proxy works there.
+M171	valid-decline	The bind-failure fixture assumes a documentation address is unusable locally. Nonlocal-bind policy or interface assignment can invalidate that premise.
+M172	valid-decline	The OpenSSL helper captures stderr and raises CalledProcessError. Its default message omits the diagnostic, although the exception retains stderr.
+M173	valid-decline	LogTail accumulates lines and scans a slice for each wait. This grows with output, but the fixture's test workload is finite.
+M174	valid-decline	Completed delayed-answer Timer objects stay in the fixture list until close. Retention and join work grow with a bounded test workload.
+M175	valid-decline	Only the UDP fake honors silent. This would surprise a future stream-timeout test, but current callers request silence on UDP.
+M176	real	Existing failure fixtures stop before successful import followed by failed init. They do not exercise boot's post-import rollback branch.
+M177	real	Starting with return_msg equal to None cannot distinguish preserving an existing answer from clearing it on failure.
+M179	valid-decline	Tests inspect generated OPT but omit ordinary additional records on a replacement answer. The current shipped module rarely exercises that output.
+M180	real	The EDE inspector unpacks two bytes without consulting the option's declared length. It can read into the next option or fail with struct.error.
+M181	valid-decline	The fake splits on declared length without checking the PROXY signature or family. Direct vectors and real-Unbound cases independently check encoding.
+M182	valid-decline	The dead-backend process test can receive local SERVFAIL without forwarding. A separate real-backend process integration does prove forwarding.
+M183	real	The observer docstring generalizes AA clearing to every reply. Local authoritative Unbound answers can retain AA on the wire.
+M185	valid-decline	The shim swaps pfb_unbound but leaves its imported regex helper in sys.modules. Different module directories in one interpreter can reuse that dependency.
+M190	out-of-scope	True. The PHP-generated service argument repeats the driver's default configuration path. The Python option remains useful for alternate paths.
+M191	valid-decline	parse_args validates the endpoint and serve parses the same string again. The duplication is real and confined to startup.
+M192	valid-decline	parse_hostport converts the same validated port twice. Reusing the integer would satisfy the repository's normalization rule.
+M193	valid-decline	Argparse and the constructor each define five seconds. The managed entry point passes the argparse value explicitly, leaving a small drift risk.
+M194	valid-decline	Module-enabled startup opens the observer socket even when forwarding is disabled. The ordinary recursive configuration has no report producer.
+M195	valid-decline	The observer callbacks lack annotations required by the repository's Python guidance. This affects convention and checking, not the live callback contract.
+M200	valid-decline	The shim stores two callbacks that the frontend cannot dispatch. Keeping the common registration behavior is reasonable for compatibility.
+M202	not-defect	Saving interpreter state also enables rollback after failed imports and permits safe in-process reuse. One-shot managed startup does not make that behavior defective.
+M205	real	The privilege test duplicates the shared child's spawn, readiness, signal and reap sequence. Both already share the same lifecycle and watchdog concerns.
+M206	valid-decline	Both Docker harnesses duplicate the image discovery and build sequence. Their different container setup and teardown can stay separate.
+M207	valid-decline	The no-OPT matrix row duplicates the standalone query. Their distinct assertions can be made against the same exchange.
+M208	valid-decline	Both private test helpers pack the same six DNS header fields. Different default flags make keeping short helpers local reasonable.
+M209	valid-decline	Three helpers project the same RR fields. The expressions are short and the integration helper also parses wire data.
+M210	valid-decline	Every caller uses the default certificate basename. Removing the unused private-helper parameter would be a small cleanup.
+M211	valid-decline	The only constructor caller uses the default delay. The slow fixture sets the live delay afterward.
+M212	valid-decline	No timed-resolution caller supplies the forwarding override. The fallback is consequently the only exercised path.
+M213	valid-decline	Both consumers use the default wait timeout. The parameter adds a small, currently unused test seam.
+M214	valid-decline	Decimal escape digits and RR text values undergo repeated normalization. The duplicate conversions are real and localized.
+M215	valid-decline	A valid decimal TLS port is converted twice. Binding the conversion once is a straightforward cleanup.
+M216	valid-decline	The fake encodes EDE text twice and lowercases the qname again on a verdict miss. Both are test-only repeated operations.
+M217	valid-decline	The overload helper stringifies matching warnings twice. The fixture volume makes the runtime cost negligible.
+M218	valid-decline	The two expectations split the same RR text separately. Their values can share one split.
+M219	valid-decline	The reconnect tuple parses each reply three times. One parse per reply suffices to inspect its fields.
+M220	valid-decline	The ACL assertions parse the same two wire replies in separate comprehensions. Reuse would simplify the test.
+M221	valid-decline	The command and expected error both stringify the same Path. This is a minor instance of the repository's normalize-once rule.
+M222	valid-decline	The module-enabled test derives the same path string for argv and the expected boot list.
+M223	valid-decline	The install and failure fixtures each repeat the same temporary-path conversion inside one test.
+M224	valid-decline	The socket bind, receiver startup and send use the same path string. Binding it once would remove the repeated conversion.
