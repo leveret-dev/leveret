@@ -272,9 +272,8 @@ describe("runPhase through a harness", () => {
     });
     await runPhase(options);
     const { runDir } = await audit.finalize("complete");
-    const request = readFileSync(join(runDir!, "app.ndjson"), "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line)).find((event) => JSON.stringify(event).includes("request_metadata"));
-    expect(JSON.stringify(request)).toContain('"effort":"max"');
-    expect(JSON.stringify(request)).toContain('"effective_effort":"high"');
+    const request = readFileSync(join(runDir!, "app.ndjson"), "utf8").trim().split("\n").map((line) => JSON.parse(line)).find((record) => record.event === "request_metadata");
+    expect(request.payload).toMatchObject({ harness: "codex", effort: "max", effective_effort: "high" });
     expect(harness.opened[0]!.effort).toBe("high");
   });
 
