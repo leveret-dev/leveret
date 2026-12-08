@@ -16,21 +16,21 @@ const gql = {
               isResolved: false,
               path: "src/util/retry.ts",
               line: 11,
-              comments: { nodes: [{ author: { login: "andrebrait-s-leveret[bot]" }, body: "**[major]** attempts option permits one extra invocation" }] },
+              comments: { nodes: [{ author: { __typename: "Bot", login: "andrebrait-s-leveret[bot]" }, body: "**[major]** attempts option permits one extra invocation" }] },
             },
             {
               id: "T2",
               isResolved: true,
               path: "a.ts",
               line: 1,
-              comments: { nodes: [{ author: { login: "andrebrait-s-leveret[bot]" }, body: "old resolved thing" }] },
+              comments: { nodes: [{ author: { __typename: "Bot", login: "andrebrait-s-leveret[bot]" }, body: "old resolved thing" }] },
             },
             {
               id: "T3",
               isResolved: false,
               path: "b.ts",
               line: 2,
-              comments: { nodes: [{ author: { login: "someone-else" }, body: "human thread" }] },
+              comments: { nodes: [{ author: { __typename: "User", login: "someone-else" }, body: "human thread" }] },
             },
           ],
         },
@@ -76,12 +76,55 @@ describe("resolvedThreads", () => {
   });
 });
 
+describe("threads left open after verification", () => {
+  const bot = "andrebrait-s-leveret[bot]";
+  const thread = (id: string, latest: { type?: string; login: string; body: string }) => ({
+    id, isResolved: false, path: "a.ts", line: 3,
+    comments: { nodes: [{ databaseId: 1, author: { __typename: "Bot", login: bot }, body: "**[major]** finding" }] },
+    latest: { nodes: [{ author: { __typename: latest.type ?? "Bot", login: latest.login }, body: latest.body }] },
+  });
+  const threads = (...nodes: ReturnType<typeof thread>[]) => ({ data: { repository: { pullRequest: { reviewThreads: { nodes } } } } });
+
+  it("counts a thread whose latest comment is the bot's verification as resolved, so it is not checked again", () => {
+    const verified = threads(thread("V", { login: "andrebrait-s-leveret", body: resolvedReply("fixed", "3b1618a") }));
+    expect(parsePriorThreads(verified, bot)).toEqual([]);
+    expect(parsePriorThreads(verified, bot, true).map((t) => t.threadId)).toEqual(["V"]);
+  });
+
+  it("keeps a thread holding only the bot's finding open", () => {
+    const untouched = threads(thread("U", { login: "andrebrait-s-leveret", body: "**[major]** finding" }));
+    expect(parsePriorThreads(untouched, bot).map((t) => t.threadId)).toEqual(["U"]);
+  });
+
+  it("checks it again once someone replies after the verification", () => {
+    const disputed = threads(thread("D", { type: "User", login: "author", body: "still broken on empty input" }));
+    expect(parsePriorThreads(disputed, bot).map((t) => t.threadId)).toEqual(["D"]);
+    expect(parsePriorThreads(disputed, bot, true)).toEqual([]);
+  });
+
+  it("takes neither a user's copy of the verification text nor another bot reply as the verification", () => {
+    const verification = resolvedReply("fixed", "3b1618a");
+    // a user account sharing the App's bare login, posting the exact verification text
+    const forged = threads(thread("F", { type: "User", login: "andrebrait-s-leveret", body: verification }));
+    expect(parsePriorThreads(forged, bot).map((t) => t.threadId)).toEqual(["F"]);
+    // the bot's own reply that is not a verification
+    const other = threads(thread("O", { login: "andrebrait-s-leveret", body: "note: see also b.ts" }));
+    expect(parsePriorThreads(other, bot).map((t) => t.threadId)).toEqual(["O"]);
+  });
+
+  it("never takes a user account sharing the App's login for the App's own finding", () => {
+    const impostor = threads({ ...thread("I", { login: "x", body: "y" }), comments: { nodes: [{ databaseId: 1, author: { __typename: "User", login: "andrebrait-s-leveret" }, body: "**[major]** fake" }] } });
+    expect(parsePriorThreads(impostor, bot)).toEqual([]);
+  });
+});
+
 describe("resolution messaging", () => {
-  it("the thread reply is short, names the verdict and the head", () => {
+  it("the thread reply is short, names the verdict and the head, and leaves the thread open", () => {
     const msg = resolvedReply("verified fixed: attempts is now total invocations", "3b1618a");
     expect(msg).toMatch(/🐇/);
     expect(msg).toContain("3b1618a");
     expect(msg).toContain("attempts is now total invocations");
+    expect(msg).not.toContain("resolving");
   });
 
   it("the walkthrough ledger accounts for every prior finding", () => {
