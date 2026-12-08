@@ -20,6 +20,7 @@ import {
   ROUTED_PHASES,
   stepDefault,
   type Account,
+  type ModelRoute,
   type RoutedPhase,
   type RoutePool,
 } from "../runner/experiment.js";
@@ -27,9 +28,9 @@ import { readSecretFile } from "../runner/pools.js";
 import { resolveSandbox } from "../runner/container.js";
 import { parseDuration, runtimeConfig } from "../runner/runner.js";
 
-// The server's own configuration file: host-owned, outside any reviewed checkout. Each setting stands for one
+// The server's own configuration file: host-owned, outside any reviewed checkout. Most settings stand for one
 // LEVERET_* variable the App and the runner already read, so the file is applied as an environment overlay and
-// checked by the same parsers. The App re-reads it at the start of every review: an edit applies to the next review
+// checked by the same parsers; the default route reaches the runner as its flags, and routes as its routing file. The App re-reads it at the start of every review: an edit applies to the next review
 // without a restart, and a review in flight keeps the settings it started with.
 
 const SERVER_CONFIG_SCHEMA = "leveret.server-config/v1";
@@ -90,11 +91,26 @@ export interface LoadedConfig {
   sha256: string | null;
   /** The LEVERET_* (and PORT) values the file sets, to lay over the process environment. */
   env: Record<string, string>;
+  /** The default route's settings the file makes (`review.harness`, `model` and `effort`), handed to the runner as its flags. */
+  route: Partial<ModelRoute>;
   /** The routing file the runner gets when the file names routes (`leveret.model-routing/v3`), and its SHA-256. */
   routing: { body: string; sha256: string; routes: Record<RoutedPhase, RoutePool> } | null;
 }
 
-const empty = (path: string): LoadedConfig => ({ path, sha256: null, env: {}, routing: null });
+const empty = (path: string): LoadedConfig => ({ path, sha256: null, env: {}, route: {}, routing: null });
+
+/** Settings only the file makes: a variable that once made one refuses to start, naming the key that replaced it. */
+const REMOVED_VARIABLES: Record<string, string> = {
+  LEVERET_RUNNER_HARNESS: "review.harness",
+  LEVERET_RUNNER_MODEL: "review.model",
+  LEVERET_RUNNER_EFFORT: "review.effort",
+  LEVERET_MODEL_ROUTING: "review.routes",
+  LEVERET_MODEL_ROUTING_SHA256: "review.routes",
+};
+
+/** The runner's argv: its command, then the flags of the file's default route, for the settings it makes. */
+export const runnerArgv = (command: string, { route }: LoadedConfig): string[] =>
+  [...command.split(" "), ...(["harness", "model", "effort"] as const).flatMap((key) => route[key] ? [`--${key}`, route[key]] : [])];
 
 function overlay(config: ServerConfig): Record<string, string | undefined> {
   const { server, runner, review } = config;
@@ -109,9 +125,6 @@ function overlay(config: ServerConfig): Record<string, string | undefined> {
     LEVERET_CONTAINER_MEMORY: runner?.containerMemory,
     LEVERET_CONTAINER_CPUS: runner?.containerCpus?.toString(),
     LEVERET_REQUIRE_INDEXES: flag(runner?.requireIndexes),
-    LEVERET_RUNNER_HARNESS: review?.harness,
-    LEVERET_RUNNER_MODEL: review?.model,
-    LEVERET_RUNNER_EFFORT: review?.effort,
     LEVERET_MAX_EFFORT: review?.maxEffort,
     LEVERET_DISCOVERY_MODE: review?.discovery?.mode,
     LEVERET_DISCOVERY_SCHEDULER: review?.discovery?.scheduler,
@@ -130,11 +143,15 @@ export const CONFIG_VARIABLES = Object.keys(overlay({ schema: SERVER_CONFIG_SCHE
  * process environment both make is an error, never a silent choice; so is any value a review would refuse.
  */
 export async function loadServerConfig(path: string, processEnv: NodeJS.ProcessEnv): Promise<LoadedConfig> {
+  for (const [name, key] of Object.entries(REMOVED_VARIABLES)) {
+    if (processEnv[name] !== undefined) throw new Error(`${name} was removed: set ${key} in ${path} instead`);
+  }
   let body: string;
   try {
     body = await readFile(path, "utf8");
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    checkRunnerCommand(path, processEnv.LEVERET_RUNNER);
     return empty(path);
   }
   let parsed;
@@ -147,14 +164,13 @@ export async function loadServerConfig(path: string, processEnv: NodeJS.ProcessE
   const config = parsed.data;
   const env = Object.fromEntries(Object.entries(overlay(config)).filter((entry): entry is [string, string] => entry[1] !== undefined));
   const routes = config.review?.routes;
-  const conflicts = [
-    ...Object.keys(env).filter((name) => processEnv[name] !== undefined),
-    ...(routes && processEnv.LEVERET_MODEL_ROUTING !== undefined ? ["LEVERET_MODEL_ROUTING"] : []),
-  ];
+  const conflicts = Object.keys(env).filter((name) => processEnv[name] !== undefined);
   if (conflicts.length > 0) throw new Error(`${path} and the environment both set ${conflicts.join(", ")}: keep one`);
   // the checks a review would make, made now: a file that loads is a file every review accepts
   const effective = { ...processEnv, ...env };
-  const runtime = runtimeConfig({}, effective);
+  const route: Partial<ModelRoute> = { harness: config.review?.harness, model: config.review?.model, effort: config.review?.effort };
+  checkRunnerCommand(path, effective.LEVERET_RUNNER);
+  const runtime = runtimeConfig(route, effective);
   if (env.LEVERET_CONTAINER_RUNTIME) resolveSandbox({ runtime: env.LEVERET_CONTAINER_RUNTIME });
   // single discovery runs every phase on the verifier's route, so only that one may be named
   const single = runtime.discoveryMode === "single";
@@ -165,7 +181,7 @@ export async function loadServerConfig(path: string, processEnv: NodeJS.ProcessE
   const [accountIssue] = accountIssues(Object.values(named ?? {}) as RoutePool[], accounts);
   if (accountIssue) throw new Error(`${path}: review.routes: ${accountIssue}`);
   await checkAccounts(path, accounts, processEnv);
-  const fallback = onePool({ harness: runtime.harness, model: runtime.model, effort: runtime.effort });
+  const fallback = onePool(runtime);
   const steps: readonly string[] = LENS_STEPS;
   const pools: Partial<Record<RoutedPhase, RoutePool>> = Object.fromEntries(ROUTED_PHASES.filter((phase) => !steps.includes(phase))
     .map((phase) => [phase, (single ? named?.verifier : named?.[phase]) ?? fallback]));
@@ -176,17 +192,16 @@ export async function loadServerConfig(path: string, processEnv: NodeJS.ProcessE
     if (pool) pools[step] = pool;
   }
   const unrouted = LENS_STEPS.filter((step) => !pools[step]);
-  if (runtime.discoveryMode === "lenses/v1" && !processEnv.LEVERET_MODEL_ROUTING && unrouted.length) {
+  if (runtime.discoveryMode === "lenses/v1" && unrouted.length) {
     throw new Error(`${path}: lenses/v1 needs review.routes for ${unrouted.join(" and ")}: ${runtime.harness} has no small model Leveret knows for them`);
   }
   const active = discoveryAgents(runtime.discoveryMode);
-  // Every member a review may run on: the named pools, and the pools of the agents this mode launches. A routing file
-  // from the environment replaces these routes, the default included: the runner checks its own.
-  const checked = processEnv.LEVERET_MODEL_ROUTING ? [] : [...new Set([...Object.keys(named ?? {}), ...checkedAgents(runtime.discoveryMode)])];
+  // Every member a review may run on: the named pools, and the pools of the agents this mode launches.
+  const checked = [...new Set([...Object.keys(named ?? {}), ...checkedAgents(runtime.discoveryMode)])];
   for (const phase of checked) {
-    for (const route of pools[phase]?.routes ?? []) {
+    for (const member of pools[phase]?.routes ?? []) {
       try {
-        checkEffort(route.harness, route.effort);
+        checkEffort(member.harness, member.effort);
       } catch (error) {
         throw new Error(`${path}: review.routes.${phase}: ${(error as Error).message}`);
       }
@@ -205,15 +220,17 @@ export async function loadServerConfig(path: string, processEnv: NodeJS.ProcessE
     routing = { body: routingBody, sha256: createHash("sha256").update(routingBody).digest("hex"), routes: single ? { verifier: pools.verifier! } : routed };
   }
   // Antigravity keeps its web tools whatever the policy: the runner refuses it for an agent without web access.
-  // A routing file from the environment carries its own routes, which the runner checks at each review.
-  const webless = processEnv.LEVERET_MODEL_ROUTING ? undefined : active.find((phase) => runtime.web[phase].web === "off" && pools[phase]?.routes.some((route) => route.harness === "antigravity"));
+  const webless = active.find((phase) => runtime.web[phase].web === "off" && pools[phase]?.routes.some((route) => route.harness === "antigravity"));
   if (webless) throw new Error(`${path}: ${webless} runs on antigravity, which cannot run without web access`);
-  // a routing file from the environment carries its own routes, which the runner holds to the cap at each review
-  if (!processEnv.LEVERET_MODEL_ROUTING) {
-    const all = checkedAgents(runtime.discoveryMode).flatMap((phase) => (pools[phase]?.routes ?? []).map((route, index, list) => [list.length > 1 ? `${phase} route ${index + 1}` : phase, route] as const));
-    checkEffortCap(Object.fromEntries(all), effective.LEVERET_MAX_EFFORT);
-  }
-  return { path, sha256: createHash("sha256").update(body).digest("hex"), env, routing };
+  const all = checkedAgents(runtime.discoveryMode).flatMap((phase) => (pools[phase]?.routes ?? []).map((member, index, list) => [list.length > 1 ? `${phase} route ${index + 1}` : phase, member] as const));
+  checkEffortCap(Object.fromEntries(all), effective.LEVERET_MAX_EFFORT);
+  return { path, sha256: createHash("sha256").update(body).digest("hex"), env, route, routing };
+}
+
+/** One source for the route: flags in the runner command would silently lose to the file's, or stand in for it. */
+function checkRunnerCommand(path: string, command: string | undefined): void {
+  const inline = command?.split(" ").find((arg) => /^--(harness|model|effort)(=|$)/.test(arg));
+  if (inline) throw new Error(`${path}: the runner command sets ${inline.split("=")[0]}: set review.${inline.slice(2).split("=")[0]} in the file instead`);
 }
 
 /** Checks that every account's secret is where the account says: a set variable, a 0600 regular file, a login file. */

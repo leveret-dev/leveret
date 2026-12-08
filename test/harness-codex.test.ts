@@ -71,6 +71,12 @@ describe("CodexHarness", () => {
     expect(rec.argv.join(" ")).not.toContain('"t"');
   });
 
+  it("passes no -m without a model, so Codex uses its own default", async () => {
+    const { codexArgs } = await import("../src/runner/harness-codex.js");
+    expect(codexArgs({ ...open, model: undefined })).not.toContain("-m");
+    expect(codexArgs(open)).toContain("-m");
+  });
+
   it("turns hooks on, with no trust bypass, only when a reminder is set", async () => {
     const { codexArgs, codexEnv } = await import("../src/runner/harness-codex.js");
     const reminder = { flag: "/run/leveret/p1.sock.submitted", prompt: "call the submission tool" };

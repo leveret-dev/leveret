@@ -3,7 +3,7 @@ import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { CONFIG_VARIABLES, configReloader, loadServerConfig, routingOverlay } from "../src/app/config.js";
+import { CONFIG_VARIABLES, configReloader, loadServerConfig, routingOverlay, runnerArgv } from "../src/app/config.js";
 import { loadProfile } from "../src/profile.js";
 import { checkEffortCap, loadModelRouting } from "../src/runner/experiment.js";
 
@@ -17,7 +17,7 @@ const load = async (yaml: string, env: NodeJS.ProcessEnv = {}) => { await writeF
 
 describe("loadServerConfig", () => {
   it("treats a missing file as no configuration", async () => {
-    expect(await loadServerConfig(path, {})).toEqual({ path, sha256: null, env: {}, routing: null });
+    expect(await loadServerConfig(path, {})).toEqual({ path, sha256: null, env: {}, route: {}, routing: null });
   });
 
   it("maps each setting onto the variable the App and runner read", async () => {
@@ -59,9 +59,6 @@ review:
       LEVERET_CONTAINER_MEMORY: "8g",
       LEVERET_CONTAINER_CPUS: "2",
       LEVERET_REQUIRE_INDEXES: "0",
-      LEVERET_RUNNER_HARNESS: "codex",
-      LEVERET_RUNNER_MODEL: "gpt-6.2-sol",
-      LEVERET_RUNNER_EFFORT: "medium",
       LEVERET_MAX_EFFORT: "medium",
       LEVERET_DISCOVERY_MODE: "specialized/v1",
       LEVERET_DISCOVERY_SCHEDULER: "bounded-concurrent/v1",
@@ -70,6 +67,19 @@ review:
       LEVERET_WEB_AGENTS: "correctness=off,verifier=on",
       LEVERET_CACHE: "1",
     });
+    // the default route reaches the runner as its flags, never as variables
+    expect(loaded.route).toEqual({ harness: "codex", model: "gpt-6.2-sol", effort: "medium" });
+    expect(runnerArgv("node /opt/leveret/dist/runner/runner.js", loaded)).toEqual(["node", "/opt/leveret/dist/runner/runner.js", "--harness", "codex", "--model", "gpt-6.2-sol", "--effort", "medium"]);
+  });
+
+  it("hands the runner only the route settings the file makes: no model leaves the harness its own default", async () => {
+    const loaded = await load("schema: leveret.server-config/v1\nreview: { harness: claude }\n");
+    expect(runnerArgv("runner", loaded)).toEqual(["runner", "--harness", "claude"]);
+    expect(runnerArgv("runner", await load("schema: leveret.server-config/v1\n"))).toEqual(["runner"]);
+    // a route without a model is a route on the harness's default
+    const routed = await load("schema: leveret.server-config/v1\nreview:\n  discovery: { mode: specialized/v1 }\n  routes: { verifier: { strategy: failover, routes: [{ harness: claude, effort: high }] } }\n");
+    expect(routed.routing?.routes.verifier).toEqual({ strategy: "failover", routes: [{ harness: "claude", effort: "high" }] });
+    expect(routed.routing?.routes.correctness).toEqual({ strategy: "failover", routes: [{ harness: "codex", effort: "high" }] });
   });
 
   it("fills unrouted phases with the default route", async () => {
@@ -124,7 +134,7 @@ review:
     await expect(load("schema: leveret.server-config/v1\nreview:\n  effort: low\n  maxEffort: medium\n  discovery: { mode: lenses/v1 }\n  routes: { select: { strategy: failover, routes: [{ harness: codex, model: luna, effort: low }] }, prewalk: { strategy: failover, routes: [{ harness: claude, model: haiku, effort: low }, { harness: claude, model: haiku, effort: high }] } }\n")).rejects.toThrow("prewalk route 2 effort high is above the host's maximum effort medium");
     // without step pools, the steps take the harness's small model; a harness with none loads only when they are routed
     await expect(load("schema: leveret.server-config/v1\nreview:\n  harness: claude\n  model: claude-opus-5-5\n  discovery: { mode: lenses/v1 }\n")).resolves.toBeDefined();
-    await expect(load("schema: leveret.server-config/v1\nreview:\n  harness: codex\n  discovery: { mode: lenses/v1 }\n  routes: { select: { strategy: failover, routes: [{ harness: codex, model: luna, effort: low }] } }\n")).rejects.toThrow("lenses/v1 needs review.routes for prewalk: codex has no small model");
+    await expect(load("schema: leveret.server-config/v1\nreview:\n  harness: grok\n  discovery: { mode: lenses/v1 }\n  routes: { select: { strategy: failover, routes: [{ harness: codex, model: luna, effort: low }] } }\n")).rejects.toThrow("lenses/v1 needs review.routes for prewalk: grok has no small model");
     await expect(load("schema: leveret.server-config/v1\nreview:\n  discovery: { mode: lenses/v1 }\n  routes: { no-such-lens: { strategy: failover, routes: [{ harness: codex, model: m, effort: low }] } }\n")).rejects.toThrow(/no-such-lens/);
     // a bare route is not a pool, for a lens or a step as for any other phase
     await expect(load("schema: leveret.server-config/v1\nreview:\n  discovery: { mode: lenses/v1 }\n  routes: { select: { harness: codex, model: luna, effort: low } }\n")).rejects.toThrow(/strategy/);
@@ -134,10 +144,31 @@ review:
   });
 
   it("refuses a setting the environment also makes", async () => {
-    await expect(load("schema: leveret.server-config/v1\nreview: { effort: low }\n", { LEVERET_RUNNER_EFFORT: "medium" }))
-      .rejects.toThrow("both set LEVERET_RUNNER_EFFORT: keep one");
-    await expect(load("schema: leveret.server-config/v1\nreview:\n  discovery: { mode: specialized/v1 }\n  routes: { verifier: { strategy: failover, routes: [{ harness: codex, model: m, effort: low }] } }\n", { LEVERET_MODEL_ROUTING: "/x.json" }))
-      .rejects.toThrow("both set LEVERET_MODEL_ROUTING");
+    await expect(load("schema: leveret.server-config/v1\nreview: { maxEffort: high }\n", { LEVERET_MAX_EFFORT: "medium" }))
+      .rejects.toThrow("both set LEVERET_MAX_EFFORT: keep one");
+  });
+
+  it("refuses to start with a removed variable set, naming the key that replaced it, with or without a file", async () => {
+    const removed = {
+      LEVERET_RUNNER_HARNESS: "review.harness",
+      LEVERET_RUNNER_MODEL: "review.model",
+      LEVERET_RUNNER_EFFORT: "review.effort",
+      LEVERET_MODEL_ROUTING: "review.routes",
+      LEVERET_MODEL_ROUTING_SHA256: "review.routes",
+    };
+    for (const [name, key] of Object.entries(removed)) {
+      await expect(loadServerConfig(path, { [name]: "x" })).rejects.toThrow(`${name} was removed: set ${key} in ${path} instead`);
+      await expect(load("schema: leveret.server-config/v1\n", { [name]: "x" })).rejects.toThrow(`${name} was removed`);
+    }
+    expect(CONFIG_VARIABLES).not.toEqual(expect.arrayContaining(["LEVERET_RUNNER_HARNESS"]));
+  });
+
+  it("refuses route flags in the runner command, from the file or the environment: the file names the route", async () => {
+    await expect(load("schema: leveret.server-config/v1\nrunner: { command: node runner.js --model=gpt-x }\n")).rejects.toThrow("the runner command sets --model: set review.model in the file instead");
+    await expect(load("schema: leveret.server-config/v1\n", { LEVERET_RUNNER: "node runner.js --harness claude" })).rejects.toThrow("sets --harness: set review.harness");
+    // without a file as well
+    await expect(loadServerConfig(path, { LEVERET_RUNNER: "node runner.js --effort low" })).rejects.toThrow("sets --effort: set review.effort");
+    await expect(load("schema: leveret.server-config/v1\n", { LEVERET_RUNNER: "node runner.js --max-time 20m --docs node=/d" })).resolves.toBeDefined();
   });
 
   it("refuses unknown keys and values the runner would refuse", async () => {
@@ -178,21 +209,12 @@ review:
     // in lens mode the legs other than the verifier never run: their default route is not held to the cap
     const lensRoutes = [...LENS_NAMES, "select", "prewalk", "verifier"].map((agent) => `${agent}: ${leg}`).join(", ");
     await expect(load(`schema: leveret.server-config/v1\nreview:\n  harness: codex\n  model: gpt-6.2-sol\n  effort: high\n  maxEffort: medium\n  discovery: { mode: lenses/v1 }\n  routes: { ${lensRoutes} }\n`)).resolves.toBeDefined();
-    await expect(load("schema: leveret.server-config/v1\nreview: { maxEffort: low }\n", { LEVERET_RUNNER_EFFORT: "medium", LEVERET_RUNNER_MODEL: "m" }))
-      .rejects.toThrow("above the host's maximum effort low");
-    // a routing file from the environment holds its own routes, checked by the runner at each review
-    await expect(load("schema: leveret.server-config/v1\nreview: { maxEffort: low }\n", { LEVERET_RUNNER_EFFORT: "medium", LEVERET_RUNNER_MODEL: "m", LEVERET_MODEL_ROUTING: "/r.json" }))
-      .resolves.toMatchObject({ env: { LEVERET_MAX_EFFORT: "low" } });
-    // and so does its harness choice, which the runner holds to the web policy at each review
-    await expect(load("schema: leveret.server-config/v1\nreview: { web: off, discovery: { mode: specialized/v1 } }\n", { LEVERET_RUNNER_HARNESS: "antigravity", LEVERET_RUNNER_MODEL: "m", LEVERET_MODEL_ROUTING: "/r.json" }))
-      .resolves.toMatchObject({ env: { LEVERET_WEB: "off" } });
-    // and so does its effort: the unused default harness never judges it
-    await expect(load("schema: leveret.server-config/v1\n", { LEVERET_RUNNER_EFFORT: "max", LEVERET_RUNNER_MODEL: "m", LEVERET_MODEL_ROUTING: "/r.json" }))
-      .resolves.toMatchObject({ path: expect.any(String) });
+    // the default effort is held to it too, the runner's own default included
+    await expect(load("schema: leveret.server-config/v1\nreview: { maxEffort: low }\n")).rejects.toThrow("above the host's maximum effort low");
   });
 
   it("lists every variable the file can set", () => {
-    expect(CONFIG_VARIABLES).toEqual(expect.arrayContaining(["PORT", "LEVERET_RUNNER_EFFORT", "LEVERET_MAX_EFFORT", "LEVERET_CACHE"]));
+    expect(CONFIG_VARIABLES).toEqual(expect.arrayContaining(["PORT", "LEVERET_MAX_EFFORT", "LEVERET_CACHE"]));
   });
 });
 
@@ -252,7 +274,6 @@ accounts:
     await expect(load(pools().replace("account: codex-main", "account: nobody"), { BRAIT_TOKEN: "s" })).rejects.toThrow("account nobody is not defined");
     await expect(load(pools().replace("model: opus, effort: high, account: claude-work", "model: opus, effort: minimal, account: claude-work"), { BRAIT_TOKEN: "s" })).rejects.toThrow("review.routes.verifier: claude takes effort");
     await expect(load(pools().replace("  effort: low\n", "  effort: low\n  maxEffort: medium\n"), { BRAIT_TOKEN: "s" })).rejects.toThrow("correctness route 1 effort high is above the host's maximum effort medium");
-    await expect(load(pools(), { BRAIT_TOKEN: "s", LEVERET_MODEL_ROUTING: "/r.json" })).rejects.toThrow("both set LEVERET_MODEL_ROUTING");
     // paths are absolute (the runner reads them from another directory), and a login is a file
     await expect(load(pools().replace(join(dir, "codex.json"), "codex.json"), { BRAIT_TOKEN: "s" })).rejects.toThrow("an absolute path");
     await expect(load(pools().replace(join(dir, "codex.json"), dir), { BRAIT_TOKEN: "s" })).rejects.toThrow(`${dir} is not a file`);
@@ -274,17 +295,17 @@ describe("configReloader", () => {
   it("applies an edit on reload, and keeps the last good configuration when an edit does not load", async () => {
     const events: string[] = [];
     const reloader = configReloader(path, {}, {
-      loaded: (next) => events.push(`loaded ${next.env.LEVERET_RUNNER_EFFORT}`),
-      rejected: (error, kept) => events.push(`rejected (${String(error).includes("efort")}) kept ${kept.env.LEVERET_RUNNER_EFFORT}`),
+      loaded: (next) => events.push(`loaded ${next.route.effort}`),
+      rejected: (error, kept) => events.push(`rejected (${String(error).includes("efort")}) kept ${kept.route.effort}`),
     });
     await writeFile(path, "schema: leveret.server-config/v1\nreview: { harness: codex, model: m, effort: low }\n");
-    expect((await reloader.start()).env.LEVERET_RUNNER_EFFORT).toBe("low");
+    expect((await reloader.start()).route.effort).toBe("low");
     await writeFile(path, "schema: leveret.server-config/v1\nreview: { harness: codex, model: m, effort: medium }\n");
-    expect((await reloader.reload()).env.LEVERET_RUNNER_EFFORT).toBe("medium");
-    expect((await reloader.reload()).env.LEVERET_RUNNER_EFFORT).toBe("medium");
+    expect((await reloader.reload()).route.effort).toBe("medium");
+    expect((await reloader.reload()).route.effort).toBe("medium");
     await writeFile(path, "schema: leveret.server-config/v1\nreview: { efort: high }\n");
-    expect((await reloader.reload()).env.LEVERET_RUNNER_EFFORT).toBe("medium");
-    expect(reloader.current.env.LEVERET_RUNNER_EFFORT).toBe("medium");
+    expect((await reloader.reload()).route.effort).toBe("medium");
+    expect(reloader.current.route.effort).toBe("medium");
     expect(events).toEqual(["loaded medium", "rejected (true) kept medium"]);
   });
 
@@ -294,14 +315,14 @@ describe("configReloader", () => {
     await writeFile(path, "schema: leveret.server-config/v1\nreview: { harness: codex, model: m, effort: low }\n");
     await reloader.start();
     await rm(path);
-    expect((await reloader.reload()).env.LEVERET_RUNNER_EFFORT).toBe("low");
+    expect((await reloader.reload()).route.effort).toBe("low");
     expect(rejected).toEqual([expect.stringContaining("is missing")]);
   });
 
   it("applies reloads in the order they were asked for, however long each read takes", async () => {
     // the first read is the slow one: run side by side, it would land last and put the older file back
     const reads = [200, 0];
-    const config = (effort: string, sha256: string) => ({ path, sha256, env: { LEVERET_RUNNER_EFFORT: effort }, routing: null });
+    const config = (effort: string, sha256: string) => ({ path, sha256, env: {}, route: { effort } as const, routing: null });
     const slowFirst = async () => {
       const [delay, effort] = reads.length === 2 ? [reads.shift()!, "low"] : [reads.shift()!, "high"];
       await new Promise((resolve) => setTimeout(resolve, delay));
@@ -309,7 +330,7 @@ describe("configReloader", () => {
     };
     const reloader = configReloader(path, {}, { loaded: () => {}, rejected: () => {} }, slowFirst);
     await Promise.all([reloader.reload(), reloader.reload()]);
-    expect(reloader.current.env.LEVERET_RUNNER_EFFORT).toBe("high");
+    expect(reloader.current.route.effort).toBe("high");
   });
 
   it("keeps reloading after a reload failed outright", async () => {
@@ -321,7 +342,7 @@ describe("configReloader", () => {
     await writeFile(path, "schema: leveret.server-config/v1\nreview: { efort: high }\n");
     await expect(reloader.reload()).rejects.toThrow("log write failed");
     await writeFile(path, "schema: leveret.server-config/v1\nreview: { harness: codex, model: m, effort: high }\n");
-    expect((await reloader.reload()).env.LEVERET_RUNNER_EFFORT).toBe("high");
+    expect((await reloader.reload()).route.effort).toBe("high");
   });
 
   it("refuses to start on a file that does not load", async () => {

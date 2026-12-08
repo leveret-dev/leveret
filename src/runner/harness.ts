@@ -58,7 +58,8 @@ export interface HarnessOpenOptions {
   cwd: string;
   /** The per-run home holding only this harness's login. */
   home: string;
-  model: string;
+  /** Unset: the harness runs its own default model. */
+  model?: string;
   effort?: string;
   /** How to start `leveret-mcp-stdio` as the harness's stdio MCP server. */
   mcp: { command: string; args: string[]; env: Record<string, string> };

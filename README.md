@@ -104,9 +104,10 @@ login, so the checkout's own instruction files, settings, hooks, skills and MCP
 configuration, and the host's, do not load. The container reaches the web but not
 local networks; `--web off` (or `--web-agent <agent>=off`) leaves an agent only its
 model provider, through an allowlist egress proxy, with the harness's web tools
-off. You choose harness, model and effort (`--harness` / `--model` /
-`--effort`, or the matching `LEVERET_RUNNER_*` env vars; defaults `codex`,
-`gpt-5.6-sol`, `high`), and model routing can name a harness per discovery leg.
+off. You choose harness, model and effort (`review.harness` / `review.model` /
+`review.effort` in the server configuration file, or the runner's `--harness` /
+`--model` / `--effort`; defaults `codex`, the harness's own default model, and
+`high`), and `review.routes` can name a harness per discovery leg.
 Logins: API keys (`ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN`, `CODEX_API_KEY`,
 `XAI_API_KEY`, `GEMINI_API_KEY`) or subscription login files (Codex `auth.json`,
 Grok `auth.json`, the Antigravity profile token), copied into the container; a

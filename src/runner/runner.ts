@@ -113,7 +113,7 @@ import {
   type SpecializedDiscoveryResult,
 } from "./discovery-legs.js";
 import { addUsage, HARNESS_IDS, ZERO_USAGE, type Harness, type HarnessEvent, type ProcessLauncher, type Usage } from "./harness.js";
-import { checkEffort, DEFAULT_HARNESS, DEFAULT_MODELS, HARNESS_LOGIN_VARS, HARNESS_PROVIDER_HOSTS, HARNESS_SETTINGS_DIR, harnessEnv, harnessTelemetry } from "./harness-env.js";
+import { checkEffort, DEFAULT_HARNESS, modelLabel, HARNESS_LOGIN_VARS, HARNESS_PROVIDER_HOSTS, HARNESS_SETTINGS_DIR, harnessEnv, harnessTelemetry } from "./harness-env.js";
 import { ClaudeHarness } from "./harness-claude.js";
 import { CodexHarness } from "./harness-codex.js";
 import { grokConfig, GrokHarness } from "./harness-grok.js";
@@ -144,7 +144,8 @@ export interface RunnerParams {
 
 export interface RuntimeConfig {
   harness: HarnessId;
-  model: string;
+  /** Unset: the harness's own default model. */
+  model?: string;
   effort: ModelRoute["effort"];
   deadlineMs: number;
   discoveryMode: DiscoveryMode;
@@ -192,16 +193,20 @@ function parseDocs(values: readonly string[], cwd: string): Record<string, strin
 
 /** `cwd` is where relative paths on the command line resolve: the launch directory. */
 export function runtimeConfig(params: RunnerParams, env: Record<string, string | undefined>, cwd = process.cwd()): RuntimeConfig {
-  if (env.LEVERET_RUNNER_PROVIDER) throw new Error("LEVERET_RUNNER_PROVIDER was removed: the harness implies the provider; set LEVERET_RUNNER_HARNESS to claude, codex, grok or antigravity");
+  if (env.LEVERET_RUNNER_PROVIDER) throw new Error("LEVERET_RUNNER_PROVIDER was removed: the harness implies the provider; pass --harness claude, codex, grok or antigravity");
+  for (const [name, flag] of [["HARNESS", "harness"], ["MODEL", "model"], ["EFFORT", "effort"]]) {
+    if (env[`LEVERET_RUNNER_${name}`]) throw new Error(`LEVERET_RUNNER_${name} was removed: pass --${flag} (the App passes review.${flag} from its configuration file)`);
+  }
   if (env.LEVERET_SANDBOX) throw new Error("LEVERET_SANDBOX was removed: Leveret always runs harnesses in a container");
   const maxTime = params.maxTime ?? env.LEVERET_RUNNER_MAX_TIME ?? "30m";
   const deadlineMs = parseDuration(maxTime);
   if (deadlineMs === null) throw new Error(`invalid max time: ${maxTime}`);
-  const harness = params.harness ?? env.LEVERET_RUNNER_HARNESS ?? DEFAULT_HARNESS;
+  const harness = params.harness ?? DEFAULT_HARNESS;
   if (!HARNESS_IDS.includes(harness as HarnessId)) throw new Error(`--harness must be one of ${HARNESS_IDS.join(", ")}, not ${harness}`);
-  const model = params.model ?? env.LEVERET_RUNNER_MODEL ?? DEFAULT_MODELS[harness as HarnessId];
-  if (!model) throw new Error(`--harness ${harness} has no default model: pass --model or set LEVERET_RUNNER_MODEL`);
-  const effort = params.effort ?? env.LEVERET_RUNNER_EFFORT ?? "high";
+  // without one, the harness runs its own default model
+  const model = params.model;
+  if (model === "") throw new Error("--model needs a value: leave it out for the harness's default");
+  const effort = params.effort ?? "high";
   if (!EFFORT_LEVELS.includes(effort as ModelRoute["effort"])) throw new Error(`--effort must be one of ${EFFORT_LEVELS.join(", ")}, not ${effort}`);
   // With a routing file the routes name their own harnesses, and loadModelRouting checks each one's effort.
   if (!env.LEVERET_MODEL_ROUTING) checkEffort(harness as HarnessId, effort);
@@ -210,7 +215,7 @@ export function runtimeConfig(params: RunnerParams, env: Record<string, string |
   const mode = discoveryMode(params.discoveryMode ?? env.LEVERET_DISCOVERY_MODE);
   return {
     harness: harness as HarnessId,
-    model,
+    ...(model ? { model } : {}),
     effort: effort as ModelRoute["effort"],
     deadlineMs,
     discoveryMode: mode,
@@ -524,6 +529,8 @@ export interface HarnessRuntime {
   env: Record<string, string>;
   /** Without web access, the container reaches only the egress proxy's allowlist and the harness's web tools are off. */
   web: Web;
+  /** The harness CLI the container runs, which picks the model when a route names none. */
+  cli?: HarnessCli;
 }
 
 export type HarnessFactory = (id: HarnessId, launcher: ProcessLauncher) => Harness;
@@ -628,6 +635,7 @@ export class HarnessPool {
         run,
         web,
         container,
+        ...(options.clis?.[id] ? { cli: options.clis[id] } : {}),
         ...(login ? { login } : {}),
         harness: (options.factory ?? createHarness)(id, container.launcher),
         mcpCommand,
@@ -821,6 +829,8 @@ export async function runPhase(options: RunPhaseOptions): Promise<unknown> {
       await failOver(error, "start_failed");
       continue;
     }
+    // the model as records name it
+    const model = modelLabel(route.model, runtime.cli);
     // The turn prompt: the phase's instructions, then its input, after the standing instructions when work/ has no file for them.
     const prompt = runtime.run.turnPrompt(`${options.instructions}\n${options.prompt}`);
     const promptSha = sha256(prompt);
@@ -881,7 +891,7 @@ export async function runPhase(options: RunPhaseOptions): Promise<unknown> {
       }, context);
       await options.audit?.record("provider", "request_metadata", {
         harness: route.harness,
-        model: route.model,
+        model,
         effort: route.effort,
         sandbox: "container",
         web: runtime.web,
@@ -972,10 +982,10 @@ export async function runPhase(options: RunPhaseOptions): Promise<unknown> {
       await mcp.close();
       const usage: Usage = terminal?.usage ?? { ...ZERO_USAGE };
       const status = terminal?.status ?? "missing";
-      options.usage.push({ phase: options.phase, attempt, harness: route.harness, model: route.model, effort: route.effort, status, ...served, ...usage });
+      options.usage.push({ phase: options.phase, attempt, harness: route.harness, model, effort: route.effort, status, ...served, ...usage });
       await options.audit?.record("provider", "response_metadata", {
         harness: route.harness,
-        model: route.model,
+        model,
         ...served,
         status,
         error: terminal?.error,
@@ -1225,7 +1235,7 @@ export async function runLenses(options: LensOptions): Promise<LensResult> {
   runs.sort((a, b) => order.indexOf(a.lens) - order.indexOf(b.lens));
   const tokens = (usage: Usage) => usage.input + usage.cachedInput + (usage.cacheWrite ?? 0) + usage.output;
   const seconds = (ms: number) => `${Math.round(ms / 1000)}s`;
-  const by = (route: ModelRoute) => `${route.harness}/${route.model} at ${route.effort} effort`;
+  const by = (route: ModelRoute) => `${route.harness}/${route.model ?? "harness default"} at ${route.effort} effort`;
   const coverage = [
     {
       lens: "selection",
@@ -1885,7 +1895,7 @@ export async function runReview(options: ReviewOptions): Promise<void> {
       docs: docNames,
       process: { pid: process.pid, hostname: hostname(), wall_time: new Date().toISOString(), monotonic_time_origin_ms: performance.timeOrigin },
       client: "leveret-runner",
-      model: `${verifierRoute.harness}/${verifierRoute.model}`,
+      model: `${verifierRoute.harness}/${modelLabel(verifierRoute.model, clis[verifierRoute.harness])}`,
       thinking: verifierRoute.effort,
       phase_deadline_ms: runtime.deadlineMs,
       system_prompt: { version: PHASE_INSTRUCTIONS_VERSION, sha256: verifierSystemPromptSha256, role: "targeted-verifier" },

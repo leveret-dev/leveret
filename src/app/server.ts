@@ -16,7 +16,7 @@ import { ENGINES } from "../engines/registry.js";
 import { engineIdentity, engineVersions } from "../engines/sandbox.js";
 import { projectFacts, type ProjectFacts } from "../project-facts.js";
 import { appAccess, fetchReviewThreads, makeApp, postComment, postReview, replyInThread, tokenAccess, updateComment, type GitHubAccess } from "./github.js";
-import { CONFIG_VARIABLES, configReloader, routingOverlay } from "./config.js";
+import { CONFIG_VARIABLES, configReloader, routingOverlay, runnerArgv, type LoadedConfig } from "./config.js";
 import { parsePriorThreads, resolvedReply, resolvedThreads, type PriorFinding } from "./incremental.js";
 import { prChange, reviewScope, scopeLifecycle, unchangedSinceReview, type PrChange, type ReviewScope } from "../review-scope.js";
 import {
@@ -38,7 +38,7 @@ import { preBodyReject, readCappedBody, routeEvent, verifySignature, type Job } 
 import { relayChallengeAllowed, relayConfigFromEnv, verifyRelayDelivery } from "./relay.js";
 import { run, runStreaming, safeChildEnvironment, type RunOpts } from "../exec.js";
 import { writeWorkItem } from "../work-item.js";
-import { DEFAULT_HARNESS, DEFAULT_MODELS, harnessTelemetry } from "../runner/harness-env.js";
+import { DEFAULT_HARNESS, harnessTelemetry } from "../runner/harness-env.js";
 import { HARNESS_IDS } from "../runner/harness.js";
 import { resolveSandbox, shareWithContainer } from "../runner/container.js";
 import { autoupdateSettings, scheduleUpdates } from "../runner/harness-install.js";
@@ -55,17 +55,11 @@ import {
 
 type Env = NodeJS.ProcessEnv;
 
-/** The runner's harness as leveret-runner resolves it. */
-const runnerHarness = (env: Env): string => env.LEVERET_RUNNER_HARNESS ?? DEFAULT_HARNESS;
+/** The default route as leveret-runner resolves it from the flags the configuration file gives it; no model is the harness's own default. */
+const runnerRoute = ({ route }: LoadedConfig) => ({ harness: route.harness ?? DEFAULT_HARNESS, model: route.model ?? "harness default", effort: route.effort ?? "high" });
 
 /** The operator's web settings as leveret-runner reads them (the trusted base .leveret.yml may narrow them further). */
 const runnerWeb = (env: Env) => ({ web: env.LEVERET_WEB ?? "on", agents: env.LEVERET_WEB_AGENTS ?? null });
-
-/** The runner's model as leveret-runner resolves it: LEVERET_RUNNER_MODEL, else its harness's default. */
-function runnerModel(env: Env): string {
-  const harness = runnerHarness(env);
-  return env.LEVERET_RUNNER_MODEL ?? DEFAULT_MODELS[harness as keyof typeof DEFAULT_MODELS] ?? `${harness} default`;
-}
 
 // The App layer: GitHub plumbing only. It holds the App key and webhook secret —
 // never a model credential. The BYOAI seam is LEVERET_RUNNER: a user-supplied
@@ -138,6 +132,7 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
   // this review's settings: an edit to the configuration file applies from the next review on
   const config = await configuration.reload();
   const env: Env = { ...process.env, ...config.env };
+  const route = runnerRoute(config);
   const runId = randomUUID();
   const bound = { runId, prUrl: `https://github.com/${job.repo}/pull/${job.pr}` };
   let audit;
@@ -189,9 +184,9 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
           source: config.sha256 ? "configuration file and process environment" : "process environment",
           config_file: { path: config.path, sha256: config.sha256 },
           runner: env.LEVERET_RUNNER ?? null,
-          harness: runnerHarness(env),
-          model: runnerModel(env),
-          thinking: env.LEVERET_RUNNER_EFFORT ?? "high",
+          harness: route.harness,
+          model: route.model,
+          thinking: route.effort,
           web: runnerWeb(env),
           discovery: {
             mode: env.LEVERET_DISCOVERY_MODE ?? "single",
@@ -200,8 +195,6 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
           },
           model_routing: config.routing
             ? { source: "configuration-file", sha256: config.routing.sha256, config_sha256: config.sha256 }
-            : env.LEVERET_MODEL_ROUTING
-            ? { source: "host-file-outside-checkout", sha256: env.LEVERET_MODEL_ROUTING_SHA256 ?? null }
             : { source: "runner-default-fixed", sha256: null },
           cache: { enabled: env.LEVERET_CACHE !== "0", root: join(DATA_DIR, "cache", "review-v1"), owner: "host" },
           trace: audit?.config,
@@ -228,9 +221,8 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
       // the friendly heads-up, EDITED to the outcome when the job ends — a PR should
       // never show a silent bot or an eternal "working on it"
       if (access) {
-        const model = runnerModel(env);
         try {
-          ackId = await postComment(access, job.repo, job.pr, ackMessage(job.headSha, model));
+          ackId = await postComment(access, job.repo, job.pr, ackMessage(job.headSha, `${route.harness}/${route.model}`));
           await audit?.record("app", "publication_completed", { action: "ack-comment", comment_id: ackId });
         } catch (error) {
           await audit?.record("app", "publication_failed", { action: "ack-comment", error });
@@ -450,7 +442,8 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
           sha256: workItemFile.sha256,
           bytes: workItemFile.bytes,
         });
-        const [cmd, ...args] = env.LEVERET_RUNNER.split(" ") as [string, ...string[]];
+        // the default route the configuration file sets reaches the runner as its flags
+        const [cmd, ...args] = runnerArgv(env.LEVERET_RUNNER, config) as [string, ...string[]];
         // Default runner budget: review + verify + one schema-correction phase, each 30m,
         // plus startup/cleanup slack. Custom runners can override explicitly.
         const runnerTimeout = Number(env.LEVERET_RUNNER_TIMEOUT_MS ?? 100 * 60_000);
@@ -568,9 +561,11 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
         guidance_sha256: guidanceFile.sha256,
         trusted_base: base,
         runner: env.LEVERET_RUNNER ?? "deterministic-only",
-        harness: runnerHarness(env),
-        model: runnerModel(env),
-        effort: env.LEVERET_RUNNER_EFFORT ?? "high",
+        ...route,
+        // the model the runner reports serving: a routed or failed-over one, or a harness default with its CLI
+        model: typeof runConfiguration.model === "string" ? runConfiguration.model : route.model,
+        // per-phase routes; a configuration without them keeps earlier keys
+        ...(config.routing ? { routing: config.routing.sha256 } : {}),
         // A result reviewed with other web access is not this one; unset settings keep earlier keys.
         ...(env.LEVERET_WEB || env.LEVERET_WEB_AGENTS ? { web: runnerWeb(env) } : {}),
         system_prompt: JSON.parse(stableJson(runConfiguration.system_prompt ?? null)),

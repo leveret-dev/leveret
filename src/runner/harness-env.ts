@@ -1,10 +1,13 @@
 import type { Harness } from "./harness.js";
 
 export const DEFAULT_HARNESS: Harness["id"] = "codex";
-/** Each harness's default model; a harness without one needs `--model`. */
-export const DEFAULT_MODELS: Partial<Record<Harness["id"], string>> = { codex: "gpt-5.6-sol", claude: "opus" };
+/**
+ * How a record names a route's model: its own, or the harness's default with the CLI that picked it (`latestClis`),
+ * so runs on two CLI versions stay apart.
+ */
+export const modelLabel = (model: string | undefined, cli?: { name: string }): string => model ?? `harness default (${cli?.name ?? "CLI unknown"})`;
 /** The small, fast model lens selection and the pre-walk scouts run on when no route names one; the lens research's scouts ran on Haiku. */
-export const SMALL_MODELS: Partial<Record<Harness["id"], string>> = { claude: "haiku" };
+export const SMALL_MODELS: Partial<Record<Harness["id"], string>> = { claude: "haiku", codex: "gpt-6-luna" };
 
 /** The effort levels a harness takes, where its CLI checks them (Codex 0.173 sends `off` as `none`). */
 export const HARNESS_EFFORTS: Partial<Record<Harness["id"], readonly string[]>> = {

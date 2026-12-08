@@ -114,6 +114,10 @@ describe("ClaudeHarness", () => {
     expect(claudeArgs({ ...open, effort: undefined })).not.toContain("--effort");
   });
 
+  it("passes no --model without a model, so Claude Code uses its own default", () => {
+    expect(claudeArgs({ ...open, model: undefined })).not.toContain("--model");
+  });
+
   it("maps tool calls, results, text and the result message, summing usage over models", async () => {
     const fake = fakeClaude(`${emit(
       { type: "system", subtype: "init" },
