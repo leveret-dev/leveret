@@ -257,13 +257,15 @@ The pieces, top to bottom:
   what holds up in the code; no other lens, nor selection, the scouts, merge or probe,
   sees it. A selection session (`select` pool) first chooses
   the lenses: it errs toward running, so a lens it leaves out or skips without a reason
-  runs, `claims-vs-code` and `project-rules` always run, `security` runs whenever a changed
-  file is not surely docs, a test, an asset, or generated or vendored output, or when the change
-  touches the Git or Linguist attributes, and a failed selection runs every lens. Before it,
+  runs, `claims-vs-code` and `project-rules` always run, `test-honesty` and `test-soundness`
+  run when a test changed, `security` runs whenever a changed file is not surely docs, an
+  asset, or generated or vendored output (agent instruction files such as `AGENTS.md` and
+  anything under `.github/` or `.claude/` never count as docs), or when the change touches
+  the Git or Linguist attributes, and a failed selection runs every lens. Before it,
   the runner reads the attributes (`linguist-generated`, `linguist-vendored`,
   `linguist-documentation`, `binary`, `diff`) of every changed path at base and at head, plus
   a few of Linguist's path rules (lockfiles, `vendor/`, `node_modules/`, `dist/`, minified
-  files, protobuf output): a file is generated, vendored or binary only when base and head
+  files, protobuf output) where no attribute decides: a file is generated, vendored or binary only when base and head
   both mark it, so a pull request cannot take its own code out of review. Generated and
   vendored files are reading material for every lens, not review targets; binary assets are
   dropped. Every attribute the change adds or removes, and every changed `.gitattributes` or

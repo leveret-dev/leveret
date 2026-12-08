@@ -1740,10 +1740,10 @@ export async function runReview(options: ReviewOptions): Promise<void> {
         run: phaseRun,
         release: (key) => pool!.release(key),
         changedFiles: evidence.manifest.files.map((file) => file.path),
-        reviewedFiles: facts ? targets : scopedFiles,
+        reviewedFiles: targets,
         hunks: new Map(evidence.manifest.files.map((file) => [file.path, file.hunks.map((hunk) => [hunk.newStart, hunk.newStart + Math.max(hunk.newLines, 1) - 1] as const)])),
         prior,
-        ...(facts ? { selectionFacts: facts } : {}),
+        selectionFacts: facts,
       });
       // the lenses examined the whole change; files the probe left findings on say so
       reviewOutput = { concerns: [], coverage: { lenses: lenses.coverage, files: lenses.findings.files } };

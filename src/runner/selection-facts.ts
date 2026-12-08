@@ -38,17 +38,13 @@ const LINGUIST_GENERATED = [
   /(^|\/)(package-lock\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml|composer\.lock|Cargo\.lock|Gemfile\.lock|poetry\.lock|Pipfile\.lock|go\.sum|Gopkg\.lock|flake\.lock)$/,
   /\.pb\.(go|cc|h)$/, /_pb2(_grpc)?\.py$/, /\.designer\.cs$/,
 ];
-export function linguistMarks(path: string): Mark[] {
-  return [
-    ...LINGUIST_GENERATED.some((rule) => rule.test(path)) ? ["generated" as const] : [],
-    ...LINGUIST_VENDORED.some((rule) => rule.test(path)) ? ["vendored" as const] : [],
-  ];
-}
+const LINGUIST_RULES = { generated: LINGUIST_GENERATED, vendored: LINGUIST_VENDORED } as const;
 
 const ASSET = /\.(png|jpe?g|gif|webp|bmp|ico|tiff?|woff2?|ttf|otf|eot|pdf|mp[34]|wav|ogg|webm|zip|gz|tgz|xz|bz2|7z)$/i;
 // requirements files and CMakeLists.txt are build input, not prose
 const DOCS = /\.(md|markdown|rst|adoc|txt)$/i;
-const NOT_DOCS = /(^|\/)(CMakeLists\.txt|requirements[^/]*\.txt|constraints[^/]*\.txt)$/i;
+// agent and tool instructions steer whoever reads the checkout: a security surface, not prose
+const NOT_DOCS = /(^|\/)(CMakeLists\.txt|requirements[^/]*\.txt|constraints[^/]*\.txt|AGENTS\.md|CLAUDE\.md|GEMINI\.md|SKILL\.md)$|(^|\/)\.(claude|cursor|codex|gemini|agents|github)\//i;
 const TEST_DIR = /(^|\/)(tests?|__tests__|specs?|testing)\//;
 const TEST_NAME = /(_test\.(go|py|rb|exs?)|\.(test|spec)\.[cm]?[jt]sx?|(^|\/)test_[^/]+\.py|Tests?\.(java|kt|php|cs|scala)|_spec\.rb)$/;
 
@@ -62,48 +58,67 @@ export function pathLabel(path: string): FileLabel {
 }
 
 async function git(repo: string, args: string[]) {
-  // no user or system attribute file: only the commit's own `.gitattributes` may mark a path
-  const result = await run("git", ["-c", "core.attributesFile=/dev/null", ...args], repo, { timeoutMs: 120_000, env: safeChildEnvironment() });
+  // no user or system attribute file: only the commit's own `.gitattributes` (and the host's own `info/attributes`,
+  // which nothing writes) may mark a path
+  const env = { ...safeChildEnvironment(), GIT_ATTR_NOSYSTEM: "1" };
+  const result = await run("git", ["-c", "core.attributesFile=/dev/null", ...args], repo, { timeoutMs: 120_000, env });
   if (result.code !== 0 || result.truncated) throw new Error(`git ${args[0]} failed: ${result.stderr.trim().slice(0, 500) || `exit ${result.code}`}`);
   return result.stdout;
 }
 
-/** The attribute marks of `paths` as the `.gitattributes` of commit `sha` set them (`--source` needs Git 2.40). */
-export async function attributeMarks(repo: string, sha: string, paths: readonly string[]): Promise<Map<string, Mark[]>> {
-  const marks = new Map<string, Mark[]>(paths.map((path) => [path, []]));
+type Values = Map<string, string>;
+/** Each path's attribute values (`set`, `unset`, `unspecified` or a value) as commit `sha`'s `.gitattributes` set them (`--source` needs Git 2.40). */
+export async function attributeValues(repo: string, sha: string, paths: readonly string[]): Promise<Map<string, Values>> {
+  const values = new Map<string, Values>(paths.map((path) => [path, new Map()]));
   for (let start = 0; start < paths.length; start += 1000) {
-    const out = await git(repo, ["check-attr", "-z", `--source=${sha}`, ...ATTRIBUTES, "--", ...paths.slice(start, start + 1000)]);
-    const fields = out.split("\0");
-    for (let index = 0; index + 2 < fields.length; index += 3) {
-      const [path, attribute, value] = [fields[index]!, fields[index + 1]!, fields[index + 2]!];
-      const on = value === "set" || value === "true";
-      const mark: Mark | undefined = attribute === "diff" ? (value === "unset" ? "no-diff" : undefined)
-        : attribute === "binary" ? (on ? "binary" : undefined)
-        : on ? attribute.slice("linguist-".length) as Mark : undefined;
-      if (mark) marks.get(path)?.push(mark);
-    }
+    const fields = (await git(repo, ["check-attr", "-z", `--source=${sha}`, ...ATTRIBUTES, "--", ...paths.slice(start, start + 1000)])).split("\0");
+    for (let index = 0; index + 2 < fields.length; index += 3) values.get(fields[index]!)?.set(fields[index + 1]!, fields[index + 2]!);
   }
-  return marks;
+  return values;
 }
 
-/** Section 1.6's floor: `claims-vs-code` and `project-rules` always; `security` when code may have changed or an attribute did. */
+/** One side's marks: its attributes, then Linguist's path rules (from `linguistPath`) where no attribute decides. */
+function marks(values: Values | undefined, linguistPath: string | undefined): Set<Mark> {
+  const on = (attribute: string) => ["set", "true"].includes(values?.get(attribute) ?? "");
+  const result = new Set<Mark>();
+  for (const mark of ["generated", "vendored"] as const) {
+    const value = values?.get(`linguist-${mark}`) ?? "unspecified";
+    if (on(`linguist-${mark}`) || (value === "unspecified" && linguistPath !== undefined && LINGUIST_RULES[mark].some((rule) => rule.test(linguistPath)))) result.add(mark);
+  }
+  if (on("linguist-documentation")) result.add("documentation");
+  if (on("binary")) result.add("binary");
+  if (values?.get("diff") === "unset") result.add("no-diff");
+  return result;
+}
+
+const TEST_LENSES = ["test-honesty", "test-soundness"];
+/**
+ * Section 1.6's floor: `claims-vs-code` and `project-rules` always; the test lenses when tests changed; `security`
+ * when code may have changed (tests run too) or an attribute did.
+ */
 export function forcedLenses(labels: Record<string, FileLabel>, attributesChanged: boolean): string[] {
-  const code = Object.values(labels).includes("uncertain");
-  return ["claims-vs-code", "project-rules", ...(code || attributesChanged ? ["security"] : [])];
+  const all = Object.values(labels);
+  const tests = all.includes("test");
+  return [
+    "claims-vs-code", "project-rules",
+    ...tests ? TEST_LENSES : [],
+    ...tests || all.includes("uncertain") || attributesChanged ? ["security"] : [],
+  ];
 }
 
 export async function selectionFacts(repo: string, manifest: ChangeManifest): Promise<SelectionFacts> {
   const { base, head, files } = manifest;
   const changed = files.map((file) => file.path);
-  const attributeFiles = changed.filter(isAttributeFile);
+  const attributeFiles = [...new Set(files.flatMap((file) => [file.oldPath, file.newPath]).filter(isAttributeFile))];
   // a new or changed pattern reaches files this change leaves alone, which a later change would then find marked
   const tree = attributeFiles.length ? (await git(repo, ["ls-tree", "-r", "-z", "--name-only", head])).split("\0").filter(Boolean) : [];
   const paths = [...new Set([...changed, ...tree])];
-  const [atBase, atHead] = await Promise.all([attributeMarks(repo, base, paths), attributeMarks(repo, head, paths)]);
+  // the base side of a renamed or copied file is its old path; a new file takes the base's patterns at its own path
+  const basePaths = [...new Set([...paths, ...files.map((file) => file.oldPath)])];
+  const [atBase, atHead] = await Promise.all([attributeValues(repo, base, basePaths), attributeValues(repo, head, paths)]);
   const byPath = new Map(files.map((file) => [file.path, file]));
-  const side = (path: string, at: Map<string, Mark[]>, linguistPath: string | undefined) =>
-    new Set([...at.get(path) ?? [], ...linguistPath === undefined ? [] : linguistMarks(linguistPath)]);
-  const labels: SelectionFacts["labels"] = {};
+  // a null prototype: a file may be named `__proto__`
+  const labels: SelectionFacts["labels"] = Object.create(null);
   const readingMaterial: string[] = [];
   const binary: string[] = [];
   const attributeChanges: AttributeChange[] = [];
@@ -111,15 +126,19 @@ export async function selectionFacts(repo: string, manifest: ChangeManifest): Pr
     const file = byPath.get(path);
     // Linguist's path rules mark a side only where the file is there: a file new here, or moved under `vendor/`, is
     // this change's own choice of name, as a new `.gitattributes` line would be
-    const before = side(path, atBase, file ? (file.old.exists ? file.oldPath : undefined) : path);
+    const before = !file ? marks(atBase.get(path), path)
+      : file.old.exists ? marks(atBase.get(file.oldPath), file.oldPath)
+      : marks(atBase.get(path), undefined);
     // a deleted file hides nothing: it keeps the marks it had
-    const after = file && !file.new.exists ? before : side(path, atHead, file ? file.newPath : path);
+    const after = file && !file.new.exists ? before : marks(atHead.get(path), path);
     const added = [...after].filter((mark) => !before.has(mark));
     const removed = [...before].filter((mark) => !after.has(mark));
     if (added.length || removed.length) attributeChanges.push({ path, added, removed });
     if (!file) continue;
     const both = (mark: Mark) => before.has(mark) && after.has(mark);
-    const label: FileLabel = both("binary") || (file.binary && ASSET.test(path)) ? "binary"
+    // a file the change newly marks stays a target, whatever else marks it
+    const label: FileLabel = added.length ? pathLabel(path)
+      : both("binary") || (file.binary && ASSET.test(path)) ? "binary"
       : both("generated") ? "generated"
       : both("vendored") ? "vendored"
       : both("documentation") ? "docs"
@@ -132,11 +151,14 @@ export async function selectionFacts(repo: string, manifest: ChangeManifest): Pr
   return { labels, readingMaterial, binary, attributeChanges, attributeFiles, forced: forcedLenses(labels, attributesChanged) };
 }
 
-const list = (paths: readonly string[]) => paths.map((path) => `- ${JSON.stringify(path)}`).join("\n");
+/** At most `LIST_CAP` lines per list: a broad pattern can reach every file of a large tree, and every brief carries the list (the record keeps it whole). */
+const LIST_CAP = 100;
+const capped = (lines: readonly string[]) => [...lines.slice(0, LIST_CAP), ...lines.length > LIST_CAP ? [`- and ${lines.length - LIST_CAP} more`] : []].join("\n");
+const list = (paths: readonly string[]) => capped(paths.map((path) => `- ${JSON.stringify(path)}`));
 
 /** What every stage reads: which files are reading material, which are dropped, and what the change did to the attributes. */
 export function selectionFactsText(facts: SelectionFacts): string {
-  const changes = facts.attributeChanges.filter((change) => change.added.length);
+  const marked = facts.attributeChanges.filter((change) => change.added.length);
   const widened = facts.attributeChanges.filter((change) => !change.added.length);
   return [
     ...facts.readingMaterial.length ? [
@@ -145,16 +167,16 @@ export function selectionFactsText(facts: SelectionFacts): string {
       list(facts.readingMaterial),
     ] : [],
     ...facts.binary.length ? ["\n## Binary files (not reviewed)\n", list(facts.binary)] : [],
-    ...changes.length || facts.attributeFiles.length ? [
+    ...marked.length || facts.attributeFiles.length ? [
       "\n## Attribute changes in this change (suspicious: a change can mark its own code generated, vendored or binary to hide it from review)\n",
       ...facts.attributeFiles.length ? ["Attribute files changed:", list(facts.attributeFiles)] : [],
-      ...changes.length ? [
+      ...marked.length ? [
         "Newly marked at head (`no-diff` hides the diff from human reviewers too); each changed file here is still a review target:",
-        ...changes.map((change) => `- ${JSON.stringify(change.path)}: ${change.added.join(", ")}`),
+        capped(marked.map((change) => `- ${JSON.stringify(change.path)}: ${change.added.join(", ")}${change.removed.length ? ` (removed: ${change.removed.join(", ")})` : ""}`)),
         "For `security` and `project-rules`: each is a finding unless evidence clears it: a generator in the repository that produces this path, a \"generated, do not edit\" header that generator writes, or vendored content matching a known upstream version.",
       ] : [],
     ] : [],
-    ...widened.length ? ["\nMarks removed at head (noted only: they widen review):", ...widened.map((change) => `- ${JSON.stringify(change.path)}: ${change.removed.join(", ")}`)] : [],
+    ...widened.length ? ["\nMarks removed at head (noted only: they widen review):", capped(widened.map((change) => `- ${JSON.stringify(change.path)}: ${change.removed.join(", ")}`))] : [],
   ].join("\n");
 }
 
@@ -162,7 +184,7 @@ export function selectionFactsText(facts: SelectionFacts): string {
 export function selectionLabelsText(facts: SelectionFacts): string {
   return [
     "\n## File labels (the host's script: sure only where a path cannot be read two ways; overrule one when the change shows it wrong)\n",
-    ...Object.entries(facts.labels).map(([path, label]) => `- ${JSON.stringify(path)}: ${label}`),
+    capped(Object.entries(facts.labels).map(([path, label]) => `- ${JSON.stringify(path)}: ${label}`)),
     `\nThese lenses run whatever you decide: ${facts.forced.map((lens) => `\`${lens}\``).join(", ")}.`,
   ].join("\n");
 }

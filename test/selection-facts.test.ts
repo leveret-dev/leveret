@@ -46,8 +46,13 @@ describe("file labels", () => {
     for (const code of ["src/a.java", "web/b.js", "c.ts", "d.py", "e.kt", "f.php", "g.sh", "config.yml", "page.html", "icon.svg"]) expect(pathLabel(code)).toBe("uncertain");
   });
 
-  it("always forces claims-vs-code and project-rules, and security once code may have changed or an attribute did", () => {
+  it("labels agent and tool instructions uncertain, never prose", () => {
+    for (const path of ["AGENTS.md", "pkg/CLAUDE.md", ".claude/skills/x/SKILL.md", ".github/copilot-instructions.md", ".cursor/rules/a.md"]) expect(pathLabel(path)).toBe("uncertain");
+  });
+
+  it("always forces claims-vs-code and project-rules, the test lenses when tests changed, and security once code may have changed or an attribute did", () => {
     expect(forcedLenses({ "a.md": "docs" }, false)).toEqual(["claims-vs-code", "project-rules"]);
+    expect(forcedLenses({ "test/a.test.ts": "test" }, false)).toEqual(["claims-vs-code", "project-rules", "test-honesty", "test-soundness", "security"]);
     expect(forcedLenses({ "a.md": "docs", "b.ts": "uncertain" }, false)).toEqual(["claims-vs-code", "project-rules", "security"]);
     expect(forcedLenses({ "a.md": "docs" }, true)).toEqual(["claims-vs-code", "project-rules", "security"]);
   });
@@ -100,6 +105,46 @@ describe("selection facts", () => {
     expect(result.labels["vendor/new.js"]).toBe("uncertain");
     expect(result.labels["vendor/moved.ts"]).toBe("uncertain");
     expect(result.attributeChanges).toEqual([{ path: "vendor/moved.ts", added: ["vendored"], removed: [] }, { path: "vendor/new.js", added: ["vendored"], removed: [] }]);
+  });
+
+  it("lets an explicit false attribute overrule Linguist's path rules", async () => {
+    const result = await facts({ ".gitattributes": "vendor/** linguist-vendored=false\n", "vendor/lib.js": "1\n" }, { "vendor/lib.js": "2\n" });
+    expect(result.labels["vendor/lib.js"]).toBe("uncertain");
+    expect(result.readingMaterial).toEqual([]);
+  });
+
+  it("reads a renamed file's base marks at its old path", async () => {
+    const result = await facts(
+      { ".gitattributes": "gen/** linguist-generated\nold.txt linguist-generated\n", "src/evil.js": "export const evil = 1;\n", "old.txt": "old text, long enough to rename\n" },
+      { "src/evil.js": null, "gen/evil.js": "export const evil = 1;\n", "old.txt": null, "new.txt": "old text, long enough to rename\n" },
+    );
+    // moved under a generated pattern: still a target, and listed
+    expect(result.labels["gen/evil.js"]).toBe("uncertain");
+    expect(result.attributeChanges).toContainEqual({ path: "gen/evil.js", added: ["generated"], removed: [] });
+    expect(result.attributeChanges).toContainEqual({ path: "new.txt", added: [], removed: ["generated"] });
+  });
+
+  it("keeps a file the change newly marks a target even when it would otherwise drop it", async () => {
+    const result = await facts({ "img/logo.png": "text\n" }, { ".gitattributes": "*.png binary\n", "img/logo.png": "changed text\n" });
+    expect(result.binary).toEqual([]);
+    expect(result.labels["img/logo.png"]).toBe("asset");
+    expect(result.attributeChanges).toEqual([{ path: "img/logo.png", added: ["binary", "no-diff"], removed: [] }]);
+  });
+
+  it("shows a mark removed alongside one added, and caps each list", async () => {
+    const tree = Object.fromEntries(Array.from({ length: 120 }, (_, index) => [`src/f${index}.js`, `${index}\n`]));
+    const result = await facts({ ...tree, ".gitattributes": "src/f0.js linguist-generated\n" }, { ".gitattributes": "src/** -diff\nsrc/f0.js linguist-vendored\n" });
+    expect(result.attributeChanges).toHaveLength(120);
+    const text = selectionFactsText(result);
+    expect(text).toContain(`- "src/f0.js": vendored, no-diff (removed: generated)`);
+    expect(text).toContain("- and 20 more");
+  });
+
+  it("labels a file named __proto__", async () => {
+    // a literal `{ "__proto__": ... }` would set the prototype, not a key
+    const result = await facts({ "a.md": "a\n" }, JSON.parse(`{ "__proto__": "code" }`));
+    expect(Object.entries(result.labels)).toContainEqual(["__proto__", "uncertain"]);
+    expect(result.forced).toContain("security");
   });
 
   it("reads no attribute file of the host's own, only the commits'", async () => {
