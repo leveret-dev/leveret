@@ -54,6 +54,10 @@ describe("parsePriorThreads", () => {
     expect(prior[0]).toMatchObject({ threadId: "T1", path: "src/util/retry.ts", line: 11, originalLine: null });
     expect(prior[0]!.excerpt).toContain("one extra invocation");
   });
+
+  it("lists the bot's already-resolved threads on request, which close their cached findings", () => {
+    expect(parsePriorThreads(gql, "andrebrait-s-leveret[bot]", true).map((thread) => thread.threadId)).toEqual(["T2"]);
+  });
 });
 
 describe("resolution messaging", () => {

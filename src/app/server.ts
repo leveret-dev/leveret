@@ -390,10 +390,14 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
 
       // incremental re-review: hand the runner the bot's own unresolved threads
       let prior: PriorFinding[] = [];
+      // threads resolved before this review: the verifier does not see them, but they close their cached findings
+      let resolvedBefore: PriorFinding[] = [];
       if (access && job.action !== "opened") {
         try {
-          const threads = await fetchReviewThreads(access, job.repo, job.pr);
-          prior = parsePriorThreads(threads as Parameters<typeof parsePriorThreads>[0], await access.botLogin());
+          const threads = await fetchReviewThreads(access, job.repo, job.pr) as Parameters<typeof parsePriorThreads>[0];
+          const botLogin = await access.botLogin();
+          prior = parsePriorThreads(threads, botLogin);
+          resolvedBefore = parsePriorThreads(threads, botLogin, true);
           if (prior.length > 0) {
             await writeFile(join(runnerWork, "prior.json"), JSON.stringify(prior, null, 1));
           }
@@ -496,7 +500,8 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
       });
       // threads the verifier resolved close the carried findings at their locations
       const resolvedThreads = (verify.resolutions ?? []).filter((resolution) => resolution.status === "resolved")
-        .flatMap((resolution) => prior.filter((thread) => thread.threadId === resolution.threadId));
+        .flatMap((resolution) => prior.filter((thread) => thread.threadId === resolution.threadId))
+        .concat(resolvedBefore);
       const { lifecycle, carried } = scopeLifecycle(scope, snapshots, lastCompleted?.findings, resolvedThreads);
       const findingPublications = publicationDecisions(lifecycle);
       for (const publication of findingPublications) await audit?.record("app", "finding_publication_decision", publication);
