@@ -870,9 +870,16 @@ describe("runReview with a scripted harness", () => {
     const scouts = new Map<string, string>();
     const lensPrompts = new Map<string, string>();
     const stages: string[] = [];
-    // a lens is in flight from its scout's start to the end of its own session
-    const inFlight = new Set<string>();
+    // count the live lens containers: the pool must start no more than the bound, and stop each lens's as it ends
+    let live = 0;
     let peak = 0;
+    const start = fake.container.start;
+    fake.container.start = async (options) => {
+      const started = await start(options);
+      live++;
+      peak = Math.max(peak, live);
+      return { ...started, stop: async () => { live--; await started.stop(); } };
+    };
     let lensRunsAtMerge: string[] = [];
     const harness = scripted(async (turn) => {
       const scouted = /^# The lens file you scout for: (\S+)$/m.exec(turn.prompt)?.[1];
@@ -883,8 +890,6 @@ describe("runReview with a scripted harness", () => {
         const reply = await turn.call("leveret_submit_phase", { lenses: [{ lens: "ui-behaviour", decision: "skip", reason: "no UI in this change" }, { lens: "concurrency", decision: "skip" }] });
         if (reply.isError) throw new Error(reply.text);
       } else if (scouted) {
-        inFlight.add(scouted);
-        peak = Math.max(peak, inFlight.size);
         scouts.set(scouted, turn.options.model);
         // one scout fails; its lens still runs, without a list
         if (scouted === "cleanup") throw new Error("scout crashed");
@@ -894,7 +899,6 @@ describe("runReview with a scripted harness", () => {
         lensPrompts.set(lens, turn.prompt);
         lensTurns.set(lens, { model: turn.options.model, web: turn.options.web ?? "on" });
         await new Promise((resolve) => setTimeout(resolve, 20));
-        inFlight.delete(lens);
         const candidates = lens === "security" || lens === "local-logic"
           ? [{ id: "C1", file: "src/app.js", line: 3, title: "Off by one", reach: "default", confidence: "sure", scenario: "items [1, 2]", consequence: "total 1, not 3", reasoning: "the bound stops one short" }]
           : [];

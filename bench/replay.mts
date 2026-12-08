@@ -220,7 +220,7 @@ export type InvalidCode = "missing-commit" | "base-mismatch" | "head-mismatch" |
 export interface InvalidReplay { schema: typeof REPLAY_RESULT_SCHEMA; plan: TrialPlan; status: "invalid"; phase: "preparation" | "precondition" | "scan" | "runner" | "audit"; reason: { code: InvalidCode; detail: string }; preconditions: PreconditionResult[]; audit_run_dir: string | null }
 export interface CompleteReplay { schema: typeof REPLAY_RESULT_SCHEMA; plan: TrialPlan; status: "complete"; preconditions: PreconditionResult[]; audit_run_dir: string }
 export type ReplayOutcome = InvalidReplay | CompleteReplay;
-export interface RunTrialOptions { repo: string; traceRoot?: string; cacheRoot?: string; cache?: boolean; profilePath?: string; runner?: ReplayRunner; runnerCommand?: string; scanFn?: ReplayScan; expectedCapabilities?: Record<string, unknown>; discoveryMode?: "single" | "specialized/v1"; discoveryScheduler?: "serial/v1" | "bounded-concurrent/v1"; discoveryConcurrency?: number; routingPath?: string; routingSha256?: string; trustedMemoryPath?: string; trustedMemorySha256?: string }
+export interface RunTrialOptions { repo: string; traceRoot?: string; cacheRoot?: string; cache?: boolean; profilePath?: string; runner?: ReplayRunner; runnerCommand?: string; scanFn?: ReplayScan; expectedCapabilities?: Record<string, unknown>; discoveryMode?: "single" | "specialized/v1" | "lenses/v1"; discoveryScheduler?: "serial/v1" | "bounded-concurrent/v1"; discoveryConcurrency?: number; routingPath?: string; routingSha256?: string; trustedMemoryPath?: string; trustedMemorySha256?: string }
 function resultRecord(value: unknown): Record<string, unknown> | null { return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : null; }
 function completeResult(value: unknown): value is Record<string, unknown> { const record = resultRecord(value); return !!record && Array.isArray(record.verdicts) && Array.isArray(record.report) && !!resultRecord(record.coverage) && !!resultRecord(record.run_configuration); }
 function capabilitiesMatch(result: Record<string, unknown>, expected: Record<string, unknown>): boolean { const configuration = resultRecord(result.run_configuration); const actual = resultRecord(configuration?.capabilities); return !!actual && Object.entries(expected).every(([key, value]) => JSON.stringify(actual[key]) === JSON.stringify(value)); }
@@ -559,13 +559,13 @@ async function main(): Promise<void> {
     return;
   }
   const repo = args[0];
-  if (!repo || repo.startsWith("--")) throw new Error("usage: replay.mts <repo> [--experiment manifest.json --configuration ID --trial ID --range ID --routing routing.json --routing-sha256 HASH] [--corpus path] [--mode diff-only|review-context|both] [--discovery-mode single|specialized/v1] [--discovery-scheduler serial/v1|bounded-concurrent/v1] [--discovery-concurrency 1..3] [--trials N] [--trusted-memory path --trusted-memory-sha256 HASH] [--profile path] [--trace-root path] [--cache-root path] [--no-cache] [--runner command] [--capabilities expected.json]");
+  if (!repo || repo.startsWith("--")) throw new Error("usage: replay.mts <repo> [--experiment manifest.json --configuration ID --trial ID --range ID --routing routing.json --routing-sha256 HASH] [--corpus path] [--mode diff-only|review-context|both] [--discovery-mode single|specialized/v1|lenses/v1] [--discovery-scheduler serial/v1|bounded-concurrent/v1] [--discovery-concurrency 1..16] [--trials N] [--trusted-memory path --trusted-memory-sha256 HASH] [--profile path] [--trace-root path] [--cache-root path] [--no-cache] [--runner command] [--capabilities expected.json]");
   const modeArg = option(args, "--mode", "both");
   const modes: ContextMode[] = modeArg === "both" ? ["diff-only", "review-context"] : modeArg === "diff-only" || modeArg === "review-context" ? [modeArg] : (() => { throw new Error(`invalid mode: ${modeArg}`); })();
   const capabilitiesPath = option(args, "--capabilities");
   const expectedCapabilities = capabilitiesPath ? resultRecord(JSON.parse(await readFile(capabilitiesPath, "utf8"))) ?? (() => { throw new Error("capabilities file must contain an object"); })() : undefined;
   const discoveryMode = option(args, "--discovery-mode", "single");
-  if (discoveryMode !== "single" && discoveryMode !== "specialized/v1") throw new Error(`invalid discovery mode: ${discoveryMode}`);
+  if (discoveryMode !== "single" && discoveryMode !== "specialized/v1" && discoveryMode !== "lenses/v1") throw new Error(`invalid discovery mode: ${discoveryMode}`);
   const discoveryScheduler = option(args, "--discovery-scheduler", "serial/v1");
   if (discoveryScheduler !== "serial/v1" && discoveryScheduler !== "bounded-concurrent/v1") throw new Error(`invalid discovery scheduler: ${discoveryScheduler}`);
   const discoveryConcurrency = Number(option(args, "--discovery-concurrency", discoveryScheduler === "serial/v1" ? "1" : "3"));

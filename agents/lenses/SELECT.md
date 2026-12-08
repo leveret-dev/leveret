@@ -17,10 +17,9 @@ which lenses run on it. You do not review.
    |---|---|
    | `test-honesty`, `test-soundness` | Tests changed, or behaviour changed. A behaviour change without a test change is what these lenses report. |
    | `ui-behaviour` | UI files changed, or something the UI consumes changed (API shapes, CLI output, error messages). |
-   | `local-logic`, `failure-paths`, `state-consistency`, `concurrency`, `resources`, `security`, `internal-interactions`, `external-contracts` | Code changed. |
+   | `local-logic`, `failure-paths`, `state-consistency`, `concurrency`, `resources`, `internal-interactions`, `external-contracts` | Code changed. |
    | `cleanup`, `sibling-parity` | Code changed. |
-   | `claims-vs-code`, `project-rules` | Always. A docs-only change can still state something false about the code. |
-   | `security`, `project-rules` | Also whenever the change touches `.gitattributes` (at any depth) or `.github/linguist.yml`. |
+   | `claims-vs-code`, `project-rules`, `security` | Always. A docs-only change can still state something false about the code, and the checkout is untrusted. |
 
 3. Be quick. Skim; do not analyse and do not run anything.
 

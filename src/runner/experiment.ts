@@ -118,6 +118,12 @@ export interface LoadedRouting {
   routes: Record<RoutedPhase, ModelRoute>;
 }
 
+/** A step's route when none is given: its harness's small model, at low effort; none when Leveret knows no small model for the harness. */
+export function stepDefault(harness: ModelRoute["harness"]): ModelRoute | undefined {
+  const small = SMALL_MODELS[harness];
+  return small ? { harness, model: small, effort: "low" } : undefined;
+}
+
 export async function loadModelRouting(
   repo: string,
   path: string | undefined,
@@ -147,10 +153,11 @@ export async function loadModelRouting(
   const steps: readonly string[] = LENS_STEPS;
   const routes: Record<RoutedPhase, ModelRoute> = Object.fromEntries(ROUTED_PHASES.filter((phase) => !steps.includes(phase)).map((phase) => [phase,
     config.mode === "fixed" ? config.route : config.routes[phase] ?? fallback]));
-  // Selection and the scouts run on their own routes, or else on the default harness's small model; never on a lens's route.
-  const small = SMALL_MODELS[fallback.harness];
+  // Selection and the scouts run on their own routes, or else on the small model of the harness every other agent
+  // runs on by default (a fixed route's, or the runner's); never on a lens's route.
+  const small = stepDefault(config.mode === "fixed" ? config.route.harness : fallback.harness);
   for (const step of LENS_STEPS) {
-    const route = (config.mode === "routed" ? config.routes[step] : undefined) ?? (small ? { harness: fallback.harness, model: small, effort: "low" as const } : undefined);
+    const route = (config.mode === "routed" ? config.routes[step] : undefined) ?? small;
     if (route) routes[step] = route;
   }
   for (const [phase, route] of Object.entries(routes)) {

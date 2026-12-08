@@ -592,4 +592,27 @@ esac
     expect(calls()).toContain(`rm -f ${/--name (\S+)/.exec(started)![1]}`);
     await failing.close();
   });
+
+  it("waits on close for a container a lens released, and stops it once", async () => {
+    const checkout = await mkdtemp(join(tmpdir(), "leveret-checkout-"));
+    chmodSync(checkout, 0o755);
+    let stops = 0;
+    let finish!: () => void;
+    const pool = new HarnessPool({
+      checkout, docs: {}, runtime: "docker", env: { PATH: "/bin" },
+      factory: (id) => new ScriptedHarness(async () => {}, undefined, id),
+      startContainer: async ({ runtime }) => ({ runtime, name: "lens", launcher: undefined as never, stop: () => new Promise<void>((resolve) => { stops++; finish = resolve; }) }),
+    });
+    const runtime = await pool.get("codex", "on", "lens/security");
+    const released = pool.release("lens/security");
+    let closed = false;
+    const closing = pool.close().then(() => { closed = true; });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    // a signal's close must not let the process exit before the released container's directory is gone
+    expect(closed).toBe(false);
+    finish();
+    await Promise.all([closing, released, pool.release("lens/security")]);
+    expect(stops).toBe(1);
+    expect(existsSync(runtime.run.dir)).toBe(false);
+  });
 });

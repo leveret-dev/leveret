@@ -107,6 +107,8 @@ review:
   webAgents: { external-contracts: on, security: off }
   routes:
     security: { harness: claude, model: claude-opus-5-5, effort: high }
+    select: { harness: claude, model: haiku, effort: low }
+    prewalk: { harness: claude, model: haiku, effort: low }
 `);
     expect(loaded.env).toMatchObject({ LEVERET_DISCOVERY_MODE: "lenses/v1", LEVERET_DISCOVERY_CONCURRENCY: "8", LEVERET_WEB_AGENTS: "external-contracts=on,security=off" });
     expect(loaded.routing?.routes.security).toEqual({ harness: "claude", model: "claude-opus-5-5", effort: "high" });
@@ -116,10 +118,13 @@ review:
     // selection and the pre-walk scouts have routes of their own, held to the maximum effort like any other
     const steps = await load("schema: leveret.server-config/v1\nreview:\n  discovery: { mode: lenses/v1 }\n  routes: { select: { harness: codex, model: luna, effort: low }, prewalk: { harness: claude, model: haiku, effort: low } }\n");
     expect(steps.routing?.routes).toMatchObject({ select: { harness: "codex", model: "luna", effort: "low" }, prewalk: { harness: "claude", model: "haiku", effort: "low" } });
-    await expect(load("schema: leveret.server-config/v1\nreview:\n  effort: low\n  maxEffort: medium\n  discovery: { mode: lenses/v1 }\n  routes: { prewalk: { harness: claude, model: haiku, effort: high } }\n")).rejects.toThrow("prewalk effort high is above the host's maximum effort medium");
+    await expect(load("schema: leveret.server-config/v1\nreview:\n  effort: low\n  maxEffort: medium\n  discovery: { mode: lenses/v1 }\n  routes: { select: { harness: codex, model: luna, effort: low }, prewalk: { harness: claude, model: haiku, effort: high } }\n")).rejects.toThrow("prewalk effort high is above the host's maximum effort medium");
+    // without step routes, the steps take the harness's small model; a harness with none loads only when they are routed
+    await expect(load("schema: leveret.server-config/v1\nreview:\n  harness: claude\n  model: claude-opus-5-5\n  discovery: { mode: lenses/v1 }\n")).resolves.toBeDefined();
+    await expect(load("schema: leveret.server-config/v1\nreview:\n  harness: codex\n  discovery: { mode: lenses/v1 }\n  routes: { select: { harness: codex, model: luna, effort: low } }\n")).rejects.toThrow("lenses/v1 needs review.routes for prewalk: codex has no small model");
     await expect(load("schema: leveret.server-config/v1\nreview:\n  discovery: { mode: lenses/v1 }\n  routes: { no-such-lens: { harness: codex, model: m, effort: low } }\n")).rejects.toThrow(/no-such-lens/);
     // a lens on Antigravity needs the web, as any agent there does; a lens that does not run in the mode is not held to it
-    await expect(load("schema: leveret.server-config/v1\nreview:\n  discovery: { mode: lenses/v1 }\n  webAgents: { security: off }\n  routes: { security: { harness: antigravity, model: m, effort: high } }\n")).rejects.toThrow("security runs on antigravity");
+    await expect(load("schema: leveret.server-config/v1\nreview:\n  discovery: { mode: lenses/v1 }\n  webAgents: { security: off }\n  routes: { security: { harness: antigravity, model: m, effort: high }, select: { harness: claude, model: haiku, effort: low }, prewalk: { harness: claude, model: haiku, effort: low } }\n")).rejects.toThrow("security runs on antigravity");
     await expect(load("schema: leveret.server-config/v1\nreview:\n  discovery: { mode: specialized/v1 }\n  webAgents: { security: off }\n  routes: { security: { harness: antigravity, model: m, effort: high } }\n")).resolves.toBeDefined();
   });
 
@@ -156,6 +161,9 @@ review:
   discovery: { mode: specialized/v1 }
   routes: { verifier: { harness: codex, model: gpt-6.2-sol, effort: xhigh } }
 `)).rejects.toThrow("verifier effort xhigh is above the host's maximum effort medium");
+    // only the agents the mode runs: lenses left on the default route do not hold back a review whose legs are all routed
+    const leg = "{ harness: codex, model: gpt-6.2-sol, effort: medium }";
+    await expect(load(`schema: leveret.server-config/v1\nreview:\n  harness: codex\n  model: gpt-6.2-sol\n  effort: high\n  maxEffort: medium\n  discovery: { mode: specialized/v1 }\n  routes: { correctness: ${leg}, test-honesty: ${leg}, contract-operability: ${leg}, verifier: ${leg} }\n`)).resolves.toBeDefined();
     await expect(load("schema: leveret.server-config/v1\nreview: { maxEffort: low }\n", { LEVERET_RUNNER_EFFORT: "medium", LEVERET_RUNNER_MODEL: "m" }))
       .rejects.toThrow("above the host's maximum effort low");
     // a routing file from the environment holds its own routes, checked by the runner at each review

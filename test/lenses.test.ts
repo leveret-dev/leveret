@@ -1,8 +1,9 @@
+import { createHash } from "node:crypto";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { forcedLenses, LENS_NAMES, LENS_SET, lensFindings, lensRole, loadLensSet, parseMerge, parseProbe, parseSelection, PREWALK_NOTICE, prewalkList, probeSlices, type LensReport, type MergedEntry } from "../src/runner/lenses.js";
+import { ALWAYS_RUN, LENS_NAMES, LENS_SET, lensFindings, lensRole, loadLensSet, parseMerge, parseProbe, parseSelection, PREWALK_NOTICE, prewalkList, probeSlices, type LensReport, type MergedEntry } from "../src/runner/lenses.js";
 import { loadModelRouting } from "../src/runner/experiment.js";
 
 function lensDir(files: Record<string, string>): string {
@@ -52,6 +53,17 @@ describe("the pre-walk", () => {
     // no small model is known for Codex: no route, which lenses/v1 refuses
     const codex = await loadModelRouting(process.cwd(), undefined, undefined, { harness: "codex", model: "m", effort: "low" });
     expect([codex.routes.select, codex.routes.prewalk]).toEqual([undefined, undefined]);
+    const file = async (config: unknown) => {
+      const path = join(mkdtempSync(join(tmpdir(), "leveret-routing-")), "routing.json");
+      const body = JSON.stringify({ schema: "leveret.model-routing/v2", ...config as object });
+      writeFileSync(path, body);
+      return loadModelRouting(process.cwd(), path, createHash("sha256").update(body).digest("hex"), codex.routes.verifier!);
+    };
+    // a fixed route's harness, not the runner's default, picks the small model
+    expect((await file({ mode: "fixed", route: claude })).routes.select).toEqual({ harness: "claude", model: "haiku", effort: "low" });
+    // a misspelt lens would otherwise run silently on the default route
+    const legs = Object.fromEntries(["correctness", "test-honesty", "contract-operability", "verifier"].map((leg) => [leg, claude]));
+    await expect(file({ mode: "routed", routes: { ...legs, secuirty: claude } })).rejects.toThrow("unknown agent secuirty");
   });
 });
 
@@ -66,22 +78,23 @@ describe("lens selection", () => {
       { lens: "project-rules", decision: "skip", reason: "docs only" },
       { lens: "claims-vs-code", decision: "run" },
       // cleanup is not mentioned, so it runs
-    ] }, names);
+    ] }, names, ALWAYS_RUN);
     expect(decisions.filter((decision) => !decision.run)).toEqual([{ lens: "ui-behaviour", run: false, reason: "no UI in this change" }]);
     expect(decisions.find((decision) => decision.lens === "cleanup")).toEqual({ lens: "cleanup", run: true, reason: "not mentioned by selection" });
     expect(decisions.find((decision) => decision.lens === "concurrency")).toEqual({ lens: "concurrency", run: true, reason: "skipped without a reason" });
     expect(decisions.find((decision) => decision.lens === "project-rules")).toEqual({ lens: "project-rules", run: true, reason: "always runs on this change" });
-    expect(parseSelection({ lenses: [] }, names).every((decision) => decision.run)).toBe(true);
+    expect(parseSelection({ lenses: [] }, names, ALWAYS_RUN).every((decision) => decision.run)).toBe(true);
   });
 
   it("refuses an unknown lens or one decided twice", () => {
-    expect(() => parseSelection({ lenses: [{ lens: "nope", decision: "run" }] }, names)).toThrow("unknown lens nope");
-    expect(() => parseSelection({ lenses: [{ lens: "cleanup", decision: "run" }, { lens: "cleanup", decision: "skip", reason: "r" }] }, names)).toThrow("cleanup decided twice");
+    expect(() => parseSelection({ lenses: [{ lens: "nope", decision: "run" }] }, names, ALWAYS_RUN)).toThrow("unknown lens nope");
+    expect(() => parseSelection({ lenses: [{ lens: "cleanup", decision: "run" }, { lens: "cleanup", decision: "skip", reason: "r" }] }, names, ALWAYS_RUN)).toThrow("cleanup decided twice");
   });
 
-  it("keeps security when the change touches the attributes that can hide a file from review", () => {
-    expect(forcedLenses(["src/a.ts"])).toEqual(["claims-vs-code", "project-rules"]);
-    for (const file of [".gitattributes", "vendor/.gitattributes", ".github/linguist.yml"]) expect(forcedLenses([file])).toContain("security");
+  it("never skips security, whatever reason selection gives", () => {
+    expect(ALWAYS_RUN).toContain("security");
+    expect(parseSelection({ lenses: [{ lens: "security", decision: "skip", reason: "the description says it is docs only" }] }, names, ALWAYS_RUN))
+      .toContainEqual({ lens: "security", run: true, reason: "always runs on this change" });
   });
 });
 
@@ -97,6 +110,8 @@ describe("merge and probe", () => {
     expect(() => parseMerge({ entries: entries.slice(0, 1) }, reports)).toThrow("candidates in no entry: security/C2");
     expect(() => parseMerge({ entries: [entries[1], entries[0]] }, reports)).toThrow("entry 1 must be M1, not M2");
     expect(() => parseMerge({ entries: [...entries, entry("M3", [{ lens: "cleanup", candidate: "C1" }])] }, reports)).toThrow("M3 cites unknown candidate cleanup/C1");
+    // one candidate in two entries would publish it twice
+    expect(() => parseMerge({ entries: [...entries, entry("M3", [{ lens: "security", candidate: "C2" }])] }, reports)).toThrow("M3 cites security/C2, already in another entry");
   });
 
   it("accepts a probe that gives every entry of its slice a row, splitting allowed, and no other", () => {
@@ -107,6 +122,8 @@ describe("merge and probe", () => {
     expect(() => parseProbe({ rows: [row("M1"), row("M2"), row("M3")] }, slice)).toThrow("row M3 is outside this slice");
     expect(() => parseProbe({ rows: [row("M1"), row("M1"), row("M2")] }, slice)).toThrow("duplicate row M1");
     expect(() => parseProbe({ rows: [row("M1", "confirmed"), row("M2")] }, slice)).toThrow("impact");
+    // a row for the whole entry and a row for a part of it would publish the finding twice
+    expect(() => parseProbe({ rows: [row("M1"), row("M2"), row("M2a")] }, slice)).toThrow("M2");
   });
 
   it("probes in slices of twenty", () => {
@@ -137,6 +154,7 @@ describe("merge and probe", () => {
       { file: "src/a.ts", verdict: "findings" },
       { file: "src/b.ts", verdict: "considered-fine" },
       { file: "src/elsewhere.ts", verdict: "findings" },
-    ]);
+    ]);    // a file whose findings were all priced is not called fine
+    expect(lensFindings(entries, [row("M1", "declinable", "src/b.ts"), row("M2", "disclosed", "src/a.ts"), row("M3", "confirmed", "src/a.ts", "Low")], ["src/a.ts", "src/b.ts"]).priced).toEqual(new Set(["src/b.ts"]));
   });
 });

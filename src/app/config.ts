@@ -5,7 +5,7 @@ import { parse } from "yaml";
 import { z } from "zod";
 import { HARNESS_IDS } from "../runner/harness.js";
 import { checkEffort } from "../runner/harness-env.js";
-import { checkEffortCap, discoveryAgents, EFFORT_LEVELS, LEG_PHASES, MODEL_ROUTING_SCHEMA, ROUTED_PHASES, routeSchema, type ModelRoute, type RoutedPhase } from "../runner/experiment.js";
+import { checkEffortCap, discoveryAgents, EFFORT_LEVELS, LEG_PHASES, LENS_STEPS, MODEL_ROUTING_SCHEMA, ROUTED_PHASES, routeSchema, stepDefault, type ModelRoute, type RoutedPhase } from "../runner/experiment.js";
 import { resolveSandbox } from "../runner/container.js";
 import { parseDuration, runtimeConfig } from "../runner/runner.js";
 
@@ -149,13 +149,20 @@ export async function loadServerConfig(path: string, processEnv: NodeJS.ProcessE
     routing = { body: routingBody, sha256: createHash("sha256").update(routingBody).digest("hex"), routes: named };
   }
   const phases = Object.fromEntries(ROUTED_PHASES.map((phase) => [phase, routing?.routes[phase] ?? fallback])) as Record<RoutedPhase, ModelRoute>;
+  if (runtime.discoveryMode === "lenses/v1" && !processEnv.LEVERET_MODEL_ROUTING) {
+    // the steps' default is the harness's small model, as at each review; a harness without one needs them routed
+    const unrouted = LENS_STEPS.filter((step) => !routing?.routes[step]);
+    const small = stepDefault(runtime.harness);
+    if (unrouted.length && !small) throw new Error(`${path}: lenses/v1 needs review.routes for ${unrouted.join(" and ")}: ${runtime.harness} has no small model Leveret knows for them`);
+    for (const step of unrouted) phases[step] = small!;
+  }
   // Antigravity keeps its web tools whatever the policy: the runner refuses it for an agent without web access.
   // A routing file from the environment carries its own routes, which the runner checks at each review.
   const active = discoveryAgents(runtime.discoveryMode);
   const webless = processEnv.LEVERET_MODEL_ROUTING ? undefined : active.find((phase) => runtime.web[phase].web === "off" && phases[phase].harness === "antigravity");
   if (webless) throw new Error(`${path}: ${webless} runs on antigravity, which cannot run without web access`);
   // a routing file from the environment carries its own routes, which the runner holds to the cap at each review
-  if (!processEnv.LEVERET_MODEL_ROUTING) checkEffortCap(phases, effective.LEVERET_MAX_EFFORT);
+  if (!processEnv.LEVERET_MODEL_ROUTING) checkEffortCap(Object.fromEntries([...new Set([...LEG_PHASES, ...active])].map((phase) => [phase, phases[phase]!])), effective.LEVERET_MAX_EFFORT);
   return { path, sha256: createHash("sha256").update(body).digest("hex"), env, routing };
 }
 

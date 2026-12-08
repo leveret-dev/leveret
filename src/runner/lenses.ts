@@ -102,12 +102,16 @@ export type MergedEntry = z.infer<typeof entrySchema>;
 export function parseMerge(value: unknown, reports: ReadonlyMap<string, LensReport>): MergedEntry[] {
   const { entries } = mergeSchema.parse(value);
   const unmerged = new Set([...reports].flatMap(([lens, report]) => report.candidates.map((candidate) => `${lens}/${candidate.id}`)));
+  const cited = new Set<string>();
   const gaps: string[] = [];
   entries.forEach((entry, index) => {
     if (entry.id !== `M${index + 1}`) gaps.push(`entry ${index + 1} must be M${index + 1}, not ${entry.id}`);
     for (const { lens, candidate } of entry.sources) {
-      if (!reports.get(lens)?.candidates.some((item) => item.id === candidate)) gaps.push(`${entry.id} cites unknown candidate ${lens}/${candidate}`);
-      unmerged.delete(`${lens}/${candidate}`);
+      const key = `${lens}/${candidate}`;
+      if (!reports.get(lens)?.candidates.some((item) => item.id === candidate)) gaps.push(`${entry.id} cites unknown candidate ${key}`);
+      else if (cited.has(key)) gaps.push(`${entry.id} cites ${key}, already in another entry`);
+      cited.add(key);
+      unmerged.delete(key);
     }
   });
   if (unmerged.size) gaps.push(`candidates in no entry: ${[...unmerged].join(", ")}`);
@@ -137,6 +141,8 @@ export function parseProbe(value: unknown, slice: readonly MergedEntry[]): Probe
   const ids = rows.map((row) => row.id);
   const gaps = [
     ...ids.filter((id, index) => ids.indexOf(id) !== index).map((id) => `duplicate row ${id}`),
+    // an entry is probed whole or in parts, never both: the finding would be published twice
+    ...ids.filter((id) => /[a-z]$/.test(id) && ids.includes(id.slice(0, -1))).map((id) => `row ${id} splits ${id.slice(0, -1)}, which also has a whole row`),
     ...ids.filter((id) => !mine.has(id.replace(/[a-z]$/, ""))).map((id) => `row ${id} is outside this slice`),
     ...[...mine].filter((id) => !ids.some((row) => row.replace(/[a-z]$/, "") === id)).map((id) => `no row for ${id}`),
   ];
@@ -175,17 +181,11 @@ export function lensRole(set: LensSet, lens: Lens): string {
   ].join("\n");
 }
 
-/** Lenses selection can never skip (#104 section 1.6: a docs-only change can still state something false). */
-export const ALWAYS_RUN: readonly string[] = ["claims-vs-code", "project-rules"];
-
 /**
- * The lenses no selection may skip: `ALWAYS_RUN`, and `security` too when the change touches the attributes that
- * can hide a file from review (#104 section 1.6).
+ * Lenses selection can never skip: a docs-only change can still state something false (#104 section 1.6), and
+ * selection reads a hostile checkout, so no text in it may turn the security lens off.
  */
-export function forcedLenses(changedFiles: readonly string[]): string[] {
-  const attributes = changedFiles.some((file) => file === ".gitattributes" || file.endsWith("/.gitattributes") || file === ".github/linguist.yml");
-  return [...ALWAYS_RUN, ...(attributes ? ["security"] : [])];
-}
+export const ALWAYS_RUN: readonly string[] = ["claims-vs-code", "project-rules", "security"];
 
 export const selectionSchema = z.object({
   lenses: z.array(z.object({ lens: text, decision: z.enum(["run", "skip"]), reason: z.string().optional() }).strict()),
@@ -197,7 +197,7 @@ export interface LensDecision { lens: string; run: boolean; reason: string }
  * `forced`. A lens the selection leaves out runs too. Only a selection naming an unknown lens, or one twice, is
  * refused.
  */
-export function parseSelection(value: unknown, names: readonly string[], forced: readonly string[] = ALWAYS_RUN): LensDecision[] {
+export function parseSelection(value: unknown, names: readonly string[], forced: readonly string[]): LensDecision[] {
   const { lenses } = selectionSchema.parse(value);
   const given = lenses.map((item) => item.lens);
   const gaps = [
@@ -270,7 +270,8 @@ const ORDER: Record<ProbeRow["verdict"], number> = { confirmed: 0, suspicious: 1
  * suspicious and cleanup rows are reported for the author to triage; declinable and disclosed ones are priced
  * noise, refuted ones false positives. Shaped as the verifier's result, so publication is unchanged.
  */
-export function lensFindings(entries: readonly MergedEntry[], rows: readonly ProbeRow[], changedFiles: readonly string[]) {
+/** `reviewedFiles` are the files the lenses were given; the rest of the change is left for coverage to mark not examined. */
+export function lensFindings(entries: readonly MergedEntry[], rows: readonly ProbeRow[], changedFiles: readonly string[], reviewedFiles: readonly string[] = changedFiles) {
   const byId = new Map(entries.map((entry) => [entry.id, entry]));
   const changed = new Set(changedFiles);
   const sorted = [...rows].sort((a, b) => ORDER[a.verdict] - ORDER[b.verdict]);
@@ -302,6 +303,11 @@ export function lensFindings(entries: readonly MergedEntry[], rows: readonly Pro
     return { id: row.id, grade: row.verdict === "refuted" ? "false-positive" as const : "priced-noise" as const, reason: `${row.verdict}: ${row.evidence}` };
   });
   const withFindings = new Set(report.map((item) => item.file));
-  const files = [...new Set([...changedFiles, ...withFindings])].map((file) => ({ file, verdict: withFindings.has(file) ? "findings" as const : "considered-fine" as const }));
-  return { report, verdicts, files };
+  const files = [...new Set([...reviewedFiles, ...withFindings])].map((file) => ({ file, verdict: withFindings.has(file) ? "findings" as const : "considered-fine" as const }));
+  /** Files whose only findings were priced as declinable or disclosed. */
+  const priced = new Set(rows.filter((row) => (row.verdict === "declinable" || row.verdict === "disclosed") && !withFindings.has(row.file)).map((row) => row.file));
+  return { report, verdicts, files, priced };
 }
+
+/** Each stage's submission schema, for the runner's tool identity as for the stages themselves. */
+export const LENS_STAGE_SCHEMAS = { select: selectionSchema, prewalk: prewalkSchema, lens: lensReportSchema, merge: mergeSchema, probe: probeSchema } as const;
