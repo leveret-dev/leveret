@@ -1,24 +1,24 @@
 import { createHash } from "node:crypto";
-import { readFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import { parse } from "yaml";
 import { z } from "zod";
 import { HARNESS_IDS } from "../runner/harness.js";
 import { checkEffort } from "../runner/harness-env.js";
-import { checkEffortCap, EFFORT_LEVELS, MODEL_ROUTING_SCHEMA, routeSchema, type ModelRoute, type RoutedPhase } from "../runner/experiment.js";
+import { checkEffortCap, EFFORT_LEVELS, MODEL_ROUTING_SCHEMA, ROUTED_PHASES, routeSchema, type ModelRoute, type RoutedPhase } from "../runner/experiment.js";
+import { resolveSandbox } from "../runner/container.js";
 import { parseDuration, runtimeConfig } from "../runner/runner.js";
-import { WEB_AGENTS } from "../runner/web.js";
 
 // The server's own configuration file: host-owned, outside any reviewed checkout. Each setting stands for one
 // LEVERET_* variable the App and the runner already read, so the file is applied as an environment overlay and
 // checked by the same parsers. The App re-reads it at the start of every review: an edit applies to the next review
 // without a restart, and a review in flight keeps the settings it started with.
 
-export const SERVER_CONFIG_SCHEMA = "leveret.server-config/v1";
+const SERVER_CONFIG_SCHEMA = "leveret.server-config/v1";
 
 const onOff = z.enum(["on", "off"]);
-const duration = z.string().refine((value) => parseDuration(value) !== null, "a duration such as 30m, 2h or 90");
+const duration = z.string().refine((value) => (parseDuration(value) ?? 0) > 0, "a duration above zero, such as 30m, 2h or 90");
 const effort = z.enum(EFFORT_LEVELS);
-const ROUTED_PHASES = ["correctness", "test-honesty", "contract-operability", "verifier"] as const satisfies readonly RoutedPhase[];
 
 const configSchema = z.object({
   schema: z.literal(SERVER_CONFIG_SCHEMA),
@@ -28,7 +28,7 @@ const configSchema = z.object({
     publicUrl: z.url().optional(),
   }).strict().optional(),
   runner: z.object({
-    command: z.string().min(1).optional(),
+    command: z.string().trim().min(1).optional(),
     /** The whole runner process's budget. */
     timeout: duration.optional(),
     /** Each phase's budget. */
@@ -50,7 +50,7 @@ const configSchema = z.object({
       concurrency: z.number().int().positive().optional(),
     }).strict().optional(),
     web: onOff.optional(),
-    webAgents: z.partialRecord(z.enum(WEB_AGENTS), onOff).optional(),
+    webAgents: z.partialRecord(z.enum(ROUTED_PHASES), onOff).optional(),
     /** Per-phase routes; a phase without one runs on the default harness, model and effort. */
     routes: z.partialRecord(z.enum(ROUTED_PHASES), routeSchema).optional(),
     cache: z.boolean().optional(),
@@ -63,12 +63,13 @@ export interface LoadedConfig {
   /** Where the file was looked for, and its SHA-256 when it exists. */
   path: string;
   sha256: string | null;
-  config: ServerConfig | null;
   /** The LEVERET_* (and PORT) values the file sets, to lay over the process environment. */
   env: Record<string, string>;
-  /** The routing file the runner gets when the file names routes (`leveret.model-routing/v2`). */
-  routing: { schema: typeof MODEL_ROUTING_SCHEMA; mode: "routed"; routes: Record<RoutedPhase, ModelRoute> } | null;
+  /** The routing file the runner gets when the file names routes (`leveret.model-routing/v2`), and its SHA-256. */
+  routing: { body: string; sha256: string; routes: Record<RoutedPhase, ModelRoute> } | null;
 }
+
+const empty = (path: string): LoadedConfig => ({ path, sha256: null, env: {}, routing: null });
 
 function overlay(config: ServerConfig): Record<string, string | undefined> {
   const { server, runner, review } = config;
@@ -96,9 +97,12 @@ function overlay(config: ServerConfig): Record<string, string | undefined> {
   };
 }
 
+/** The variables the file can set: one set in the environment instead is a candidate to move into the file. */
+export const CONFIG_VARIABLES = Object.keys(overlay({ schema: SERVER_CONFIG_SCHEMA }));
+
 /**
  * Reads and checks the configuration file. A missing file is an empty configuration. A setting the file and the
- * process environment both make is an error, never a silent choice; so is any value the runner would refuse.
+ * process environment both make is an error, never a silent choice; so is any value a review would refuse.
  */
 export async function loadServerConfig(path: string, processEnv: NodeJS.ProcessEnv): Promise<LoadedConfig> {
   let body: string;
@@ -106,9 +110,14 @@ export async function loadServerConfig(path: string, processEnv: NodeJS.ProcessE
     body = await readFile(path, "utf8");
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-    return { path, sha256: null, config: null, env: {}, routing: null };
+    return empty(path);
   }
-  const parsed = configSchema.safeParse(parse(body));
+  let parsed;
+  try {
+    parsed = configSchema.safeParse(parse(body));
+  } catch (error) {
+    throw new Error(`${path}: ${String(error)}`);
+  }
   if (!parsed.success) throw new Error(`${path}: ${z.prettifyError(parsed.error)}`);
   const config = parsed.data;
   const env = Object.fromEntries(Object.entries(overlay(config)).filter((entry): entry is [string, string] => entry[1] !== undefined));
@@ -118,38 +127,69 @@ export async function loadServerConfig(path: string, processEnv: NodeJS.ProcessE
     ...(routes && processEnv.LEVERET_MODEL_ROUTING !== undefined ? ["LEVERET_MODEL_ROUTING"] : []),
   ];
   if (conflicts.length > 0) throw new Error(`${path} and the environment both set ${conflicts.join(", ")}: keep one`);
-  // the runner's own parser decides what is valid
+  // the checks a review would make, made now: a file that loads is a file every review accepts
   const effective = { ...processEnv, ...env };
   const runtime = runtimeConfig({}, effective);
+  if (env.LEVERET_CONTAINER_RUNTIME) resolveSandbox({ runtime: env.LEVERET_CONTAINER_RUNTIME });
+  const fallback: ModelRoute = { harness: runtime.harness, model: runtime.model, effort: runtime.effort };
   let routing: LoadedConfig["routing"] = null;
   if (routes) {
     if (runtime.discoveryMode !== "specialized/v1") throw new Error(`${path}: review.routes needs review.discovery.mode specialized/v1`);
-    for (const route of Object.values(routes)) checkEffort(route.harness, route.effort);
-    const fallback: ModelRoute = { harness: runtime.harness, model: runtime.model, effort: runtime.effort };
-    routing = { schema: MODEL_ROUTING_SCHEMA, mode: "routed", routes: Object.fromEntries(ROUTED_PHASES.map((phase) => [phase, routes[phase] ?? fallback])) as Record<RoutedPhase, ModelRoute> };
+    for (const [phase, route] of Object.entries(routes)) {
+      try {
+        checkEffort(route.harness, route.effort);
+      } catch (error) {
+        throw new Error(`${path}: review.routes.${phase}: ${(error as Error).message}`);
+      }
+    }
+    const all = Object.fromEntries(ROUTED_PHASES.map((phase) => [phase, routes[phase] ?? fallback])) as Record<RoutedPhase, ModelRoute>;
+    const routingBody = `${JSON.stringify({ schema: MODEL_ROUTING_SCHEMA, mode: "routed", routes: all })}\n`;
+    routing = { body: routingBody, sha256: createHash("sha256").update(routingBody).digest("hex"), routes: all };
   }
-  checkEffortCap(routing?.routes ?? { default: { harness: runtime.harness, model: runtime.model, effort: runtime.effort } }, effective.LEVERET_MAX_EFFORT);
-  return { path, sha256: createHash("sha256").update(body).digest("hex"), config, env, routing };
+  const phases = routing?.routes ?? Object.fromEntries(ROUTED_PHASES.map((phase) => [phase, fallback])) as Record<RoutedPhase, ModelRoute>;
+  // Antigravity keeps its web tools whatever the policy: the runner refuses it for an agent without web access
+  const active = runtime.discoveryMode === "single" ? (["verifier"] as const) : ROUTED_PHASES;
+  const webless = active.find((phase) => runtime.web[phase].web === "off" && phases[phase].harness === "antigravity");
+  if (webless) throw new Error(`${path}: ${webless} runs on antigravity, which cannot run without web access`);
+  // a routing file from the environment carries its own routes, which the runner holds to the cap at each review
+  if (!processEnv.LEVERET_MODEL_ROUTING) checkEffortCap(phases, effective.LEVERET_MAX_EFFORT);
+  return { path, sha256: createHash("sha256").update(body).digest("hex"), env, routing };
+}
+
+/** The runner's routing file for one review, written to `dir`, as the variables that hand it over. */
+export async function routingOverlay(config: LoadedConfig, dir: string): Promise<Record<string, string>> {
+  if (!config.routing) return {};
+  const path = join(dir, "model-routing.json");
+  await writeFile(path, config.routing.body);
+  return { LEVERET_MODEL_ROUTING: path, LEVERET_MODEL_ROUTING_SHA256: config.routing.sha256 };
 }
 
 /**
  * The server's live configuration. `start` loads it and throws on a bad file, so the server refuses to start;
- * `reload` re-reads it and, when the file no longer loads, keeps the last good configuration and reports why.
+ * `reload` re-reads it and, when the file no longer loads or has gone, keeps the last good configuration and reports
+ * why. Reloads run one at a time, so an older read never replaces a newer one.
  */
-export function configReloader(path: string, processEnv: NodeJS.ProcessEnv, events: { loaded(next: LoadedConfig, previous: LoadedConfig): void; rejected(error: unknown, kept: LoadedConfig): void }) {
-  let current: LoadedConfig = { path, sha256: null, config: null, env: {}, routing: null };
+export function configReloader(path: string, processEnv: NodeJS.ProcessEnv, events: { loaded(next: LoadedConfig): void; rejected(error: unknown, kept: LoadedConfig): void }) {
+  let current = empty(path);
+  let queue: Promise<unknown> = Promise.resolve();
+  const reload = async (): Promise<LoadedConfig> => {
+    try {
+      const next = await loadServerConfig(path, processEnv);
+      if (next.sha256 === null && current.sha256 !== null) throw new Error(`${path} is missing`);
+      if (next.sha256 !== current.sha256) events.loaded(next);
+      current = next;
+    } catch (error) {
+      events.rejected(error, current);
+    }
+    return current;
+  };
   return {
     get current(): LoadedConfig { return current; },
     async start(): Promise<LoadedConfig> { current = await loadServerConfig(path, processEnv); return current; },
-    async reload(): Promise<LoadedConfig> {
-      try {
-        const next = await loadServerConfig(path, processEnv);
-        if (next.sha256 !== current.sha256) events.loaded(next, current);
-        current = next;
-      } catch (error) {
-        events.rejected(error, current);
-      }
-      return current;
+    reload(): Promise<LoadedConfig> {
+      const done = queue.then(reload);
+      queue = done;
+      return done;
     },
   };
 }

@@ -25,6 +25,9 @@ const routingSchema = z.discriminatedUnion("mode", [
   }).strict(),
 ]);
 export type ModelRoute = z.infer<typeof routeSchema>;
+export type ModelRoutingConfig = z.infer<typeof routingSchema>;
+export const ROUTED_PHASES = ["correctness", "test-honesty", "contract-operability", "verifier"] as const;
+export type RoutedPhase = typeof ROUTED_PHASES[number];
 
 /** Effort levels, least first. */
 export const EFFORT_LEVELS = effort.options;
@@ -38,8 +41,6 @@ export function checkEffortCap(routes: Record<string, ModelRoute>, cap: string |
     if (EFFORT_LEVELS.indexOf(route.effort) > limit) throw new Error(`${phase} effort ${route.effort} is above the host's maximum effort ${cap}`);
   }
 }
-export type ModelRoutingConfig = z.infer<typeof routingSchema>;
-export type RoutedPhase = "correctness" | "test-honesty" | "contract-operability" | "verifier";
 
 export function discoveryScheduler(value: string | undefined, boundValue: string | undefined): DiscoveryScheduler {
   const id = value ?? "serial/v1";

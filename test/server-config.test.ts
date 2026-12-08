@@ -2,8 +2,8 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { configReloader, loadServerConfig } from "../src/app/config.js";
-import { checkEffortCap } from "../src/runner/experiment.js";
+import { CONFIG_VARIABLES, configReloader, loadServerConfig, routingOverlay } from "../src/app/config.js";
+import { checkEffortCap, loadModelRouting } from "../src/runner/experiment.js";
 
 // #137: one host-owned file for the server and runner settings, applied over the environment.
 
@@ -15,7 +15,7 @@ const load = async (yaml: string, env: NodeJS.ProcessEnv = {}) => { await writeF
 
 describe("loadServerConfig", () => {
   it("treats a missing file as no configuration", async () => {
-    expect(await loadServerConfig(path, {})).toEqual({ path, sha256: null, config: null, env: {}, routing: null });
+    expect(await loadServerConfig(path, {})).toEqual({ path, sha256: null, env: {}, routing: null });
   });
 
   it("maps each setting onto the variable the App and runner read", async () => {
@@ -76,16 +76,16 @@ review:
   routes:
     verifier: { harness: claude, model: claude-opus-5-5, effort: high }
 `);
-    expect(loaded.routing).toEqual({
-      schema: "leveret.model-routing/v2",
-      mode: "routed",
-      routes: {
+    expect(loaded.routing?.routes).toEqual({
         correctness: { harness: "codex", model: "gpt-6.2-sol", effort: "medium" },
         "test-honesty": { harness: "codex", model: "gpt-6.2-sol", effort: "medium" },
         "contract-operability": { harness: "codex", model: "gpt-6.2-sol", effort: "medium" },
         verifier: { harness: "claude", model: "claude-opus-5-5", effort: "high" },
-      },
     });
+    // the runner accepts the file the App hands it, under the digest it is handed
+    const handed = await routingOverlay(loaded, dir);
+    const routing = await loadModelRouting(process.cwd(), handed.LEVERET_MODEL_ROUTING, handed.LEVERET_MODEL_ROUTING_SHA256);
+    expect(routing.routes).toEqual(loaded.routing?.routes);
   });
 
   it("refuses a setting the environment also makes", async () => {
@@ -100,6 +100,12 @@ review:
     await expect(load("schema: leveret.server-config/v1\nreview: { discovery: { scheduler: fastest/v9 } }\n")).rejects.toThrow("invalid discovery scheduler");
     await expect(load("schema: leveret.server-config/v1\nreview: { harness: claude, effort: minimal }\n")).rejects.toThrow("claude takes effort");
     await expect(load("schema: leveret.server-config/v1\nreview:\n  routes: { verifier: { harness: codex, model: m, effort: low } }\n")).rejects.toThrow("needs review.discovery.mode specialized/v1");
+    await expect(load("schema: leveret.server-config/v1\nreview:\n  discovery: { mode: specialized/v1 }\n  routes: { verifier: { harness: claude, model: m, effort: minimal } }\n")).rejects.toThrow("review.routes.verifier: claude takes effort");
+    await expect(load("schema: leveret.server-config/v1\nrunner: { timeout: 0m }\n")).rejects.toThrow(/timeout/);
+    await expect(load("schema: leveret.server-config/v1\nrunner: { command: '  ' }\n")).rejects.toThrow(/command/);
+    await expect(load("schema: leveret.server-config/v1\nrunner: { containerRuntime: dokcer }\n")).rejects.toThrow(/dokcer|docker/);
+    await expect(load("schema: leveret.server-config/v1\nreview: { harness: antigravity, model: m, effort: high, web: off }\n")).rejects.toThrow("cannot run without web access");
+    await expect(load("schema: leveret.server-config/v1\nreview: { bad: [\n")).rejects.toThrow(path);
   });
 
   it("holds every phase to the maximum effort, from the file or the environment", async () => {
@@ -117,6 +123,13 @@ review:
 `)).rejects.toThrow("verifier effort xhigh is above the host's maximum effort medium");
     await expect(load("schema: leveret.server-config/v1\nreview: { maxEffort: low }\n", { LEVERET_RUNNER_EFFORT: "medium", LEVERET_RUNNER_MODEL: "m" }))
       .rejects.toThrow("above the host's maximum effort low");
+    // a routing file from the environment holds its own routes, checked by the runner at each review
+    await expect(load("schema: leveret.server-config/v1\nreview: { maxEffort: low }\n", { LEVERET_RUNNER_EFFORT: "medium", LEVERET_RUNNER_MODEL: "m", LEVERET_MODEL_ROUTING: "/r.json" }))
+      .resolves.toMatchObject({ env: { LEVERET_MAX_EFFORT: "low" } });
+  });
+
+  it("lists every variable the file can set", () => {
+    expect(CONFIG_VARIABLES).toEqual(expect.arrayContaining(["PORT", "LEVERET_RUNNER_EFFORT", "LEVERET_MAX_EFFORT", "LEVERET_CACHE"]));
   });
 });
 
@@ -146,6 +159,26 @@ describe("configReloader", () => {
     expect((await reloader.reload()).env.LEVERET_RUNNER_EFFORT).toBe("medium");
     expect(reloader.current.env.LEVERET_RUNNER_EFFORT).toBe("medium");
     expect(events).toEqual(["loaded medium", "rejected (true) kept medium"]);
+  });
+
+  it("keeps the last good configuration when the file goes away", async () => {
+    const rejected: string[] = [];
+    const reloader = configReloader(path, {}, { loaded: () => {}, rejected: (error) => rejected.push(String(error)) });
+    await writeFile(path, "schema: leveret.server-config/v1\nreview: { harness: codex, model: m, effort: low }\n");
+    await reloader.start();
+    await rm(path);
+    expect((await reloader.reload()).env.LEVERET_RUNNER_EFFORT).toBe("low");
+    expect(rejected).toEqual([expect.stringContaining("is missing")]);
+  });
+
+  it("applies reloads in the order they were asked for", async () => {
+    const reloader = configReloader(path, {}, { loaded: () => {}, rejected: () => {} });
+    await writeFile(path, "schema: leveret.server-config/v1\nreview: { harness: codex, model: m, effort: low }\n");
+    const first = reloader.reload();
+    await writeFile(path, "schema: leveret.server-config/v1\nreview: { harness: codex, model: m, effort: high }\n");
+    const second = reloader.reload();
+    await Promise.all([first, second]);
+    expect(reloader.current.env.LEVERET_RUNNER_EFFORT).toBe("high");
   });
 
   it("refuses to start on a file that does not load", async () => {

@@ -50,6 +50,7 @@ import {
   type ModelRoute,
   type RoutedPhase,
   checkEffortCap,
+  EFFORT_LEVELS,
 } from "./experiment.js";
 import { narrowWeb, operatorWeb, WEB_AGENTS, type Web, type WebPolicy } from "./web.js";
 import {
@@ -112,7 +113,6 @@ export interface RuntimeConfig {
   limits: ContainerLimits;
 }
 
-const EFFORTS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
 
 export type WorkItemContext =
   | { mode: "diff-only"; availability: "unavailable" }
@@ -158,7 +158,7 @@ export function runtimeConfig(params: RunnerParams, env: Record<string, string |
   const model = params.model ?? env.LEVERET_RUNNER_MODEL ?? DEFAULT_MODELS[harness as HarnessId];
   if (!model) throw new Error(`--harness ${harness} has no default model: pass --model or set LEVERET_RUNNER_MODEL`);
   const effort = params.effort ?? env.LEVERET_RUNNER_EFFORT ?? "high";
-  if (!EFFORTS.includes(effort as ModelRoute["effort"])) throw new Error(`--effort must be one of ${EFFORTS.join(", ")}, not ${effort}`);
+  if (!EFFORT_LEVELS.includes(effort as ModelRoute["effort"])) throw new Error(`--effort must be one of ${EFFORT_LEVELS.join(", ")}, not ${effort}`);
   // With a routing file the routes name their own harnesses, and loadModelRouting checks each one's effort.
   if (!env.LEVERET_MODEL_ROUTING) checkEffort(harness as HarnessId, effort);
   for (const id of HARNESS_IDS) harnessTelemetry(id, env);

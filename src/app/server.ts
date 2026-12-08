@@ -16,7 +16,7 @@ import { ENGINES } from "../engines/registry.js";
 import { engineIdentity, engineVersions } from "../engines/sandbox.js";
 import { projectFacts, type ProjectFacts } from "../project-facts.js";
 import { appAccess, fetchReviewThreads, makeApp, postComment, postReview, replyInThread, resolveThread, tokenAccess, updateComment, type GitHubAccess } from "./github.js";
-import { configReloader } from "./config.js";
+import { CONFIG_VARIABLES, configReloader, routingOverlay } from "./config.js";
 import { parsePriorThreads, resolvedReply, type PriorFinding } from "./incremental.js";
 import {
   convertManifestCode,
@@ -81,11 +81,18 @@ const DATA_DIR = process.env.LEVERET_DATA ?? join(homedir(), ".leveret-app");
 const CONFIG_PATH = process.env.LEVERET_CONFIG ?? join(DATA_DIR, "config.yml");
 
 // The live configuration: main() loads it before serving; every review and every SIGHUP reloads it.
-let boundPort: string | undefined;
+// what main() bound once: a change to these takes a restart
+let bound: { port: number; runtime: string | undefined } | undefined;
+const listenPort = (env: Env): number => Number(env.PORT ?? 8090);
+const liveEnv = (): Env => ({ ...process.env, ...configuration.current.env });
 const configuration = configReloader(CONFIG_PATH, process.env, {
   loaded(next) {
-    // the listen port is bound once: a new one takes a restart
-    const restart = (next.env.PORT ?? process.env.PORT) !== boundPort ? { restart_required: ["server.port"] } : {};
+    const env = { ...process.env, ...next.env };
+    const stale = bound ? [
+      ...(listenPort(env) !== bound.port ? ["server.port"] : []),
+      ...(env.LEVERET_CONTAINER_RUNTIME !== bound.runtime ? ["runner.containerRuntime (harness updates)"] : []),
+    ] : [];
+    const restart = stale.length > 0 ? { restart_required: stale } : {};
     process.stdout.write(`${formatLine("info", "configuration loaded", { component: "app", path: next.path, sha256: next.sha256, ...restart })}\n`);
   },
   rejected(error, kept) {
@@ -193,7 +200,7 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
             concurrency_bound: Number(env.LEVERET_DISCOVERY_CONCURRENCY ?? 1),
           },
           model_routing: config.routing
-            ? { source: "configuration-file", sha256: config.sha256 }
+            ? { source: "configuration-file", sha256: config.routing.sha256, config_sha256: config.sha256 }
             : env.LEVERET_MODEL_ROUTING
             ? { source: "host-file-outside-checkout", sha256: env.LEVERET_MODEL_ROUTING_SHA256 ?? null }
             : { source: "runner-default-fixed", sha256: null },
@@ -277,7 +284,9 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
       });
       const profileSha256 = createHash("sha256").update(stableJson(profile)).digest("hex");
       const manifestSha256 = createHash("sha256").update(stableJson(evidence.manifest)).digest("hex");
-      const versions = await engineVersions();
+      // the engines run on the review's container runtime, as the runner's harnesses do
+      const containerRuntime = env.LEVERET_CONTAINER_RUNTIME ? resolveSandbox({ runtime: env.LEVERET_CONTAINER_RUNTIME }) : undefined;
+      const versions = await engineVersions(containerRuntime);
       const engineIdentities = JSON.parse(stableJson(ENGINES.map((engine) => ({
         id: engine.id,
         bin: engine.bin,
@@ -303,6 +312,7 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
         rulesRoot: trusted.root,
         memoryRepo: trusted.root,
         allowCustomEngines: false,
+        ...(containerRuntime ? { runtime: containerRuntime } : {}),
       });
       if (!cachedScanResult) cache.stage(scanKey, result);
       await audit?.record("repository", "scan_completed", { base_ref: baseRef, base_sha: base, head_sha: job.headSha, scan: result });
@@ -420,12 +430,7 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
         }
         const cacheRunPath = join(runnerWork, "cache-run.v1.json");
         // per-phase routes from the configuration file reach the runner as its routing file
-        let routingEnv: Record<string, string> = {};
-        if (config.routing) {
-          const routingBody = `${JSON.stringify(config.routing)}\n`;
-          await writeFile(join(runnerWork, "model-routing.json"), routingBody);
-          routingEnv = { LEVERET_MODEL_ROUTING: join(runnerWork, "model-routing.json"), LEVERET_MODEL_ROUTING_SHA256: createHash("sha256").update(routingBody).digest("hex") };
-        }
+        const routingEnv = await routingOverlay(config, runnerWork);
         await writeFile(cacheRunPath, `${stableJson({
           schema: "leveret.review-cache-run/v1",
           enabled: cache.enabled,
@@ -703,7 +708,7 @@ async function learnFeedJob(job: Extract<Job, { kind: "learn-feed" }>): Promise<
 
 /** where GitHub delivers webhooks: tunnel/smee channel, or the request host */
 function hookUrl(req: IncomingMessage, port: number): string {
-  return configuration.current.env.LEVERET_PUBLIC_URL ?? process.env.LEVERET_PUBLIC_URL ?? `http://${req.headers.host ?? `127.0.0.1:${port}`}`;
+  return liveEnv().LEVERET_PUBLIC_URL ?? `http://${req.headers.host ?? `127.0.0.1:${port}`}`;
 }
 
 /** where the browser returns after App creation: the host it is already on */
@@ -724,12 +729,15 @@ function html(res: ServerResponse, code: number, body: string): void {
 
 export async function main(): Promise<void> {
   // a configuration file that does not load refuses to start; later edits reload at each review and on SIGHUP
-  const env: Env = { ...process.env, ...(await configuration.start()).env };
-  boundPort = env.PORT;
+  await configuration.start();
+  const env = liveEnv();
+  bound = { port: listenPort(env), runtime: env.LEVERET_CONTAINER_RUNTIME };
+  const fromEnvironment = CONFIG_VARIABLES.filter((name) => process.env[name] !== undefined);
+  if (fromEnvironment.length > 0) process.stdout.write(`${formatLine("warn", "settings come from the environment; move them to the configuration file", { component: "app", path: CONFIG_PATH, variables: fromEnvironment })}\n`);
   process.on("SIGHUP", () => { void configuration.reload(); });
   let creds = await loadCredentials(DATA_DIR, process.env);
   const relayConfig = relayConfigFromEnv(process.env);
-  const port = Number(env.PORT ?? 8090);
+  const port = bound.port;
   // state token -> the org the setup page was opened for (undefined = personal
   // account); the callback needs it to link at the right App settings page
   const setupStates = new Map<string, string | undefined>();
@@ -760,7 +768,7 @@ export async function main(): Promise<void> {
       const org = url.searchParams.get("org") ?? undefined;
       setupStates.set(state, org);
       html(res, 200, renderSetupPage(hookUrl(req, port), redirectBase(req, port), state, org, {
-        publicUrlConfigured: Boolean(configuration.current.env.LEVERET_PUBLIC_URL ?? process.env.LEVERET_PUBLIC_URL),
+        publicUrlConfigured: Boolean(liveEnv().LEVERET_PUBLIC_URL),
         restartCommand: restartCommand(process.env, process.argv),
       }));
       return;
