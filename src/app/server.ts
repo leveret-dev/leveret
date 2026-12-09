@@ -637,7 +637,7 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
           try {
             if (!reply.commentId) throw new Error("the thread's first comment has no id to reply to");
             await replyInThread(access, job.repo, job.pr, reply.commentId, reply.body);
-            await audit?.record("app", "review_thread_verified", { thread_id: reply.threadId, comment_id: reply.commentId, body: reply.body });
+            await audit?.record("app", "review_thread_verified", { thread_id: reply.threadId, comment_id: reply.commentId, status: reply.status, note: reply.body });
           } catch (err) {
             await audit?.record("app", "publication_failed", { action: "thread-verification-reply", thread_id: reply.threadId, error: err });
             log.warn("thread verification reply failed", { threadId: reply.threadId, err });

@@ -92,12 +92,7 @@ export async function updateComment(
   await octokit.rest.issues.updateComment({ owner, repo: name, comment_id: commentId, body });
 }
 
-const THREAD_COMMENTS = "comments(first: 100, after: $after) { pageInfo { hasNextPage endCursor } nodes { databaseId author { __typename login } body } }";
-// anyone who can comment can reply: a flooded thread stops here; its newest state still comes from `latest`
-const MAX_THREAD_COMMENT_PAGES = 5;
-interface CommentPage { pageInfo?: { hasNextPage?: boolean; endCursor?: string | null }; nodes?: unknown[] }
-
-/** The bot's review threads on a PR, every comment of each, for incremental re-review (#141). */
+/** The bot's review threads on a PR, for incremental re-review. */
 export async function fetchReviewThreads(
   access: GitHubAccess,
   repo: string,
@@ -105,8 +100,8 @@ export async function fetchReviewThreads(
 ): Promise<unknown> {
   const octokit = await access.octokit();
   const [owner, name] = repo.split("/") as [string, string];
-  const data = await octokit.graphql<{ repository?: { pullRequest?: { reviewThreads?: { nodes?: { id: string; comments?: CommentPage }[] } } } }>(
-    `query($owner: String!, $name: String!, $pr: Int!, $after: String) {
+  return octokit.graphql(
+    `query($owner: String!, $name: String!, $pr: Int!) {
       repository(owner: $owner, name: $name) {
         pullRequest(number: $pr) {
           reviewThreads(first: 100) {
@@ -116,27 +111,16 @@ export async function fetchReviewThreads(
               path
               line
               originalLine
-              ${THREAD_COMMENTS}
+              comments(first: 1) { nodes { databaseId author { __typename login } body } }
               latest: comments(last: 1) { nodes { author { __typename login } body } }
+              replies: comments(last: 100) { nodes { author { __typename login } body } }
             }
           }
         }
       }
     }`,
     { owner, name, pr },
-  );
-  for (const thread of data.repository?.pullRequest?.reviewThreads?.nodes ?? []) {
-    const comments = thread.comments;
-    for (let pages = 1; comments?.pageInfo?.hasNextPage && pages < MAX_THREAD_COMMENT_PAGES; pages++) {
-      const next = await octokit.graphql<{ node?: { comments?: CommentPage } }>(
-        `query($id: ID!, $after: String) { node(id: $id) { ... on PullRequestReviewThread { ${THREAD_COMMENTS} } } }`,
-        { id: thread.id, after: comments.pageInfo.endCursor },
-      );
-      comments.nodes = [...comments.nodes ?? [], ...next.node?.comments?.nodes ?? []];
-      comments.pageInfo = next.node?.comments?.pageInfo;
-    }
-  }
-  return { data };
+  ).then((data) => ({ data }));
 }
 
 export async function replyInThread(
