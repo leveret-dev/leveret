@@ -561,6 +561,12 @@ Restart=on-failure
 WantedBy=multi-user.target
 ```
 
+An App server no longer runs a dashboard: before upgrading one that did, remove
+`server.dashboardPort` from `config.yml` (the server refuses to start with it) and move
+`LEVERET_DASHBOARD_TOKEN` and `LEVERET_METRICS_TOKEN` to the dashboard's environment.
+A retry of a review on a draining instance waits in that instance's journal until the
+handover moves it to the live one.
+
 It runs from its own checkout, `/opt/leveret-dashboard`: to update it, check out the new
 version there, run `npm ci && npm run build`, then `systemctl restart leveret-dashboard`.
 
