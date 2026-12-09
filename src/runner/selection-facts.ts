@@ -195,11 +195,10 @@ export function selectionFactsText(facts: SelectionFacts): string {
   ].join("\n");
 }
 
-/** Selection's own facts: the script's label per file and the lenses it may not skip. */
+/** Selection's own facts: the script's label per file (the lenses it forces are decided before selection runs). */
 export function selectionLabelsText(facts: SelectionFacts): string {
   return [
     "\n## File labels (the host's script: sure only where a path cannot be read two ways; overrule one when the change shows it wrong)\n",
     ...Object.entries(facts.labels).map(([path, label]) => `- ${JSON.stringify(path)}: ${label}`),
-    `\nThese lenses run whatever you decide: ${facts.forced.map((lens) => `\`${lens}\``).join(", ")}.`,
   ].join("\n");
 }
