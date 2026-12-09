@@ -141,3 +141,25 @@ esac
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+it("keeps accepting container starts when the App handles SIGHUP as a reload", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "leveret-operator-reload-"));
+  try {
+    await writeFile(join(dir, "docker"), '#!/bin/sh\nprintf "%s\\n" "$1"\n', { mode: 0o755 });
+    const containers = pathToFileURL(resolve("src/runner/container.ts")).href;
+    const child = await runStreaming(process.execPath, ["--import", "tsx", "--input-type=module", "-e", `
+      import { startDetachedContainer, trackContainer } from ${JSON.stringify(containers)};
+      const loaded = Promise.withResolvers();
+      process.on("SIGHUP", loaded.resolve);
+      const remove = trackContainer("leveret-operator-fixture", "docker");
+      process.kill(process.pid, "SIGHUP");
+      await loaded.promise;
+      console.log((await startDetachedContainer("docker", ["run"])).trim());
+      await remove();
+    `], process.cwd(), { env: { ...process.env, PATH: `${dir}:${process.env.PATH}` }, timeoutMs: 5000 });
+    expect(child.code).toBe(0);
+    expect(child.stdout).toBe("run\n");
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});

@@ -151,6 +151,7 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
   try {
     audit = await createAuditRun(auditConfig(DATA_DIR, env), runId);
   } catch (error) {
+    active?.beginPublication();
     process.stdout.write(`${formatLine("error", "audit initialization failed", bound, { err: error, completeness: "lost" })}\n`);
     if (access) await postComment(access, job.repo, job.pr, failMessage(error, runId)).catch(() => {});
     throw error;
@@ -731,7 +732,10 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
     failure = err;
     const cancelled = active?.signal.aborted;
     if (cancelled) log.info("review cancelled by operator");
-    else log.error("review job failed", { err });
+    else {
+      active?.beginPublication();
+      log.error("review job failed", { err });
+    }
     // the crash report reaches the PR with the run id even when the ack never posted
     if (access && (!cancelled || ackId !== undefined)) {
       // the retry command needs the App's login; without it the notice still says how to retry

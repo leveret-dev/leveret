@@ -436,12 +436,15 @@ function hookExit(): void {
   exitHooked = true;
   process.once("exit", () => removeLive());
   for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) {
-    process.once(signal, () => {
+    process.on(signal, function stopContainers() {
+      // The App owns SIGHUP when it uses it to reload configuration.
+      if (signal === "SIGHUP" && process.listenerCount(signal) > 1) return;
+      if (stopping) return;
       stopping = true;
       removeLive(false);
       void Promise.allSettled([...starting, ...[...signalCleanups].map((cleanup) => cleanup())]).then(() => {
         removeLive();
-        // Without other listeners, die of the signal as Node would have.
+        process.off(signal, stopContainers);
         if (process.listenerCount(signal) === 0) process.kill(process.pid, signal);
       });
     });
