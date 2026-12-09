@@ -138,6 +138,31 @@ export async function executeWithEvidence(
   }
 }
 
+/** Read-only tools whose result depends only on their arguments and the pinned checkout (#181). */
+const CACHED_TOOLS = new Set(["leveret_read", "leveret_grep", "leveret_find", "leveret_ls", "lsp_find_referencing_symbols"]);
+
+/**
+ * Serves a repeated call of a cached tool from the review's first result. A bundle serves one review, and the key
+ * carries the pinned base and head as well; the evidence id is added per call (`executeWithEvidence`), so every call
+ * keeps its own. Failures and timeouts are not kept.
+ */
+function memoized(tools: LeveretTool[], pin: { base: string; head: string }): LeveretTool[] {
+  const results = new Map<string, Promise<ToolResult>>();
+  return tools.map((leveretTool) => !CACHED_TOOLS.has(leveretTool.name) ? leveretTool : {
+    ...leveretTool,
+    execute(params, ctx) {
+      const key = JSON.stringify([pin.base, pin.head, leveretTool.name, params]);
+      let result = results.get(key);
+      if (!result) {
+        result = leveretTool.execute(params, ctx);
+        results.set(key, result);
+        void result.then((value) => { if (value.details.timedOut === true) results.delete(key); }, () => results.delete(key));
+      }
+      return result;
+    },
+  });
+}
+
 export interface LeveretToolsOptions {
   repo: string;
   /** Offers `leveret_probe`, which runs project commands in a container of their own (`runProjectCommand`). */
@@ -184,7 +209,7 @@ export interface LeveretToolsBundle {
 
 export async function buildLeveretTools(options: LeveretToolsOptions): Promise<LeveretToolsBundle> {
   const { repo } = options;
-  const tools: LeveretTool[] = [
+  let tools: LeveretTool[] = [
     tool({
       name: "leveret_read",
       description: "Read a UTF-8 text file contained by the reviewed checkout. Absolute paths and escaping symlinks are rejected.",
@@ -429,6 +454,7 @@ export async function buildLeveretTools(options: LeveretToolsOptions): Promise<L
     }));
   }
 
+  tools = memoized(tools, options.evidence.manifest);
   const toolSchemaSha256 = createHash("sha256").update(JSON.stringify(tools.map((tool) => ({ name: tool.name, description: tool.description, parameters: tool.inputSchema })))).digest("hex");
   const sourceHash = createHash("sha256");
   const extension = import.meta.url.endsWith(".ts") ? ".ts" : ".js";

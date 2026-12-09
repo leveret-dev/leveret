@@ -68,6 +68,7 @@ import {
   LENS_SET,
   LENS_NAMES,
   lensBrief,
+  BRIEF_PATCH_MAX_BYTES,
   lensFindings,
   lensReportSchema,
   lensRole,
@@ -1815,6 +1816,8 @@ export async function runReview(options: ReviewOptions): Promise<void> {
       });
       const notTargets = new Set([...facts?.readingMaterial ?? [], ...facts?.binary ?? []]);
       const targets = (scopedFiles ?? evidence.manifest.files.map((file) => file.path)).filter((path) => !notTargets.has(path));
+      // a small diff is embedded in the brief; a larger or incomplete one stays behind leveret_diff
+      const patch = targets.length === 0 ? undefined : await evidence.retrieve({ kind: "patch", paths: targets, byteBudget: BRIEF_PATCH_MAX_BYTES }).catch(() => undefined);
       const brief = (workItem: unknown) => lensBrief({
         base: pinnedBase,
         head: evidence.manifest.head,
@@ -1822,6 +1825,7 @@ export async function runReview(options: ReviewOptions): Promise<void> {
         workItem,
         scopeText: `${javaContext}${scopeText}${facts ? selectionFactsText(facts) : ""}`,
         rulings,
+        ...(patch?.kind === "patch" && patch.complete ? { patch: patch.returned.map((item) => item.patch).join("") } : {}),
       });
       lenses = await runLenses({
         brief: brief(workItemContext.mode === "review-context" ? workItemContext.workItem : { context_mode: "diff-only", availability: "unavailable" }),
