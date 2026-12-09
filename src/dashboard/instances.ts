@@ -57,6 +57,9 @@ const runningElsewhere = (reviews: Review[], { id, repo, pr }: Review): boolean 
 
 /** The App server instances that serve an instance API in `dir` (src/app/instance-api.ts), seen as one. */
 export class Instances implements Activity {
+  /** Pull requests with a retry in flight: the instances check only their own reviews, so the dashboard serializes. */
+  private readonly retrying = new Set<string>();
+
   constructor(private readonly dir: string) {}
 
   private async sockets(): Promise<string[]> {
@@ -102,7 +105,16 @@ export class Instances implements Activity {
   async retry(id: string): Promise<ControlResult> {
     const reviews = await this.list();
     const review = reviews.find((item) => item.id === id);
-    return review && runningElsewhere(reviews, review) ? "conflict" : this.control(id, "retry");
+    if (!review) return this.control(id, "retry");
+    const key = `${review.repo.toLowerCase()}#${review.pr}`;
+    if (this.retrying.has(key) || runningElsewhere(reviews, review)) return "conflict";
+    // held until the owner answers: by then the retried review runs, so a later listing sees it
+    this.retrying.add(key);
+    try {
+      return await this.control(id, "retry");
+    } finally {
+      this.retrying.delete(key);
+    }
   }
 
   async metrics(): Promise<string> {

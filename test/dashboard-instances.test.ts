@@ -138,3 +138,22 @@ it("answers unavailable, not missing, when an instance that may own the review d
     silent.close();
   }
 });
+
+it("accepts one of two concurrent retries of the same pull request on different instances", async () => {
+  const data = await mkdtemp(join(tmpdir(), "leveret-instances-"));
+  dirs.push(data);
+  const blue = new ReviewActivity();
+  const green = new ReviewActivity();
+  let started = 0;
+  // a retry that registers no running review: the second request must not rely on seeing one
+  const retry = async () => { started += 1; return true; };
+  blue.start(review("owner/repo", 7), retry).finish("failed");
+  green.start(review("owner/repo", 7), retry).finish("failed");
+  await listenForInstance(data, 8090, blue);
+  await listenForInstance(data, 8091, green);
+  const instances = new Instances(instanceSocketDir(data));
+  const [first, second] = await instances.list();
+  const results = await Promise.all([instances.retry(first!.id), instances.retry(second!.id)]);
+  expect(results.sort()).toEqual(["accepted", "conflict"]);
+  expect(started).toBe(1);
+});
