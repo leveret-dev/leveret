@@ -81,6 +81,8 @@ function fakeReviewContainer() {
       limits: async (_runtime: unknown, limits: { memory: string; cpus?: string }) => limits,
       toolchains: async () => ["go", "python"],
       serena: async (): Promise<SerenaBridge> => { throw new Error("no Serena in tests"); },
+      // the engines are a real container run each (semgrep alone ~9 s), tested in scan.test.ts and engine-sandbox.test.ts
+      engines: [] as string[],
     },
   };
 }
@@ -1827,7 +1829,8 @@ describe("runReview with a scripted harness", () => {
       env: { PATH: process.env.PATH, LEVERET_REPO: repo, LEVERET_BASE: base, CODEX_API_KEY: "test-key" },
       argv: ["--model", "gpt-test", "--effort", "low"],
       factory: () => scripted(reviewer),
-      container: fakeReviewContainer().container,
+      // the scan still offers the custom engine; only the built-in ones are left out
+      container: { ...fakeReviewContainer().container, engines: ["local-check"] },
       write: (text) => { output += text; },
     });
     expect(JSON.parse(output).run_configuration).toBeDefined();
