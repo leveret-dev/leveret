@@ -59,6 +59,7 @@ const configSchema = z.object({
     requireIndexes: z.boolean().optional(),
   }).strict().optional(),
   review: z.object({
+    auto: z.boolean().optional(),
     harness: z.enum(HARNESS_IDS).optional(),
     model: z.string().min(1).optional(),
     effort: effort.optional(),
@@ -88,6 +89,8 @@ export interface LoadedConfig {
   /** Where the file was looked for, and its SHA-256 when it exists. */
   path: string;
   sha256: string | null;
+  /** Whether pull request events may start reviews on this server. */
+  autoReview: boolean;
   /** The LEVERET_* (and PORT) values the file sets, to lay over the process environment. */
   env: Record<string, string>;
   /** The default route's settings the file makes (`review.harness`, `model` and `effort`), handed to the runner as its flags. */
@@ -96,7 +99,7 @@ export interface LoadedConfig {
   routing: { body: string; sha256: string; routes: Record<RoutedPhase, RoutePool> } | null;
 }
 
-const empty = (path: string): LoadedConfig => ({ path, sha256: null, env: {}, route: {}, routing: null });
+const empty = (path: string): LoadedConfig => ({ path, sha256: null, autoReview: true, env: {}, route: {}, routing: null });
 
 /** Settings only the file makes: a variable that once made one refuses to start, naming the key that replaced it. */
 const REMOVED_VARIABLES: Record<string, string> = {
@@ -212,7 +215,7 @@ export async function loadServerConfig(path: string, processEnv: NodeJS.ProcessE
   const webless = active.find((phase) => runtime.web[phase].web === "off" && pools[phase]?.routes.some((route) => route.harness === "antigravity"));
   if (webless) throw new Error(`${path}: ${webless} runs on antigravity, which cannot run without web access`);
   effortCap(effective.LEVERET_MAX_EFFORT);
-  return { path, sha256: createHash("sha256").update(body).digest("hex"), env, route, routing };
+  return { path, sha256: createHash("sha256").update(body).digest("hex"), autoReview: config.review?.auto ?? true, env, route, routing };
 }
 
 /** One source for the route: flags in the runner command would silently lose to the file's, or stand in for it. */

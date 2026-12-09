@@ -196,18 +196,21 @@ review: { harness: codex, model: gpt-6.2-sol, effort: high }
 
 ### Manual reviews
 
-By default every pull request is reviewed when it opens and on every push. To
-review only on request, set this in `.leveret.yml` on the default branch:
+Pull request events start automatic reviews only when both the server and the
+repository allow them. Both default to on. To review only on request, set this
+in the [server configuration file](#server-configuration-file) for every
+repository served by that instance, or in `.leveret.yml` for one repository:
 
 ```yaml
 review:
   auto: false
 ```
 
-Leveret reads it from the pull request's base commit, so a pull request cannot change
-it for itself. Pull request events then start no review. When a pull request opens,
-Leveret posts one comment saying that automatic reviews are off and how to ask for one;
-it posts nothing on later pushes or when a pull request is reopened.
+The server setting applies on the next pull request event without a restart.
+With automatic reviews off server-wide, Leveret ignores automatic review events
+before cloning the repository. Leveret reads the repository setting from the pull
+request's base commit. With automatic reviews off for the repository only, Leveret
+posts one comment when a pull request opens explaining how to request a review.
 
 To ask for a review, comment exactly `@<app> review` on the pull request, where
 `<app>` is the App that serves the repository (`@leveret-ai review` for the shared
@@ -422,6 +425,7 @@ runner:
   containerCpus: 2
   requireIndexes: true
 review:
+  auto: true                     # allow automatic reviews where the repository also allows them
   harness: codex
   model: gpt-6.2-sol
   effort: medium

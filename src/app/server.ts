@@ -34,7 +34,7 @@ import { ackMessage, autoOffMessage, doneMessage, failMessage, renderInline, ren
 import { markPostWalkLeadPublication } from "../runner/post-walk-leads.js";
 import { formatLine, makeLogger } from "./log.js";
 import { materializeTrustedReviewState, type TrustedReviewState } from "../trusted-state.js";
-import { preBodyReject, readCappedBody, reviewSkip, routeEvent, verifySignature, type Job } from "./webhook.js";
+import { preBodyReject, readCappedBody, REVIEW_COMMAND_ACTION, reviewSkip, routeEvent, verifySignature, type Job } from "./webhook.js";
 import { relayChallengeAllowed, relayConfigFromEnv, verifyRelayDelivery } from "./relay.js";
 import { run, runStreaming, safeChildEnvironment, type RunOpts } from "../exec.js";
 import { writeWorkItem } from "../work-item.js";
@@ -131,6 +131,10 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
   const wallStartedAt = performance.now();
   // this review's settings: an edit to the configuration file applies from the next review on
   const config = await configuration.reload();
+  if (!config.autoReview && job.action !== REVIEW_COMMAND_ACTION) {
+    process.stdout.write(`${formatLine("info", "automatic review skipped by server configuration", { component: "app", repo: job.repo, pr: job.pr, action: job.action })}\n`);
+    return;
+  }
   const env: Env = { ...process.env, ...config.env };
   const route = runnerRoute(config);
   const runId = randomUUID();
