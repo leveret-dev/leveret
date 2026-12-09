@@ -1355,7 +1355,9 @@ export async function runLenses(options: LensOptions): Promise<LensResult> {
         submission: sameSubmission,
       }) as string[];
     } catch (failure) {
+      // the harness's error can quote its stderr: the private trace keeps it, the published outcome does not
       sameError = String(failure);
+      await options.audit?.record("lifecycle", "same_check_failed", { pairs: pairs.length, error: sameError }, { phase: "merge" });
     }
   }
   const mergeMs = pairs.length ? Math.max(0, performance.now() - mergeStarted) : 0;
@@ -1390,7 +1392,7 @@ export async function runLenses(options: LensOptions): Promise<LensResult> {
     {
       lens: "merge",
       outcome: pairs.length === 0 ? "skipped: no findings share a location"
-        : sameError ? `failed, so all ${pairs.length} same-location pairs were kept apart: ${sameError}`
+        : sameError ? `failed, so all ${pairs.length} same-location pairs were kept apart`
         : `${same.length} of ${pairs.length} same-location pairs judged one problem in ${seconds(mergeMs)}; ${by(served("merge", "merge"))}; ${tokens(total("merge"))} tokens`,
     },
   ];

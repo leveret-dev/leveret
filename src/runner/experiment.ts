@@ -68,7 +68,7 @@ const accountsField = { accounts: z.record(z.string().min(1), accountSchema).opt
 export const LEG_PHASES = ["correctness", "test-honesty", "contract-operability", "verifier"] as const;
 /** The steps of lens discovery before each lens: selection, then a pre-walk scout per lens. */
 export const LENS_STEPS = ["select", "prewalk"] as const;
-/** The steps of lens discovery after the lenses: the merge, then the probe; each runs on the verifier's route and web policy unless given its own. */
+/** The steps of lens discovery after the lenses: the probe, then the same/different check (`merge`); each runs on the verifier's route and web policy unless given its own. */
 export const VERIFIER_STEPS = ["merge", "probe"] as const;
 /** Every agent a route or a web policy can name: the legs, the verifier, the lens steps and each lens (a lens may share a leg's name). */
 export const ROUTED_PHASES: readonly string[] = [...new Set([...LEG_PHASES, ...LENS_STEPS, ...VERIFIER_STEPS, ...LENS_NAMES])];

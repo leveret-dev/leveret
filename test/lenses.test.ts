@@ -175,8 +175,13 @@ describe("lens selection", () => {
 describe("probe and combine", () => {
   it("accepts a probe that gives every candidate of its slice a row, splitting allowed, and no other", () => {
     const slice = [candidate("C1"), candidate("C2")];
-    const row = (id: string, verdict = "refuted") => ({ id, verdict, evidence: "e" });
+    const row = (id: string, verdict = "refuted") => ({ id, verdict, evidence: "e", ...(/[a-z]$/.test(id) ? { title: `part ${id}` } : {}) });
     expect(parseProbe({ rows: [row("C1"), row("C2a"), row("C2b")] }, slice)).toHaveLength(3);
+    // a part with the candidate's title would read as the same finding twice
+    expect(() => parseProbe({ rows: [row("C1"), { ...row("C2a"), title: undefined }, row("C2b")] }, slice)).toThrow("row C2a is a part of a split and needs its own title");
+    // a corrected file keeps no line of another file
+    expect(() => parseProbe({ rows: [{ ...row("C1"), file: "src/b.ts" }, row("C2")] }, slice)).toThrow("row C1 corrects the file and needs its line");
+    expect(parseProbe({ rows: [{ ...row("C1"), file: "src/b.ts", line: 4 }, row("C2")] }, slice)).toHaveLength(2);
     expect(() => parseProbe({ rows: [row("C1")] }, slice)).toThrow("no row for C2");
     expect(() => parseProbe({ rows: [row("C1"), row("C2"), row("C3")] }, slice)).toThrow("row C3 is outside this slice");
     expect(() => parseProbe({ rows: [row("C1"), row("C1"), row("C2")] }, slice)).toThrow("duplicate row C1");
@@ -198,9 +203,9 @@ describe("probe and combine", () => {
   });
 
   it("joins exact identities by code, asks only about the rest at one location, and joins those only on `same`", () => {
-    const a = probed("security", "C1", { verdict: "confirmed", impact: "High" }, { title: "Off by one" });
-    // the same title, in other spacing and case: one problem, joined without asking
-    const b = probed("local-logic", "C1", { verdict: "confirmed", impact: "Low" }, { title: "off  by ONE" });
+    const a = probed("security", "C1", { verdict: "confirmed", impact: "High" }, { title: "Off by one", scenario: "items [1, 2]" });
+    // the same title and claim, in other spacing and case: one problem, joined without asking
+    const b = probed("local-logic", "C1", { verdict: "confirmed", impact: "Low" }, { title: "off  by ONE", scenario: "Items  [1, 2]" });
     const c = probed("cleanup", "C1", { verdict: "cleanup" }, { title: "Dead branch" });
     const elsewhere = probed("security", "C2", { verdict: "confirmed", impact: "Low" }, { line: 9, title: "Leak" });
     const { groups, pairs } = combine([a, b, c, elsewhere]);
@@ -211,6 +216,13 @@ describe("probe and combine", () => {
     const d = probed("concurrency", "C1", { verdict: "confirmed", impact: "High" }, { title: "Race" });
     const same = new Set([pairKey(a.id, c.id), pairKey(c.id, d.id)]);
     expect(combine([a, c, d], same).groups.map((group) => group.map((item) => item.id))).toEqual([["security/C1", "cleanup/C1"], ["concurrency/C1"]]);
+    // one title over two claims is no exact identity: the check judges it
+    const leak = probed("resources", "C1", { verdict: "confirmed", impact: "Medium" }, { title: "Off by one", scenario: "the timer keeps running" });
+    expect(combine([a, leak]).pairs.map(([x, y]) => [x.id, y.id])).toEqual([["security/C1", "resources/C1"]]);
+    expect(combine([a, leak]).groups).toHaveLength(2);
+    // the parts of one split candidate are neither joined nor asked about: the probe told them apart
+    const part = (id: string) => probed("security", id, { verdict: "confirmed", impact: "High", title: "Off by one" });
+    expect(combine([part("C7a"), part("C7b")])).toMatchObject({ pairs: [], groups: [[{ id: "security/C7a" }], [{ id: "security/C7b" }]] });
   });
 
   it("shows the check titles and claims only, and takes one answer per pair", () => {
@@ -236,7 +248,8 @@ describe("probe and combine", () => {
     const comments = renderInline({ report, verdicts: [], coverage: { lenses: [], files: [] } });
     expect(comments).toHaveLength(1);
     expect(comments[0]).toMatchObject({ path: "src/a.ts", line: 3 });
-    expect(comments[0]!.body).toContain("🟠 **Major** — Race on the counter");
+    expect(comments[0]!.body).toMatch(/^\*\*2 findings on this line:\*\*\n- 🟠 \*\*Major\*\* — Race on the counter\n- 🟡 \*\*Minor\*\* — File handle leaks\n/);
+    expect(comments[0]!.body).toContain("🟠 **Major** — Race on the counter\n\nevidence concurrency/C1");
     expect(comments[0]!.body).toContain("🟡 **Minor** — File handle leaks");
     expect(comments[0]!.body).toContain("evidence resources/C1");
     expect(comments[0]!.body).toMatch(/<!-- leveret:lenses=concurrency,resources -->$/);
@@ -301,7 +314,27 @@ describe("probe and combine", () => {
     const found = lensFindings([minor, major], hunks, ["src/a.ts"], undefined, undefined, new Set([pairKey(minor.id, major.id)]));
     expect(found.report).toHaveLength(1);
     expect(found.report[0]).toMatchObject({ id: "security/C1", title: "Off by one", tier: "major", lenses: ["security", "local-logic"] });
-    expect(found.verdicts.map((verdict) => verdict.grade)).toEqual(["actionable", "actionable"]);
+    expect(found.verdicts).toEqual([{ id: "security/C1", grade: "actionable" }, { id: "local-logic/C1", grade: "dropped", reason: "the same problem as security/C1, published there" }]);
+    // impact ranks before verdict: a suspicious High joined with a confirmed Nit is published as a major finding
+    const nit = probed("cleanup", "C1", { verdict: "confirmed", impact: "Nit" }, { title: "t", scenario: "s" });
+    const high = probed("security", "C2", { verdict: "suspicious", impact: "High" }, { title: "t", scenario: "s" });
+    expect(lensFindings([nit, high], hunks, ["src/a.ts"]).report).toMatchObject([{ id: "security/C2", tier: "major", lenses: ["security", "cleanup"] }]);
+  });
+
+  it("lets one source's previous-finding mark speak for its whole group", () => {
+    const hunks = new Map([["src/a.ts", [[1, 9]] as const]]);
+    const same = { title: "Off by one", scenario: "items [1, 2]" };
+    const fresh = probed("local-logic", "C1", { verdict: "confirmed", impact: "High" }, same);
+    // another lens's probe saw the open thread: the group is a repeat, not posted again
+    const repeat = probed("security", "C1", { verdict: "confirmed", impact: "Low", same_as: "P1" }, same);
+    const repeated = lensFindings([fresh, repeat], hunks, ["src/a.ts"]);
+    expect(repeated.report).toEqual([]);
+    expect(repeated.verdicts.map((verdict) => verdict.reason)).toEqual(["repeats previous finding P1, still posted", "repeats previous finding P1, still posted"]);
+    // and one that reopens a fixed finding reopens the group, whichever source heads it
+    const reopened = probed("security", "C1", { verdict: "confirmed", impact: "Low", same_as: "P2", reopened: true }, same);
+    expect(lensFindings([fresh, reopened], hunks, ["src/a.ts"]).report).toMatchObject([{ id: "local-logic/C1", title: "Reopened: Off by one" }]);
+    // a refuted repeat is a false positive like any other refuted row
+    expect(lensFindings([probed("security", "C1", { verdict: "refuted", same_as: "P1" })], hunks, ["src/a.ts"]).verdicts).toEqual([{ id: "security/C1", grade: "false-positive", reason: "refuted: evidence security/C1" }]);
   });
 });
 
@@ -465,7 +498,7 @@ describe("lens summary", () => {
       prior: "",
     });
     expect(result.findings.report.map((item) => item.id)).toEqual(["concurrency/C1", "security/C1"]);
-    expect(result.coverage.find((row) => row.lens === "merge")!.outcome).toMatch(/^failed, so all 1 same-location pairs were kept apart: Error: check crashed$/);
+    expect(result.coverage.find((row) => row.lens === "merge")!.outcome).toMatch(/^failed, so all 1 same-location pairs were kept apart$/);
   });
 });
 
@@ -520,7 +553,7 @@ describe("re-review of a later push", () => {
         if (phase === "select") return extra.submission!.parse({ lenses: LENS_NAMES.map((lens) => ({ lens, decision: "skip", reason: "not touched" })) });
         if (phase.startsWith("prewalk-")) throw new Error("no scout");
         if (phase === "lens-local-logic") {
-          return extra.submission!.parse({ candidates: [candidate("C1"), candidate("C2")], report: "r", previous: [{ id: "P1", verdict: "not fixed", evidence: "still <=" }] });
+          return extra.submission!.parse({ candidates: [candidate("C1"), candidate("C2", { line: 4 })], report: "r", previous: [{ id: "P1", verdict: "not fixed", evidence: "still <=" }] });
         }
         if (phase.startsWith("lens-")) return extra.submission!.parse({ candidates: [], report: "r" });
         probedPhases.push(phase);
