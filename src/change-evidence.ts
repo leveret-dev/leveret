@@ -157,8 +157,22 @@ function gitError(label: string, result: ExecResult): string {
   return `${label} failed${result.timedOut ? " (timed out)" : ""}${result.truncated ? " (output truncated)" : ""}: ${detail || `exit ${result.code}`}`;
 }
 
+/** The empty tree of each object format (SHA-1, SHA-256): Git knows it without the object being stored. */
+const EMPTY_TREE_SHA1 = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+const EMPTY_TREE_SHA256 = "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321";
+
 async function git(repo: string, args: string[], maxBuffer = GIT_OUTPUT_LIMIT) {
-  return run("git", args, repo, { timeoutMs: 120_000, env: safeChildEnvironment(), maxBuffer });
+  return run("git", args, repo, { timeoutMs: 120_000, env: { ...safeChildEnvironment(), GIT_ATTR_NOSYSTEM: "1" }, maxBuffer });
+}
+
+/**
+ * A diff no attribute shapes: the checkout's `.gitattributes` are the head's, and a `-diff`, `binary` or `diff=<driver>`
+ * there would hide a file's hunks from review, so they come from the empty tree (`--attr-source` needs Git 2.42) and Git's
+ * own content check alone decides what is binary.
+ */
+async function diff(repo: string, sha: string, args: string[]) {
+  const emptyTree = sha.length === EMPTY_TREE_SHA256.length ? EMPTY_TREE_SHA256 : EMPTY_TREE_SHA1;
+  return git(repo, [`--attr-source=${emptyTree}`, "-c", "core.attributesFile=/dev/null", "diff", "--no-ext-diff", "--no-textconv", ...args]);
 }
 
 async function commit(repo: string, ref: string): Promise<string> {
@@ -281,9 +295,8 @@ function hunkRanges(patch: string): ChangeHunk[] {
 }
 
 async function filePatch(repo: string, manifest: ChangeManifest, file: ChangeFile, context: number) {
-  return git(repo, [
-    "diff", "--no-ext-diff", `--unified=${context}`, "-M", "-C", "--find-copies-harder",
-    manifest.range, "--", ...diffPaths(file),
+  return diff(repo, manifest.base, [
+    `--unified=${context}`, "-M", "-C", "--find-copies-harder", manifest.range, "--", ...diffPaths(file),
   ]);
 }
 export async function buildChangeManifest(repo: string, baseRef: string, headRef = "HEAD"): Promise<ChangeManifest> {
@@ -291,8 +304,8 @@ export async function buildChangeManifest(repo: string, baseRef: string, headRef
   const [base, head] = await Promise.all([commit(canonicalRepo, baseRef), commit(canonicalRepo, headRef)]);
   const range = `${base}...${head}`;
   const [rawResult, numstatResult] = await Promise.all([
-    git(canonicalRepo, ["diff", "--raw", "-z", "--no-abbrev", "-M", "-C", "--find-copies-harder", range]),
-    git(canonicalRepo, ["diff", "--numstat", "-z", "-M", "-C", "--find-copies-harder", range]),
+    diff(canonicalRepo, base, ["--raw", "-z", "--no-abbrev", "-M", "-C", "--find-copies-harder", range]),
+    diff(canonicalRepo, base, ["--numstat", "-z", "-M", "-C", "--find-copies-harder", range]),
   ]);
   const parsedRaw = parseRaw(rawResult.stdout);
   const parsedNumstat = parseNumstat(numstatResult.stdout);
@@ -613,7 +626,7 @@ async function openLoadedEvidence(repo: string, manifest: ChangeManifest): Promi
     },
     auditPatch: async (context = 80) => {
       if (!Number.isSafeInteger(context) || context < 0) throw new Error("audit patch context must be a non-negative integer");
-      const result = await git(canonicalRepo, ["diff", "--no-ext-diff", `--unified=${context}`, "-M", "-C", "--find-copies-harder", manifest.range]);
+      const result = await diff(canonicalRepo, manifest.base, [`--unified=${context}`, "-M", "-C", "--find-copies-harder", manifest.range]);
       if (result.code !== 0 || result.truncated) throw new Error(gitError("git diff audit patch", result));
       return { patch: result.stdout, bytes: Buffer.byteLength(result.stdout), sha256: createHash("sha256").update(result.stdout).digest("hex") };
     },
