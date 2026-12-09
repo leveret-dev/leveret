@@ -99,6 +99,13 @@ containers had in its sandbox identity (`sandbox.toolchains`), and the agents'
 standing instructions name them. Without the volume, or with a toolchain whose
 install failed, the containers start without it.
 
+The review agents' search tools (`leveret_grep`, `leveret_find`) run ripgrep on the
+Leveret host itself, so the host needs `git` and `rg` on its `PATH`. The server checks
+both at startup and logs `host commands missing` when one is absent; each review then
+records the gap (`capabilities.host_commands_missing`) and lists it under **Run
+environment** in its summary, and a search call fails with a message naming the
+missing binary.
+
 By default autonomous reviews set `LEVERET_REQUIRE_INDEXES=1` and fail before
 model work unless Serena starts and successfully queries one representative
 source file for every detected installed language.

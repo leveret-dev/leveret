@@ -36,7 +36,7 @@ import { formatLine, makeLogger } from "./log.js";
 import { materializeTrustedReviewState, type TrustedReviewState } from "../trusted-state.js";
 import { preBodyReject, readCappedBody, REVIEW_COMMAND_ACTION, reviewSkip, routeEvent, verifySignature, type Job } from "./webhook.js";
 import { relayChallengeAllowed, relayConfigFromEnv, verifyRelayDelivery } from "./relay.js";
-import { run, runStreaming, safeChildEnvironment, type RunOpts } from "../exec.js";
+import { missingHostCommands, run, runStreaming, safeChildEnvironment, type RunOpts } from "../exec.js";
 import { writeWorkItem } from "../work-item.js";
 import { DEFAULT_HARNESS, harnessTelemetry } from "../runner/harness-env.js";
 import { HARNESS_IDS } from "../runner/harness.js";
@@ -796,6 +796,9 @@ export async function main(): Promise<void> {
   const fromEnvironment = CONFIG_VARIABLES.filter((name) => name !== "PORT" && process.env[name] !== undefined);
   if (fromEnvironment.length > 0) process.stdout.write(`${formatLine("warn", "settings come from the environment; move them to the configuration file", { component: "app", path: CONFIG_PATH, variables: fromEnvironment })}\n`);
   process.on("SIGHUP", () => { void configuration.reload(); });
+  // reviews still run without them, degraded; each review records the gap too
+  const missing = await missingHostCommands();
+  if (missing.length > 0) process.stdout.write(`${formatLine("error", "host commands missing; install them", { component: "app", commands: missing })}\n`);
   let creds = await loadCredentials(DATA_DIR, process.env);
   const relayConfig = relayConfigFromEnv(process.env);
   const port = bound.port;

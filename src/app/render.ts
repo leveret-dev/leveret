@@ -40,6 +40,7 @@ export interface VerifyOutput {
       probe?: boolean;
       lsp_error?: string;
       serena_version?: string;
+      host_commands_missing?: string[];
     };
     discovery?: { mode?: string };
     cache?: unknown;
@@ -192,6 +193,7 @@ export function renderWalkthrough(
       ? "available, in a separate container per call"
       : "unavailable — no review sandbox declared";
     body.push(`- **LSP:** ${lsp}`, `- **Sandboxed probes:** ${probe}`);
+    if (capabilities.host_commands_missing?.length) body.push(`- **Missing on the Leveret host:** ${capabilities.host_commands_missing.map((cmd) => `\`${cmd}\``).join(", ")}`);
   }
   body.push(`- **Lenses:** ${v.coverage.lenses.map((l) => `\`${l.lens}\` (${l.outcome})`).join(", ") || "none"}`);
   const checked = v.coverage.files.filter((f) => f.verdict !== "not-examined").length;

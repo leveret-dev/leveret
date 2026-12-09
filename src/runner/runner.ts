@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { missingHostCommands } from "../exec.js";
 import { createHash, randomUUID } from "node:crypto";
 import { constants, existsSync, writeFileSync } from "node:fs";
 import { access, chmod, chown, mkdir, mkdtemp, open, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
@@ -1473,6 +1474,7 @@ export async function runReview(options: ReviewOptions): Promise<void> {
   // Serena connects only now, right before the cleanup below owns it: no earlier startup failure can leave it running.
   let serena: Awaited<ReturnType<typeof connectSerenaContainer>> | undefined;
   let lspError: string | undefined;
+  const hostMissing = await missingHostCommands();
   // Serena and its servers run in their own container, from the leveret-tools volume.
   try {
     serena = await (options.container?.serena ?? connectSerenaContainer)(repo, runtimeDir, containerRuntime, { limits: runtime.limits });
@@ -2138,7 +2140,7 @@ export async function runReview(options: ReviewOptions): Promise<void> {
             route: servedBy("review"),
             wall_duration_ms: discoveryDurationMs,
           },
-      capabilities: { ...bundle.capabilities, ...(lspError ? { lsp_error: lspError } : {}) },
+      capabilities: { ...bundle.capabilities, ...(lspError ? { lsp_error: lspError } : {}), ...(hostMissing.length ? { host_commands_missing: hostMissing } : {}) },
       tools: toolMetricsSummary(metrics),
       tool_calls: metrics,
       harness_tools: harnessTools,
