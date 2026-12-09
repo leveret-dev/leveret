@@ -219,8 +219,10 @@ const IMPACT_ORDER = ["High", "Medium", "Low", "Nit"];
 // a cleanup is published as a nit whatever impact its row claims, so it ranks as one
 const impactOf = (item: Probed) => (item.row.verdict === "cleanup" ? "Nit" : item.row.impact ?? "Nit");
 const bySignificance = (a: Probed, b: Probed) => IMPACT_ORDER.indexOf(impactOf(a)) - IMPACT_ORDER.indexOf(impactOf(b)) || ORDER[a.row.verdict] - ORDER[b.row.verdict];
-/** The reported rows, repeats included (one source's `same_as` speaks for its whole group), most significant first. */
-export const published = (probed: readonly Probed[]): Probed[] => probed.filter((item) => REPORTED.has(item.row.verdict)).sort(bySignificance);
+/** The rows that take part in combining, most significant first: the reported ones, repeats included (one source's
+ * `same_as` speaks for its whole group), and the disclosed ones, which withhold any finding they are the same problem as. */
+export const published = (probed: readonly Probed[]): Probed[] => probed.filter((item) => REPORTED.has(item.row.verdict) || item.row.verdict === "disclosed").sort(bySignificance);
+const isDisclosed = (probed: Probed): boolean => probed.row.verdict === "disclosed";
 
 const at = (item: Probed) => `${item.file}:${item.line}`;
 const normal = (value: string) => value.trim().toLowerCase().replace(/\s+/g, " ");
@@ -445,7 +447,9 @@ export function lensFindings(
   const { groups } = combine(published(probed), same);
   // a group one source calls a repeat of a previous finding is not published again, unless another reopens it
   const repeats = groups.filter((group) => group.some(isRepeat) && !group.some((item) => item.row.reopened));
-  const fresh = groups.filter((group) => !repeats.includes(group));
+  // a group one source calls disclosed (an existing thread already covers it) is not published either
+  const disclosed = groups.filter((group) => !repeats.includes(group) && group.some(isDisclosed) && !group.some((item) => item.row.reopened));
+  const fresh = groups.filter((group) => !repeats.includes(group) && !disclosed.includes(group));
   const report = fresh.map((group) => {
     const head = group[0]!;
     const { row, candidate } = head;
@@ -474,8 +478,10 @@ export function lensFindings(
   });
   const joined = new Map(fresh.flatMap((group) => group.slice(1).map((item) => [item.id, group[0]!.id] as const)));
   const repeated = new Map(repeats.flatMap((group) => group.map((item) => [item.id, group.find(isRepeat)!.row.same_as!] as const)));
+  const withheld = new Map(disclosed.flatMap((group) => group.filter((item) => !isDisclosed(item)).map((item) => [item.id, group.find(isDisclosed)!.id] as const)));
   const verdicts = [...probed].sort(bySignificance).map((item) => {
     const { verdict, evidence } = item.row;
+    if (withheld.has(item.id)) return { id: item.id, grade: "priced-noise" as const, reason: `the same problem as ${withheld.get(item.id)}, which an existing thread already covers` };
     if (repeated.has(item.id)) return { id: item.id, grade: "priced-noise" as const, reason: `repeats previous finding ${repeated.get(item.id)}, still posted` };
     if (joined.has(item.id)) return { id: item.id, grade: "dropped" as const, reason: `the same problem as ${joined.get(item.id)}, published there` };
     if (REPORTED.has(verdict)) return { id: item.id, grade: "actionable" as const };
@@ -488,7 +494,7 @@ export function lensFindings(
     ? { file, verdict: "not-examined" as const, note: `not examined by the ${unexamined.get(file)!.join(", ")} lens` }
     : { file, verdict: "considered-fine" as const });
   /** Files whose only findings were priced as declinable or disclosed, or repeat a previous finding (still posted). */
-  const priced = new Set([...probed.filter((item) => item.row.verdict === "declinable" || item.row.verdict === "disclosed"), ...repeats.flat()].map((item) => item.file).filter((file) => !withFindings.has(file)));
+  const priced = new Set([...probed.filter((item) => item.row.verdict === "declinable" || item.row.verdict === "disclosed"), ...repeats.flat(), ...disclosed.flat()].map((item) => item.file).filter((file) => !withFindings.has(file)));
   return { report, verdicts, files, priced };
 }
 

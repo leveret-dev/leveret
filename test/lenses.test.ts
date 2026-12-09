@@ -341,6 +341,11 @@ describe("probe and combine", () => {
     const repeated = lensFindings([fresh, repeat], hunks, ["src/a.ts"]);
     expect(repeated.report).toEqual([]);
     expect(repeated.verdicts.map((verdict) => verdict.reason)).toEqual(["repeats previous finding P1, still posted", "repeats previous finding P1, still posted"]);
+    // a probe that called its twin disclosed (an existing thread covers it) withholds the whole group too
+    const disclosedTwin = probed("security", "C1", { verdict: "disclosed" }, same);
+    const withheld = lensFindings([fresh, disclosedTwin], hunks, ["src/a.ts"]);
+    expect(withheld.report).toEqual([]);
+    expect(withheld.verdicts.find((verdict) => verdict.id === "local-logic/C1")).toEqual({ id: "local-logic/C1", grade: "priced-noise", reason: "the same problem as security/C1, which an existing thread already covers" });
     // and one that reopens a fixed finding reopens the group, whichever source heads it
     const reopened = probed("security", "C1", { verdict: "confirmed", impact: "Low", same_as: "P2", reopened: true }, same);
     expect(lensFindings([fresh, reopened], hunks, ["src/a.ts"]).report).toMatchObject([{ id: "local-logic/C1", title: "Reopened: Off by one" }]);
