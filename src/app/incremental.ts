@@ -35,7 +35,7 @@ interface ThreadsResponse {
             comments?: { nodes?: { databaseId?: number; author?: Author | null; body?: string }[] };
             latest?: { nodes?: { author?: Author | null; body?: string }[] };
             /** The thread's newest comments, the first included when it is among them. */
-            replies?: { nodes?: { author?: Author | null; body?: string }[] };
+            replies?: { nodes?: ({ author?: Author | null; body?: string } | null)[] };
           }[];
         };
       };
@@ -70,7 +70,8 @@ function humanReplies(comments: { author?: Author | null; body?: string }[], bud
     const body = (comment.body ?? "").slice(0, MAX_REPLY);
     size += body.length;
     if (size > budget) break;
-    out.unshift({ author: comment.author?.login ?? "", body });
+    // GitHub returns a deleted account's comments without an author
+    out.unshift({ author: comment.author?.login ?? "ghost", body });
   }
   return out;
 }
@@ -85,11 +86,15 @@ export function parsePriorThreads(res: ThreadsResponse, botLogin: string, resolv
     const latest = t.latest?.nodes?.[0];
     const verified = latest !== undefined && isBot(latest.author, botLogin) && (latest.body ?? "").startsWith(VERIFIED);
     if ((t.isResolved || verified) !== resolved) continue;
-    const comments = t.replies?.nodes ?? [];
+    const comments = (t.replies?.nodes ?? []).filter((comment) => comment !== null);
     const replies = humanReplies(comments, Math.min(MAX_THREAD_REPLIES, left));
     left -= replies.reduce((sum, reply) => sum + reply.body.length, 0);
     // a person spoke after the bot last did; other bots' comments answer nobody
     const since = comments.slice(comments.findLastIndex((comment) => isBot(comment.author, botLogin)) + 1);
+    // two people talking to each other get no answer until one mentions the App (#141)
+    const people = new Set(comments.filter((comment) => comment.author?.__typename !== "Bot").map((comment) => comment.author?.login));
+    // a GitHub login holds only letters, digits and hyphens: nothing to escape
+    const mention = new RegExp(`@${bare(botLogin)}\\b`, "i");
     out.push({
       threadId: t.id,
       path: t.path ?? "",
@@ -98,7 +103,8 @@ export function parsePriorThreads(res: ThreadsResponse, botLogin: string, resolv
       excerpt: (first.body ?? "").slice(0, 400),
       ...(first.databaseId ? { commentId: first.databaseId } : {}),
       ...(replies.length > 0 ? { replies } : {}),
-      ...(since.some((comment) => comment.author?.__typename !== "Bot") ? { awaitingReply: true as const } : {}),
+      ...(since.some((comment) => comment.author?.__typename !== "Bot" && (people.size < 2 || mention.test(comment.body ?? "")))
+        ? { awaitingReply: true as const } : {}),
     });
   }
   return out;
@@ -141,7 +147,7 @@ export function parsePreviousFindings(res: ThreadsResponse, botLogin: string): P
       finding: body.slice(0, MAX_FINDING),
       // the runner keeps only names of its lens set; evidence quoting "Lenses:" earlier in the body is not the end
       lenses: /Lenses: ([a-z0-9-]+(?:, [a-z0-9-]+)*)\.\s*$/.exec(body)?.[1]!.split(", ") ?? [],
-      replies: humanReplies(t.replies?.nodes ?? []),
+      replies: humanReplies((t.replies?.nodes ?? []).filter((comment) => comment !== null)),
     });
   }
   return out;

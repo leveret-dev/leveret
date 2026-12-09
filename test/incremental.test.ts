@@ -192,7 +192,18 @@ describe("the people's replies reach the verifier (#141)", () => {
     const ghost = thread("T", finding());
     ghost.data.repository.pullRequest.reviewThreads.nodes[0]!.replies.nodes.push({ author: null, body: "intended" } as never);
     ghost.data.repository.pullRequest.reviewThreads.nodes[0]!.latest.nodes = [{ author: null, body: "intended" } as never];
-    expect(parsePriorThreads(ghost, bot)[0]).toMatchObject({ awaitingReply: true, replies: [{ author: "", body: "intended" }] });
+    expect(parsePriorThreads(ghost, bot)[0]).toMatchObject({ awaitingReply: true, replies: [{ author: "ghost", body: "intended" }] });
+    // another bot alone answers nobody
+    expect(parsePriorThreads(thread("T", finding(), by("Bot", "coderabbitai", "noted")), bot)[0]).not.toHaveProperty("awaitingReply");
+  });
+
+  it("stays out of two people's conversation unless one of them mentions the App, and skips null comments", () => {
+    const talking = thread("T", finding(), by("User", "alice", "intended"), by("User", "bob", "no, it is a bug"));
+    const [quiet] = parsePriorThreads(talking, bot);
+    expect(quiet).not.toHaveProperty("awaitingReply");
+    expect(quiet!.replies).toHaveLength(2);
+    talking.data.repository.pullRequest.reviewThreads.nodes[0]!.replies.nodes.push(null as never, by("User", "alice", "@andrebrait-s-leveret what do you think?"));
+    expect(parsePriorThreads(talking, bot)[0]).toMatchObject({ awaitingReply: true });
   });
 
   it("bounds the replies of all threads together, so flooded threads cannot grow the prompts without limit", () => {
