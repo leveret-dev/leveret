@@ -111,7 +111,7 @@ export function page(title: string, body: string): string {
 export function renderConfiguredPage(dataDir: string): string {
   return page(
     "Leveret",
-    `<h2 class="center">Server is configured.</h2>
+    `<h2 class="center">Server is configured</h2>
   <div class="card note">
     <p>To reconfigure, delete these files and restart or reload:</p>
     <ul>
@@ -257,7 +257,7 @@ export function renderCallbackPage(htmlUrl: string, org?: string): string {
     ? `https://github.com/organizations/${org}/settings/apps/${slug}`
     : `https://github.com/settings/apps/${slug}`;
   return page(
-    "Leveret is yours",
+    "Leveret is ready",
     `<p>Your GitHub App is ready. Credentials were saved locally with owner-only permissions (<code>0600</code>). Two steps left:</p>
   <ol class="card">
     <li><strong>Upload the avatar.</strong> <a href="/assets/logo.png" download>Download the logo</a>,

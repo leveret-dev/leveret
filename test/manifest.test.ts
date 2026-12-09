@@ -134,7 +134,7 @@ describe("html escaping", () => {
 describe("configured page", () => {
   it("states the fact, then lists the exact files to delete by full path", () => {
     const html = renderConfiguredPage("/srv/leveret-data");
-    expect(html).toContain("Server is configured.");
+    expect(html).toContain("Server is configured</h2>");
     expect(html).toContain("To reconfigure, delete these files and restart or reload:");
     expect(html).toContain("center");
     expect(html).toContain("<li><code>/srv/leveret-data/app-credentials.json</code></li>");

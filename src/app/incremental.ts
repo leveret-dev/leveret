@@ -229,5 +229,5 @@ export function renderResolutions(resolutions: Resolution[]): string {
   const resolved = resolutions.filter((r) => r.status === "resolved");
   const open = resolutions.filter((r) => r.status === "still-open");
   if (open.length === 0) return `### Previously raised\n\n${resolved.length} resolved, 0 still open.`;
-  return ["### Previously raised", "", `${resolved.length} resolved, **${open.length} still open**:`, ...open.map((r) => `- ${r.note}`)].join("\n");
+  return ["### Previously raised", "", `${resolved.length} resolved, **${open.length} still open**:`, "", ...open.map((r) => `- ${r.note}`)].join("\n");
 }

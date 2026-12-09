@@ -61,8 +61,15 @@ const TIER_ORDER: Record<Tier, number> = { critical: 0, major: 1, minor: 2, nit:
 const byTier = (a: ReportItem, b: ReportItem) => TIER_ORDER[a.tier] - TIER_ORDER[b.tier];
 const LABEL: Record<Tier, string> = { critical: "🔴 **Critical**", major: "🟠 **Major**", minor: "🟡 **Minor**", nit: "⚪ **Nit**" };
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
-/** The evidence without its trailing "Lenses: a, b." sentence, which only the lens marker carries now. */
-const visibleEvidence = (evidence: string) => evidence.replace(LENSES_SENTENCE, "");
+/** The evidence without its trailing "Reach: x. Lenses: a, b." sentences: the lens marker carries the lenses, and reach is
+ * internal triage that nothing reads back from a posted comment. */
+const visibleEvidence = (evidence: string) => evidence.replace(LENSES_SENTENCE, "").replace(/\s*\bReach: (?:default|supported|latent|hostile)\.\s*$/, "");
+/** A sub-bullet field: one-line text on the label's line, multi-line or fenced text indented below it. */
+const field = (label: string, text: string) => (text.includes("\n") ? [`  - **${label}:**`, indent(text, 4)] : [`  - **${label}:** ${text}`]);
+/** Internal slugs in reader words; an unknown slug reads with spaces. */
+const GRADE_WORDS: Record<string, string> = { "priced-noise": "suppressed", "false-positive": "false positive", dropped: "not reported" };
+const VERDICT_WORDS: Record<string, string> = { findings: "Findings", "considered-fine": "Clean", "not-examined": "Not examined", "findings-priced": "Suppressed" };
+const words = (slug: string) => slug.replace(/-/g, " ");
 /** Continuation lines of a list item, indented under it. */
 const indent = (text: string, by: number) => text.split("\n").map((line) => (line ? `${" ".repeat(by)}${line}` : "")).join("\n");
 /** Posted inline: actionable and on the diff. Everything else lives in the summary. */
@@ -97,8 +104,10 @@ export function renderWalkthrough(
   // an actionable finding outside the diff is collapsed, never hidden behind an all-clear
   if (actionable.length > 0) {
     s.push(`### Actionable findings (${actionable.length})`, "", ...actionable.map(headline), "");
-    if (outsideActionable > 0) s.push(`Plus ${plural(outsideActionable, "actionable finding")} outside the diff, below.`, "");
-  } else if (outsideActionable > 0) s.push(`**No actionable findings in the diff**; ${plural(outsideActionable, "actionable finding")} outside it, below.`, "");
+    if (outsideActionable > 0) s.push(`Plus ${plural(outsideActionable, "actionable finding")} in **Out-of-diff findings** below.`, "");
+  } else if (outsideActionable > 0) {
+    s.push(`**No actionable findings in the diff** — ${plural(outsideActionable, "actionable finding")} ${outsideActionable === 1 ? "is" : "are"} in **Out-of-diff findings** below.`, "");
+  }
   else s.push("✅ **No actionable findings.**", "");
 
   const ledger = renderResolutions(v.resolutions ?? []);
@@ -106,9 +115,11 @@ export function renderWalkthrough(
 
   if (nits.length > 0) {
     s.push(...details(`Nits (${nits.length})`, nits.flatMap((r) => [
+      // blank lines keep headline, evidence and fix separate paragraphs of the list item
       headline(r),
+      "",
       indent(visibleEvidence(r.evidence), 2),
-      ...(r.suggested_fix ? [indent(`**Suggested fix:** ${r.suggested_fix}`, 2)] : []),
+      ...(r.suggested_fix ? ["", indent(`**Suggested fix:** ${r.suggested_fix}`, 2)] : []),
     ])));
   }
   if (outOfDiff.length > 0) {
@@ -118,10 +129,8 @@ export function renderWalkthrough(
       ...outOfDiff.flatMap((r) => [
         headline(r),
         `  - **Why it relates:** ${indent(r.correlation ?? "unstated", 4).trimStart()}`,
-        // block-valued text (a code fence) starts on its own line
-        "  - **Details:**",
-        indent(visibleEvidence(r.evidence), 4),
-        ...(r.suggested_fix ? ["  - **Suggested fix:**", indent(r.suggested_fix, 4)] : []),
+        ...field("Details", visibleEvidence(r.evidence)),
+        ...(r.suggested_fix ? field("Suggested fix", r.suggested_fix) : []),
       ]),
     ]));
   }
@@ -139,18 +148,18 @@ export function renderWalkthrough(
     filteredCount += sup.count;
     filtered.push(`- \`${sup.rule}\`: ${sup.count} suppressed (${sup.reason})`);
   }
-  if (scan.preExisting > 0) filtered.push(`- ${scan.preExisting} pre-existing findings outside this PR's delta`);
+  if (scan.preExisting > 0) filtered.push(`- ${plural(scan.preExisting, "pre-existing finding")} outside this PR's delta`);
   for (const verdict of v.verdicts) {
     if (verdict.grade === "actionable") continue;
     filteredCount += 1;
-    filtered.push(`- \`${verdict.id}\`: ${verdict.grade}${verdict.reason ? ` — ${verdict.reason}` : ""}`);
+    filtered.push(`- \`${verdict.id}\`: ${GRADE_WORDS[verdict.grade] ?? words(verdict.grade)}${verdict.reason ? ` — ${verdict.reason}` : ""}`);
   }
 
   const body: string[] = [];
   // a deterministic-only review has no per-file verdicts
   if (v.coverage.files.length > 0) {
     body.push("#### Files reviewed", "| File | Result |", "| --- | --- |");
-    for (const f of v.coverage.files) body.push(`| \`${f.file}\` | ${f.verdict}${f.note ? ` — ${f.note}` : ""} |`);
+    for (const f of v.coverage.files) body.push(`| \`${f.file}\` | ${VERDICT_WORDS[f.verdict] ?? words(f.verdict).replace(/^./, (c) => c.toUpperCase())}${f.note ? ` — ${f.note}` : ""} |`);
     body.push("");
   }
   body.push("#### Static checks", "| Check | Status | Found | Kept |", "| --- | --- | --- | --- |");
@@ -163,18 +172,19 @@ export function renderWalkthrough(
   const capabilities = v.run_configuration?.capabilities;
   if (capabilities) {
     const lsp = capabilities.lsp
-      ? `LSP active${capabilities.serena_version ? ` (\`Serena ${capabilities.serena_version}\`)` : ""}`
+      ? `active${capabilities.serena_version ? ` (\`Serena ${capabilities.serena_version}\`)` : ""}`
       : capabilities.lsp_error
-        ? "LSP unavailable — startup failed; details are in the private run artifact"
-        : "LSP unavailable — no language server staged for this checkout";
+        ? "unavailable — startup failed; details are in the private run artifact"
+        : "unavailable — no language server staged for this checkout";
     const probe = capabilities.probe
-      ? "sandboxed probes available, in a separate container per call"
-      : "sandboxed probes unavailable — no review sandbox declared";
-    body.push(`- Analysis: ${lsp} · ${probe}`);
+      ? "available, in a separate container per call"
+      : "unavailable — no review sandbox declared";
+    body.push(`- **LSP:** ${lsp}`, `- **Sandboxed probes:** ${probe}`);
   }
-  body.push(`- Lenses: ${v.coverage.lenses.map((l) => `\`${l.lens}\` (${l.outcome})`).join(", ") || "none"}`);
+  body.push(`- **Lenses:** ${v.coverage.lenses.map((l) => `\`${l.lens}\` (${l.outcome})`).join(", ") || "none"}`);
+  const checked = v.coverage.files.filter((f) => f.verdict !== "not-examined").length;
   s.push(...details(
-    `Review details — ${plural(v.coverage.files.filter((f) => f.verdict !== "not-examined").length, "file")} checked · ${plural(scan.engines.length, "static check")} · ${plural(filteredCount, "item")} filtered`,
+    `Review details — ${checked > 0 ? `${plural(checked, "file")} checked · ` : ""}${plural(scan.engines.length, "static check")} · ${plural(filteredCount, "item")} filtered`,
     body,
   ));
   return s.join("\n").trimEnd();

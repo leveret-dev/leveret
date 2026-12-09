@@ -162,7 +162,8 @@ describe("rendering", () => {
   const layoutOutput: VerifyOutput = {
     ...verifyOutput,
     report: [
-      ...verifyOutput.report.map((r) => (r.id === "R1" ? { ...r, evidence: "e1\n\nReach: default. Lenses: security, local-logic." } : r)),
+      ...verifyOutput.report.map((r) => (r.id === "R1" ? { ...r, evidence: "e1\n\nReach: default. Lenses: security, local-logic." }
+        : r.id === "R3" ? { ...r, suggested_fix: "Apply the same guard." } : r)),
       { id: "R4", file: "a.ts", line: 12, title: "unused local", tier: "nit", severity: "info", scope: "in-diff", evidence: "`tmp` is never read.", suggested_fix: "Remove it." },
     ],
     verdicts: [...verifyOutput.verdicts, { id: "R4", grade: "actionable" }],
@@ -183,18 +184,21 @@ describe("rendering", () => {
       "- 🔴 **Critical** — `a.ts:3`: big thing",
       "- 🟡 **Minor** — `b.ts:5`: minor thing",
       "",
-      "Plus 1 actionable finding outside the diff, below.",
+      "Plus 1 actionable finding in **Out-of-diff findings** below.",
       "",
       "### Previously raised",
       "",
       "1 resolved, **1 still open**:",
+      "",
       "- backoff still trails",
       "",
       "<details>",
       "<summary>Nits (1)</summary>",
       "",
       "- ⚪ **Nit** — `a.ts:12`: unused local",
+      "",
       "  `tmp` is never read.",
+      "",
       "  **Suggested fix:** Remove it.",
       "",
       "</details>",
@@ -206,8 +210,8 @@ describe("rendering", () => {
       "",
       "- 🟠 **Major** — `c.ts:9`: sibling copy of the fixed bug",
       "  - **Why it relates:** same pattern as the a.ts fix",
-      "  - **Details:**",
-      "    e3",
+      "  - **Details:** e3",
+      "  - **Suggested fix:** Apply the same guard.",
       "",
       "</details>",
       "",
@@ -226,8 +230,8 @@ describe("rendering", () => {
       "#### Files reviewed",
       "| File | Result |",
       "| --- | --- |",
-      "| `a.ts` | findings |",
-      "| `docs/x.md` | not-examined — prose only |",
+      "| `a.ts` | Findings |",
+      "| `docs/x.md` | Not examined — prose only |",
       "",
       "#### Static checks",
       "| Check | Status | Found | Kept |",
@@ -241,12 +245,13 @@ describe("rendering", () => {
       "#### Filtered items",
       "- `typos/typo`: 3 suppressed (fixture plants)",
       "- 4 pre-existing findings outside this PR's delta",
-      "- `L1`: priced-noise — repo convention",
-      "- `L2`: dropped — unverifiable",
+      "- `L1`: suppressed — repo convention",
+      "- `L2`: not reported — unverifiable",
       "",
       "#### Run environment",
-      "- Analysis: LSP active (`Serena 0.1.4`) · sandboxed probes unavailable — no review sandbox declared",
-      "- Lenses: `correctness-hostile-inputs` (2 concerns), `test-honesty` (clean)",
+      "- **LSP:** active (`Serena 0.1.4`)",
+      "- **Sandboxed probes:** unavailable — no review sandbox declared",
+      "- **Lenses:** `correctness-hostile-inputs` (2 concerns), `test-honesty` (clean)",
       "",
       "</details>",
     ].join("\n"));
@@ -259,13 +264,19 @@ describe("rendering", () => {
     expect(md).toContain("## 🐇 Leveret review\n\n✅ **No actionable findings.**\n\n<details>\n<summary>Nits (1)</summary>");
     expect(md).not.toContain("### Actionable findings");
     // without per-file verdicts (a deterministic-only review), no empty table
-    expect(renderWalkthrough({ ...layoutOutput, coverage: { ...layoutOutput.coverage, files: [] } }, scanResult)).not.toContain("#### Files reviewed");
+    const deterministic = renderWalkthrough({ ...layoutOutput, coverage: { ...layoutOutput.coverage, files: [] } }, scanResult);
+    expect(deterministic).not.toContain("#### Files reviewed");
+    // nothing examined: the summary does not count zero files
+    expect(deterministic).toContain("<summary>Review details — 2 static checks · 9 items filtered</summary>");
   });
 
   it("never shows the all-clear while an actionable finding sits outside the diff", () => {
     const md = renderWalkthrough({ ...layoutOutput, report: layoutOutput.report.filter((r) => r.id === "R3"), resolutions: [] }, scanResult);
-    expect(md).toContain("## 🐇 Leveret review\n\n**No actionable findings in the diff**; 1 actionable finding outside it, below.\n\n<details>");
+    expect(md).toContain("## 🐇 Leveret review\n\n**No actionable findings in the diff** — 1 actionable finding is in **Out-of-diff findings** below.\n\n<details>");
     expect(md).not.toContain("✅");
+    // multi-line details start below their label
+    const fenced = renderWalkthrough({ ...layoutOutput, report: layoutOutput.report.filter((r) => r.id === "R3").map((r) => ({ ...r, evidence: "e3\n```ts\nx()\n```" })), resolutions: [] }, scanResult);
+    expect(fenced).toContain("  - **Details:**\n    e3\n    ```ts\n    x()\n    ```\n  - **Suggested fix:** Apply the same guard.");
   });
 
   it("publishes runner capability degradation instead of hiding it in the raw artifact", () => {
@@ -274,7 +285,7 @@ describe("rendering", () => {
       run_configuration: { capabilities: { lsp: false, probe: false, lsp_error: "bundle missing" } },
     };
     const md = renderWalkthrough(output, scanResult);
-    expect(md).toContain("- Analysis: LSP unavailable — startup failed; details are in the private run artifact · sandboxed probes unavailable");
+    expect(md).toContain("- **LSP:** unavailable — startup failed; details are in the private run artifact\n- **Sandboxed probes:** unavailable");
     expect(md).not.toContain("bundle missing");
   });
 
@@ -291,7 +302,7 @@ describe("rendering", () => {
   it("inline comments cover only actionable in-diff findings, labelled, with the owning lenses out of sight", () => {
     const inline = renderInline(layoutOutput);
     expect(inline).toEqual([
-      { path: "a.ts", line: 3, body: "🔴 **Critical** — big thing\n\ne1\n\nReach: default.\n\n**Suggested fix:** do X\n\n<!-- leveret:lenses=security,local-logic -->" },
+      { path: "a.ts", line: 3, body: "🔴 **Critical** — big thing\n\ne1\n\n**Suggested fix:** do X\n\n<!-- leveret:lenses=security,local-logic -->" },
       { path: "b.ts", line: 5, body: "🟡 **Minor** — minor thing\n\ne2" },
     ]);
   });

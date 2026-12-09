@@ -288,7 +288,7 @@ describe("resolution messaging", () => {
       { threadId: "T1", status: "resolved", note: "fixed by validation" },
       { threadId: "T4", status: "still-open", note: "backoff still trails" },
     ]);
-    expect(md).toBe("### Previously raised\n\n1 resolved, **1 still open**:\n- backoff still trails");
+    expect(md).toBe("### Previously raised\n\n1 resolved, **1 still open**:\n\n- backoff still trails");
     expect(renderResolutions([{ threadId: "T1", status: "resolved", note: "fixed" }])).toBe("### Previously raised\n\n1 resolved, 0 still open.");
   });
 });
