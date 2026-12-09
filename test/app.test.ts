@@ -383,7 +383,7 @@ describe("manual review command (#171)", () => {
       const { access, calls } = fakeAccess(permission);
       const job = await reviewForCommand(route(comment("@leveret-ai review")) as never, access);
       // the review job reacts to comment 55 once the repository's settings let it run
-      expect(job).toMatchObject({ kind: "review", action: "review-command", repo: "o/r", pr: 7, headSha: pr.head.sha, baseSha: pr.base.sha, installationId: 42, commentId: 55 });
+      expect(job).toMatchObject({ kind: "review", action: "review-command", repo: "o/r", pr: 7, headSha: pr.head.sha, baseSha: pr.base.sha, installationId: 42, commentId: 55, requestedBy: "maintainer" });
       expect(calls).toEqual(["permission:maintainer", "pulls.get"]);
     }
     const closed = fakeAccess("write", "closed");

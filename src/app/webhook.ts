@@ -77,8 +77,9 @@ export type Job =
       deliveryId?: string;
       installationId?: number;
       workItem: WorkItem;
-      /** the `@<app> review` comment that asked for this review */
+      /** the `@<app> review` comment that asked for this review, and its author (for the audit trail) */
       commentId?: number;
+      requestedBy?: string;
     }
   | {
       kind: "review-command";

@@ -160,7 +160,7 @@ export async function reviewForCommand(
   if (permission !== "admin" && permission !== "write") return null;
   const { data: pr } = await octokit.rest.pulls.get({ owner, repo: name, pull_number: job.pr });
   if (pr.state !== "open") return null;
-  return { ...reviewJobFor(pr, REVIEW_COMMAND_ACTION, "issue_comment", job.deliveryId, job.installationId), commentId: job.commentId };
+  return { ...reviewJobFor(pr, REVIEW_COMMAND_ACTION, "issue_comment", job.deliveryId, job.installationId), commentId: job.commentId, requestedBy: job.author };
 }
 
 /** 👀 on the comment that asked for a review: it was taken. Needs Issues: write. */
