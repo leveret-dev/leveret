@@ -1643,7 +1643,7 @@ describe("runReview with a scripted harness", () => {
     expect(harness.opened).toHaveLength(2 + 2 * LENS_NAMES.length + 1);
     // without select and prewalk routes both steps run on the default harness's small model, not on a lens's route
     expect(harness.opened.filter((options) => options.model === "haiku")).toHaveLength(2 + LENS_NAMES.length);
-    expect(result.run_configuration.discovery.lenses[0].prewalk.route).toEqual({ harness: "claude", model: "haiku", effort: "low", effectiveEffort: "low", strategy: "failover", member: 0 });
+    expect(result.run_configuration.discovery.lenses[0].prewalk.route).toEqual({ harness: "claude", model: "haiku", effort: "medium", effectiveEffort: "medium", strategy: "failover", member: 0 });
     expect(result.run_configuration.discovery.selection).toMatchObject({ status: "failed", route: { model: "haiku" }, error: expect.stringContaining("selection crashed") });
     expect(result.run_configuration.discovery.lenses).toHaveLength(LENS_NAMES.length);
     expect(result.report).toEqual([]);
