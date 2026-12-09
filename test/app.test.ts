@@ -4,7 +4,7 @@ import { renderInline, renderWalkthrough } from "../src/app/render.js";
 import { MAX_BODY_BYTES, preBodyReject, readCappedBody, routeEvent, verifySignature } from "../src/app/webhook.js";
 import type { ScanResult } from "../src/findings.js";
 import type { VerifyOutput } from "../src/app/render.js";
-import { appAccess } from "../src/app/github.js";
+import { appAccess, postReview } from "../src/app/github.js";
 
 // App layer: GitHub plumbing only. The pure parts — signature check, event
 // routing, report rendering — are what these tests pin; API calls stay thin.
@@ -178,6 +178,23 @@ describe("rendering", () => {
     const fallback = renderWalkthrough(layoutOutput, scanResult, scope, false);
     expect(fallback).toContain("### Actionable findings (2)\n\n- 🔴 **Critical** — `a.ts:3`: big thing\n\n  e1\n");
     expect(fallback).toContain("- 🟡 **Minor** — `b.ts:5`: minor thing");
+  });
+
+  it("posts the summary that lists the findings when GitHub rejects the inline comments", async () => {
+    const bodies: { body: string; inline: number }[] = [];
+    const octokit = { rest: { pulls: { createReview: async (req: { body: string; comments?: unknown[] }) => {
+      bodies.push({ body: req.body, inline: req.comments?.length ?? 0 });
+      if (req.comments) throw new Error("Unprocessable Entity: line must be part of the diff");
+      return { data: { id: 9 } };
+    } } } };
+    const access = { octokit: async () => octokit, botLogin: async () => "leveret-ai[bot]", token: async () => "t" } as never;
+    const result = await postReview(access, "o/r", 7, "2".repeat(40), (posted) => renderWalkthrough(layoutOutput, scanResult, scope, posted), renderInline(layoutOutput));
+    expect(result).toMatchObject({ id: 9, inline: false });
+    expect(bodies).toHaveLength(2);
+    expect(bodies[0]!.inline).toBe(2);
+    expect(bodies[0]!.body).not.toContain("### Actionable findings");
+    expect(bodies[1]!.inline).toBe(0);
+    expect(bodies[1]!.body).toContain("### Actionable findings (2)");
   });
 
   it("shows actionable findings, collapses nits, out-of-diff findings, reminders and details, and lists each finding once", () => {
