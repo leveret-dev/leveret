@@ -142,13 +142,13 @@ describe("change evidence", () => {
 });
 
 describe("change evidence against the head's own attributes", () => {
-  it("keeps the hunks of text files the head marks -diff or binary, and real binaries out of them", async () => {
+  it.each(["sha1", "sha256"])("keeps the hunks of text files the head marks -diff or binary, and real binaries out of them (%s)", async (format) => {
     const outer = mkdtempSync(join(tmpdir(), "leveret-change-evidence-attrs-"));
     const dir = join(outer, "repo");
     mkdirSync(dir);
     const run = (args: string[]) => execFileSync("git", args, { cwd: dir, env, encoding: "utf8" }).trim();
     try {
-      run(["init", "-b", "main"]);
+      run(["init", "-b", "main", `--object-format=${format}`]);
       for (const name of ["app.js", "lib.js"]) writeFileSync(join(dir, name), "const a = 1;\n");
       writeFileSync(join(dir, "real.bin"), Buffer.from([0, 1, 2, 3]));
       run(["add", "--", "."]);
