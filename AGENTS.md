@@ -31,8 +31,8 @@ Every review bot (Codex reads this section natively) applies these rules to a pu
 - **Direct to `main`:** documentation-only and dev-only changes (such as `**/*.md`, `docs/**`,
   `AGENTS.md`, and research notes) do not need a pull request; push them straight to `main`
   (from a linked worktree, then fast-forward the primary checkout).
-- **Leveret reviews automatically.** Look for `leveret-ai[bot]` on the current head and triage its
-  findings like Codex findings. No review request or quota check is needed.
+- **Request Leveret on demand.** Once CI is green, post a top-level comment containing only
+  `@leveret-ai review`. Check the reviewed commit and triage findings like Codex findings.
 - **Merge PRs when ready:** squash-merge pull requests automatically as soon as they are ready.
   A PR is ready when CI is green, `pr-review-round` has been run and recorded, at least Codex
   (and preferably CodeRabbit as well) has reviewed the current head, and all valid findings
