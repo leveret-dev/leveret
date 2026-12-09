@@ -31,8 +31,9 @@ const warn = (message: string, fields: Record<string, unknown>, error?: unknown)
 };
 
 /**
- * Accepted jobs survive a restart or a crash: each is written under `dir`, which only this server uses, before it
- * runs and removed when it ends, failed or not, so a start re-runs only what a previous process left unfinished.
+ * Accepted jobs survive a restart or a crash: each is written under `dir`, this server's own (a stopped blue/green
+ * peer only moves entries in), before it runs and removed when it ends, failed or not, so a start re-runs only what
+ * a previous process left unfinished.
  */
 export function jobQueue(dir: string, run: (entry: JournalEntry) => Promise<void>): JobQueue {
   const running = new Set<Promise<void>>();

@@ -133,6 +133,19 @@ describe("jobQueue", () => {
     expect(ran.sort()).toEqual([6, 7]);
   });
 
+  it("leaves the cut-short writes of its own deliveries to them", async () => {
+    const gate = deferred();
+    const queue = jobQueue(dir, () => gate.promise);
+    await queue.accept(job(1));
+    // the queue's own delivery in the middle of a write (named as accept names it): a SIGHUP resume must not delete it
+    const [name] = await entries();
+    await writeFile(join(dir, `${name!}.tmp`), "{}");
+    expect(await queue.resume()).toBe(0);
+    expect((await readdir(dir)).sort()).toEqual([name, `${name!}.tmp`]);
+    gate.resolve();
+    await queue.drain();
+  });
+
   it("drains only once the journal writes in flight are on disk", async () => {
     const queue = jobQueue(dir, async () => {});
     const accepted = queue.accept(job(3));

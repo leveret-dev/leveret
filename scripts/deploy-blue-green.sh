@@ -41,7 +41,7 @@ done
 
 echo "deploy: switching the public endpoint to port $idle"
 tailscale funnel --bg "$idle"
-# only the live instance starts at boot: two starting together would both resume the same jobs
+# only the live instance starts at boot: an idle one running would also block the next deploy
 systemctl enable --quiet "leveret@$idle"
 systemctl disable --quiet "leveret@$live"
 # its running reviews finish; the unit's ExecStopPost (handover-journal.sh) then hands what it journaled to the live one

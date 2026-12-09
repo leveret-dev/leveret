@@ -849,7 +849,9 @@ checks that it answers, points the public endpoint at it, then drains the live o
 is refused and no review waits for the deploy. `scripts/deploy-blue-green.sh [git-ref]` (default
 `origin/main`) does this on the host, as root. The live instance is the one the Tailscale Funnel
 points at. If the new instance does not answer within about a minute, the script stops it and
-the live one stays. It refuses to rebuild an instance still draining from the previous deploy.
+the live one stays. It refuses to rebuild an instance still draining from the previous deploy. It builds only the
+checkout: a ref that changes the harness image (`container/`, `npm run container:build`) or the
+tools volume needs them built by hand first, since both instances share them.
 
 Each instance runs from its own checkout, `/opt/leveret-<port>`, so a build never changes the
 code under a running review. Both share `$LEVERET_DATA`:
