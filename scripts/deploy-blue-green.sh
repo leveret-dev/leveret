@@ -13,6 +13,8 @@ if ! mkdir "$lock" 2>/dev/null; then
   exit 1
 fi
 trap 'rmdir "$lock"' EXIT
+# sh runs no EXIT trap when a signal kills it: exit instead, so an interrupted deploy releases the lock
+trap 'exit 130' INT TERM HUP
 # the live instance is the one the public endpoint points at
 live=$(tailscale funnel status | sed -n 's/.*127\.0\.0\.1:\(809[01]\).*/\1/p' | head -n 1)
 case $live in
@@ -49,7 +51,12 @@ done
 # the new instance starts at boot before the endpoint points at it, the old one stops starting once it no longer does
 systemctl enable --quiet "leveret@$idle"
 echo "deploy: switching the public endpoint to port $idle"
-tailscale funnel --bg "$idle"
+if ! tailscale funnel --bg "$idle"; then
+  echo "deploy: switching the public endpoint failed; leveret@$live stays live" >&2
+  systemctl disable --quiet "leveret@$idle"
+  systemctl stop "leveret@$idle"
+  exit 1
+fi
 systemctl disable --quiet "leveret@$live"
 # its running reviews finish; its unit's ExecStopPost (handover-journal.sh) then hands what it journaled to the live one
 echo "deploy: draining leveret@$live"

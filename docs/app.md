@@ -867,8 +867,8 @@ code under a running review. Both share `$LEVERET_DATA`:
 - Each instance keeps its own journal, `jobs/<port>/`, so neither reads or deletes the other's
   entries. `scripts/handover-journal.sh` moves unfinished jobs from a stopped instance to the
   other. When an instance stops while its peer runs, the unit's `ExecStopPost` moves the jobs
-  that arrived while it drained, or that a kill cut short, into the peer's journal, and sends the
-  peer's main process `SIGHUP`, which runs them. When an instance starts while its peer is
+  that arrived while it drained, or that a kill cut short, into the peer's journal. Once the peer
+  answers on its port, the script sends its main process `SIGHUP`, which runs them. When an instance starts while its peer is
   stopped, `ExecStartPre` first takes over the peer's journal, so jobs a power loss left behind
   are not lost. The script reads `$LEVERET_DATA`, or the server's own default `~/.leveret-app`.
 - Each container carries a label naming the process that started it and the boot it ran in. A

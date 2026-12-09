@@ -10,7 +10,7 @@ Describe 'scripts/deploy-blue-green.sh'
       printf '#!/bin/sh\necho "%s $*" >> "%s/calls"\n' "$name" "$fake" > "$fake/bin/$name"
     done
     # the Funnel points at the port in $fake/live; `funnel --bg` is only logged
-    printf '#!/bin/sh\necho "tailscale $*" >> "%s/calls"\n[ "$2" = status ] && printf "https://leveret.example.ts.net (Funnel on)\\n|-- / proxy http://127.0.0.1:%%s\\n" "$(cat "%s/live")"\nexit 0\n' "$fake" "$fake" > "$fake/bin/tailscale"
+    printf '#!/bin/sh\necho "tailscale $*" >> "%s/calls"\n[ "$2" = --bg ] && [ -e "%s/funnelfail" ] && exit 1\n[ "$2" = status ] && printf "https://leveret.example.ts.net (Funnel on)\\n|-- / proxy http://127.0.0.1:%%s\\n" "$(cat "%s/live")"\nexit 0\n' "$fake" "$fake" "$fake" > "$fake/bin/tailscale"
     # systemctl reports the idle instance's state from $fake/state
     printf '#!/bin/sh\necho "systemctl $*" >> "%s/calls"\n[ "$1" = is-active ] && cat "%s/state"\nexit 0\n' "$fake" "$fake" > "$fake/bin/systemctl"
     # only the port named in $fake/healthy answers
@@ -61,6 +61,18 @@ systemctl stop --no-block leveret@8090"
     The error should include 'leveret@8090 failed its health check; leveret@8091 stays live'
     The contents of file "$fake/calls" should include 'systemctl stop leveret@8090'
     The contents of file "$fake/calls" should not include 'funnel --bg'
+  End
+
+  It 'keeps the live instance when the endpoint switch fails'
+    echo 8091 > "$fake/healthy"
+    : > "$fake/funnelfail"
+    When run deploy
+    The status should equal 1
+    The output should include 'switching the public endpoint to port 8091'
+    The error should include 'switching the public endpoint failed; leveret@8090 stays live'
+    The contents of file "$fake/calls" should include 'systemctl disable --quiet leveret@8091
+systemctl stop leveret@8091'
+    The contents of file "$fake/calls" should not include 'leveret@8090'
   End
 
   It 'refuses to rebuild an instance that is still draining'

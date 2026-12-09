@@ -12,8 +12,9 @@ case $port in
   8091) peer=8090 ;;
   *) echo "handover: port $port is neither 8090 nor 8091" >&2; exit 1 ;;
 esac
-# the server's own default when the environment names no data directory
-jobs=${LEVERET_DATA:-$HOME/.leveret-app}/jobs
+# the server's own default when the environment names no data directory (systemd sets no HOME without User=)
+home=${HOME:-$(getent passwd "$(id -u)" | cut -d: -f6)}
+jobs=${LEVERET_DATA:-$home/.leveret-app}/jobs
 state=$(systemctl is-active "leveret@$peer" || true)
 case $2 in
   start) case $state in inactive|failed|unknown) from=$peer to=$port ;; *) exit 0 ;; esac ;;
@@ -26,6 +27,17 @@ set -- "$jobs/$from"/*.json
 # shellcheck disable=SC2174 # jobs/ exists: only the receiving instance's own directory may be missing
 mkdir -p -m 700 "$jobs/$to"
 mv "$@" "$jobs/$to/"
-# a starting instance resumes them itself; a running one on SIGHUP, to its main process only, as a runner that gets
-# SIGHUP stops its review
-[ "$to" = "$port" ] || systemctl kill --kill-whom=main --signal=SIGHUP "leveret@$to.service"
+# a starting instance resumes them itself
+[ "$to" != "$port" ] || exit 0
+# a running one on SIGHUP, once it answers: a peer still loading has no handler yet and would die of the signal
+tries=0
+until curl -fsS -m 2 -o /dev/null "http://127.0.0.1:$to/"; do
+  tries=$((tries + 1))
+  if [ "$tries" -ge 60 ]; then
+    echo "handover: leveret@$to does not answer; its next start runs the jobs moved to it" >&2
+    exit 0
+  fi
+  sleep 1
+done
+# to its main process only: a runner that gets SIGHUP stops its review
+systemctl kill --kill-whom=main --signal=SIGHUP "leveret@$to.service"
