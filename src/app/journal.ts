@@ -37,6 +37,7 @@ const warn = (message: string, fields: Record<string, unknown>, error?: unknown)
 export function jobQueue(dir: string, run: (entry: JournalEntry) => Promise<void>): JobQueue {
   const running = new Set<Promise<void>>();
   let draining = false;
+  let resuming: Promise<number> | undefined;
   const file = (id: string): string => join(dir, `${id}.json`);
   // written whole or not at all: a crash mid-write leaves only a .tmp file, never a half entry
   const write = async (entry: JournalEntry): Promise<void> => {
@@ -58,57 +59,66 @@ export function jobQueue(dir: string, run: (entry: JournalEntry) => Promise<void
       await write(entry);
       if (!draining) start(entry);
     },
-    async resume() {
-      const names = await readdir(dir).catch((error: NodeJS.ErrnoException) => {
-        if (error.code === "ENOENT") return [];
-        throw error;
-      });
-      let resumed = 0;
-      for (const name of names) {
-        if (draining) break;
-        const path = join(dir, name);
-        // one entry's trouble never keeps the server from starting or the other entries from resuming
-        try {
-          // a write a crash cut short: the delivery it held was never acknowledged
-          if (name.endsWith(".json.tmp")) {
-            await rm(path, { force: true });
-            continue;
-          }
-          if (!name.endsWith(".json")) continue;
-          // a read error may pass: the entry stays for the next start
-          const text = await readFile(path, "utf8");
-          let entry: JournalEntry;
-          try {
-            entry = JSON.parse(text) as JournalEntry;
-            if (entry?.id !== name.slice(0, -".json".length) || typeof entry.job?.kind !== "string") throw new Error("not a journal entry");
-          } catch (error) {
-            // it can never run, and it may hold a token
-            warn("unreadable journal entry removed", { file: name }, error);
-            await rm(path, { force: true });
-            continue;
-          }
-          const attempts = (entry.attempts ?? 0) + 1;
-          if (attempts > MAX_ATTEMPTS) {
-            warn("journal entry dropped: the process ended during each of its resumes", { job: entry.id, kind: entry.job.kind, repo: entry.job.repo, pr: entry.job.pr, resumes: entry.attempts });
-            await rm(path, { force: true });
-            continue;
-          }
-          entry = { ...entry, attempts };
-          await write(entry);
-          start(entry);
-          resumed += 1;
-        } catch (error) {
-          warn("journal entry not resumed", { file: name }, error);
-        }
-      }
-      return resumed;
+    resume() {
+      resuming = resumeAll();
+      return resuming;
     },
     async drain() {
       draining = true;
-      // a resume already past its draining check can still start one job
-      while (running.size > 0) await Promise.allSettled([...running]);
+      // a resume in progress may still start a job: wait for it, then for every job it started
+      await resuming?.catch(() => {});
+      await Promise.allSettled([...running]);
     },
   };
+
+  async function resumeAll(): Promise<number> {
+    const names = await readdir(dir).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT") return [];
+      throw error;
+    });
+    let resumed = 0;
+    for (const name of names) {
+      if (draining) break;
+      const path = join(dir, name);
+      // one entry's trouble never keeps the server from starting or the other entries from resuming
+      try {
+        // a write a crash cut short: the delivery it held was never acknowledged
+        if (name.endsWith(".json.tmp")) {
+          await rm(path, { force: true });
+          continue;
+        }
+        if (!name.endsWith(".json")) continue;
+        // a read error may pass: the entry stays for the next start (shortcut: one that never passes stays
+        // forever, warned at each start; count read failures as attempts if that ever happens)
+        const text = await readFile(path, "utf8");
+        let entry: JournalEntry;
+        try {
+          entry = JSON.parse(text) as JournalEntry;
+          if (entry?.id !== name.slice(0, -".json".length) || typeof entry.job?.kind !== "string") throw new Error("not a journal entry");
+        } catch (error) {
+          // it can never run, and it may hold a token
+          warn("unreadable journal entry removed", { file: name }, error);
+          await rm(path, { force: true });
+          continue;
+        }
+        const attempts = (entry.attempts ?? 0) + 1;
+        if (attempts > MAX_ATTEMPTS) {
+          warn("journal entry dropped: the process ended during each of its resumes", { job: entry.id, kind: entry.job.kind, repo: entry.job.repo, pr: entry.job.pr, resumes: entry.attempts });
+          await rm(path, { force: true });
+          continue;
+        }
+        // a stop mid-resume leaves the rest, attempts untouched, for the next process
+        if (draining) break;
+        entry = { ...entry, attempts };
+        await write(entry);
+        start(entry);
+        resumed += 1;
+      } catch (error) {
+        warn("journal entry handling failed", { file: name }, error);
+      }
+    }
+    return resumed;
+  }
 }
 
 /** Acknowledges a delivery once its job is journaled: neither GitHub nor the relay retries one that failed. */

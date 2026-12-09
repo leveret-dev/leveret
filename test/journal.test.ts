@@ -100,6 +100,20 @@ describe("jobQueue", () => {
     expect(await entries()).toEqual([]);
   });
 
+  it("a stop during a resume waits for it, and the jobs it did not start keep their attempts", async () => {
+    await jobQueue(dir, () => new Promise(() => {})).accept(job(4));
+    const ran: number[] = [];
+    const queue = jobQueue(dir, async ({ job: j }) => { ran.push(j.pr); });
+    let resumed = false;
+    const resume = queue.resume().then(() => { resumed = true; });
+    await queue.drain();
+    expect(resumed).toBe(true);
+    await resume;
+    expect(ran).toEqual([]);
+    const [name] = await entries();
+    expect(JSON.parse(await readFile(join(dir, name!), "utf8")).attempts).toBeUndefined();
+  });
+
   it("resumes nothing when the journal does not exist yet", async () => {
     expect(await jobQueue(join(dir, "missing"), async () => {}).resume()).toBe(0);
   });
