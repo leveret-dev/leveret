@@ -849,7 +849,8 @@ checks that it answers, points the public endpoint at it, then drains the live o
 is refused and no review waits for the deploy. `scripts/deploy-blue-green.sh [git-ref]` (default
 `origin/main`) does this on the host, as root. The live instance is the one the Tailscale Funnel
 points at. If the new instance does not answer within about a minute, the script stops it and
-the live one stays. It refuses to rebuild an instance still draining from the previous deploy. It builds only the
+the live one stays. It refuses to rebuild an instance still draining from the previous deploy,
+and to run while another deploy holds its lock, `/run/leveret-deploy.lock`. It builds only the
 checkout: a ref that changes the harness image (`container/`, `npm run container:build`) or the
 tools volume needs them built by hand first, since both instances share them.
 
@@ -863,12 +864,17 @@ code under a running review. Both share `$LEVERET_DATA`:
 - Each audit run has a directory of its own, named by its run id.
 - `learn-feed.jsonl` takes one appended line per write.
 - `pool-state.json` is already shared by every runner process, under a lock file.
-- Each instance keeps its own journal, `jobs/<port>/`. When an instance stops while the other is
-  live, the unit's `ExecStopPost` (`scripts/handover-journal.sh`) moves its unfinished jobs (those
-  that arrived while it drained, or that a kill cut short) into the live instance's journal and
-  sends that instance's main process `SIGHUP`, which runs them.
-- A start removes only containers whose owner process is gone, so neither instance removes the
-  other's.
+- Each instance keeps its own journal, `jobs/<port>/`, so neither reads or deletes the other's
+  entries. `scripts/handover-journal.sh` moves unfinished jobs from a stopped instance to the
+  other. When an instance stops while its peer runs, the unit's `ExecStopPost` moves the jobs
+  that arrived while it drained, or that a kill cut short, into the peer's journal, and sends the
+  peer's main process `SIGHUP`, which runs them. When an instance starts while its peer is
+  stopped, `ExecStartPre` first takes over the peer's journal, so jobs a power loss left behind
+  are not lost. The script reads `$LEVERET_DATA`, or the server's own default `~/.leveret-app`.
+- Each container carries a label naming the process that started it and the boot it ran in. A
+  start removes only containers whose owner process is gone, or that an earlier boot left, so
+  neither instance removes the other's. Owner processes are compared by pid, so both instances
+  must run in the same pid namespace (the case under one systemd).
 
 `server.port` must not be set in `config.yml`: each instance takes its port from the unit. The
 runner command names the instance's checkout, so it moves out of `config.yml` (`runner.command`)
@@ -894,7 +900,8 @@ EnvironmentFile=/etc/leveret/env
 EnvironmentFile=/etc/leveret/env.%i
 Environment=PORT=%i
 ExecStart=/usr/bin/node /opt/leveret-%i/dist/app/server.js
-ExecStopPost=-/bin/sh /opt/leveret-%i/scripts/handover-journal.sh %i
+ExecStartPre=/bin/sh /opt/leveret-%i/scripts/handover-journal.sh %i start
+ExecStopPost=-/bin/sh /opt/leveret-%i/scripts/handover-journal.sh %i stop
 Restart=on-failure
 RestartSec=5
 KillMode=mixed
@@ -921,6 +928,10 @@ To move from `leveret.service`:
 Containers started before this version carry no owner label, so no start removes them; after
 the move, remove any left over by hand (`docker ps -a --filter name=^leveret-`). Only the live
 instance is enabled for boot (the script moves it at each deploy).
+
+A ref older than this version has neither the per-port journal nor the handover script, so it
+cannot run under this unit: rolling back across this change means moving back to
+`leveret.service` by reversing the steps above.
 
 ### Review cache
 

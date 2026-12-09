@@ -6,6 +6,13 @@ set -eu
 
 ref=${1:-origin/main}
 root=${LEVERET_INSTALL_ROOT:-/opt}
+# one deploy at a time: two would both pick the same idle instance (a lock left by a killed deploy goes at reboot)
+lock=${LEVERET_DEPLOY_LOCK:-/run/leveret-deploy.lock}
+if ! mkdir "$lock" 2>/dev/null; then
+  echo "deploy: another deploy holds $lock; remove it if none runs" >&2
+  exit 1
+fi
+trap 'rmdir "$lock"' EXIT
 # the live instance is the one the public endpoint points at
 live=$(tailscale funnel status | sed -n 's/.*127\.0\.0\.1:\(809[01]\).*/\1/p' | head -n 1)
 case $live in
@@ -39,11 +46,11 @@ until curl -fsS -m 2 -o /dev/null "http://127.0.0.1:$idle/"; do
   sleep 1
 done
 
+# the new instance starts at boot before the endpoint points at it, the old one stops starting once it no longer does
+systemctl enable --quiet "leveret@$idle"
 echo "deploy: switching the public endpoint to port $idle"
 tailscale funnel --bg "$idle"
-# only the live instance starts at boot: an idle one running would also block the next deploy
-systemctl enable --quiet "leveret@$idle"
 systemctl disable --quiet "leveret@$live"
-# its running reviews finish; the unit's ExecStopPost (handover-journal.sh) then hands what it journaled to the live one
+# its running reviews finish; its unit's ExecStopPost (handover-journal.sh) then hands what it journaled to the live one
 echo "deploy: draining leveret@$live"
 systemctl stop --no-block "leveret@$live"

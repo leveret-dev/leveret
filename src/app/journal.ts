@@ -121,8 +121,9 @@ export function jobQueue(dir: string, run: (entry: JournalEntry) => Promise<void
         // a stop mid-resume leaves the rest, attempts untouched, for the next process
         if (draining) break;
         entry = { ...entry, attempts };
-        seen.add(entry.id);
+        // seen once on disk: a failed write leaves the entry to the next resume (resumes run one at a time)
         await write(entry);
+        seen.add(entry.id);
         start(entry);
         resumed += 1;
       } catch (error) {

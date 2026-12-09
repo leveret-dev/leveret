@@ -11,9 +11,9 @@ import type { Job } from "../src/app/webhook.js";
 // #177: an accepted job survives a restart, and a stop lets running jobs finish.
 
 let dir: string;
-const boot = readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim();
+const boot = ((): string => { try { return readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim(); } catch { return ""; } })();
 // a pid no process can have: the owner of a server that died
-const dead = Number(readFileSync("/proc/sys/kernel/pid_max", "utf8")) + 1;
+const dead = 2 ** 30;
 beforeEach(async () => { dir = await mkdtemp(join(tmpdir(), "leveret-journal-")); });
 afterEach(async () => { vi.unstubAllEnvs(); await rm(dir, { recursive: true, force: true }); });
 

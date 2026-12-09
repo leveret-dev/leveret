@@ -20,7 +20,7 @@ Describe 'scripts/deploy-blue-green.sh'
     echo 8090 > "$fake/live"
   }
   cleanup() { rm -rf "$fake"; }
-  deploy() { env PATH="$fake/bin:$PATH" LEVERET_INSTALL_ROOT="$fake" /bin/sh scripts/deploy-blue-green.sh "$@"; }
+  deploy() { env PATH="$fake/bin:$PATH" LEVERET_INSTALL_ROOT="$fake" LEVERET_DEPLOY_LOCK="$fake/lock" /bin/sh scripts/deploy-blue-green.sh "$@"; }
   BeforeEach 'setup'
   AfterEach 'cleanup'
 
@@ -29,6 +29,7 @@ Describe 'scripts/deploy-blue-green.sh'
     When run deploy v1.2.3
     The status should be success
     The output should include 'switching the public endpoint to port 8091'
+    The path "$fake/lock" should not be exist
     The contents of file "$fake/calls" should equal "tailscale funnel status
 systemctl is-active leveret@8091
 git -C $fake/leveret-8091 fetch --quiet origin
@@ -37,8 +38,8 @@ npm ci --silent
 npm run -s build
 systemctl start leveret@8091
 curl -fsS -m 2 -o /dev/null http://127.0.0.1:8091/
-tailscale funnel --bg 8091
 systemctl enable --quiet leveret@8091
+tailscale funnel --bg 8091
 systemctl disable --quiet leveret@8090
 systemctl stop --no-block leveret@8090"
   End
@@ -68,6 +69,14 @@ systemctl stop --no-block leveret@8090"
     The status should equal 1
     The error should include 'leveret@8091 is deactivating'
     The contents of file "$fake/calls" should not include 'git'
+  End
+
+  It 'refuses while another deploy runs'
+    mkdir "$fake/lock"
+    When run deploy
+    The status should equal 1
+    The error should include 'another deploy holds'
+    The path "$fake/calls" should not be exist
   End
 
   It 'refuses when the Funnel points elsewhere'
