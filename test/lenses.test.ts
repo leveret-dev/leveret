@@ -362,6 +362,10 @@ describe("re-review of a later push", () => {
     expect(probed).toEqual(["probe-M2-M2"]);
     expect(prompts.get("probe-M2-M2")).not.toContain("title M1");
     expect(result.findings.report.map((item) => item.title)).toEqual(["Reopened: injection"]);
-    expect(result.previous).toEqual({ findings: previous, verdicts: [{ lens: "local-logic", id: "P1", verdict: "not fixed", evidence: "still <=" }] });
+    // the record keeps no thread text
+    expect(result.previous).toEqual({
+      findings: previous.map(({ id, threadId, state, lenses }) => ({ id, threadId, state, lenses })),
+      verdicts: [{ lens: "local-logic", threadId: "T1", state: "open", id: "P1", verdict: "not fixed", evidence: "still <=" }],
+    });
   });
 });

@@ -1666,6 +1666,7 @@ describe("runReview with a scripted harness", () => {
     const previousFile = join(dir, "previous.json");
     writeFileSync(previousFile, JSON.stringify([
       { threadId: "T1", state: "open", path: "src/app.js", line: 3, originalLine: 3, finding: "**[major]** Off by one", lenses: ["local-logic"], replies: [{ author: "author", body: "fixed in the next push" }] },
+      { threadId: "T2", state: "rejected", path: "src/app.js", line: 5, originalLine: 5, finding: "**[major]** Injection", lenses: ["security"], replies: [{ author: "author", body: "PRIVATE-REPLY-TEXT" }] },
     ]));
     let selectPrompt = "";
     let verifyPrompt = "";
@@ -1681,7 +1682,8 @@ describe("runReview with a scripted harness", () => {
       } else if (lens) {
         lensPrompts.set(lens, turn.prompt);
         // the lens owning P1 must judge it
-        const verdicts = lens === "local-logic" ? [{ id: "P1", verdict: "fixed", evidence: "src/app.js:3 now loops to <" }] : [];
+        const verdicts = lens === "local-logic" ? [{ id: "P1", verdict: "fixed", evidence: "src/app.js:3 now loops to <" }]
+          : lens === "security" ? [{ id: "P2", verdict: "rejection holds", evidence: "trusted input" }] : [];
         if (lens === "local-logic") expect((await turn.call("leveret_submit_phase", { candidates: [], report: "r" })).text).toContain("no verdict for P1");
         const reply = await turn.call("leveret_submit_phase", { candidates: [], report: "r", ...(verdicts.length ? { previous: verdicts } : {}) });
         if (reply.isError) throw new Error(reply.text);
@@ -1708,11 +1710,20 @@ describe("runReview with a scripted harness", () => {
     expect([...lensPrompts.keys()].sort()).toEqual(["claims-vs-code", "local-logic", "project-rules", "security"]);
     expect(lensPrompts.get("local-logic")).toContain(LENS_SET.previous);
     expect(lensPrompts.get("local-logic")).toContain("fixed in the next push");
-    expect(lensPrompts.get("security")).not.toContain(LENS_SET.previous);
+    expect(lensPrompts.get("claims-vs-code")).not.toContain(LENS_SET.previous);
     // the verifier resolving the thread sees the lens's verdict on it
     expect(verifyPrompt).toContain("## The lenses' verdicts on their previous findings");
     expect(verifyPrompt).toMatch(/"threadId": "T1",\s*"lens": "local-logic",\s*"verdict": "fixed"/);
-    expect(result.run_configuration.discovery.previous.verdicts).toEqual([{ lens: "local-logic", id: "P1", verdict: "fixed", evidence: "src/app.js:3 now loops to <" }]);
+    // a rejected thread is not the verifier's to resolve
+    expect(verifyPrompt).not.toContain('"threadId": "T2"');
+    expect(result.run_configuration.discovery.previous.verdicts).toEqual([
+      { lens: "local-logic", threadId: "T1", state: "open", id: "P1", verdict: "fixed", evidence: "src/app.js:3 now loops to <" },
+      { lens: "security", threadId: "T2", state: "rejected", id: "P2", verdict: "rejection holds", evidence: "trusted input" },
+    ]);
+    // thread text reaches the lens prompts, never the output
+    expect(lensPrompts.get("security")).toContain("PRIVATE-REPLY-TEXT");
+    expect(output).not.toContain("PRIVATE-REPLY-TEXT");
+    expect(output).not.toContain("**[major]** Off by one");
     expect(result.resolutions).toEqual([{ threadId: "T1", status: "resolved", note: "fixed" }]);
   });
 

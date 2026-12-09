@@ -81,8 +81,6 @@ async function interdiff(old: Map<string, string>, now: Map<string, string>, pat
     let left = MAX_INTERDIFF_BYTES;
     for (const path of paths) {
       const status = now.has(path) ? (old.has(path) ? "changed" : "new to the pull request") : "no longer in the pull request";
-      // past the budget, each remaining file is still named, so none drops out of the review unseen
-      if (left === 0) { omitted.push(`- ${JSON.stringify(path)} (${status})`); continue; }
       await writeFile(join(dir, "reviewed"), old.get(path) ?? "");
       await writeFile(join(dir, "current"), now.get(path) ?? "");
       const result = await run("git", ["diff", "--no-index", "--no-color", "--no-ext-diff", "reviewed", "current"], dir, { timeoutMs: GIT_TIMEOUT_MS, maxBuffer: 64 * 1024 * 1024 });
@@ -91,6 +89,8 @@ async function interdiff(old: Map<string, string>, now: Map<string, string>, pat
       const body = result.stdout.split("\n").slice(4).join("\n");
       // a line of the PR's diff added or dropped (`++x`, `-+x`), not its context or headers moving (`+ x`, `+@@`)
       lines += changedLines(body.split("\n").filter((line) => /^[+-]/.test(line)).map((line) => line.slice(1)).join("\n"));
+      // past the budget, each remaining file is still counted and named, so none drops out of the review unseen
+      if (left === 0) { omitted.push(`- ${JSON.stringify(path)} (${status})`); continue; }
       // a path is checkout content: quoted, it cannot add lines to the prompt
       const part = `### ${JSON.stringify(path)} (${status})\n${body}`;
       const bytes = Buffer.byteLength(part);

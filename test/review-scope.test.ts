@@ -204,6 +204,8 @@ describe("reviewScope", () => {
     expect(scope.interdiff).toContain("(interdiff truncated at 262144 bytes)");
     expect(scope.interdiff).toContain('### Files past the interdiff size limit');
     expect(scope.interdiff).toContain('- "small.ts" (new to the pull request)');
+    // a file past the limit still counts toward a full review: its one line with the 4000 and the dropped one
+    expect(scope.lines).toEqual({ reviewed: 1, since_review: 4002 });
     // a file that left the pull request comes first, where the limit cannot crowd its removed change out
     expect(scope.interdiff.startsWith('### "zgone.ts" (no longer in the pull request)\n')).toBe(true);
     expect(scope.interdiff).toContain("-+gone");
