@@ -1428,8 +1428,8 @@ export interface ReviewOptions {
   audit?: AuditWriter;
   /** Replaces the harness adapters (tests). */
   factory?: HarnessFactory;
-  /** Replaces container runtime calls (tests). */
-  container?: { runtime?: ContainerRuntime; start?: typeof startContainer; clis?: typeof latestClis; limits?: typeof effectiveLimits; toolchains?: typeof availableToolchains; serena?: typeof connectSerenaContainer };
+  /** Replaces container runtime calls (tests); `engines` limits the host's scan to those engine ids, each a container run. */
+  container?: { runtime?: ContainerRuntime; start?: typeof startContainer; clis?: typeof latestClis; limits?: typeof effectiveLimits; toolchains?: typeof availableToolchains; serena?: typeof connectSerenaContainer; engines?: string[] };
   write?: (text: string) => void;
 }
 
@@ -1515,6 +1515,7 @@ export async function runReview(options: ReviewOptions): Promise<void> {
               rulesRoot: trusted.root,
               memoryRepo: trusted.root,
               runtime: containerRuntime,
+              ...(options.container?.engines ? { engines: options.container.engines } : {}),
               // custom engines run on the host in the reviewed checkout, so a relative command runs the head's file
               allowCustomEngines: false,
             }),
