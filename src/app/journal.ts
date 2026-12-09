@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import type { Server, ServerResponse } from "node:http";
 import { join } from "node:path";
 import { formatLine } from "./log.js";
 import type { Job } from "./webhook.js";
@@ -9,6 +10,8 @@ export interface JournalEntry {
   id: string;
   job: Job;
   token?: string;
+  /** how many processes started it before this one and died before it ended */
+  attempts?: number;
 }
 
 export interface JobQueue {
@@ -19,6 +22,9 @@ export interface JobQueue {
   /** Starts no further job and resolves when the running ones have ended; jobs accepted meanwhile stay journaled. */
   drain(): Promise<void>;
 }
+
+/** A job that took down this many processes is dropped instead of crashing the next one too. */
+export const MAX_ATTEMPTS = 3;
 
 const warn = (message: string, fields: Record<string, unknown>, error?: unknown): void => {
   process.stderr.write(`${formatLine("warn", message, { component: "app", ...fields }, error === undefined ? {} : { err: error })}\n`);
@@ -32,9 +38,14 @@ export function jobQueue(dir: string, run: (entry: JournalEntry) => Promise<void
   const running = new Set<Promise<void>>();
   let draining = false;
   const file = (id: string): string => join(dir, `${id}.json`);
+  // written whole or not at all: a crash mid-write leaves only a .tmp file, never a half entry
+  const write = async (entry: JournalEntry): Promise<void> => {
+    await writeFile(`${file(entry.id)}.tmp`, JSON.stringify(entry), { mode: 0o600 });
+    await rename(`${file(entry.id)}.tmp`, file(entry.id));
+  };
   const start = (entry: JournalEntry): void => {
-    // the job reports its own failure; the journal only records that it ended
-    const ended = run(entry).catch(() => {})
+    // the job reports its own failure, a synchronous throw included; the journal only records that it ended
+    const ended = Promise.resolve().then(() => run(entry)).catch(() => {})
       .then(() => rm(file(entry.id), { force: true }))
       .catch((error: unknown) => warn("journal entry removal failed", { job: entry.id }, error))
       .finally(() => running.delete(ended));
@@ -44,9 +55,7 @@ export function jobQueue(dir: string, run: (entry: JournalEntry) => Promise<void
     async accept(job, token) {
       const entry: JournalEntry = { id: randomUUID(), job, ...(token ? { token } : {}) };
       await mkdir(dir, { recursive: true, mode: 0o700 });
-      // written whole or not at all: a crash mid-write leaves only a .tmp file, never a half entry
-      await writeFile(`${file(entry.id)}.tmp`, JSON.stringify(entry), { mode: 0o600 });
-      await rename(`${file(entry.id)}.tmp`, file(entry.id));
+      await write(entry);
       if (!draining) start(entry);
     },
     async resume() {
@@ -55,15 +64,33 @@ export function jobQueue(dir: string, run: (entry: JournalEntry) => Promise<void
         throw error;
       });
       let resumed = 0;
-      for (const name of names.filter((n) => n.endsWith(".json"))) {
-        let entry: JournalEntry;
-        try {
-          entry = JSON.parse(await readFile(join(dir, name), "utf8")) as JournalEntry;
-        } catch (error) {
-          warn("unreadable journal entry skipped", { file: name }, error);
+      for (const name of names) {
+        if (draining) break;
+        const path = join(dir, name);
+        // a write a crash cut short: the delivery it held was never acknowledged
+        if (name.endsWith(".json.tmp")) {
+          await rm(path, { force: true });
           continue;
         }
-        if (draining) break;
+        if (!name.endsWith(".json")) continue;
+        let entry: JournalEntry;
+        try {
+          entry = JSON.parse(await readFile(path, "utf8")) as JournalEntry;
+          if (entry?.id !== name.slice(0, -".json".length) || typeof entry.job?.kind !== "string") throw new Error("not a journal entry");
+        } catch (error) {
+          // it can never run, and it may hold a token
+          warn("unreadable journal entry removed", { file: name }, error);
+          await rm(path, { force: true });
+          continue;
+        }
+        const attempts = (entry.attempts ?? 0) + 1;
+        if (attempts > MAX_ATTEMPTS) {
+          warn("journal entry dropped: every process that ran it died", { job: entry.id, kind: entry.job.kind, repo: entry.job.repo, pr: entry.job.pr, attempts: entry.attempts });
+          await rm(path, { force: true });
+          continue;
+        }
+        entry = { ...entry, attempts };
+        await write(entry);
         start(entry);
         resumed += 1;
       }
@@ -71,7 +98,30 @@ export function jobQueue(dir: string, run: (entry: JournalEntry) => Promise<void
     },
     async drain() {
       draining = true;
-      while (running.size > 0) await Promise.allSettled([...running]);
+      // nothing starts once draining is set, so the set only shrinks
+      await Promise.allSettled([...running]);
     },
   };
+}
+
+/** Acknowledges a delivery once its job is journaled: neither GitHub nor the relay retries one that failed. */
+export function acknowledge(queue: Pick<JobQueue, "accept">, res: ServerResponse, job: Job | null, token?: string): Promise<void> {
+  if (!job) {
+    res.writeHead(202).end();
+    return Promise.resolve();
+  }
+  return queue.accept(job, token).then(() => { res.writeHead(202).end(); }, (error: unknown) => {
+    process.stderr.write(`${formatLine("error", "job journaling failed", { component: "app", repo: job.repo, pr: job.pr }, { err: error })}\n`);
+    res.writeHead(500).end();
+  });
+}
+
+/**
+ * Stops the server once its running jobs have ended: it keeps accepting deliveries while it drains, then stops
+ * listening and waits for the deliveries still in flight, so none is cut off before it is journaled.
+ */
+export async function shutdown(queue: Pick<JobQueue, "drain">, server: Server): Promise<void> {
+  await queue.drain();
+  // a server that never listened reports so here; there is nothing to wait for
+  await new Promise<void>((resolve) => server.close(() => resolve()));
 }

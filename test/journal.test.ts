@@ -2,7 +2,8 @@ import { chmod, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promis
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { jobQueue, type JournalEntry } from "../src/app/journal.js";
+import { createServer, type ServerResponse } from "node:http";
+import { acknowledge, jobQueue, MAX_ATTEMPTS, shutdown, type JournalEntry } from "../src/app/journal.js";
 import { ownSignals, removeLeftoverContainers, trackContainer } from "../src/runner/container.js";
 import type { Job } from "../src/app/webhook.js";
 
@@ -54,8 +55,10 @@ describe("jobQueue", () => {
     expect(await entries()).toEqual([]);
   });
 
-  it("skips an unreadable entry and resumes the rest", async () => {
+  it("removes unreadable entries and cut-short writes, and resumes the rest", async () => {
     await writeFile(join(dir, "broken.json"), "{");
+    await writeFile(join(dir, "null.json"), "null");
+    await writeFile(join(dir, "other.json"), JSON.stringify({ id: "elsewhere", job: job(3) }));
     await writeFile(join(dir, "partial.json.tmp"), "{}");
     await writeFile(join(dir, "ok.json"), JSON.stringify({ id: "ok", job: job(2) }));
     const ran: number[] = [];
@@ -63,6 +66,26 @@ describe("jobQueue", () => {
     expect(await queue.resume()).toBe(1);
     await queue.drain();
     expect(ran).toEqual([2]);
+    expect(await readdir(dir)).toEqual([]);
+  });
+
+  it("removes the entry of a job that throws before it returns a promise", async () => {
+    const queue = jobQueue(dir, () => { throw new Error("no access"); });
+    await queue.accept(job(1));
+    await queue.drain();
+    expect(await entries()).toEqual([]);
+  });
+
+  it("drops a job after every one of MAX_ATTEMPTS processes died running it", async () => {
+    await jobQueue(dir, () => new Promise(() => {})).accept(job(9));
+    for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt += 1) {
+      // each process starts it and dies
+      expect(await jobQueue(dir, () => new Promise(() => {})).resume()).toBe(1);
+    }
+    const ran: number[] = [];
+    expect(await jobQueue(dir, async ({ job: j }) => { ran.push(j.pr); }).resume()).toBe(0);
+    expect(ran).toEqual([]);
+    expect(await entries()).toEqual([]);
   });
 
   it("resumes nothing when the journal does not exist yet", async () => {
@@ -94,6 +117,63 @@ describe("jobQueue", () => {
   });
 });
 
+describe("acknowledge", () => {
+  const response = () => {
+    const codes: number[] = [];
+    const res = { writeHead: (code: number) => { codes.push(code); return { end: () => {} }; } } as unknown as ServerResponse;
+    return { res, codes };
+  };
+
+  it("acknowledges only once the job is journaled", async () => {
+    const order: string[] = [];
+    const { res, codes } = response();
+    const done = acknowledge({ accept: async () => { await new Promise((r) => setTimeout(r, 10)); order.push(`journaled with ${codes.length} replies`); } }, res, job(1), "tok");
+    await done;
+    expect(order).toEqual(["journaled with 0 replies"]);
+    expect(codes).toEqual([202]);
+  });
+
+  it("answers 500 when the journal write fails, so the delivery shows as failed", async () => {
+    const { res, codes } = response();
+    await acknowledge({ accept: () => Promise.reject(new Error("disk full")) }, res, job(1));
+    expect(codes).toEqual([500]);
+  });
+
+  it("acknowledges a delivery that routes to no job without journaling", async () => {
+    const { res, codes } = response();
+    let journaled = false;
+    await acknowledge({ accept: async () => { journaled = true; } }, res, null);
+    expect([codes, journaled]).toEqual([[202], false]);
+  });
+});
+
+describe("shutdown", () => {
+  it("keeps journaling deliveries while jobs drain, and waits for one in flight before it resolves", async () => {
+    const gate = deferred();
+    const queue = jobQueue(dir, async () => { await gate.promise; });
+    await queue.accept(job(1));
+    // a delivery whose journal write is still running when the last job ends
+    const writing = deferred();
+    const slowQueue = { accept: async (j: Job) => { await writing.promise; await queue.accept(j); } };
+    const server = createServer((_req, res) => { void acknowledge(slowQueue, res, job(2)); });
+    // the client keeps its connection open; close it soon after the reply, as the test waits for it
+    server.keepAliveTimeout = 100;
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const { port } = server.address() as { port: number };
+    let stopped = false;
+    const stop = shutdown(queue, server).then(() => { stopped = true; });
+    const reply = fetch(`http://127.0.0.1:${port}/`, { method: "POST" });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    gate.resolve();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(stopped).toBe(false);
+    writing.resolve();
+    expect((await reply).status).toBe(202);
+    await stop;
+    expect(await entries()).toHaveLength(1);
+  });
+});
+
 describe("ownSignals", () => {
   it("keeps a tracked container's removal off the signals the process handles itself", async () => {
     const before = { term: process.listenerCount("SIGTERM"), hup: process.listenerCount("SIGHUP"), int: process.listenerCount("SIGINT") };
@@ -116,7 +196,8 @@ describe("removeLeftoverContainers", () => {
     await writeFile(join(dir, "docker"), `#!/bin/sh
 echo "$*" >> "${log}"
 case "$1" in
-  ps) printf 'leveret-aa\\nleveret-aa-egress\\nleveret-serena-bb\\nleveret-gone\\n' ;;
+  # the second listing comes after the removals: everything is gone
+  ps) [ -f "${log}.listed" ] && exit 0; touch "${log}.listed"; printf 'leveret-aa\\nleveret-aa-egress\\nleveret-serena-bb\\nleveret-gone\\n' ;;
   rm) [ "$3" = leveret-gone ] && exit 1 ;;
 esac
 exit 0
@@ -126,6 +207,18 @@ exit 0
     expect(await removeLeftoverContainers("docker")).toEqual(["leveret-aa-egress", "leveret-aa", "leveret-serena-bb"]);
     const calls = (await readFile(log, "utf8")).trim().split("\n");
     expect(calls[0]).toBe("ps -a --filter name=^leveret- --format {{.Names}}");
-    expect(calls.slice(1)).toEqual(["rm -f leveret-aa-egress", "rm -f leveret-aa", "rm -f leveret-serena-bb", "rm -f leveret-gone"]);
+    expect(calls.slice(1)).toEqual(["rm -f leveret-aa-egress", "rm -f leveret-aa", "rm -f leveret-serena-bb", "rm -f leveret-gone", "ps -a --filter name=^leveret- --format {{.Names}}"]);
+  });
+
+  it("fails naming a container it could not remove", async () => {
+    await writeFile(join(dir, "docker"), `#!/bin/sh
+case "$1" in
+  ps) echo leveret-stuck ;;
+  rm) exit 1 ;;
+esac
+`);
+    await chmod(join(dir, "docker"), 0o755);
+    vi.stubEnv("PATH", `${dir}:${process.env.PATH}`);
+    await expect(removeLeftoverContainers("docker")).rejects.toThrow("could not remove containers: leveret-stuck");
   });
 });

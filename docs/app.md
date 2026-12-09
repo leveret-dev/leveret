@@ -813,12 +813,16 @@ with the installation token it arrived with. That token expires an hour after th
 issued it, so a relay job resumed later than that fails.
 
 - **Start.** The server removes every `leveret-*` container on its container runtime (those of
-  a server that died mid-review), then runs again every job still in the journal. Run one
-  server per host. An interrupted review starts over, so its pull request can get a second
-  acknowledgement comment.
-- **Stop.** On `SIGTERM` the server starts no new job and lets running ones finish, then
-  exits. Until then it keeps accepting deliveries and journals them for the next start. A
-  second `SIGTERM` stops it at once.
+  a server that died mid-review), then runs again every job still in the journal. This also
+  removes the containers of a CLI review running on the same host, so run one server per host
+  and no CLI reviews beside it. An interrupted review starts over, so its pull request can get
+  a second acknowledgement comment. A job that three processes in a row died running is
+  dropped with a warning instead of crashing the next one, and an entry that cannot be read is
+  removed with a warning.
+- **Stop.** On `SIGTERM` the server starts no new job and lets running ones finish. Until then
+  it keeps accepting deliveries and journals them for the next start; it then stops listening,
+  waits for the deliveries still being received, and exits. A second `SIGTERM` stops it at
+  once.
 
 A drain can take as long as a review, so the systemd unit needs two settings; add them with
 `systemctl edit leveret`, then run `systemctl daemon-reload`:
@@ -832,8 +836,9 @@ TimeoutStopSec=110min
 ```
 
 `systemctl restart leveret` then waits for the running reviews. Deliveries that arrive while
-the old process drains are journaled and run after the restart; deliveries that arrive in the
-moment between the old process exiting and the new one listening are lost.
+the old process drains are journaled and run after the restart. Deliveries that arrive after
+the old process stops listening and before the new one listens (after its container cleanup,
+a few seconds) are lost.
 
 ### Review cache
 

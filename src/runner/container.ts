@@ -401,7 +401,7 @@ export const liveContainerNames = (): string[] => [...live.keys()];
 /** Signals the process handles itself (the App server drains on SIGTERM and reloads on SIGHUP): they remove no container. */
 const ownedSignals = new Set<NodeJS.Signals>();
 
-/** Leaves `signals` to the process: a container it tracks is then removed at exit only, never on those signals. */
+/** Leaves `signals` to the process: a container it tracks is then removed at exit only, never on those signals. Call it before any container is tracked. */
 export function ownSignals(...signals: NodeJS.Signals[]): void {
   for (const signal of signals) ownedSignals.add(signal);
 }
@@ -530,12 +530,15 @@ export async function runtimeCall(runtime: ContainerRuntime, args: string[], max
  * as Podman refuses to remove a container whose network namespace another one shares. Returns the names it removed.
  */
 export async function removeLeftoverContainers(runtime: ContainerRuntime): Promise<string[]> {
-  const names = (await runtimeCall(runtime, ["ps", "-a", "--filter", "name=^leveret-", "--format", "{{.Names}}"]))
-    .split("\n").filter((name) => name.startsWith("leveret-"))
-    .sort((a, b) => Number(b.endsWith("-egress")) - Number(a.endsWith("-egress")));
+  const list = async (): Promise<string[]> => (await runtimeCall(runtime, ["ps", "-a", "--filter", "name=^leveret-", "--format", "{{.Names}}"]))
+    .split("\n").filter((name) => name.startsWith("leveret-"));
+  const names = (await list()).sort((a, b) => Number(b.endsWith("-egress")) - Number(a.endsWith("-egress")));
   const removed: string[] = [];
-  // a --rm container can go away between the listing and its removal
-  for (const name of names) await runtimeCall(runtime, ["rm", "-f", name]).then(() => removed.push(name), () => {});
+  const failed: string[] = [];
+  for (const name of names) await runtimeCall(runtime, ["rm", "-f", name]).then(() => removed.push(name), () => failed.push(name));
+  // a --rm container can go away between the listing and its removal: only one still listed failed
+  const left = failed.length > 0 ? (await list()).filter((name) => failed.includes(name)) : [];
+  if (left.length > 0) throw new Error(`could not remove containers: ${left.join(", ")}`);
   return removed;
 }
 
