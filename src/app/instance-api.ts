@@ -1,6 +1,7 @@
 import { rmSync } from "node:fs";
 import { chmod, mkdir, rm } from "node:fs/promises";
 import { createServer, type RequestListener, type ServerResponse } from "node:http";
+import { connect } from "node:net";
 import { join } from "node:path";
 import type { ReviewActivity } from "./activity.js";
 
@@ -41,14 +42,19 @@ export async function listenForInstance(dataDir: string, port: number, activity:
   const path = join(dir, `${port}.sock`);
   await mkdir(dir, { recursive: true });
   await chmod(dir, 0o700);
-  // the caller holds the port: a socket already there is a dead process's
+  // a socket that still answers is another live server's on this port: never take it over
+  const live = await new Promise<boolean>((resolve) => {
+    const probe = connect(path, () => { probe.destroy(); resolve(true); }).once("error", () => resolve(false));
+  });
+  if (live) throw new Error(`${path} belongs to a running server`);
   await rm(path, { force: true });
   const server = createServer({ headersTimeout: 5000, requestTimeout: 10000 }, instanceHandler(activity));
+  // registered before the socket exists, so an exit at any point after leaves none behind
+  process.on("exit", () => rmSync(path, { force: true }));
   await new Promise<void>((resolve, reject) => {
     server.once("error", reject);
     server.listen(path, () => { server.off("error", reject); resolve(); });
   });
   await chmod(path, 0o600);
-  process.on("exit", () => rmSync(path, { force: true }));
   return path;
 }

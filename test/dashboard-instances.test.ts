@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { request } from "node:http";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -37,6 +37,9 @@ it("serves one instance's activity on a private socket, replacing a stale one", 
   expect(run.signal.aborted).toBe(true);
   // an unparseable request target fails that request, not the App server
   expect(await call("GET", "//")).toMatchObject({ status: 500 });
+  // a second server on the same port leaves the live one's socket alone
+  await expect(listenForInstance(data, 8090, new ReviewActivity())).rejects.toThrow("belongs to a running server");
+  expect(JSON.parse((await call("GET", "/api/activity")).body)).toMatchObject([{ id: run.id }]);
 });
 
 it("removes its socket when the process exits", async () => {
@@ -76,6 +79,8 @@ it("merges every reachable instance, routes controls to the owner, labels metric
   // a socket file whose instance is gone, and a file that is no instance's
   await writeFile(join(instanceSocketDir(data), "8092.sock"), "");
   await writeFile(join(instanceSocketDir(data), "notes.txt"), "");
+  // a socket removed between the listing and the call
+  await symlink(join(data, "gone"), join(instanceSocketDir(data), "8093.sock"));
   const instances = new Instances(instanceSocketDir(data));
 
   const listed = await instances.list();
