@@ -23,6 +23,8 @@ async function fileAtRef(repo: string, ref: string, path: string): Promise<strin
   return result.code === 0 ? result.stdout : undefined;
 }
 
+export const versionedMemory = (repo: string, base: string): Promise<string | undefined> => fileAtRef(repo, base, ".leveret/memory.jsonl");
+
 function trustedPath(root: string, path: string): string {
   const destination = resolve(root, path);
   const rel = relative(root, destination);
@@ -83,7 +85,7 @@ export async function materializeTrustedReviewState(
         await copyTree(repo, base, root, join(dirname(rule), directory));
       }
     }
-    const memory = memoryOverlay ? await hostMemory(repo, memoryOverlay) : await fileAtRef(repo, base, ".leveret/memory.jsonl");
+    const memory = memoryOverlay ? await hostMemory(repo, memoryOverlay) : await versionedMemory(repo, base);
     if (memory !== undefined) {
       await mkdir(join(root, ".leveret"), { recursive: true });
       await writeFile(join(root, ".leveret", "memory.jsonl"), memory);

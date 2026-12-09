@@ -530,6 +530,20 @@ describe("manual review command (#171)", () => {
     expect(calls).toEqual([]);
   });
 
+  it("retries the current head of the same open pull request as a manual review", async () => {
+    const { reviewForRetry } = await import("../src/app/github.js");
+    const { reviewSkip, routeEvent } = await import("../src/app/webhook.js");
+    const previous = routeEvent("pull_request", { action: "opened", pull_request: { ...pr, head: { sha: "a".repeat(40) } } });
+    if (previous?.kind !== "review") throw new Error("fixture did not route");
+    const { access, calls } = fakeAccess("write");
+    const retry = await reviewForRetry(previous, access);
+    expect(retry).toMatchObject({ event: "operator", action: "operator-retry", headSha: pr.head.sha });
+    expect(reviewSkip({ enabled: true, auto: false }, retry.action, "test")).toBeNull();
+    expect(reviewSkip({ enabled: false, auto: true }, retry.action, "test")).not.toBeNull();
+    expect(calls).toEqual(["pulls.get"]);
+    await expect(reviewForRetry(previous, fakeAccess("write", "closed").access)).rejects.toThrow("not open");
+  });
+
   it("review.auto false skips automatic events but not the command; enabled false wins and stays silent", async () => {
     const { reviewSkip } = await import("../src/app/webhook.js");
     const manualOnly = { enabled: true, auto: false };

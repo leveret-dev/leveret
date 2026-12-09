@@ -236,6 +236,7 @@ export function runArgs(spec: ContainerSpec): string[] {
   const { run, cli } = spec;
   return [
     "run", "-d", "--rm", "--init", "--pull", "never", "--name", spec.name, "--hostname", CONTAINER_HOSTNAME,
+    ...operatorContainerArgs(),
     "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--user", spec.user,
     ...(spec.keepId ? ["--userns", "keep-id"] : []),
     // A hostile checkout can make the harness fork, fill /tmp or read without end (a file linked to /dev/zero): the
@@ -333,6 +334,7 @@ export function netLockArgs(spec: Pick<ContainerSpec, "name" | "image">, hostAdd
 export function egressProxyArgs(spec: Pick<ContainerSpec, "name" | "image" | "packageDir">, allow: readonly string[]): string[] {
   return [
     "run", "-d", "--rm", "--init", "--pull", "never", "--name", `${spec.name}-egress`, "--network", `container:${spec.name}`,
+    ...operatorContainerArgs(),
     "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--user", `${PROXY_UID}:${PROXY_UID}`,
     "--read-only", "--pids-limit", "64", "--memory", "256m", "--memory-swap", "256m",
     ...volume(join(spec.packageDir, "dist"), `${LEVERET_PACKAGE_MOUNT}/dist`, true),
@@ -395,6 +397,25 @@ export function containerLauncher(spec: Pick<ContainerSpec, "runtime" | "name" |
 }
 
 const live = new Map<string, ContainerRuntime>();
+export const liveContainerNames = (): string[] => [...live.keys()];
+
+const operatorLabel = (id: string | undefined): string | undefined =>
+  id && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(id) ? `io.leveret.operator-run=${id}` : undefined;
+
+export function operatorContainerArgs(id = process.env.LEVERET_OPERATOR_RUN_ID): string[] {
+  const label = operatorLabel(id);
+  return label ? ["--label", label] : [];
+}
+
+/** Fallback cleanup if an operator-cancelled runner had to be force-killed. */
+export async function removeOperatorContainers(runtime: ContainerRuntime, id: string): Promise<void> {
+  const label = operatorLabel(id);
+  if (!label) throw new Error("invalid operator review ID");
+  const options = { timeout: 10_000 };
+  const { stdout } = await run(runtime, ["ps", "--all", "--quiet", "--filter", `label=${label}`], options);
+  const containers = stdout.trim().split("\n").filter((value) => /^[a-f0-9]{12,64}$/.test(value));
+  if (containers.length) await run(runtime, ["rm", "-f", ...containers], options);
+}
 const signalCleanups = new Set<() => Promise<void>>();
 let exitHooked = false;
 
@@ -535,7 +556,6 @@ export async function startContainer(options: StartContainerOptions): Promise<Co
   };
   const allow = web === "off" ? [...HARNESS_PROVIDER_HOSTS[options.harness], ...(options.allow ?? [])] : undefined;
   const sidecar = `${spec.name}-egress`;
-  await runtimeCall(runtime, runArgs(spec));
   live.set(spec.name, runtime);
   hookExit();
   const stop = async () => {
@@ -545,6 +565,7 @@ export async function startContainer(options: StartContainerOptions): Promise<Co
     await runtimeCall(runtime, ["rm", "-f", spec.name]).catch(() => {});
   };
   try {
+    await runtimeCall(runtime, runArgs(spec));
     await runtimeCall(runtime, netLockArgs(spec, hostAddresses(), allow ? PROXY_UID : undefined));
     await checkMemoryLimit(runtime, spec.user, spec.name, spec.limits.memory);
     if (allow) {
@@ -612,6 +633,7 @@ export async function startSerenaContainer(runtime: ContainerRuntime, options: {
   try {
     await runtimeCall(runtime, [
       "run", "-d", "--rm", "--init", "--pull", "never", "--name", name,
+      ...operatorContainerArgs(),
       "--network", "none", "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--user", identity.user,
       ...(identity.keepId ? ["--userns", "keep-id"] : []),
       // Language servers keep caches and unpack helpers under /tmp (the home), and some run what they unpack there.

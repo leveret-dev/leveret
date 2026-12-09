@@ -1,0 +1,93 @@
+import { createHash, randomUUID } from "node:crypto";
+import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { z } from "zod";
+
+export const MAX_LEARNINGS_BYTES = 128 * 1024;
+export const validLearningRepo = (repo: string): boolean =>
+  /^[a-z0-9-]{1,100}\/[a-z0-9_.-]{1,100}$/i.test(repo) && !repo.endsWith("/.") && !repo.endsWith("/..");
+
+const date = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
+const learning = z.union([
+  z.strictObject({ kind: z.literal("convention"), text: z.string().trim().min(1), author: z.string().trim().min(1), scope: z.array(z.string().min(1)).optional(), created: date }),
+  z.strictObject({ fp: z.string().regex(/^[^/]+\/[^/]+\/.+$/), grade: z.enum(["priced-noise", "false-positive"]), reason: z.string().trim().min(1),
+    anchor: z.string().regex(/^[a-f0-9]{64}$/).optional(), author: z.string().optional(), created: date, lastApplied: date.optional() }),
+]);
+
+export class InvalidLearning extends Error {}
+
+const sha256 = (text: string): string => createHash("sha256").update(text).digest("hex");
+
+function validate(text: string): void {
+  if (Buffer.byteLength(text) > MAX_LEARNINGS_BYTES) throw new InvalidLearning("repository learnings exceed the size limit");
+  const lines = text.split("\n");
+  for (const [index, line] of lines.entries()) {
+    if (!line.trim()) continue;
+    try { learning.parse(JSON.parse(line)); }
+    catch { throw new InvalidLearning(`invalid learning on line ${index + 1}`); }
+  }
+}
+
+export class OperatorLearnings {
+  private queue: Promise<unknown> = Promise.resolve();
+
+  constructor(private readonly root: string) {}
+
+  private path(repo: string, kind: "repository" | "operator"): string {
+    if (!validLearningRepo(repo)) throw new InvalidLearning("invalid repository name");
+    return join(this.root, `${sha256(repo.toLowerCase())}.${kind}.jsonl`);
+  }
+
+  private async get(path: string): Promise<string | undefined> {
+    try { return await readFile(path, "utf8"); }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      return undefined;
+    }
+  }
+
+  private write<T>(action: () => Promise<T>): Promise<T> {
+    const done = this.queue.then(action, action);
+    this.queue = done;
+    return done;
+  }
+
+  private async replace(path: string, text: string): Promise<void> {
+    await mkdir(this.root, { recursive: true, mode: 0o700 });
+    const tmp = `${path}.${randomUUID()}.tmp`;
+    try {
+      await writeFile(tmp, text, { mode: 0o600, flag: "wx" });
+      await rename(tmp, path);
+    } finally {
+      await rm(tmp, { force: true });
+    }
+  }
+
+  observe(repo: string, text: string): Promise<void> {
+    return this.write(async () => {
+      const path = this.path(repo, "repository");
+      if (Buffer.byteLength(text) > MAX_LEARNINGS_BYTES) return;
+      if (await this.get(path) !== text) await this.replace(path, text);
+    });
+  }
+
+  async override(repo: string): Promise<string | undefined> {
+    return this.get(this.path(repo, "operator"));
+  }
+
+  async read(repo: string): Promise<{ text: string; location: "repository" | "operator"; revision: string }> {
+    const override = await this.override(repo);
+    const location = override === undefined ? "repository" : "operator";
+    const text = override ?? await this.get(this.path(repo, "repository")) ?? "";
+    return { text, location, revision: sha256(`${location}\0${text}`) };
+  }
+
+  async save(repo: string, text: string, revision: string): Promise<boolean> {
+    validate(text);
+    return this.write(async () => {
+      if ((await this.read(repo)).revision !== revision) return false;
+      await this.replace(this.path(repo, "operator"), text);
+      return true;
+    });
+  }
+}

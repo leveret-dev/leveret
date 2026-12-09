@@ -8,7 +8,7 @@ export const WORK_ITEM_FILE_MAX_BYTES = 128 * 1024;
 
 const availability = z.enum(["present", "missing", "truncated"]);
 const provenance = z.object({
-  source: z.enum(["github-webhook", "historical-replay"]),
+  source: z.enum(["github-webhook", "github-api", "historical-replay"]),
   path: z.string().min(1).max(200),
 }).strict();
 const common = {

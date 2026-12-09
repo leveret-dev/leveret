@@ -26,6 +26,7 @@ export interface ExecutableIdentity {
 
 // No shell: file names from a diff must never hit string interpolation.
 export interface RunOpts {
+  signal?: AbortSignal;
   /** hard cap: the child is SIGTERM'd at the deadline (no orphaned waits) */
   timeoutMs?: number;
   /** explicit child environment; the runner uses this to keep provider secrets out of tools */
@@ -96,7 +97,7 @@ export function run(cmd: string, args: string[], cwd: string, opts?: RunOpts): P
     const startedAt = Date.now();
     const env = opts?.env ?? defaultChildEnvironment();
     const timeoutMs = opts?.timeoutMs ?? DEFAULT_TIMEOUT_MS;
-    execFile(cmd, args, { cwd, env, maxBuffer: opts?.maxBuffer ?? 64 * 1024 * 1024, timeout: timeoutMs }, (err, stdout, stderr) => {
+    execFile(cmd, args, { cwd, env, signal: opts?.signal, maxBuffer: opts?.maxBuffer ?? 64 * 1024 * 1024, timeout: timeoutMs }, (err, stdout, stderr) => {
       let code = 0;
       let signal: string | undefined;
       let timedOut = false;
@@ -134,6 +135,7 @@ export interface StreamRunOpts extends RunOpts {
 /** Streaming child execution for long-running harnesses; preserves the result protocol on stdout. */
 export function runStreaming(cmd: string, args: string[], cwd: string, opts?: StreamRunOpts): Promise<ExecResult> {
   return new Promise((resolveResult) => {
+    opts?.signal?.throwIfAborted();
     const startedAt = Date.now();
     const timeoutMs = opts?.timeoutMs ?? DEFAULT_TIMEOUT_MS;
     const maxBuffer = opts?.maxBuffer ?? 64 * 1024 * 1024;
@@ -157,6 +159,8 @@ export function runStreaming(cmd: string, args: string[], cwd: string, opts?: St
       child.kill("SIGTERM");
       forceTimer ??= setTimeout(() => child.kill("SIGKILL"), 5000);
     };
+    opts?.signal?.addEventListener("abort", terminate, { once: true });
+    if (opts?.signal?.aborted) terminate();
     const keep = (chunks: Buffer[], chunk: Buffer, used: number, stream: "stdout" | "stderr"): number => {
       const remaining = Math.max(0, maxBuffer - used);
       if (remaining > 0) chunks.push(chunk.subarray(0, remaining));
@@ -173,6 +177,7 @@ export function runStreaming(cmd: string, args: string[], cwd: string, opts?: St
     child.on("error", (error) => { spawnError = error.message; });
     const timer = setTimeout(() => { timedOut = true; terminate(); }, timeoutMs);
     child.on("close", (code, signal) => {
+      opts?.signal?.removeEventListener("abort", terminate);
       clearTimeout(timer);
       if (forceTimer) clearTimeout(forceTimer);
       const result: ExecResult = {

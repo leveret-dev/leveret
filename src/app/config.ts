@@ -46,6 +46,7 @@ const configSchema = z.object({
     /** Read at startup: a change needs a restart. */
     port: z.number().int().min(1).max(65535).optional(),
     publicUrl: z.url().optional(),
+    dashboardPort: z.number().int().min(1).max(65535).optional(),
   }).strict().optional(),
   runner: z.object({
     command: z.string().trim().min(1).optional(),
@@ -120,6 +121,7 @@ function overlay(config: ServerConfig): Record<string, string | undefined> {
   return {
     PORT: server?.port?.toString(),
     LEVERET_PUBLIC_URL: server?.publicUrl,
+    LEVERET_DASHBOARD_PORT: server?.dashboardPort?.toString(),
     LEVERET_RUNNER: runner?.command,
     LEVERET_RUNNER_TIMEOUT_MS: runner?.timeout === undefined ? undefined : String(parseDuration(runner.timeout)),
     LEVERET_RUNNER_MAX_TIME: runner?.phaseMaxTime,
