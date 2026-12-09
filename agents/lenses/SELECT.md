@@ -32,7 +32,7 @@ which lenses run on it. You do not review.
    | `failure-paths` | Does I/O, calls out, or handles errors and partial failure. |
    | `external-contracts` | Uses a third-party API, CLI, protocol or file format, a runtime or operating-system facility, or a language or standard-library feature whose support varies by version, or bumps a dependency (a vendored dependency bump counts). |
    | `internal-interactions` | Changes a function, type, default or data format that other code in the repository uses, private callers included. |
-   | `sibling-parity` | Changes one of several similar implementations: handlers, harnesses, engines, platforms or connection types, or the branches of one switch, or shared code that treats them differently. Look for the counterparts before deciding; a change the counterparts do not get is this lens's subject. |
+   | `sibling-parity` | Changes one of several similar implementations: providers, handlers, harnesses, engines, modes, platforms or connection types, configuration sections, or the branches of one switch, or shared code that treats them differently. Look for the counterparts before deciding; a change the counterparts do not get is this lens's subject. |
    | `local-logic`, `cleanup` | Changes any code. |
    | `security` | Changes code, configuration, build or CI files, agent instructions, or text the code reads at run time. |
    | `architecture` | Adds or alters a responsibility, a dependency between components, or how data or state moves between them. |
