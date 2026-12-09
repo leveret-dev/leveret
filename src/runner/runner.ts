@@ -20,6 +20,7 @@ import { loadProfile } from "../profile.js";
 import { scan } from "../scan.js";
 import { ENGINES } from "../engines/registry.js";
 import { buildPhaseInstructions, PHASE_INSTRUCTIONS_VERSION } from "./phase-instructions.js";
+import { operatorProgress } from "./operator-progress.js";
 import { MECHANISM_CHECKLISTS, MECHANISM_CHECKLIST_SET_SHA256, selectMechanismChecklists, type ChecklistLeg } from "./mechanism-checklists.js";
 import {
   buildLeveretTools,
@@ -1487,6 +1488,7 @@ export async function runReview(options: ReviewOptions): Promise<void> {
   let bundle: LeveretToolsBundle | undefined;
   let inspectJava: InspectJavaBridge | undefined;
   let pool: HarnessPool | undefined;
+  const progress = operatorProgress(env.LEVERET_OPERATOR_PROGRESS);
   try {
     // The trusted base commit's .leveret.yml may turn web access off, never on.
     const web = narrowWeb(runtime.web, (await loadProfile(trusted.profilePath)).review);
@@ -1750,7 +1752,7 @@ export async function runReview(options: ReviewOptions): Promise<void> {
     }
     pool = new HarnessPool({ checkout: repo, docs: runtime.docs, runtime: containerRuntime, env, factory: options.factory, startContainer: options.container?.start, limits, clis, toolchains, accounts, change: { base: evidence.manifest.base, head: evidence.manifest.head } });
     /** Runs a phase as `agent`: on its pool, in the runtime of the member's harness and the agent's web policy, or within container scope `key`. */
-    const phaseRun = async (phase: string, agent: RoutedPhase, extra: Omit<RunPhaseOptions, "phase" | "pool" | "metrics" | "usage" | "harnessTools" | "deadlineMs" | "audit">, key?: string) => runPhase({
+    const phaseRun: AgentPhaseRunner = (phase, agent, extra, key) => progress.phase(phase, () => runPhase({
       phase,
       pool: { pool: pools[agent]!, selector, open: (member: PoolMember) => pool!.member(member, web[agent]!.web, key), maxEffort },
       metrics,
@@ -1759,7 +1761,7 @@ export async function runReview(options: ReviewOptions): Promise<void> {
       deadlineMs: runtime.deadlineMs,
       audit,
       ...extra,
-    });
+    }));
     const prior = env.LEVERET_PRIOR ? await readFile(env.LEVERET_PRIOR, "utf8") : "";
     /** The member that served the phase's last session, or the agent's first route when the phase never ran (a lens review with nothing to verify). */
     const servedBy = (phase: string, agent?: RoutedPhase): ModelRoute & { effectiveEffort?: Effort; strategy?: string; member?: number; account?: string } => {
@@ -2192,6 +2194,7 @@ export async function runReview(options: ReviewOptions): Promise<void> {
         finally { await inspectJava?.close(); }
       }
     } finally {
+      progress.close();
       await trusted.close();
     }
   }

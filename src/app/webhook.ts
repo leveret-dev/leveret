@@ -73,7 +73,7 @@ export type Job =
       cloneUrl: string;
       action: string;
       title: string;
-      event: "pull_request" | "issue_comment";
+      event: "pull_request" | "issue_comment" | "operator";
       deliveryId?: string;
       installationId?: number;
       workItem: WorkItem;
@@ -108,6 +108,9 @@ const REVIEW_ACTIONS = new Set(["opened", "synchronize", "reopened", "ready_for_
 
 /** The action a review job carries when a writer's `@<app> review` comment asked for it. */
 export const REVIEW_COMMAND_ACTION = "review-command";
+export const REVIEW_RETRY_ACTION = "operator-retry";
+
+export const isManualReview = (action: string): boolean => action === REVIEW_COMMAND_ACTION || action === REVIEW_RETRY_ACTION;
 
 /** The whole comment must be the command: a mention, then `review`, nothing else. */
 const REVIEW_COMMAND = /^@([A-Za-z0-9-]+)\s+review$/i;
@@ -139,7 +142,7 @@ interface PullPayload {
 export function reviewJobFor(
   pr: PullRequest,
   action: string,
-  event: "pull_request" | "issue_comment",
+  event: Extract<Job, { kind: "review" }>["event"],
   deliveryId?: string,
   installationId?: number,
 ): Extract<Job, { kind: "review" }> {
@@ -166,7 +169,7 @@ export function reviewJobFor(
       baseRef: pr.base.ref,
       baseSha: pr.base.sha,
       headSha: pr.head.sha,
-    }),
+    }, event === "operator" ? "github-api" : "github-webhook"),
     event,
     ...(deliveryId ? { deliveryId } : {}),
     ...(installationId !== undefined ? { installationId } : {}),
@@ -226,7 +229,7 @@ export function reviewSkip(
   title: string,
 ): { reason: string; notice: "none" | "auto-off" | "skip-title" } | null {
   if (!review.enabled) return { reason: "`review.enabled` is false in `.leveret.yml`", notice: "none" };
-  if (action === REVIEW_COMMAND_ACTION) return null;
+  if (isManualReview(action)) return null;
   if (!review.auto) return { reason: "`review.auto` is false in `.leveret.yml`", notice: action === "opened" ? "auto-off" : "none" };
   if (review.skipTitle && new RegExp(review.skipTitle).test(title)) {
     return { reason: `the PR title matches \`review.skipTitle\` (\`${review.skipTitle}\`)`, notice: action === "opened" ? "skip-title" : "none" };

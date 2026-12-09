@@ -1,7 +1,7 @@
 import { App, Octokit } from "octokit";
 import type { InlineComment } from "./render.js";
 import { bare } from "./incremental.js";
-import { REVIEW_COMMAND_ACTION, reviewJobFor, type Job } from "./webhook.js";
+import { REVIEW_COMMAND_ACTION, REVIEW_RETRY_ACTION, reviewJobFor, type Job } from "./webhook.js";
 
 // Thin GitHub App client: everything interesting happens in render/webhook/runner;
 // this file only moves bytes to the API.
@@ -161,6 +161,21 @@ export async function reviewForCommand(
   const { data: pr } = await octokit.rest.pulls.get({ owner, repo: name, pull_number: job.pr });
   if (pr.state !== "open") return null;
   return { ...reviewJobFor(pr, REVIEW_COMMAND_ACTION, "issue_comment", job.deliveryId, job.installationId), commentId: job.commentId, requestedBy: job.author };
+}
+
+/** An authenticated instance operator retries the current head of the same PR. */
+export async function reviewForRetry(job: Extract<Job, { kind: "review" }>, access: GitHubAccess): Promise<Extract<Job, { kind: "review" }> | null> {
+  const [owner, repo] = job.repo.split("/") as [string, string];
+  try {
+    const client = await access.octokit();
+    const { data: pr } = await client.rest.pulls.get({ owner, repo, pull_number: job.pr });
+    if (pr.state !== "open" || pr.number !== job.pr || pr.base.repo.full_name.toLowerCase() !== job.repo.toLowerCase()) return null;
+    return reviewJobFor(pr, REVIEW_RETRY_ACTION, "operator", undefined, job.installationId);
+  } catch (error) {
+    const status = (error as { status?: number }).status;
+    if (status === 401 || status === 404 || status === 410) return null;
+    throw error;
+  }
 }
 
 /** 👀 on the comment that asked for a review: it was taken. Needs Issues: write. */

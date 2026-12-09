@@ -15,7 +15,10 @@ import type { Finding, ScanResult } from "../findings.js";
 import { ENGINES } from "../engines/registry.js";
 import { engineIdentity, engineVersions } from "../engines/sandbox.js";
 import { projectFacts, type ProjectFacts } from "../project-facts.js";
-import { appAccess, fetchReviewThreads, makeApp, reactToComment, reviewForCommand, postComment, postReview, replyInThread, tokenAccess, updateComment, type GitHubAccess } from "./github.js";
+import { appAccess, fetchReviewThreads, makeApp, reactToComment, reviewForCommand, reviewForRetry, postComment, postReview, replyInThread, tokenAccess, updateComment, type GitHubAccess } from "./github.js";
+import { ReviewActivity, type ActiveReview, type ReviewOutcome } from "./activity.js";
+import { OperatorLearnings } from "./learnings.js";
+import { listenForOperator } from "./operator.js";
 import { CONFIG_VARIABLES, configReloader, routingOverlay, runnerArgv, type LoadedConfig } from "./config.js";
 import { bare, parsePreviousFindings, parsePriorThreads, resolvedThreads, threadReplies, type PreviousFinding, type PriorFinding } from "./incremental.js";
 import { majorChangeScope, prChange, reviewScope, scopeLifecycle, unchangedSinceReview, type PrChange, type ReviewScope } from "../review-scope.js";
@@ -33,14 +36,14 @@ import {
 import { ackMessage, autoOffMessage, doneMessage, failMessage, renderInline, renderWalkthrough, skipMessage, unchangedMessage, type Tier, type VerifyOutput } from "./render.js";
 import { markPostWalkLeadPublication } from "../runner/post-walk-leads.js";
 import { formatLine, makeLogger } from "./log.js";
-import { materializeTrustedReviewState, type TrustedReviewState } from "../trusted-state.js";
-import { preBodyReject, readCappedBody, REVIEW_COMMAND_ACTION, reviewSkip, routeEvent, verifySignature, type Job } from "./webhook.js";
+import { materializeTrustedReviewState, versionedMemory, type TrustedMemoryOverlay, type TrustedReviewState } from "../trusted-state.js";
+import { isManualReview, preBodyReject, readCappedBody, REVIEW_RETRY_ACTION, reviewSkip, routeEvent, verifySignature, type Job } from "./webhook.js";
 import { relayChallengeAllowed, relayConfigFromEnv, verifyRelayDelivery } from "./relay.js";
 import { missingHostCommands, run, runStreaming, safeChildEnvironment, type RunOpts } from "../exec.js";
 import { writeWorkItem } from "../work-item.js";
 import { DEFAULT_HARNESS, harnessTelemetry } from "../runner/harness-env.js";
 import { HARNESS_IDS } from "../runner/harness.js";
-import { resolveSandbox, shareWithContainer } from "../runner/container.js";
+import { removeOperatorContainers, resolveSandbox, shareWithContainer } from "../runner/container.js";
 import { autoupdateSettings, scheduleUpdates } from "../runner/harness-install.js";
 import {
   ReviewCache,
@@ -72,10 +75,12 @@ const runnerWeb = (env: Env) => ({ web: env.LEVERET_WEB ?? "on", agents: env.LEV
 
 const DATA_DIR = process.env.LEVERET_DATA ?? join(homedir(), ".leveret-app");
 const CONFIG_PATH = process.env.LEVERET_CONFIG ?? join(DATA_DIR, "config.yml");
+const operatorLearnings = new OperatorLearnings(join(DATA_DIR, "operator-learnings"));
 
 // The live configuration: main() loads it before serving; every review and every SIGHUP reloads it.
 // what main() bound once: a change to these takes a restart
-let bound: { port: number; runtime: string | undefined } | undefined;
+let bound: { port: number; runtime: string | undefined; dashboardPort: string | undefined } | undefined;
+let operatorActivity: ReviewActivity | undefined;
 const listenPort = (env: Env): number => Number(env.PORT ?? 8090);
 const liveEnv = (): Env => ({ ...process.env, ...configuration.current.env });
 const configuration = configReloader(CONFIG_PATH, process.env, {
@@ -83,6 +88,7 @@ const configuration = configReloader(CONFIG_PATH, process.env, {
     const env = { ...process.env, ...next.env };
     const stale = bound ? [
       ...(listenPort(env) !== bound.port ? ["server.port"] : []),
+      ...(env.LEVERET_DASHBOARD_PORT !== bound.dashboardPort ? ["server.dashboardPort"] : []),
       ...(env.LEVERET_CONTAINER_RUNTIME !== bound.runtime ? ["runner.containerRuntime (harness updates)"] : []),
     ] : [];
     const restart = stale.length > 0 ? { restart_required: stale } : {};
@@ -127,22 +133,25 @@ function reportFromScan(result: ScanResult): VerifyOutput {
   };
 }
 
-async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubAccess): Promise<void> {
+async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubAccess, active?: ActiveReview): Promise<ReviewOutcome> {
   const wallStartedAt = performance.now();
   // this review's settings: an edit to the configuration file applies from the next review on
   const config = await configuration.reload();
-  if (!config.autoReview && job.action !== REVIEW_COMMAND_ACTION) {
+  if (!config.autoReview && !isManualReview(job.action)) {
+    active?.beginPublication();
     process.stdout.write(`${formatLine("info", "automatic review skipped by server configuration", { component: "app", repo: job.repo, pr: job.pr, action: job.action })}\n`);
-    return;
+    return "skipped";
   }
+  active?.signal.throwIfAborted();
   const env: Env = { ...process.env, ...config.env };
   const route = runnerRoute(config);
-  const runId = randomUUID();
+  const runId = active?.id ?? randomUUID();
   const bound = { runId, prUrl: `https://github.com/${job.repo}/pull/${job.pr}` };
   let audit;
   try {
     audit = await createAuditRun(auditConfig(DATA_DIR, env), runId);
   } catch (error) {
+    active?.beginPublication();
     process.stdout.write(`${formatLine("error", "audit initialization failed", bound, { err: error, completeness: "lost" })}\n`);
     if (access) await postComment(access, job.repo, job.pr, failMessage(error, runId)).catch(() => {});
     throw error;
@@ -161,8 +170,11 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
   let cache: ReviewCache | undefined;
   let cacheCompletion: Omit<LastCompleted, "schema" | "version" | "repository_sha256" | "pull_request" | "completed_at"> | undefined;
   let failure: unknown;
+  let outcome: ReviewOutcome = "succeeded";
+  let runnerLaunched = false;
   try {
     await withAuditTrace(audit, async () => {
+      active?.signal.throwIfAborted();
       const token = await access?.token();
       const gitEnv = {
         ...safeChildEnvironment(process.env),
@@ -172,14 +184,27 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
           GIT_CONFIG_VALUE_0: `AUTHORIZATION: basic ${Buffer.from(`x-access-token:${token}`).toString("base64")}`,
         } : {}),
       };
-      await mustRun("git", ["clone", "--quiet", job.cloneUrl, work], "/", { env: gitEnv, timeoutMs: APP_CHILD_TIMEOUT_MS });
-      await mustRun("git", ["fetch", "--quiet", "origin", `pull/${job.pr}/head`], work, { env: gitEnv, timeoutMs: APP_CHILD_TIMEOUT_MS });
-      await mustRun("git", ["checkout", "--quiet", job.headSha], work, { timeoutMs: APP_CHILD_TIMEOUT_MS });
+      const gitOptions = { timeoutMs: APP_CHILD_TIMEOUT_MS, signal: active?.signal };
+      await mustRun("git", ["clone", "--quiet", job.cloneUrl, work], "/", { ...gitOptions, env: gitEnv });
+      await mustRun("git", ["fetch", "--quiet", "origin", `pull/${job.pr}/head`], work, { ...gitOptions, env: gitEnv });
+      await mustRun("git", ["checkout", "--quiet", job.headSha], work, gitOptions);
       const baseRef = `${job.baseRef}@${job.baseSha}`;
       const resolvedBase = await run("git", ["rev-parse", "--verify", `${job.baseSha}^{commit}`], work, { timeoutMs: APP_CHILD_TIMEOUT_MS });
       if (resolvedBase.code !== 0 || resolvedBase.stdout.trim() !== job.baseSha) throw new Error("failed to resolve exact webhook base SHA");
       const base = job.baseSha;
-      trusted = await materializeTrustedReviewState(work, base);
+      let memoryOverlay: TrustedMemoryOverlay | undefined;
+      const memory = await operatorLearnings.override(job.repo);
+      if (operatorActivity) {
+        await operatorLearnings.observe(job.repo, (await versionedMemory(work, base)) ?? "")
+          .catch((error: unknown) => log.warn("could not snapshot repository learnings for the operator", { err: error }));
+      }
+      if (memory !== undefined) {
+        const path = join(runnerWork, "operator-memory.jsonl");
+        await writeFile(path, memory, { mode: 0o600 });
+        memoryOverlay = { path, sha256: createHash("sha256").update(memory).digest("hex") };
+      }
+      trusted = await materializeTrustedReviewState(work, base, memoryOverlay);
+      active?.signal.throwIfAborted();
 
       // the repo's config may ask Leveret to stand down — say so once, then leave
       const profile = await loadProfile(trusted.profilePath);
@@ -207,6 +232,8 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
       });
       const skip = reviewSkip(profile.review, job.action, job.title);
       if (skip) {
+        active?.beginPublication();
+        outcome = "skipped";
         log.info("review skipped by the repository's configuration", { reason: skip.reason });
         if (access && skip.notice !== "none") {
           try {
@@ -253,14 +280,17 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
       try {
         change = await prChange(work, base, job.headSha);
         // a disabled cache is a cold run: the last review's record narrows nothing
-        scope = majorChangeScope(await reviewScope(work, base, job.headSha, change, cache.enabled ? lastCompleted : null, (sha) =>
-          mustRun("git", ["fetch", "--quiet", "origin", sha], work, { env: gitEnv, timeoutMs: APP_CHILD_TIMEOUT_MS })), change, base);
+        scope = majorChangeScope(await reviewScope(work, base, job.headSha, change, cache.enabled && job.action !== REVIEW_RETRY_ACTION ? lastCompleted : null, (sha) =>
+          mustRun("git", ["fetch", "--quiet", "origin", sha], work, { ...gitOptions, env: gitEnv })), change, base);
       } catch (error) {
         log.warn("review scope failed; reviewing the whole change", { err: error });
         scope = { schema: "leveret.review-scope/v1", mode: "full", from: base, head: job.headSha, files: Object.keys(change ?? {}).sort(), interdiff: "", reason: "the change since the last review could not be worked out" };
       }
+      active?.signal.throwIfAborted();
       await audit?.record("repository", "review_scope", scope);
       if (unchangedSinceReview(scope)) {
+        active?.beginPublication();
+        outcome = "skipped";
         log.info("review skipped: no change since the last reviewed head", { from: scope.from });
         if (access) {
           try {
@@ -318,6 +348,7 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
       const scanKey = cache.key("scan-result", base, job.headSha, {
         manifest_sha256: manifestSha256,
         profile_sha256: profileSha256,
+        ...(memoryOverlay ? { operator_memory_sha256: memoryOverlay.sha256 } : {}),
         trusted_base: base,
         engines: engineIdentities,
         allow_custom_engines: false,
@@ -335,6 +366,7 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
         rulesRoot: trusted.root,
         memoryRepo: trusted.root,
         allowCustomEngines: false,
+        control: active,
         ...(containerRuntime ? { runtime: containerRuntime } : {}),
       });
       if (!cachedScanResult) cache.stage(scanKey, result);
@@ -444,6 +476,7 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
 
       // without the replies: the record holds no raw thread content
       await audit?.record("repository", "prior_findings", prior.map(({ replies: _replies, ...thread }) => thread));
+      active?.signal.throwIfAborted();
       const modelStartedAt = performance.now();
       let verify: VerifyOutput;
       if (env.LEVERET_RUNNER) {
@@ -474,7 +507,9 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
           artifacts: cache.decisions,
           optional_dependency_sandbox: "disabled",
         })}\n`);
-        const runnerEnv = {
+        const progressPath = join(runnerWork, "operator-progress.json");
+        active?.trackProgress(progressPath);
+        const runnerEnv: Env = {
           ...env,
           ...routingEnv,
           // pool turns, in-flight sessions and rate limits, shared by every review on the host
@@ -492,8 +527,16 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
           ...(prior.length > 0 ? { LEVERET_PRIOR: join(runnerWork, "prior.json") } : {}),
           ...(previous.length > 0 ? { LEVERET_PREVIOUS: join(runnerWork, "previous.json") } : {}),
           ...(scope.mode === "incremental" ? { LEVERET_SCOPE: scopePath } : {}),
+          ...(active ? { LEVERET_OPERATOR_PROGRESS: progressPath, LEVERET_OPERATOR_RUN_ID: active.id } : {}),
+          ...(memoryOverlay ? { LEVERET_TRUSTED_MEMORY: memoryOverlay.path, LEVERET_TRUSTED_MEMORY_SHA256: memoryOverlay.sha256 } : {}),
           ...(audit ? { LEVERET_TRACE_DIR: audit.partialDir, LEVERET_RUN_ID: runId, LEVERET_DATA: DATA_DIR } : {}),
         };
+        delete runnerEnv.LEVERET_DASHBOARD_TOKEN;
+        delete runnerEnv.LEVERET_METRICS_TOKEN;
+        if (!memoryOverlay) {
+          delete runnerEnv.LEVERET_TRUSTED_MEMORY;
+          delete runnerEnv.LEVERET_TRUSTED_MEMORY_SHA256;
+        }
         await audit?.record("lifecycle", "runner_started", { argv: [cmd, ...args], cwd: runnerWork, environment_names: Object.keys(runnerEnv).sort() });
         let diagnosticBuffer = "";
         const emitDiagnostic = (line: string): void => {
@@ -505,9 +548,12 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
             truncated: detail.length > 2000,
           });
         };
+        active?.signal.throwIfAborted();
+        runnerLaunched = true;
         const r = await runStreaming(cmd, args, runnerWork, {
           maxBuffer: 64 * 1024 * 1024,
           timeoutMs: runnerTimeout,
+          signal: active?.signal,
           env: runnerEnv,
           onStderr: (chunk) => {
             diagnosticBuffer += chunk.toString("utf8");
@@ -518,6 +564,7 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
         });
         if (diagnosticBuffer) emitDiagnostic(diagnosticBuffer);
         log.info("runner exited", { code: r.code, signal: r.signal, timedOut: r.timedOut, truncated: r.truncated });
+        active?.signal.throwIfAborted();
         if (r.code !== 0) throw new Error(`runner failed with exit ${r.code}${r.signal ? ` (${r.signal})` : ""}`);
         await audit?.record("result", "runner_output_received", { raw: r.stdout });
         await audit?.validateCapturedEvents();
@@ -613,6 +660,7 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
         await audit?.writeResult(verify);
       };
 
+      active?.beginPublication();
       const publicationStartedAt = performance.now();
       if (access) {
         await audit?.record("app", "publication_started", { repository: job.repo, pr: job.pr, head_sha: job.headSha, findings: publicationVerify.report.length, decisions: findingPublications });
@@ -682,12 +730,17 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
     });
   } catch (err) {
     failure = err;
-    log.error("review job failed", { err });
+    const cancelled = active?.signal.aborted;
+    if (cancelled) log.info("review cancelled by operator");
+    else {
+      active?.beginPublication();
+      log.error("review job failed", { err });
+    }
     // the crash report reaches the PR with the run id even when the ack never posted
-    if (access) {
+    if (access && (!cancelled || ackId !== undefined)) {
       // the retry command needs the App's login; without it the notice still says how to retry
-      const mention = await access.botLogin().then((login) => `@${bare(login)}`, () => undefined);
-      const body = failMessage(err, runId, mention);
+      const body = cancelled ? "🐇 **Review cancelled by the instance operator.**" : failMessage(err, runId,
+        await access.botLogin().then((login) => `@${bare(login)}`, () => undefined));
       try {
         if (ackId) await updateComment(access, job.repo, ackId, body);
         else await postComment(access, job.repo, job.pr, body);
@@ -698,6 +751,15 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
     throw err;
   } finally {
     const cleanup: Record<string, unknown> = {};
+    if (active?.signal.aborted && runnerLaunched) {
+      try {
+        await removeOperatorContainers(resolveSandbox({ runtime: env.LEVERET_CONTAINER_RUNTIME }), active.id);
+        cleanup.operator_containers = "removed";
+      } catch (error) {
+        cleanup.operator_containers = "failed";
+        log.warn("cancelled runner container cleanup failed", { err: error });
+      }
+    }
     try {
       await trusted?.close();
       cleanup.trusted_state = trusted ? "closed" : "not-opened";
@@ -740,6 +802,7 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
       cache?.discard();
     }
   }
+  return outcome;
 }
 
 /** Human replies on findings persist raw for the agent-side learn ingestion;
@@ -755,15 +818,29 @@ async function learnFeedJob(job: Extract<Job, { kind: "learn-feed" }>): Promise<
 /** One routed job's work; a review command becomes a review only when its author may ask. */
 async function dispatch(job: Job, access?: GitHubAccess): Promise<void> {
   if (job.kind === "learn-feed") return learnFeedJob(job);
-  if (job.kind === "review") return reviewJob(job, access);
+  if (job.kind === "review") return trackReview(job, access);
   if (!access) return;
   const review = await reviewForCommand(job, access).catch((error: unknown) => {
     process.stderr.write(`${formatLine("warn", "review command failed", { component: "app", repo: job.repo, pr: job.pr }, { err: error })}\n`);
     return null;
   });
-  if (review) await reviewJob(review, access);
+  if (review) await trackReview(review, access);
   // no comment body: a mention of another App, a user without write access, or a closed pull request
   else process.stdout.write(`${formatLine("info", "review command ignored", { component: "app", repo: job.repo, pr: job.pr, author: job.author, mention: job.mention })}\n`);
+}
+
+async function trackReview(job: Extract<Job, { kind: "review" }>, access?: GitHubAccess): Promise<void> {
+  const activity = operatorActivity;
+  const active = activity?.start(job, access ? async () => {
+    const retry = await reviewForRetry(job, access);
+    if (!retry) return false;
+    if (activity?.hasRunning(retry)) throw new Error("a review for this pull request is already running");
+    void trackReview(retry, access).catch(() => {});
+    return true;
+  } : undefined);
+  let outcome: ReviewOutcome = "failed";
+  try { outcome = await reviewJob(job, access, active); }
+  finally { active?.finish(active.signal.aborted ? "cancelled" : outcome); }
 }
 
 /** where GitHub delivers webhooks: tunnel/smee channel, or the request host */
@@ -791,7 +868,7 @@ export async function main(): Promise<void> {
   // a configuration file that does not load refuses to start; later edits reload at each review and on SIGHUP
   await configuration.start();
   const env = liveEnv();
-  bound = { port: listenPort(env), runtime: env.LEVERET_CONTAINER_RUNTIME };
+  bound = { port: listenPort(env), runtime: env.LEVERET_CONTAINER_RUNTIME, dashboardPort: env.LEVERET_DASHBOARD_PORT };
   // PORT is often the platform's to set (systemd, container hosts), so it is not one to move
   const fromEnvironment = CONFIG_VARIABLES.filter((name) => name !== "PORT" && process.env[name] !== undefined);
   if (fromEnvironment.length > 0) process.stdout.write(`${formatLine("warn", "settings come from the environment; move them to the configuration file", { component: "app", path: CONFIG_PATH, variables: fromEnvironment })}\n`);
@@ -802,6 +879,17 @@ export async function main(): Promise<void> {
   let creds = await loadCredentials(DATA_DIR, process.env);
   const relayConfig = relayConfigFromEnv(process.env);
   const port = bound.port;
+  if (bound.dashboardPort !== undefined) {
+    const dashboardPort = Number(bound.dashboardPort);
+    const token = env.LEVERET_DASHBOARD_TOKEN;
+    if (!Number.isInteger(dashboardPort) || dashboardPort < 1 || dashboardPort > 65535 || dashboardPort === port) {
+      throw new Error("server.dashboardPort must be a separate valid port");
+    }
+    if (!token || token.length < 32) throw new Error("LEVERET_DASHBOARD_TOKEN must be at least 32 characters when the dashboard is enabled");
+    operatorActivity = new ReviewActivity();
+    await listenForOperator(dashboardPort, { activity: operatorActivity, learnings: operatorLearnings, token, metricsToken: env.LEVERET_METRICS_TOKEN });
+    process.stdout.write(`${formatLine("info", "operator listener started", { component: "app", address: "127.0.0.1", port: dashboardPort })}\n`);
+  }
   // state token -> the org the setup page was opened for (undefined = personal
   // account); the callback needs it to link at the right App settings page
   const setupStates = new Map<string, string | undefined>();

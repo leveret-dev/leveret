@@ -236,6 +236,7 @@ export function runArgs(spec: ContainerSpec): string[] {
   const { run, cli } = spec;
   return [
     "run", "-d", "--rm", "--init", "--pull", "never", "--name", spec.name, "--hostname", CONTAINER_HOSTNAME,
+    ...operatorContainerArgs(),
     "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--user", spec.user,
     ...(spec.keepId ? ["--userns", "keep-id"] : []),
     // A hostile checkout can make the harness fork, fill /tmp or read without end (a file linked to /dev/zero): the
@@ -333,6 +334,7 @@ export function netLockArgs(spec: Pick<ContainerSpec, "name" | "image">, hostAdd
 export function egressProxyArgs(spec: Pick<ContainerSpec, "name" | "image" | "packageDir">, allow: readonly string[]): string[] {
   return [
     "run", "-d", "--rm", "--init", "--pull", "never", "--name", `${spec.name}-egress`, "--network", `container:${spec.name}`,
+    ...operatorContainerArgs(),
     "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--user", `${PROXY_UID}:${PROXY_UID}`,
     "--read-only", "--pids-limit", "64", "--memory", "256m", "--memory-swap", "256m",
     ...volume(join(spec.packageDir, "dist"), `${LEVERET_PACKAGE_MOUNT}/dist`, true),
@@ -395,13 +397,34 @@ export function containerLauncher(spec: Pick<ContainerSpec, "runtime" | "name" |
 }
 
 const live = new Map<string, ContainerRuntime>();
-const signalCleanups = new Set<() => Promise<void>>();
-let exitHooked = false;
+export const liveContainerNames = (): string[] => [...live.keys()];
 
-function removeLive(): void {
+const operatorLabel = (id: string | undefined): string | undefined =>
+  id && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(id) ? `io.leveret.operator-run=${id}` : undefined;
+
+export function operatorContainerArgs(id = process.env.LEVERET_OPERATOR_RUN_ID): string[] {
+  const label = operatorLabel(id);
+  return label ? ["--label", label] : [];
+}
+
+/** Fallback cleanup if an operator-cancelled runner had to be force-killed. */
+export async function removeOperatorContainers(runtime: ContainerRuntime, id: string): Promise<void> {
+  const label = operatorLabel(id);
+  if (!label) throw new Error("invalid operator review ID");
+  const options = { timeout: 10_000 };
+  const { stdout } = await run(runtime, ["ps", "--all", "--quiet", "--filter", `label=${label}`], options);
+  const containers = stdout.trim().split("\n").filter((value) => /^[a-f0-9]{12,64}$/.test(value));
+  if (containers.length) await run(runtime, ["rm", "-f", ...containers], options);
+}
+const signalCleanups = new Set<() => Promise<void>>();
+const starting = new Set<Promise<string>>();
+let exitHooked = false;
+let stopping = false;
+
+function removeLive(clear = true): void {
   // Newest first: an egress proxy shares its harness container's network namespace, and Podman refuses to remove the harness container before it.
   for (const [name, runtime] of [...live].reverse()) spawnSync(runtime, ["rm", "-f", name], { stdio: "ignore" });
-  live.clear();
+  if (clear) live.clear();
 }
 
 /**
@@ -411,12 +434,17 @@ function removeLive(): void {
 function hookExit(): void {
   if (exitHooked) return;
   exitHooked = true;
-  process.once("exit", removeLive);
+  process.once("exit", () => removeLive());
   for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) {
-    process.once(signal, () => {
-      removeLive();
-      void Promise.allSettled([...signalCleanups].map((cleanup) => cleanup())).then(() => {
-        // Without other listeners, die of the signal as Node would have.
+    process.on(signal, function stopContainers() {
+      // The App owns SIGHUP when it uses it to reload configuration.
+      if (signal === "SIGHUP" && process.listenerCount(signal) > 1) return;
+      if (stopping) return;
+      stopping = true;
+      removeLive(false);
+      void Promise.allSettled([...starting, ...[...signalCleanups].map((cleanup) => cleanup())]).then(() => {
+        removeLive();
+        process.off(signal, stopContainers);
         if (process.listenerCount(signal) === 0) process.kill(process.pid, signal);
       });
     });
@@ -431,12 +459,23 @@ export function onSignal(cleanup: () => Promise<void>): () => void {
 }
 
 /** Tracks a container started detached, so it is removed if the process exits first; returns its removal. */
-export function trackContainer(name: string, runtime: ContainerRuntime): () => Promise<void> {
+export function trackContainer(name: string, runtime: ContainerRuntime, observe?: (name: string) => () => void): () => Promise<void> {
   live.set(name, runtime);
   hookExit();
+  const finished = observe?.(name);
   return async () => {
-    if (live.delete(name)) await runtimeCall(runtime, ["rm", "-f", name]).catch(() => {});
+    try { if (live.delete(name)) await runtimeCall(runtime, ["rm", "-f", name]).catch(() => {}); }
+    finally { finished?.(); }
   };
+}
+
+/** A detached start can still create its container after the first signal cleanup pass. */
+export async function startDetachedContainer(runtime: ContainerRuntime, args: string[]): Promise<string> {
+  if (stopping) throw new Error("container runtime is stopping");
+  const start = runtimeCall(runtime, args);
+  starting.add(start);
+  try { return await start; }
+  finally { starting.delete(start); }
 }
 
 export interface Container {
@@ -535,7 +574,6 @@ export async function startContainer(options: StartContainerOptions): Promise<Co
   };
   const allow = web === "off" ? [...HARNESS_PROVIDER_HOSTS[options.harness], ...(options.allow ?? [])] : undefined;
   const sidecar = `${spec.name}-egress`;
-  await runtimeCall(runtime, runArgs(spec));
   live.set(spec.name, runtime);
   hookExit();
   const stop = async () => {
@@ -545,12 +583,13 @@ export async function startContainer(options: StartContainerOptions): Promise<Co
     await runtimeCall(runtime, ["rm", "-f", spec.name]).catch(() => {});
   };
   try {
+    await startDetachedContainer(runtime, runArgs(spec));
     await runtimeCall(runtime, netLockArgs(spec, hostAddresses(), allow ? PROXY_UID : undefined));
     await checkMemoryLimit(runtime, spec.user, spec.name, spec.limits.memory);
     if (allow) {
       // Tracked before it starts: a signal or a failure during `run` must not leave it behind.
       live.set(sidecar, runtime);
-      await runtimeCall(runtime, egressProxyArgs(spec, allow));
+      await startDetachedContainer(runtime, egressProxyArgs(spec, allow));
       await runtimeCall(runtime, ["exec", "--user", spec.user, spec.name, "node", "-e", PROXY_READY, String(EGRESS_PROXY_PORT)])
         .catch((error: Error) => { throw new Error(`the egress proxy did not start: ${error.message}`); });
     }
@@ -610,8 +649,9 @@ export async function startSerenaContainer(runtime: ContainerRuntime, options: {
     if (live.delete(name)) await runtimeCall(runtime, ["rm", "-f", name]).catch(() => {});
   };
   try {
-    await runtimeCall(runtime, [
+    await startDetachedContainer(runtime, [
       "run", "-d", "--rm", "--init", "--pull", "never", "--name", name,
+      ...operatorContainerArgs(),
       "--network", "none", "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--user", identity.user,
       ...(identity.keepId ? ["--userns", "keep-id"] : []),
       // Language servers keep caches and unpack helpers under /tmp (the home), and some run what they unpack there.

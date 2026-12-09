@@ -422,6 +422,7 @@ schema: leveret.server-config/v1
 server:
   port: 8090                     # PORT; read at startup, a change needs a restart
   publicUrl: https://leveret.example.ts.net
+  # dashboardPort: 8091          # optional operator listener; requires LEVERET_DASHBOARD_TOKEN
 runner:
   command: node /opt/leveret/dist/runner/runner.js
   timeout: 100m                  # the whole runner (LEVERET_RUNNER_TIMEOUT_MS); raise it for lenses/v1,
@@ -460,8 +461,8 @@ accounts:                        # where each secret lives, never the secret its
 - **Reload without a restart.** The server re-reads the file at the start of every review and
   on `SIGHUP`. A review in flight keeps the settings it started with. A file that does not load
   is rejected whole, and so is a file deleted after one loaded: the server keeps the last good
-  settings and logs why. `server.port` and `runner.containerRuntime` (which the harness updates
-  use) are read once at startup; the log says a restart is required when either changes.
+  settings and logs why. `server.port`, `server.dashboardPort`, and `runner.containerRuntime`
+  (which the harness updates use) are read once at startup. The log reports changes that need a restart.
 - **One source per setting.** A setting made both in the file and in the environment stops the
   server from starting (or a reload from applying) instead of silently picking one. At startup
   the server warns about each setting still made in the environment; move it into the file.
@@ -519,6 +520,45 @@ accounts:                        # where each secret lives, never the secret its
   attempt and each phase's summary, the member that served it.
 - **Host-owned only.** Routes and accounts come only from this file; a reviewed repository's
   `.leveret.yml` cannot name them.
+
+### Operator dashboard
+
+Set `server.dashboardPort` in the host configuration and supply a random
+`LEVERET_DASHBOARD_TOKEN` of at least 32 characters in the server environment.
+Restart the App and open `http://127.0.0.1:8091` if you chose port 8091. The dashboard
+listener binds to loopback separately from the GitHub webhook listener. For remote
+use, reach it through an SSH tunnel or an authenticated HTTPS reverse proxy.
+
+The dashboard lists active reviews and the last 100 completed reviews since the
+App started. It shows the repository, PR, trigger, elapsed time, and active phases
+and containers. Cancel interrupts running commands and waits for their cleanup.
+Once publication starts, cancel is unavailable. Retry fetches the PR's current
+head and runs a full review. It requires
+working GitHub access for that PR. A closed PR or expired relay credential makes
+retry unavailable.
+
+The learnings editor shows `.leveret/memory.jsonl` from the last trusted base the
+server observed for that repository. Saving valid JSONL creates a host-owned
+override in `$LEVERET_DATA/operator-learnings`, used by future reviews of that
+repository in place of its versioned file. A review takes one snapshot for both the
+engine and the runner. A stale editor must reload before saving again. Versioned
+learnings larger than 128 KiB must be edited in the repository.
+
+#### Prometheus
+
+Scrape `/metrics` on the operator listener. Set a distinct `LEVERET_METRICS_TOKEN`
+to give the scraper read-only access. The endpoint reports counts of active reviews, phases,
+and containers, completed reviews by outcome, and accumulated review duration.
+
+```yaml
+scrape_configs:
+  - job_name: leveret
+    static_configs:
+      - targets: ["127.0.0.1:8091"]
+    authorization:
+      type: Bearer
+      credentials_file: /etc/prometheus/leveret-metrics-token
+```
 
 ### Runner reference
 

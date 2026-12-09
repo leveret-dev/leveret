@@ -4,7 +4,7 @@ import { buildChangeManifest, validateChangeManifestCheckout, type ChangeManifes
 import { parseSarif } from "./sarif.js";
 import { baseFindingKeys, consumeKey, findingKey } from "./delta.js";
 import { ENGINES, goModuleRoot, type Engine, type ScanContext } from "./engines/registry.js";
-import { engineSandbox, type EngineSandbox } from "./engines/sandbox.js";
+import { engineSandbox, type EngineControl, type EngineSandbox } from "./engines/sandbox.js";
 import { pathIsInside } from "./path.js";
 import type { ContainerRuntime } from "./runner/container.js";
 import { run, which } from "./exec.js";
@@ -71,13 +71,15 @@ async function runEngines(
   reports?: EngineReport[],
   runtime?: ContainerRuntime,
   followGitFile?: boolean,
+  control?: EngineControl,
 ): Promise<Finding[]> {
+  control?.signal?.throwIfAborted();
   const findings: Finding[] = [];
   // Opened once per tree, on first use: a scan whose built-in engines all deselect starts no container.
   let sandbox: Promise<EngineSandbox | { missing: string }> | undefined;
   // The rules root whole: an ast-grep config names rule directories beside it. A rule outside it brings its own directory.
   const ruleDirs = wanted.flatMap((engine) => profile.engines[engine.id]?.rules?.map((r) => dirname(resolve(headRepo, r))) ?? []).filter((dir) => !pathIsInside(headRepo, dir));
-  const openSandbox = () => sandbox ??= engineSandbox([ctx.repo, headRepo, ...ruleDirs], runtime, followGitFile);
+  const openSandbox = () => sandbox ??= engineSandbox([ctx.repo, headRepo, ...ruleDirs], runtime, followGitFile, control);
   await Promise.all(
     wanted.map(async (engine) => {
       const startedAt = Date.now();
@@ -131,6 +133,7 @@ async function runEngines(
       }
     }),
   );
+  control?.signal?.throwIfAborted();
   return findings;
 }
 
@@ -159,6 +162,7 @@ export async function scan(opts: {
   runtime?: ContainerRuntime;
   /** `repo` is the operator's own working tree, not a reviewed checkout: engines may follow its `.git` file (a linked worktree). */
   followGitFile?: boolean;
+  control?: EngineControl;
 }): Promise<ScanResult> {
   let manifest = opts.manifest;
   let base = opts.base;
@@ -209,6 +213,7 @@ export async function scan(opts: {
     reports,
     opts.runtime,
     opts.followGitFile,
+    opts.control,
   );
 
   // osv-scanner reports a Go advisory at go.mod:1 whether or not the code calls it. When
@@ -250,6 +255,7 @@ export async function scan(opts: {
         baseReports,
         opts.runtime,
         opts.followGitFile,
+        opts.control,
       ),
     );
     baseErrors = baseScan.errors;
