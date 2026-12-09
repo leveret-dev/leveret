@@ -223,6 +223,8 @@ describe("runner configuration and tools", () => {
     try {
       const first = await tool("leveret_read").execute("ev-1", { path: "a.txt" });
       const firstList = await tool("leveret_ls").execute("ev-2", {});
+      const firstGrep = await tool("leveret_grep").execute("ev-2g", { pattern: "e" });
+      const firstFind = await tool("leveret_find").execute("ev-2f", { glob: "*.txt" });
       // the checkout is pinned for the review: a change behind its back is not seen
       writeFileSync(join(repo, "a.txt"), "second\n");
       writeFileSync(join(repo, "b.txt"), "new\n");
@@ -230,6 +232,8 @@ describe("runner configuration and tools", () => {
       expect(repeated.content[0]).toEqual({ type: "text", text: "evidence_id: ev-3" });
       expect(repeated.content.slice(1)).toEqual(first.content.slice(1));
       expect((await tool("leveret_ls").execute("ev-4", {})).content.slice(1)).toEqual(firstList.content.slice(1));
+      expect((await tool("leveret_grep").execute("ev-4g", { pattern: "e" })).content.slice(1)).toEqual(firstGrep.content.slice(1));
+      expect((await tool("leveret_find").execute("ev-4f", { glob: "*.txt" })).content.slice(1)).toEqual(firstFind.content.slice(1));
       // other arguments are another call
       expect((await tool("leveret_read").execute("ev-5", { path: "b.txt" })).content[1]).toMatchObject({ text: "1: new\n2: " });
       // a failure is not kept

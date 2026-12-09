@@ -3,7 +3,7 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { ALWAYS_RUN, CLAUDE_SECURITY_REVIEW, engineReportsText, LENS_NAMES, LENS_SET, lensBrief, lensFindings, lensRole, loadLensSet, parseLensReport, parseMerge, parsePrevious, parseProbe, parseSelection, PREWALK_NOTICE, prewalkList, probeSlices, type LensReport, type MergedEntry, type PreviousFinding } from "../src/runner/lenses.js";
+import { ALWAYS_RUN, BRIEF_PATCH_MAX_BYTES, briefPatch, briefPatchMayFit, CLAUDE_SECURITY_REVIEW, engineReportsText, LENS_NAMES, LENS_SET, lensBrief, lensFindings, lensRole, loadLensSet, parseLensReport, parseMerge, parsePrevious, parseProbe, parseSelection, PREWALK_NOTICE, prewalkList, probeSlices, type LensReport, type MergedEntry, type PreviousFinding } from "../src/runner/lenses.js";
 import { loadModelRouting } from "../src/runner/experiment.js";
 import { ZERO_USAGE } from "../src/runner/harness.js";
 import { runLenses, type LensResult, type PhaseUsage } from "../src/runner/runner.js";
@@ -123,6 +123,22 @@ describe("lens brief", () => {
     const plain = lensBrief({ base: "b", head: "h", files: ["a.md"], workItem: {}, scopeText: "", rulings: "" });
     expect(plain).toContain("Read it with `leveret_diff`");
     expect(plain).not.toContain("```");
+  });
+
+  it("joins a file's hunks under one header, and leaves out a diff over the limit", () => {
+    const header = "diff --git a/a.ts b/a.ts\n--- a/a.ts\n+++ b/a.ts\n";
+    const items = [
+      { path: "a.ts", patch: `${header}@@ -1 +1 @@\n-a\n+b\n` },
+      { path: "a.ts", patch: `${header}@@ -9 +9 @@\n-c\n+d\n` },
+      { path: "b.ts", patch: "diff --git a/b.ts b/b.ts\n@@ -1 +1 @@\n-e\n+f\n" },
+    ];
+    expect(briefPatch(items)).toBe(`${header}@@ -1 +1 @@\n-a\n+b\n@@ -9 +9 @@\n-c\n+d\ndiff --git a/b.ts b/b.ts\n@@ -1 +1 @@\n-e\n+f\n`);
+    expect(briefPatch([{ path: "a.ts", patch: "+".repeat(BRIEF_PATCH_MAX_BYTES) }])).toHaveLength(BRIEF_PATCH_MAX_BYTES);
+    expect(briefPatch([{ path: "a.ts", patch: "+".repeat(BRIEF_PATCH_MAX_BYTES + 1) }])).toBeUndefined();
+    // a change too large to fit is known from its line counts, before git runs
+    expect(briefPatchMayFit([{ lines: { added: 10, deleted: 2 } }])).toBe(true);
+    expect(briefPatchMayFit([{ lines: { added: BRIEF_PATCH_MAX_BYTES / 2, deleted: 0 } }])).toBe(false);
+    expect(briefPatchMayFit(Array.from({ length: 1000 }, () => ({ lines: { added: 1, deleted: null } })))).toBe(false);
   });
 });
 

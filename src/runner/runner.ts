@@ -9,7 +9,7 @@ import { isDeepStrictEqual } from "node:util";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
 import { auditConfig, openRunnerAudit, withAuditTrace, type AuditWriter } from "../audit.js";
-import { ensureChangeEvidence } from "../change-evidence.js";
+import { ensureChangeEvidence, MAX_PATCH_RESPONSE_BYTES } from "../change-evidence.js";
 import { changeManifestSha256, createEvidencePack, loadEvidencePack, writeEvidencePack, type EvidencePack } from "../evidence-pack.js";
 import { loadInspectJavaConfig, openInspectJava, type InspectJavaBridge } from "../inspect-java.js";
 import { createGuidanceResult, loadGuidanceResult, writeGuidanceResult, type GuidanceResult } from "../semantic-checks.js";
@@ -69,7 +69,8 @@ import {
   LENS_SET,
   LENS_NAMES,
   lensBrief,
-  BRIEF_PATCH_MAX_BYTES,
+  briefPatch,
+  briefPatchMayFit,
   lensFindings,
   lensReportSchema,
   lensRole,
@@ -1819,7 +1820,10 @@ export async function runReview(options: ReviewOptions): Promise<void> {
       const notTargets = new Set([...facts?.readingMaterial ?? [], ...facts?.binary ?? []]);
       const targets = (scopedFiles ?? evidence.manifest.files.map((file) => file.path)).filter((path) => !notTargets.has(path));
       // a small diff is embedded in the brief; a larger or incomplete one stays behind leveret_diff
-      const patch = targets.length === 0 ? undefined : await evidence.retrieve({ kind: "patch", paths: targets, byteBudget: BRIEF_PATCH_MAX_BYTES }).catch(() => undefined);
+      const targetFiles = evidence.manifest.files.filter((file) => targets.includes(file.path));
+      const retrieved = targets.length === 0 || !briefPatchMayFit(targetFiles) ? undefined
+        : await evidence.retrieve({ kind: "patch", paths: targets, byteBudget: MAX_PATCH_RESPONSE_BYTES }).catch(() => undefined);
+      const patch = retrieved?.kind === "patch" && retrieved.complete ? briefPatch(retrieved.returned) : undefined;
       const brief = (workItem: unknown) => lensBrief({
         base: pinnedBase,
         head: evidence.manifest.head,
@@ -1827,7 +1831,7 @@ export async function runReview(options: ReviewOptions): Promise<void> {
         workItem,
         scopeText: `${javaContext}${scopeText}${facts ? selectionFactsText(facts) : ""}`,
         rulings,
-        ...(patch?.kind === "patch" && patch.complete ? { patch: patch.returned.map((item) => item.patch).join("") } : {}),
+        patch,
       });
       lenses = await runLenses({
         brief: brief(workItemContext.mode === "review-context" ? workItemContext.workItem : { context_mode: "diff-only", availability: "unavailable" }),

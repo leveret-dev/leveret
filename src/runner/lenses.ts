@@ -231,10 +231,20 @@ export function probeSlices<T>(entries: readonly T[], size: number = LENS_DISCOV
 /** A diff up to this size is embedded in the brief, so no session spends turns fetching it (#181). */
 export const BRIEF_PATCH_MAX_BYTES = 30 * 1024;
 
+/** Whether the files' diff can fit the brief: every file's header and every changed line take bytes. Checked before git runs. */
+export const briefPatchMayFit = (files: ReadonlyArray<{ lines: { added: number | null; deleted: number | null } }>): boolean =>
+  files.reduce((bytes, file) => bytes + 32 + 2 * ((file.lines.added ?? 0) + (file.lines.deleted ?? 0)), 0) <= BRIEF_PATCH_MAX_BYTES;
+
+/** The diff as one text, each file's header once (`leveret_diff` repeats it per hunk), when it fits the brief. */
+export function briefPatch(items: ReadonlyArray<{ path: string; patch: string }>): string | undefined {
+  const text = items.map((item, index) => index > 0 && items[index - 1]!.path === item.path ? item.patch.slice(item.patch.indexOf("\n@@") + 1) : item.patch).join("");
+  return Buffer.byteLength(text) <= BRIEF_PATCH_MAX_BYTES ? text : undefined;
+}
+
 /** The review brief every stage starts from (RUN.md `<brief>`); `patch` is the whole diff of `files`, when small. */
 export function lensBrief(options: { base: string; head: string; files: readonly string[]; workItem: unknown; scopeText: string; rulings: string; patch?: string }): string {
   // a fence longer than any backtick run in the patch, which the reviewed change controls
-  const fence = "`".repeat(Math.max(3, ...[...(options.patch ?? "").matchAll(/`+/g)].map((run) => run[0].length + 1)));
+  const fence = "`".repeat(Math.max(3, ...(options.patch?.match(/`+/g) ?? []).map((run) => run.length + 1)));
   return [
     "## Review brief",
     `The change is the diff from base \`${options.base}\` to head \`${options.head}\` of the checkout under \`project/\`. ${options.patch === undefined ? "Read it with \`leveret_diff\` (or git in \`project/\`)." : "Its whole patch is below; use \`leveret_diff\` only for more context lines (or git in \`project/\`)."}`,

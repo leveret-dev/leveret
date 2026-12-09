@@ -144,26 +144,27 @@ export async function executeWithEvidence(
   }
 }
 
-/** Read-only tools whose result depends only on their arguments and the pinned checkout (#181). */
-const CACHED_TOOLS = new Set(["leveret_read", "leveret_grep", "leveret_find", "leveret_ls", "lsp_find_referencing_symbols"]);
+/**
+ * Read-only tools whose result depends only on their arguments and the pinned checkout (#181). LSP lookups are not
+ * among them: a language server still indexing answers with partial references, which a cache would keep.
+ */
+const CACHED_TOOLS = new Set(["leveret_read", "leveret_grep", "leveret_find", "leveret_ls"]);
 
 /**
  * Serves a repeated call of a cached tool from the review's first result. A bundle serves one review, and the key
  * carries the pinned base and head as well; the evidence id is added per call (`executeWithEvidence`), so every call
- * keeps its own. Failures and timeouts are not kept.
+ * keeps its own. Only settled results are kept, so no caller shares another's cancellation; failures and timeouts are not kept.
  */
 function memoized(tools: LeveretTool[], pin: { base: string; head: string }): LeveretTool[] {
-  const results = new Map<string, Promise<ToolResult>>();
+  const results = new Map<string, ToolResult>();
   return tools.map((leveretTool) => !CACHED_TOOLS.has(leveretTool.name) ? leveretTool : {
     ...leveretTool,
-    execute(params, ctx) {
+    async execute(params, ctx) {
       const key = JSON.stringify([pin.base, pin.head, leveretTool.name, params]);
-      let result = results.get(key);
-      if (!result) {
-        result = leveretTool.execute(params, ctx);
-        results.set(key, result);
-        void result.then((value) => { if (value.details.timedOut === true) results.delete(key); }, () => results.delete(key));
-      }
+      const kept = results.get(key);
+      if (kept) return kept;
+      const result = await leveretTool.execute(params, ctx);
+      if (result.details.timedOut !== true) results.set(key, result);
       return result;
     },
   });
