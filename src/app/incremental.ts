@@ -78,25 +78,37 @@ function humanReplies(comments: { author?: Author | null; body?: string }[], bud
 
 export function parsePriorThreads(res: ThreadsResponse, botLogin: string, resolved = false): PriorFinding[] {
   const nodes = res.data?.repository?.pullRequest?.reviewThreads?.nodes ?? [];
-  const out: PriorFinding[] = [];
-  let left = MAX_REPLIES;
-  // newest threads first, so settled old discussions do not spend the budget of the live ones
-  for (const t of [...nodes].reverse()) {
+  // a person spoke after the bot last did; other bots' comments answer nobody
+  const pending = (comments: { author?: Author | null; body?: string }[]) =>
+    comments.slice(comments.findLastIndex((comment) => isBot(comment.author, botLogin)) + 1);
+  const kept = [...nodes].flatMap((t) => {
     const first = t.comments?.nodes?.[0];
-    if (!first || !isBot(first.author, botLogin)) continue;
+    if (!first || !isBot(first.author, botLogin)) return [];
     const latest = t.latest?.nodes?.[0] ?? undefined;
     const verified = latest !== undefined && isBot(latest.author, botLogin) && (latest.body ?? "").startsWith(VERIFIED);
-    if ((t.isResolved || verified) !== resolved) continue;
+    if ((t.isResolved || verified) !== resolved) return [];
     const comments = (t.replies?.nodes ?? []).filter((comment) => comment !== null);
-    const replies = humanReplies(comments, Math.min(MAX_THREAD_REPLIES, left));
+    return [{ t, first, comments, since: pending(comments) }];
+  });
+  // threads a person spoke in since the bot last did take the budget first, then the newest threads, so settled
+  // discussions cannot starve a live one
+  const live = (entry: (typeof kept)[number]) => entry.since.some((comment) => comment.author?.__typename !== "Bot");
+  const budgeted = new Map<(typeof kept)[number], Reply[]>();
+  let left = MAX_REPLIES;
+  for (const entry of [...kept.filter(live).reverse(), ...kept.filter((entry) => !live(entry)).reverse()]) {
+    const replies = humanReplies(entry.comments, Math.min(MAX_THREAD_REPLIES, left));
     left -= replies.reduce((sum, reply) => sum + reply.body.length, 0);
-    // a person spoke after the bot last did; other bots' comments answer nobody
-    const since = comments.slice(comments.findLastIndex((comment) => isBot(comment.author, botLogin)) + 1);
+    budgeted.set(entry, replies);
+  }
+  const out: PriorFinding[] = [];
+  for (const entry of kept) {
+    const { t, first, comments, since } = entry;
+    const replies = budgeted.get(entry)!;
     // two people talking to each other get no answer until one mentions the App (#141)
     const people = new Set(comments.filter((comment) => comment.author?.__typename !== "Bot").map((comment) => comment.author?.login));
     // a GitHub login holds only letters, digits and hyphens: nothing to escape
     const mention = new RegExp(`@${bare(botLogin)}(?![A-Za-z0-9-])`, "i");
-    out.unshift({
+    out.push({
       threadId: t.id,
       path: t.path ?? "",
       line: t.line,

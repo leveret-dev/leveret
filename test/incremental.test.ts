@@ -219,6 +219,18 @@ describe("the people's replies reach the verifier (#141)", () => {
     expect(prior.map((thread) => thread.awaitingReply ?? false)).toEqual([false, false, false, false, false, false, false, true, true, true, true, true]);
   });
 
+  it("gives the budget to a thread a person spoke in since the bot answered, before newer answered ones", () => {
+    const answered = () => by("Bot", "andrebrait-s-leveret", "🐇 Still open at `3b1618a`: the caller passes n");
+    const nodes = [
+      thread("OLD", finding(), by("User", "owner", "x".repeat(2000)), answered(), by("User", "owner", "fresh: see b.ts:9")),
+      ...Array.from({ length: 6 }, (_, index) => thread(`T${index}`, finding(), ...Array.from({ length: 4 }, () => by("User", "someone", "y".repeat(2000))), answered())),
+    ].map((one) => one.data.repository.pullRequest.reviewThreads.nodes[0]!);
+    const prior = parsePriorThreads({ data: { repository: { pullRequest: { reviewThreads: { nodes } } } } }, bot);
+    expect(prior[0]).toMatchObject({ threadId: "OLD", awaitingReply: true });
+    expect(prior[0]!.replies!.at(-1)).toEqual({ author: "owner", body: "fresh: see b.ts:9" });
+    expect(prior.map((one) => one.threadId)).toEqual(["OLD", "T0", "T1", "T2", "T3", "T4", "T5"]);
+  });
+
   it("replies on every resolved thread, and on a still-open one only where a person spoke last", () => {
     const prior = [
       { threadId: "FIXED", path: "a.ts", line: 1, excerpt: "", commentId: 1 },
