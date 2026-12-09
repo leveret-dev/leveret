@@ -11,8 +11,8 @@ Describe 'scripts/deploy-blue-green.sh'
     done
     # the Funnel points at the port in $fake/live; `funnel --bg` is only logged
     printf '#!/bin/sh\necho "tailscale $*" >> "%s/calls"\n[ "$2" = --bg ] && [ -e "%s/funnelfail" ] && exit 1\n[ "$2" = status ] && printf "https://leveret.example.ts.net (Funnel on)\\n|-- / proxy http://127.0.0.1:%%s\\n" "$(cat "%s/live")"\nexit 0\n' "$fake" "$fake" "$fake" > "$fake/bin/tailscale"
-    # systemctl reports the idle instance's state from $fake/state
-    printf '#!/bin/sh\necho "systemctl $*" >> "%s/calls"\n[ "$1" = is-active ] && cat "%s/state"\nexit 0\n' "$fake" "$fake" > "$fake/bin/systemctl"
+    # systemctl reports the idle instance's state from $fake/state, and like is-active exits 3 unless it is active
+    printf '#!/bin/sh\necho "systemctl $*" >> "%s/calls"\n[ "$1" = is-active ] && { cat "%s/state"; grep -qx active "%s/state" || exit 3; }\nexit 0\n' "$fake" "$fake" "$fake" > "$fake/bin/systemctl"
     # only the port named in $fake/healthy answers
     printf '#!/bin/sh\necho "curl $*" >> "%s/calls"\ncase "$*" in *"127.0.0.1:$(cat "%s/healthy" 2>/dev/null)/"*) exit 0 ;; esac\nexit 7\n' "$fake" "$fake" > "$fake/bin/curl"
     chmod +x "$fake/bin/"*

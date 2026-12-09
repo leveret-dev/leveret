@@ -6,7 +6,7 @@ Describe 'scripts/handover-journal.sh'
     fake=$(mktemp -d)
     mkdir -p "$fake/bin" "$fake/data/jobs/8090" "$fake/data/jobs/8091"
     # systemctl reports the peer's state from $fake/state and logs every other call
-    printf '#!/bin/sh\n[ "$1" = is-active ] && { cat "%s/state"; exit 0; }\necho "systemctl $*" >> "%s/calls"\n' "$fake" "$fake" > "$fake/bin/systemctl"
+    printf '#!/bin/sh\n[ "$1" = is-active ] && { cat "%s/state"; grep -qx active "%s/state" || exit 3; exit 0; }\necho "systemctl $*" >> "%s/calls"\n' "$fake" "$fake" "$fake" > "$fake/bin/systemctl"
     # only the port named in $fake/healthy answers
     printf '#!/bin/sh\ncase "$*" in *"127.0.0.1:$(cat "%s/healthy" 2>/dev/null)/"*) exit 0 ;; esac\nexit 7\n' "$fake" > "$fake/bin/curl"
     printf '#!/bin/sh\nexit 0\n' > "$fake/bin/sleep"
