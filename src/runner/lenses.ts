@@ -226,7 +226,7 @@ const at = (item: Probed) => `${item.file}:${item.line}`;
 const normal = (value: string) => value.trim().toLowerCase().replace(/\s+/g, " ");
 /** One location, title and claim; a part of a split is its own. */
 // the claim must match exactly (case and inner spacing can carry meaning); anything less goes to the same/different check
-const identity = (item: Probed) => `${at(item)} ${normal(item.title)} ${isSplit(item) ? item.id : item.candidate.scenario.trim()}`;
+const identity = (item: Probed) => JSON.stringify([at(item), normal(item.title), isSplit(item) ? item.id : item.candidate.scenario.trim()]);
 /** The parts of one split candidate: the probe already told them apart. */
 const oneCandidate = (a: Probed, b: Probed) => a.lens === b.lens && a.candidate.id === b.candidate.id;
 export const pairKey = (a: string, b: string): string => [a, b].sort().join(" ");

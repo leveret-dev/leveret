@@ -223,6 +223,10 @@ describe("probe and combine", () => {
     // claims differing only in case can be different problems (`input="A"` vs `input="a"`): the check judges them
     const upper = probed("resources", "C2", { verdict: "confirmed", impact: "Medium" }, { title: "Off by one", scenario: "Items [1, 2]" });
     expect(combine([a, upper]).pairs.map(([x, y]) => [x.id, y.id])).toEqual([["security/C1", "resources/C2"]]);
+    // title and claim are separate fields: moving a word across their boundary is not the same identity
+    const left = probed("security", "C4", { verdict: "confirmed", impact: "High" }, { title: "Off by", scenario: "one items" });
+    const right = probed("resources", "C4", { verdict: "confirmed", impact: "High" }, { title: "Off by one", scenario: "items" });
+    expect(combine([left, right]).pairs).toHaveLength(1);
     // a cleanup heads no group: it publishes as a nit whatever impact its row claims
     const loudCleanup = probed("cleanup", "C3", { verdict: "cleanup", impact: "High" }, { title: "Off by one", scenario: "items [1, 2]" });
     const medium = probed("local-logic", "C3", { verdict: "confirmed", impact: "Medium" }, { title: "Off by one", scenario: "items [1, 2]" });
