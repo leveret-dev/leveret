@@ -44,16 +44,18 @@ export async function listenForInstance(dataDir: string, port: number, activity:
   await chmod(dir, 0o700);
   // a socket that still answers is another live server's on this port: never take it over
   const live = await new Promise<boolean>((resolve) => {
-    const probe = connect(path, () => { probe.destroy(); resolve(true); }).once("error", () => resolve(false));
+    const probe = connect(path, () => { probe.destroy(); resolve(true); })
+      .once("error", (error: NodeJS.ErrnoException) => resolve(!["ECONNREFUSED", "ENOENT"].includes(error.code ?? "")));
   });
   if (live) throw new Error(`${path} belongs to a running server`);
   await rm(path, { force: true });
   const server = createServer({ headersTimeout: 5000, requestTimeout: 10000 }, instanceHandler(activity));
   // registered before the socket exists, so an exit at any point after leaves none behind
-  process.on("exit", () => rmSync(path, { force: true }));
+  const remove = (): void => rmSync(path, { force: true });
+  process.on("exit", remove);
   await new Promise<void>((resolve, reject) => {
-    server.once("error", reject);
-    server.listen(path, () => { server.off("error", reject); resolve(); });
+    server.once("error", (error) => { process.off("exit", remove); reject(error); });
+    server.listen(path, () => { server.removeAllListeners("error"); resolve(); });
   });
   await chmod(path, 0o600);
   return path;
