@@ -265,7 +265,7 @@ describe("container argv", () => {
 
   it("runs the harness container without capabilities, read-only, with only the run's mounts", () => {
     expect(runArgs(spec)).toEqual([
-      "run", "-d", "--rm", "--init", "--pull", "never", "--name", "leveret-abc", "--hostname", "leveret",
+      "run", "-d", "--rm", "--init", "--pull", "never", "--name", "leveret-abc", "--label", expect.stringMatching(new RegExp(`^leveret\\.owner=${process.pid}@[\\w-]+$`)), "--hostname", "leveret",
       "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--user", "1000:1000",
       "--read-only", "--tmpfs", "/tmp:size=1g,exec", "--pids-limit", "1024",
       "--memory", "3g", "--memory-swap", "3g", "--cpus", "1.5",
@@ -333,7 +333,7 @@ describe("container argv", () => {
 
   it("runs the egress proxy as its own uid in the harness's network namespace, without capabilities, from Leveret's built package", () => {
     expect(egressProxyArgs(spec, ["api.anthropic.com", "platform.claude.com"])).toEqual([
-      "run", "-d", "--rm", "--init", "--pull", "never", "--name", "leveret-abc-egress", "--network", "container:leveret-abc",
+      "run", "-d", "--rm", "--init", "--pull", "never", "--name", "leveret-abc-egress", "--label", expect.stringMatching(new RegExp(`^leveret\\.owner=${process.pid}@[\\w-]+$`)), "--network", "container:leveret-abc",
       "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--user", `${PROXY_UID}:${PROXY_UID}`,
       "--read-only", "--pids-limit", "64", "--memory", "256m", "--memory-swap", "256m",
       "-v", "/opt/pkg/dist:/opt/leveret/dist:ro",

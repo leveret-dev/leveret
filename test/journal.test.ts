@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { chmod, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -10,6 +11,9 @@ import type { Job } from "../src/app/webhook.js";
 // #177: an accepted job survives a restart, and a stop lets running jobs finish.
 
 let dir: string;
+const boot = readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim();
+// a pid no process can have: the owner of a server that died
+const dead = Number(readFileSync("/proc/sys/kernel/pid_max", "utf8")) + 1;
 beforeEach(async () => { dir = await mkdtemp(join(tmpdir(), "leveret-journal-")); });
 afterEach(async () => { vi.unstubAllEnvs(); await rm(dir, { recursive: true, force: true }); });
 
@@ -112,6 +116,21 @@ describe("jobQueue", () => {
     expect(ran).toEqual([]);
     const [name] = await entries();
     expect(JSON.parse(await readFile(join(dir, name!), "utf8")).attempts).toBeUndefined();
+  });
+
+  it("never starts again a job it journaled or started, running or ended", async () => {
+    await writeFile(join(dir, "left.json"), JSON.stringify({ id: "left", job: job(6) }));
+    const gate = deferred();
+    const ran: number[] = [];
+    const queue = jobQueue(dir, async ({ job: j }) => { ran.push(j.pr); await gate.promise; });
+    const [first, second] = await Promise.all([queue.resume(), queue.resume()]);
+    expect([first, second]).toEqual([1, 0]);
+    await queue.accept(job(7));
+    // a SIGHUP while both run: the jobs on disk are this process's own
+    expect(await queue.resume()).toBe(0);
+    gate.resolve();
+    await queue.drain();
+    expect(ran.sort()).toEqual([6, 7]);
   });
 
   it("drains only once the journal writes in flight are on disk", async () => {
@@ -225,14 +244,17 @@ describe("ownSignals", () => {
 });
 
 describe("removeLeftoverContainers", () => {
-  it("removes every leveret- container, egress proxies first, and skips one already gone", async () => {
-    // a stand-in runtime: it lists the containers, logs each removal and fails on the one already gone
+  it("removes the containers of a gone owner (dead, or from an earlier boot), egress proxies first, and leaves a live owner's", async () => {
+    // a stand-in runtime: it lists the containers with their labels, logs each removal and fails on the one already gone
     const log = join(dir, "calls");
     await writeFile(join(dir, "docker"), `#!/bin/sh
 echo "$*" >> "${log}"
 case "$1" in
   # the second listing comes after the removals: everything is gone
-  ps) [ -f "${log}.listed" ] && exit 0; touch "${log}.listed"; printf 'leveret-aa\\nleveret-aa-egress\\nleveret-serena-bb\\nleveret-gone\\n' ;;
+  ps) [ -f "${log}.listed" ] && exit 0; touch "${log}.listed"
+      printf '%s\\n' "leveret-aa leveret.owner=${dead}@${boot}" "leveret-aa-egress a=b,leveret.owner=${dead}@${boot}" \\
+        "leveret-serena-bb map[leveret.owner:${process.pid}@an-earlier-boot]" "leveret-gone leveret.owner=${dead}@${boot}" \\
+        "leveret-live leveret.owner=${process.pid}@${boot}" "other-cc leveret.owner=${dead}@${boot}" ;;
   rm) [ "$3" = leveret-gone ] && exit 1 ;;
 esac
 exit 0
@@ -241,14 +263,14 @@ exit 0
     vi.stubEnv("PATH", `${dir}:${process.env.PATH}`);
     expect(await removeLeftoverContainers("docker")).toEqual(["leveret-aa-egress", "leveret-aa", "leveret-serena-bb"]);
     const calls = (await readFile(log, "utf8")).trim().split("\n");
-    expect(calls[0]).toBe("ps -a --filter name=^leveret- --format {{.Names}}");
-    expect(calls.slice(1)).toEqual(["rm -f leveret-aa-egress", "rm -f leveret-aa", "rm -f leveret-serena-bb", "rm -f leveret-gone", "ps -a --filter name=^leveret- --format {{.Names}}"]);
+    const list = "ps -a --filter label=leveret.owner --format {{.Names}} {{.Labels}}";
+    expect(calls).toEqual([list, "rm -f leveret-aa-egress", "rm -f leveret-aa", "rm -f leveret-serena-bb", "rm -f leveret-gone", list]);
   });
 
   it("fails naming a container it could not remove", async () => {
     await writeFile(join(dir, "docker"), `#!/bin/sh
 case "$1" in
-  ps) echo leveret-stuck ;;
+  ps) echo "leveret-stuck leveret.owner=${dead}@${boot}" ;;
   rm) exit 1 ;;
 esac
 `);

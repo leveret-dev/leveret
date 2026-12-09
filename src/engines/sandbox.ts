@@ -4,7 +4,7 @@ import { join, posix, resolve } from "node:path";
 import { run, runStreaming, type ExecResult, type ExecutableIdentity } from "../exec.js";
 import {
   CONTAINER_UID, containerIdentity, DEFAULT_CONTAINER_LIMITS, toolsVolumeExists, withDefaultCpus, type ContainerLimits, EGRESS_PROXY_ENV, EGRESS_PROXY_PORT, egressProxyArgs, hostAddresses, LEVERET_IMAGE, LEVERET_PACKAGE_DIR,
-  netLockArgs, operatorContainerArgs, PROXY_READY, PROXY_UID, resolveSandbox, runtimeCall, startDetachedContainer, TOOLS_VOLUME, trackContainer, volume, type ContainerIdentity, type ContainerRuntime,
+  netLockArgs, operatorContainerArgs, ownerLabel, PROXY_READY, PROXY_UID, resolveSandbox, runtimeCall, startDetachedContainer, TOOLS_VOLUME, trackContainer, volume, type ContainerIdentity, type ContainerRuntime,
 } from "../runner/container.js";
 import { LSP_ROOT, toolchainEnvironment, TOOLS_MANIFEST } from "../runner/serena-catalog.js";
 import { ENGINE_BIN, ENGINE_ENVIRONMENT } from "./catalog.js";
@@ -151,7 +151,7 @@ async function runOffline(runtime: ContainerRuntime, id: ContainerIdentity, moun
   const name = `leveret-engine-${randomBytes(6).toString("hex")}`;
   const remove = trackContainer(name, runtime, control?.trackContainer);
   try {
-    return await run(runtime, ["run", "--rm", "--init", "--pull", "never", "--name", name, "--network", "none", ...operatorContainerArgs(), ...confinement(id, mounts), "-w", cwd, ...engineEnvironmentArgs(), LEVERET_IMAGE, cmd, ...args], "/", { ...runtimeEnv, signal: control?.signal });
+    return await run(runtime, ["run", "--rm", "--init", "--pull", "never", "--name", name, "--network", "none", ...ownerLabel(), ...operatorContainerArgs(), ...confinement(id, mounts), "-w", cwd, ...engineEnvironmentArgs(), LEVERET_IMAGE, cmd, ...args], "/", { ...runtimeEnv, signal: control?.signal });
   } finally {
     await remove();
   }
@@ -170,7 +170,7 @@ async function runWithEgress(runtime: ContainerRuntime, id: ContainerIdentity, m
   const removeEngine = trackContainer(spec.name, runtime, control?.trackContainer);
   let removeProxy = async () => {};
   try {
-    await startDetachedContainer(runtime, ["run", "-d", "--rm", "--init", "--pull", "never", "--name", spec.name, ...operatorContainerArgs(), ...confinement(id, mounts), LEVERET_IMAGE, "sleep", "infinity"]);
+    await startDetachedContainer(runtime, ["run", "-d", "--rm", "--init", "--pull", "never", "--name", spec.name, ...ownerLabel(), ...operatorContainerArgs(), ...confinement(id, mounts), LEVERET_IMAGE, "sleep", "infinity"]);
     control?.signal?.throwIfAborted();
     await runtimeCall(runtime, netLockArgs(spec, hostAddresses(), PROXY_UID));
     removeProxy = trackContainer(`${spec.name}-egress`, runtime, control?.trackContainer);
@@ -276,7 +276,7 @@ export async function runProjectCommand(checkout: string, request: ProjectComman
   try {
     await startDetachedContainer(chosen, [
       "run", "-d", "--rm", "--init", "--pull", "never", "--name", name, "--network", "none",
-      ...operatorContainerArgs(),
+      ...ownerLabel(), ...operatorContainerArgs(),
       ...confinement(id, volume(source, PROJECT_SOURCE, true), withDefaultCpus(request.limits ?? DEFAULT_CONTAINER_LIMITS, id.cpus), tools),
       ...environmentArgs(PROJECT_ENVIRONMENT),
       LEVERET_IMAGE, "sleep", "infinity",

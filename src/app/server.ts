@@ -905,9 +905,18 @@ export async function main(): Promise<void> {
     if (creds && job.installationId) return appAccess(makeApp({ appId: creds.appId, privateKey: creds.privateKey }), job.installationId);
     return undefined;
   };
-  const queue = jobQueue(join(DATA_DIR, "jobs"), ({ job, token }) => dispatch(job, accessFor(job, token)));
+  // each server keeps its own journal: blue/green peers share the data directory (docs/app.md)
+  const queue = jobQueue(join(DATA_DIR, "jobs", String(port)), ({ job, token }) => dispatch(job, accessFor(job, token)));
   // a relay server has no App credentials: its retry runs on the token the original delivery brought
   enqueue = async (job, access) => queue.accept(job, creds ? undefined : await access.token());
+  const resumeJournal = async (): Promise<void> => {
+    const resumed = await queue.resume();
+    if (resumed > 0) process.stdout.write(`${formatLine("info", "unfinished jobs resumed", { component: "app", jobs: resumed })}\n`);
+  };
+  // SIGHUP also runs the jobs a stopped blue/green peer moved into this server's journal
+  process.on("SIGHUP", () => {
+    resumeJournal().catch((error: unknown) => process.stderr.write(`${formatLine("warn", "journal resume failed", { component: "app" }, { err: error })}\n`));
+  });
   const accept = (res: ServerResponse, job: Job | null, token?: string): void => { void acknowledge(queue, res, job, token); };
 
   const server = createServer((req, res) => {
@@ -1066,8 +1075,7 @@ export async function main(): Promise<void> {
   } catch (error) {
     process.stderr.write(`${formatLine("warn", "leftover container cleanup failed", { component: "app" }, { err: error })}\n`);
   }
-  const resumed = await queue.resume();
-  if (resumed > 0) process.stdout.write(`${formatLine("info", "unfinished jobs resumed", { component: "app", jobs: resumed })}\n`);
+  await resumeJournal();
   if (stopping) return;
   server.listen(port, () => process.stdout.write(`${formatLine("info", "server listening", {
     component: "app",
