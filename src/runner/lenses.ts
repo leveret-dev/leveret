@@ -216,14 +216,17 @@ const isSplit = (probed: Probed): boolean => probed.row.id !== probed.candidate.
 const ORDER: Record<ProbeRow["verdict"], number> = { confirmed: 0, suspicious: 1, cleanup: 2, declinable: 3, disclosed: 4, refuted: 5 };
 const IMPACT_ORDER = ["High", "Medium", "Low", "Nit"];
 /** Most significant first: by impact (a cleanup is a nit), then verdict. A group of one problem is published under its first finding. */
-const bySignificance = (a: Probed, b: Probed) => IMPACT_ORDER.indexOf(a.row.impact ?? "Nit") - IMPACT_ORDER.indexOf(b.row.impact ?? "Nit") || ORDER[a.row.verdict] - ORDER[b.row.verdict];
+// a cleanup is published as a nit whatever impact its row claims, so it ranks as one
+const impactOf = (item: Probed) => (item.row.verdict === "cleanup" ? "Nit" : item.row.impact ?? "Nit");
+const bySignificance = (a: Probed, b: Probed) => IMPACT_ORDER.indexOf(impactOf(a)) - IMPACT_ORDER.indexOf(impactOf(b)) || ORDER[a.row.verdict] - ORDER[b.row.verdict];
 /** The reported rows, repeats included (one source's `same_as` speaks for its whole group), most significant first. */
 export const published = (probed: readonly Probed[]): Probed[] => probed.filter((item) => REPORTED.has(item.row.verdict)).sort(bySignificance);
 
 const at = (item: Probed) => `${item.file}:${item.line}`;
 const normal = (value: string) => value.trim().toLowerCase().replace(/\s+/g, " ");
 /** One location, title and claim; a part of a split is its own. */
-const identity = (item: Probed) => `${at(item)} ${normal(item.title)} ${isSplit(item) ? item.id : normal(item.candidate.scenario)}`;
+// the claim must match exactly (case and inner spacing can carry meaning); anything less goes to the same/different check
+const identity = (item: Probed) => `${at(item)} ${normal(item.title)} ${isSplit(item) ? item.id : item.candidate.scenario.trim()}`;
 /** The parts of one split candidate: the probe already told them apart. */
 const oneCandidate = (a: Probed, b: Probed) => a.lens === b.lens && a.candidate.id === b.candidate.id;
 export const pairKey = (a: string, b: string): string => [a, b].sort().join(" ");

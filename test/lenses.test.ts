@@ -204,8 +204,8 @@ describe("probe and combine", () => {
 
   it("joins exact identities by code, asks only about the rest at one location, and joins those only on `same`", () => {
     const a = probed("security", "C1", { verdict: "confirmed", impact: "High" }, { title: "Off by one", scenario: "items [1, 2]" });
-    // the same title and claim, in other spacing and case: one problem, joined without asking
-    const b = probed("local-logic", "C1", { verdict: "confirmed", impact: "Low" }, { title: "off  by ONE", scenario: "Items  [1, 2]" });
+    // the same claim under a title in other spacing and case: one problem, joined without asking
+    const b = probed("local-logic", "C1", { verdict: "confirmed", impact: "Low" }, { title: "off  by ONE", scenario: "items [1, 2]" });
     const c = probed("cleanup", "C1", { verdict: "cleanup" }, { title: "Dead branch" });
     const elsewhere = probed("security", "C2", { verdict: "confirmed", impact: "Low" }, { line: 9, title: "Leak" });
     const { groups, pairs } = combine([a, b, c, elsewhere]);
@@ -220,6 +220,13 @@ describe("probe and combine", () => {
     const leak = probed("resources", "C1", { verdict: "confirmed", impact: "Medium" }, { title: "Off by one", scenario: "the timer keeps running" });
     expect(combine([a, leak]).pairs.map(([x, y]) => [x.id, y.id])).toEqual([["security/C1", "resources/C1"]]);
     expect(combine([a, leak]).groups).toHaveLength(2);
+    // claims differing only in case can be different problems (`input="A"` vs `input="a"`): the check judges them
+    const upper = probed("resources", "C2", { verdict: "confirmed", impact: "Medium" }, { title: "Off by one", scenario: "Items [1, 2]" });
+    expect(combine([a, upper]).pairs.map(([x, y]) => [x.id, y.id])).toEqual([["security/C1", "resources/C2"]]);
+    // a cleanup heads no group: it publishes as a nit whatever impact its row claims
+    const loudCleanup = probed("cleanup", "C3", { verdict: "cleanup", impact: "High" }, { title: "Off by one", scenario: "items [1, 2]" });
+    const medium = probed("local-logic", "C3", { verdict: "confirmed", impact: "Medium" }, { title: "Off by one", scenario: "items [1, 2]" });
+    expect(combine(published([loudCleanup, medium])).groups.map((group) => group.map((item) => item.id))).toEqual([["local-logic/C3", "cleanup/C3"]]);
     // the parts of one split candidate are neither joined nor asked about: the probe told them apart
     const part = (id: string) => probed("security", id, { verdict: "confirmed", impact: "High", title: "Off by one" });
     expect(combine([part("C7a"), part("C7b")])).toMatchObject({ pairs: [], groups: [[{ id: "security/C7a" }], [{ id: "security/C7b" }]] });
