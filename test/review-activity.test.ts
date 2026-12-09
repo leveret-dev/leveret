@@ -25,15 +25,26 @@ describe("operator review activity", () => {
 
   it("retries a completed review only once at a time for the same PR", async () => {
     const activity = new ReviewActivity();
-    const retried = Promise.withResolvers<void>();
+    const retried = Promise.withResolvers<boolean>();
     const retry = vi.fn(() => retried.promise);
     const run = activity.start(pr, retry);
     expect(await activity.retry(run.id)).toBe("conflict");
     run.finish("failed");
     const started = activity.retry(run.id);
     expect(await activity.retry(run.id)).toBe("conflict");
-    retried.resolve();
+    retried.resolve(true);
     expect(await started).toBe("accepted");
+    expect(retry).toHaveBeenCalledTimes(1);
+  });
+
+  it("disables a retry if the original PR access can no longer be used", async () => {
+    const activity = new ReviewActivity();
+    const retry = vi.fn(async () => false);
+    const run = activity.start(pr, retry);
+    run.finish("failed");
+    expect(await activity.retry(run.id)).toBe("unavailable");
+    expect((await activity.list())[0]?.canRetry).toBe(false);
+    expect(await activity.retry(run.id)).toBe("unavailable");
     expect(retry).toHaveBeenCalledTimes(1);
   });
 

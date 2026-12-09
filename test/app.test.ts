@@ -538,10 +538,11 @@ describe("manual review command (#171)", () => {
     const { access, calls } = fakeAccess("write");
     const retry = await reviewForRetry(previous, access);
     expect(retry).toMatchObject({ event: "operator", action: "operator-retry", headSha: pr.head.sha });
+    if (!retry) throw new Error("retry did not route");
     expect(reviewSkip({ enabled: true, auto: false }, retry.action, "test")).toBeNull();
     expect(reviewSkip({ enabled: false, auto: true }, retry.action, "test")).not.toBeNull();
     expect(calls).toEqual(["pulls.get"]);
-    await expect(reviewForRetry(previous, fakeAccess("write", "closed").access)).rejects.toThrow("not open");
+    await expect(reviewForRetry(previous, fakeAccess("write", "closed").access)).resolves.toBeNull();
   });
 
   it("review.auto false skips automatic events but not the command; enabled false wins and stays silent", async () => {

@@ -164,14 +164,18 @@ export async function reviewForCommand(
 }
 
 /** An authenticated instance operator retries the current head of the same PR. */
-export async function reviewForRetry(job: Extract<Job, { kind: "review" }>, access: GitHubAccess): Promise<Extract<Job, { kind: "review" }>> {
+export async function reviewForRetry(job: Extract<Job, { kind: "review" }>, access: GitHubAccess): Promise<Extract<Job, { kind: "review" }> | null> {
   const [owner, repo] = job.repo.split("/") as [string, string];
-  const client = await access.octokit();
-  const { data: pr } = await client.rest.pulls.get({ owner, repo, pull_number: job.pr });
-  if (pr.state !== "open" || pr.number !== job.pr || pr.base.repo.full_name.toLowerCase() !== job.repo.toLowerCase()) {
-    throw new Error("the original pull request is not open in this repository");
+  try {
+    const client = await access.octokit();
+    const { data: pr } = await client.rest.pulls.get({ owner, repo, pull_number: job.pr });
+    if (pr.state !== "open" || pr.number !== job.pr || pr.base.repo.full_name.toLowerCase() !== job.repo.toLowerCase()) return null;
+    return reviewJobFor(pr, REVIEW_RETRY_ACTION, "operator", undefined, job.installationId);
+  } catch (error) {
+    const status = (error as { status?: number }).status;
+    if (status === 401 || status === 404 || status === 410) return null;
+    throw error;
   }
-  return reviewJobFor(pr, REVIEW_RETRY_ACTION, "operator", undefined, job.installationId);
 }
 
 /** 👀 on the comment that asked for a review: it was taken. Needs Issues: write. */

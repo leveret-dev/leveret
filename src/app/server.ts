@@ -138,6 +138,7 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
   // this review's settings: an edit to the configuration file applies from the next review on
   const config = await configuration.reload();
   if (!config.autoReview && !isManualReview(job.action)) {
+    active?.beginPublication();
     process.stdout.write(`${formatLine("info", "automatic review skipped by server configuration", { component: "app", repo: job.repo, pr: job.pr, action: job.action })}\n`);
     return "skipped";
   }
@@ -169,7 +170,7 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
   let cacheCompletion: Omit<LastCompleted, "schema" | "version" | "repository_sha256" | "pull_request" | "completed_at"> | undefined;
   let failure: unknown;
   let outcome: ReviewOutcome = "succeeded";
-  let runnerForceKilled = false;
+  let runnerLaunched = false;
   try {
     await withAuditTrace(audit, async () => {
       active?.signal.throwIfAborted();
@@ -230,6 +231,7 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
       });
       const skip = reviewSkip(profile.review, job.action, job.title);
       if (skip) {
+        active?.beginPublication();
         outcome = "skipped";
         log.info("review skipped by the repository's configuration", { reason: skip.reason });
         if (access && skip.notice !== "none") {
@@ -286,6 +288,7 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
       active?.signal.throwIfAborted();
       await audit?.record("repository", "review_scope", scope);
       if (unchangedSinceReview(scope)) {
+        active?.beginPublication();
         outcome = "skipped";
         log.info("review skipped: no change since the last reviewed head", { from: scope.from });
         if (access) {
@@ -529,6 +532,10 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
         };
         delete runnerEnv.LEVERET_DASHBOARD_TOKEN;
         delete runnerEnv.LEVERET_METRICS_TOKEN;
+        if (!memoryOverlay) {
+          delete runnerEnv.LEVERET_TRUSTED_MEMORY;
+          delete runnerEnv.LEVERET_TRUSTED_MEMORY_SHA256;
+        }
         await audit?.record("lifecycle", "runner_started", { argv: [cmd, ...args], cwd: runnerWork, environment_names: Object.keys(runnerEnv).sort() });
         let diagnosticBuffer = "";
         const emitDiagnostic = (line: string): void => {
@@ -540,6 +547,8 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
             truncated: detail.length > 2000,
           });
         };
+        active?.signal.throwIfAborted();
+        runnerLaunched = true;
         const r = await runStreaming(cmd, args, runnerWork, {
           maxBuffer: 64 * 1024 * 1024,
           timeoutMs: runnerTimeout,
@@ -554,7 +563,6 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
         });
         if (diagnosticBuffer) emitDiagnostic(diagnosticBuffer);
         log.info("runner exited", { code: r.code, signal: r.signal, timedOut: r.timedOut, truncated: r.truncated });
-        runnerForceKilled = r.signal === "SIGKILL";
         active?.signal.throwIfAborted();
         if (r.code !== 0) throw new Error(`runner failed with exit ${r.code}${r.signal ? ` (${r.signal})` : ""}`);
         await audit?.record("result", "runner_output_received", { raw: r.stdout });
@@ -725,10 +733,10 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
     if (cancelled) log.info("review cancelled by operator");
     else log.error("review job failed", { err });
     // the crash report reaches the PR with the run id even when the ack never posted
-    if (access) {
+    if (access && (!cancelled || ackId !== undefined)) {
       // the retry command needs the App's login; without it the notice still says how to retry
-      const mention = await access.botLogin().then((login) => `@${bare(login)}`, () => undefined);
-      const body = cancelled ? "🐇 **Review cancelled by the instance operator.**" : failMessage(err, runId, mention);
+      const body = cancelled ? "🐇 **Review cancelled by the instance operator.**" : failMessage(err, runId,
+        await access.botLogin().then((login) => `@${bare(login)}`, () => undefined));
       try {
         if (ackId) await updateComment(access, job.repo, ackId, body);
         else await postComment(access, job.repo, job.pr, body);
@@ -739,7 +747,7 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
     throw err;
   } finally {
     const cleanup: Record<string, unknown> = {};
-    if (active?.signal.aborted && runnerForceKilled) {
+    if (active?.signal.aborted && runnerLaunched) {
       try {
         await removeOperatorContainers(resolveSandbox({ runtime: env.LEVERET_CONTAINER_RUNTIME }), active.id);
         cleanup.operator_containers = "removed";
@@ -821,8 +829,10 @@ async function trackReview(job: Extract<Job, { kind: "review" }>, access?: GitHu
   const activity = operatorActivity;
   const active = activity?.start(job, access ? async () => {
     const retry = await reviewForRetry(job, access);
+    if (!retry) return false;
     if (activity?.hasRunning(retry)) throw new Error("a review for this pull request is already running");
     void trackReview(retry, access).catch(() => {});
+    return true;
   } : undefined);
   let outcome: ReviewOutcome = "failed";
   try { outcome = await reviewJob(job, access, active); }

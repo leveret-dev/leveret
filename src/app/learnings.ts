@@ -35,7 +35,7 @@ export class OperatorLearnings {
 
   private path(repo: string, kind: "repository" | "operator"): string {
     if (!validLearningRepo(repo)) throw new InvalidLearning("invalid repository name");
-    return join(this.root, `${sha256(repo.toLowerCase())}.${kind}.jsonl`);
+    return join(this.root, `${sha256(repo.toLowerCase())}.${kind}.${kind === "repository" ? "json" : "jsonl"}`);
   }
 
   private async get(path: string): Promise<string | undefined> {
@@ -66,8 +66,8 @@ export class OperatorLearnings {
   observe(repo: string, text: string): Promise<void> {
     return this.write(async () => {
       const path = this.path(repo, "repository");
-      if (Buffer.byteLength(text) > MAX_LEARNINGS_BYTES) return;
-      if (await this.get(path) !== text) await this.replace(path, text);
+      const snapshot = JSON.stringify({ text: Buffer.byteLength(text) > MAX_LEARNINGS_BYTES ? null : text });
+      if (await this.get(path) !== snapshot) await this.replace(path, snapshot);
     });
   }
 
@@ -77,17 +77,19 @@ export class OperatorLearnings {
 
   async read(repo: string): Promise<{ text: string; location: "repository" | "operator"; revision: string }> {
     const override = await this.override(repo);
-    const location = override === undefined ? "repository" : "operator";
-    const text = override ?? await this.get(this.path(repo, "repository")) ?? "";
-    return { text, location, revision: sha256(`${location}\0${text}`) };
+    if (override !== undefined) return { text: override, location: "operator", revision: sha256(`operator\0${override}`) };
+    const snapshot = await this.get(this.path(repo, "repository"));
+    const text: string | null = snapshot === undefined ? "" : JSON.parse(snapshot).text;
+    if (text === null) throw new InvalidLearning("repository learnings exceed the size limit and must be edited in the repository");
+    return { text, location: "repository", revision: sha256(`repository\0${text}`) };
   }
 
-  async save(repo: string, text: string, revision: string): Promise<boolean> {
+  async save(repo: string, text: string, revision: string): Promise<string | undefined> {
     validate(text);
     return this.write(async () => {
-      if ((await this.read(repo)).revision !== revision) return false;
+      if ((await this.read(repo)).revision !== revision) return undefined;
       await this.replace(this.path(repo, "operator"), text);
-      return true;
+      return sha256(`operator\0${text}`);
     });
   }
 }

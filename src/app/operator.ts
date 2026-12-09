@@ -22,6 +22,7 @@ function send(res: ServerResponse, status: number, body?: unknown, headers: Reco
 
 export function operatorHandler(options: OperatorOptions): RequestListener {
   const { activity, learnings } = options;
+  if (options.metricsToken === options.token) throw new Error("dashboard and metrics credentials must be distinct");
   const operator = digest(`Bearer ${options.token}`);
   const scraper = options.metricsToken ? digest(`Bearer ${options.metricsToken}`) : undefined;
 
@@ -71,10 +72,15 @@ export function operatorHandler(options: OperatorOptions): RequestListener {
       if (req.method === "PUT") {
         const revision = /^"([a-f0-9]{64})"$/.exec(req.headers["if-match"] ?? "")?.[1];
         if (!revision) { send(res, 428, { error: "load the current learnings before saving" }); return; }
+        if (Number(req.headers["content-length"]) > MAX_LEARNINGS_BYTES) {
+          send(res, 413, { error: "repository learnings exceed the size limit" }, { connection: "close" });
+          return;
+        }
         const body = await readCappedBody(req, MAX_LEARNINGS_BYTES);
         if (body === null) { send(res, 413, { error: "repository learnings exceed the size limit" }); return; }
-        if (!await learnings.save(repo, body, revision)) { send(res, 412, { error: "learnings changed; reload them before saving" }); return; }
-        send(res, 204);
+        const saved = await learnings.save(repo, body, revision);
+        if (!saved) { send(res, 412, { error: "learnings changed; reload them before saving" }); return; }
+        send(res, 204, undefined, { etag: `"${saved}"` });
         return;
       }
     }

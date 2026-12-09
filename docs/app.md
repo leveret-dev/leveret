@@ -541,12 +541,13 @@ The learnings editor shows `.leveret/memory.jsonl` from the last trusted base th
 server observed for that repository. Saving valid JSONL creates a host-owned
 override in `$LEVERET_DATA/operator-learnings`, used by future reviews of that
 repository in place of its versioned file. A review takes one snapshot for both the
-engine and the runner. A stale editor must reload before saving again.
+engine and the runner. A stale editor must reload before saving again. Versioned
+learnings larger than 128 KiB must be edited in the repository.
 
 #### Prometheus
 
-Scrape `/metrics` on the operator listener. Set `LEVERET_METRICS_TOKEN` to give the
-scraper read-only access. The endpoint reports counts of active reviews, phases,
+Scrape `/metrics` on the operator listener. Set a distinct `LEVERET_METRICS_TOKEN`
+to give the scraper read-only access. The endpoint reports counts of active reviews, phases,
 and containers, completed reviews by outcome, and accumulated review duration.
 
 ```yaml

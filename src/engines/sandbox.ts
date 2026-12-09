@@ -4,7 +4,7 @@ import { join, posix, resolve } from "node:path";
 import { run, runStreaming, type ExecResult, type ExecutableIdentity } from "../exec.js";
 import {
   CONTAINER_UID, containerIdentity, DEFAULT_CONTAINER_LIMITS, toolsVolumeExists, withDefaultCpus, type ContainerLimits, EGRESS_PROXY_ENV, EGRESS_PROXY_PORT, egressProxyArgs, hostAddresses, LEVERET_IMAGE, LEVERET_PACKAGE_DIR,
-  netLockArgs, operatorContainerArgs, PROXY_READY, PROXY_UID, resolveSandbox, runtimeCall, TOOLS_VOLUME, trackContainer, volume, type ContainerIdentity, type ContainerRuntime,
+  netLockArgs, operatorContainerArgs, PROXY_READY, PROXY_UID, resolveSandbox, runtimeCall, startDetachedContainer, TOOLS_VOLUME, trackContainer, volume, type ContainerIdentity, type ContainerRuntime,
 } from "../runner/container.js";
 import { LSP_ROOT, toolchainEnvironment, TOOLS_MANIFEST } from "../runner/serena-catalog.js";
 import { ENGINE_BIN, ENGINE_ENVIRONMENT } from "./catalog.js";
@@ -149,13 +149,11 @@ const runtimeEnv = { env: process.env };
 async function runOffline(runtime: ContainerRuntime, id: ContainerIdentity, mounts: string[], cmd: string, args: string[], cwd: string, control?: EngineControl): Promise<ExecResult> {
   control?.signal?.throwIfAborted();
   const name = `leveret-engine-${randomBytes(6).toString("hex")}`;
-  const remove = trackContainer(name, runtime);
-  const finished = control?.trackContainer?.(name);
+  const remove = trackContainer(name, runtime, control?.trackContainer);
   try {
     return await run(runtime, ["run", "--rm", "--init", "--pull", "never", "--name", name, "--network", "none", ...operatorContainerArgs(), ...confinement(id, mounts), "-w", cwd, ...engineEnvironmentArgs(), LEVERET_IMAGE, cmd, ...args], "/", { ...runtimeEnv, signal: control?.signal });
   } finally {
     await remove();
-    finished?.();
   }
 }
 
@@ -169,26 +167,21 @@ async function runWithEgress(runtime: ContainerRuntime, id: ContainerIdentity, m
   const proxy = join(LEVERET_PACKAGE_DIR, "dist/runner/egress-proxy.js");
   if (!existsSync(proxy)) throw new Error(`${proxy} is missing: build Leveret with \`npm run build\``);
   const spec = { name: `leveret-engine-${randomBytes(6).toString("hex")}`, image: LEVERET_IMAGE, packageDir: LEVERET_PACKAGE_DIR };
-  const removeEngine = trackContainer(spec.name, runtime);
-  const finished = control?.trackContainer?.(spec.name);
+  const removeEngine = trackContainer(spec.name, runtime, control?.trackContainer);
   let removeProxy = async () => {};
-  let proxyFinished: (() => void) | undefined;
   try {
-    await runtimeCall(runtime, ["run", "-d", "--rm", "--init", "--pull", "never", "--name", spec.name, ...operatorContainerArgs(), ...confinement(id, mounts), LEVERET_IMAGE, "sleep", "infinity"]);
+    await startDetachedContainer(runtime, ["run", "-d", "--rm", "--init", "--pull", "never", "--name", spec.name, ...operatorContainerArgs(), ...confinement(id, mounts), LEVERET_IMAGE, "sleep", "infinity"]);
     control?.signal?.throwIfAborted();
     await runtimeCall(runtime, netLockArgs(spec, hostAddresses(), PROXY_UID));
-    removeProxy = trackContainer(`${spec.name}-egress`, runtime);
-    proxyFinished = control?.trackContainer?.(`${spec.name}-egress`);
-    await runtimeCall(runtime, egressProxyArgs(spec, egress));
+    removeProxy = trackContainer(`${spec.name}-egress`, runtime, control?.trackContainer);
+    await startDetachedContainer(runtime, egressProxyArgs(spec, egress));
     await runtimeCall(runtime, ["exec", "--user", id.user, spec.name, "node", "-e", PROXY_READY, String(EGRESS_PROXY_PORT)])
       .catch((error: Error) => { throw new Error(`the egress proxy did not start: ${error.message}`); });
     return await run(runtime, ["exec", "--user", id.user, "-w", cwd, ...engineEnvironmentArgs(EGRESS_PROXY_ENV), spec.name, cmd, ...args], "/", { ...runtimeEnv, signal: control?.signal });
   } finally {
     // The proxy shares the engine container's network namespace: it goes first.
     await removeProxy();
-    proxyFinished?.();
     await removeEngine();
-    finished?.();
   }
 }
 
@@ -281,7 +274,7 @@ export async function runProjectCommand(checkout: string, request: ProjectComman
   const abort = () => { aborting = runtimeCall(chosen, ["rm", "-f", name]).catch(() => {}); };
   request.signal?.addEventListener("abort", abort, { once: true });
   try {
-    await runtimeCall(chosen, [
+    await startDetachedContainer(chosen, [
       "run", "-d", "--rm", "--init", "--pull", "never", "--name", name, "--network", "none",
       ...operatorContainerArgs(),
       ...confinement(id, volume(source, PROJECT_SOURCE, true), withDefaultCpus(request.limits ?? DEFAULT_CONTAINER_LIMITS, id.cpus), tools),

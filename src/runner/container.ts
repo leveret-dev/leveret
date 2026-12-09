@@ -417,12 +417,14 @@ export async function removeOperatorContainers(runtime: ContainerRuntime, id: st
   if (containers.length) await run(runtime, ["rm", "-f", ...containers], options);
 }
 const signalCleanups = new Set<() => Promise<void>>();
+const starting = new Set<Promise<string>>();
 let exitHooked = false;
+let stopping = false;
 
-function removeLive(): void {
+function removeLive(clear = true): void {
   // Newest first: an egress proxy shares its harness container's network namespace, and Podman refuses to remove the harness container before it.
   for (const [name, runtime] of [...live].reverse()) spawnSync(runtime, ["rm", "-f", name], { stdio: "ignore" });
-  live.clear();
+  if (clear) live.clear();
 }
 
 /**
@@ -432,11 +434,13 @@ function removeLive(): void {
 function hookExit(): void {
   if (exitHooked) return;
   exitHooked = true;
-  process.once("exit", removeLive);
+  process.once("exit", () => removeLive());
   for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) {
     process.once(signal, () => {
-      removeLive();
-      void Promise.allSettled([...signalCleanups].map((cleanup) => cleanup())).then(() => {
+      stopping = true;
+      removeLive(false);
+      void Promise.allSettled([...starting, ...[...signalCleanups].map((cleanup) => cleanup())]).then(() => {
+        removeLive();
         // Without other listeners, die of the signal as Node would have.
         if (process.listenerCount(signal) === 0) process.kill(process.pid, signal);
       });
@@ -452,12 +456,23 @@ export function onSignal(cleanup: () => Promise<void>): () => void {
 }
 
 /** Tracks a container started detached, so it is removed if the process exits first; returns its removal. */
-export function trackContainer(name: string, runtime: ContainerRuntime): () => Promise<void> {
+export function trackContainer(name: string, runtime: ContainerRuntime, observe?: (name: string) => () => void): () => Promise<void> {
   live.set(name, runtime);
   hookExit();
+  const finished = observe?.(name);
   return async () => {
-    if (live.delete(name)) await runtimeCall(runtime, ["rm", "-f", name]).catch(() => {});
+    try { if (live.delete(name)) await runtimeCall(runtime, ["rm", "-f", name]).catch(() => {}); }
+    finally { finished?.(); }
   };
+}
+
+/** A detached start can still create its container after the first signal cleanup pass. */
+export async function startDetachedContainer(runtime: ContainerRuntime, args: string[]): Promise<string> {
+  if (stopping) throw new Error("container runtime is stopping");
+  const start = runtimeCall(runtime, args);
+  starting.add(start);
+  try { return await start; }
+  finally { starting.delete(start); }
 }
 
 export interface Container {
@@ -565,13 +580,13 @@ export async function startContainer(options: StartContainerOptions): Promise<Co
     await runtimeCall(runtime, ["rm", "-f", spec.name]).catch(() => {});
   };
   try {
-    await runtimeCall(runtime, runArgs(spec));
+    await startDetachedContainer(runtime, runArgs(spec));
     await runtimeCall(runtime, netLockArgs(spec, hostAddresses(), allow ? PROXY_UID : undefined));
     await checkMemoryLimit(runtime, spec.user, spec.name, spec.limits.memory);
     if (allow) {
       // Tracked before it starts: a signal or a failure during `run` must not leave it behind.
       live.set(sidecar, runtime);
-      await runtimeCall(runtime, egressProxyArgs(spec, allow));
+      await startDetachedContainer(runtime, egressProxyArgs(spec, allow));
       await runtimeCall(runtime, ["exec", "--user", spec.user, spec.name, "node", "-e", PROXY_READY, String(EGRESS_PROXY_PORT)])
         .catch((error: Error) => { throw new Error(`the egress proxy did not start: ${error.message}`); });
     }
@@ -631,7 +646,7 @@ export async function startSerenaContainer(runtime: ContainerRuntime, options: {
     if (live.delete(name)) await runtimeCall(runtime, ["rm", "-f", name]).catch(() => {});
   };
   try {
-    await runtimeCall(runtime, [
+    await startDetachedContainer(runtime, [
       "run", "-d", "--rm", "--init", "--pull", "never", "--name", name,
       ...operatorContainerArgs(),
       "--network", "none", "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--user", identity.user,

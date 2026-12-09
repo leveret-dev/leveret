@@ -36,7 +36,7 @@ interface ReviewRecord {
   startedAt: string;
   start: number;
   abort: AbortController;
-  retry: (() => Promise<void>) | undefined;
+  retry: (() => Promise<boolean>) | undefined;
   progressFile?: string;
   containers: Set<string>;
   publishing: boolean;
@@ -61,7 +61,7 @@ export class ReviewActivity {
   private readonly totals = { succeeded: 0, failed: 0, cancelled: 0, skipped: 0 };
   private durationMs = 0;
 
-  start({ repo, pr, headSha, action }: ReviewIdentity, retry?: () => Promise<void>): ActiveReview {
+  start({ repo, pr, headSha, action }: ReviewIdentity, retry?: () => Promise<boolean>): ActiveReview {
     const id = randomUUID();
     const abort = new AbortController();
     const record: ReviewRecord = {
@@ -93,8 +93,8 @@ export class ReviewActivity {
     return !record.result && !record.publishing && !record.abort.signal.aborted;
   }
 
-  private prBusy(key: string): boolean {
-    return this.retrying.has(key) || [...this.records.values()].some((record) => !record.result && prKey(record.review) === key);
+  private prBusy(review: ReviewIdentity): boolean {
+    return this.retrying.has(prKey(review)) || this.hasRunning(review);
   }
 
   hasRunning(review: ReviewIdentity): boolean {
@@ -113,7 +113,7 @@ export class ReviewActivity {
         phases: current.phases,
         containers: [...record.containers, ...current.containers],
         canCancel: this.canCancel(record),
-        canRetry: Boolean(record.result && record.retry && !this.prBusy(prKey(record.review))),
+        canRetry: Boolean(record.result && record.retry && !this.prBusy(record.review)),
       };
     }));
   }
@@ -130,12 +130,13 @@ export class ReviewActivity {
     const record = this.records.get(id);
     if (!record) return "missing";
     const key = prKey(record.review);
-    if (!record.result || this.prBusy(key)) return "conflict";
+    if (!record.result || this.prBusy(record.review)) return "conflict";
     if (!record.retry) return "unavailable";
     this.retrying.add(key);
     try {
-      await record.retry();
-      return "accepted";
+      if (await record.retry()) return "accepted";
+      record.retry = undefined;
+      return "unavailable";
     } catch {
       return "unavailable";
     } finally {
@@ -144,7 +145,11 @@ export class ReviewActivity {
   }
 
   async metrics(): Promise<string> {
-    const running = (await this.list()).filter(({ status }) => status === "running" || status === "cancelling");
+    const active = [...this.records.values()].filter((record) => !record.result);
+    const running = await Promise.all(active.map(async (record) => {
+      const current = await progress(record.progressFile);
+      return { phases: current.phases.length, containers: record.containers.size + current.containers.length };
+    }));
     const count = outcomes.reduce((sum, outcome) => sum + this.totals[outcome], 0);
     return [
       "# HELP leveret_reviews_active Reviews currently running or cancelling.",
@@ -152,10 +157,10 @@ export class ReviewActivity {
       `leveret_reviews_active ${running.length}`,
       "# HELP leveret_review_phases_active Review phases currently running.",
       "# TYPE leveret_review_phases_active gauge",
-      `leveret_review_phases_active ${running.reduce((sum, review) => sum + review.phases.length, 0)}`,
+      `leveret_review_phases_active ${running.reduce((sum, review) => sum + review.phases, 0)}`,
       "# HELP leveret_review_containers_active Tracked containers for running reviews.",
       "# TYPE leveret_review_containers_active gauge",
-      `leveret_review_containers_active ${running.reduce((sum, review) => sum + review.containers.length, 0)}`,
+      `leveret_review_containers_active ${running.reduce((sum, review) => sum + review.containers, 0)}`,
       "# HELP leveret_reviews_completed_total Reviews finished since the server started, by outcome.",
       "# TYPE leveret_reviews_completed_total counter",
       ...outcomes.map((outcome) => `leveret_reviews_completed_total{outcome="${outcome}"} ${this.totals[outcome]}`),

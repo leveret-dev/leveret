@@ -69,6 +69,7 @@ export function operatorPage(nonce: string): string {
 <script nonce="${nonce}">
   const byId = (id) => document.getElementById(id);
   let token = "", loadedRepo = "", etag = "", activityError = "";
+  let editorGeneration = 0;
   let refreshTimer;
   async function api(path, options = {}) {
     const response = await fetch(path, { ...options, headers: { ...options.headers, authorization: "Bearer " + token } });
@@ -127,6 +128,7 @@ export function operatorPage(nonce: string): string {
     refreshTimer = setTimeout(follow, 3000);
   }
   function resetEditor() {
+    editorGeneration++;
     loadedRepo = "";
     etag = "";
     byId("learnings").disabled = byId("save").disabled = true;
@@ -134,18 +136,19 @@ export function operatorPage(nonce: string): string {
   }
   async function loadLearnings() {
     resetEditor();
+    const generation = editorGeneration;
     const repo = byId("repo").value.trim();
     try {
       const response = await api("/api/learnings/" + repoPath(repo));
       const view = await response.json();
-      if (repo !== byId("repo").value.trim()) return;
+      if (generation !== editorGeneration) return;
       loadedRepo = repo;
       etag = response.headers.get("etag");
       byId("learnings").value = view.text;
       byId("learnings").disabled = byId("save").disabled = false;
       byId("learning-source").textContent = view.location === "operator" ? "Operator learnings (JSONL)" : "Repository learnings (JSONL)";
       byId("learning-status").textContent = "";
-    } catch (error) { byId("learning-status").textContent = error.message; }
+    } catch (error) { if (generation === editorGeneration) byId("learning-status").textContent = error.message; }
   }
   byId("login").addEventListener("submit", async (event) => {
     event.preventDefault();
@@ -162,11 +165,20 @@ export function operatorPage(nonce: string): string {
   byId("load").addEventListener("submit", (event) => { event.preventDefault(); loadLearnings(); });
   byId("repo").addEventListener("input", resetEditor);
   byId("save").addEventListener("click", async () => {
+    const generation = editorGeneration;
+    const text = byId("learnings").value;
+    byId("save").disabled = true;
     try {
-      await api("/api/learnings/" + repoPath(loadedRepo), { method: "PUT", headers: { "if-match": etag }, body: byId("learnings").value });
-      await loadLearnings();
-      byId("learning-status").textContent = "Saved for future reviews.";
-    } catch (error) { byId("learning-status").textContent = error.message; }
+      const response = await api("/api/learnings/" + repoPath(loadedRepo), { method: "PUT", headers: { "if-match": etag }, body: text });
+      if (generation !== editorGeneration) return;
+      etag = response.headers.get("etag");
+      byId("learning-source").textContent = "Operator learnings (JSONL)";
+      byId("learning-status").textContent = byId("learnings").value === text ? "Saved for future reviews." : "Saved. Newer edits are still unsaved.";
+    } catch (error) {
+      if (generation === editorGeneration) byId("learning-status").textContent = error.message;
+    } finally {
+      if (generation === editorGeneration) byId("save").disabled = false;
+    }
   });
   byId("metrics").addEventListener("click", async () => {
     const output = byId("metric-output");
