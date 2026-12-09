@@ -183,6 +183,8 @@ describe("rendering", () => {
       "- 🔴 **Critical** — `a.ts:3`: big thing",
       "- 🟡 **Minor** — `b.ts:5`: minor thing",
       "",
+      "Plus 1 actionable finding outside the diff, below.",
+      "",
       "### Previously raised",
       "",
       "1 resolved, **1 still open**:",

@@ -95,8 +95,10 @@ export function renderWalkthrough(
   if (scope) s.push(scopeLine(scope), "");
 
   // an actionable finding outside the diff is collapsed, never hidden behind an all-clear
-  if (actionable.length > 0) s.push(`### Actionable findings (${actionable.length})`, "", ...actionable.map(headline), "");
-  else if (outsideActionable > 0) s.push(`**No actionable findings in the diff**; ${plural(outsideActionable, "actionable finding")} outside it, below.`, "");
+  if (actionable.length > 0) {
+    s.push(`### Actionable findings (${actionable.length})`, "", ...actionable.map(headline), "");
+    if (outsideActionable > 0) s.push(`Plus ${plural(outsideActionable, "actionable finding")} outside the diff, below.`, "");
+  } else if (outsideActionable > 0) s.push(`**No actionable findings in the diff**; ${plural(outsideActionable, "actionable finding")} outside it, below.`, "");
   else s.push("✅ **No actionable findings.**", "");
 
   const ledger = renderResolutions(v.resolutions ?? []);
