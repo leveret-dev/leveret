@@ -19,7 +19,7 @@ export interface JobQueue {
   accept(job: Job, token?: string): Promise<void>;
   /** Starts every job a previous process journaled and never finished. */
   resume(): Promise<number>;
-  /** Starts no further job and resolves when the running ones have ended; jobs accepted meanwhile stay journaled. */
+  /** Starts no further job and resolves when running jobs and journal writes have ended; jobs accepted meanwhile stay journaled. */
   drain(): Promise<void>;
 }
 
@@ -36,6 +36,8 @@ const warn = (message: string, fields: Record<string, unknown>, error?: unknown)
  */
 export function jobQueue(dir: string, run: (entry: JournalEntry) => Promise<void>): JobQueue {
   const running = new Set<Promise<void>>();
+  // journal writes of deliveries not yet acknowledged: a drain waits for them, whatever became of their connection
+  const writing = new Set<Promise<void>>();
   let draining = false;
   let resuming: Promise<number> | undefined;
   const file = (id: string): string => join(dir, `${id}.json`);
@@ -55,8 +57,10 @@ export function jobQueue(dir: string, run: (entry: JournalEntry) => Promise<void
   return {
     async accept(job, token) {
       const entry: JournalEntry = { id: randomUUID(), job, ...(token ? { token } : {}) };
-      await mkdir(dir, { recursive: true, mode: 0o700 });
-      await write(entry);
+      const written = mkdir(dir, { recursive: true, mode: 0o700 }).then(() => write(entry));
+      const tracked: Promise<void> = written.catch(() => {}).finally(() => writing.delete(tracked));
+      writing.add(tracked);
+      await written;
       if (!draining) start(entry);
     },
     resume() {
@@ -67,7 +71,7 @@ export function jobQueue(dir: string, run: (entry: JournalEntry) => Promise<void
       draining = true;
       // a resume in progress may still start a job: wait for it, then for every job it started
       await resuming?.catch(() => {});
-      await Promise.allSettled([...running]);
+      await Promise.allSettled([...running, ...writing]);
     },
   };
 
@@ -141,4 +145,6 @@ export async function shutdown(queue: Pick<JobQueue, "drain">, server: Server): 
   await queue.drain();
   // a server that never listened reports so here; there is nothing to wait for
   await new Promise<void>((resolve) => server.close(() => resolve()));
+  // a delivery whose client hung up mid-write: its connection is gone, its journal write may not be
+  await queue.drain();
 }

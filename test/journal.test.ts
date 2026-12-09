@@ -114,6 +114,14 @@ describe("jobQueue", () => {
     expect(JSON.parse(await readFile(join(dir, name!), "utf8")).attempts).toBeUndefined();
   });
 
+  it("drains only once the journal writes in flight are on disk", async () => {
+    const queue = jobQueue(dir, async () => {});
+    const accepted = queue.accept(job(3));
+    await queue.drain();
+    expect(await entries()).toHaveLength(1);
+    await accepted;
+  });
+
   it("resumes nothing when the journal does not exist yet", async () => {
     expect(await jobQueue(join(dir, "missing"), async () => {}).resume()).toBe(0);
   });
@@ -174,6 +182,7 @@ describe("acknowledge", () => {
 });
 
 describe("shutdown", () => {
+
   it("keeps journaling deliveries while jobs drain, and waits for one in flight before it resolves", async () => {
     const gate = deferred();
     const queue = jobQueue(dir, async () => { await gate.promise; });
