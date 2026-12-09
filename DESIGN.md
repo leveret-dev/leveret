@@ -173,10 +173,13 @@ review.
 
 Findings publish in **importance tiers** — `critical / major / minor / nit` — a
 review judgment assigned by the verification agent, deliberately distinct from the
-engines' mechanical `severity`. Inline comments group by tier, most severe first.
+engines' mechanical `severity`. Inline comments group by tier, most severe first;
+nits are not posted inline.
 
 Beside the inline findings, every review leaves a **walkthrough summary comment**
-(the CodeRabbit-style report of work done, not just defects found):
+(the CodeRabbit-style report of work done, not just defects found). Actionable
+findings stay in sight; nits, out-of-diff findings, reminders, and the following
+review details sit in collapsed `<details>` blocks (revised 2026-12-09):
 
 - per-lens outcomes — every lens listed with its result, clean included;
 - per-file verdicts for every changed file: `findings / considered-fine /
@@ -185,13 +188,15 @@ Beside the inline findings, every review leaves a **walkthrough summary comment*
   `preExisting` count, base-pass errors, and the reminders section.
 
 **Out-of-diff findings are a first-class category**: defects in untouched code that
-correlate with the change (the symbol the diff modifies, another copy of the pattern
-the diff fixes, a consumer of an altered contract). They carry `scope:
+correlate with the change (a consumer of an altered contract, for example). The
+reviewing agents are not asked to search untouched code for them (revised
+2026-12-09); one they find while tracing the change's blast radius is still
+reported. They carry `scope:
 "out-of-diff"` plus a stated `correlation`, render in their own summary section
 (GitHub cannot inline them on the diff), and are never dropped merely for being
 outside the diff. Distinct from *reminders*: reminders are pre-existing mechanical
 engine findings adjacent to changed lines; out-of-diff findings are agent-discovered
-and correlation-driven, any distance away.
+and correlation-driven.
 
 The principle throughout: the report shows **what was checked**, not only what was
 found — a clean review must be distinguishable from a shallow one. The model emits

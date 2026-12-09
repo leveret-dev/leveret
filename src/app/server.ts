@@ -206,9 +206,8 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
         log.info("review skipped by the repository's configuration", { reason: skip.reason });
         if (access && skip.notice !== "none") {
           try {
-            const notice = skip.notice === "auto-off"
-              ? autoOffMessage(`@${bare(await access.botLogin())}`)
-              : skipMessage(skip.reason);
+            const mention = `@${bare(await access.botLogin())}`;
+            const notice = skip.notice === "auto-off" ? autoOffMessage(mention) : skipMessage(skip.reason, mention);
             const commentId = await postComment(access, job.repo, job.pr, notice);
             await audit?.record("app", "publication_completed", { action: "skip-comment", comment_id: commentId });
           } catch (error) {
@@ -682,7 +681,9 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
     log.error("review job failed", { err });
     // the crash report reaches the PR with the run id even when the ack never posted
     if (access) {
-      const body = failMessage(err, runId);
+      // the retry command needs the App's login; without it the notice still says how to retry
+      const mention = await access.botLogin().then((login) => `@${bare(login)}`, () => undefined);
+      const body = failMessage(err, runId, mention);
       try {
         if (ackId) await updateComment(access, job.repo, ackId, body);
         else await postComment(access, job.repo, job.pr, body);
@@ -858,8 +859,8 @@ export async function main(): Promise<void> {
         page(
           "Leveret",
           creds || relayConfig
-            ? '<p class="card">Running — waiting on pull request webhooks.</p>'
-            : '<p class="card">Unconfigured. <a href="/setup">Create your GitHub App</a> to get started.</p>',
+            ? '<p class="card">Running — listening for GitHub webhooks.</p>'
+            : '<p class="card">Not configured yet. <a href="/setup">Create your GitHub App</a> to get started.</p>',
         ),
       );
       return;

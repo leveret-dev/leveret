@@ -180,13 +180,16 @@ export async function reviewScope(
   };
 }
 
+/** The change since the last review is more than half of the reviewed one. */
+// shortcut: changed lines only, not files or lenses; the scope records both counts so later runs can measure it
+export const majorChange = (lines: ReviewScope["lines"]): boolean => lines !== undefined && lines.since_review > lines.reviewed / 2;
+
 /**
  * The whole change again when the change since the last review is more than half of the reviewed one (#104 section
  * 2.3, the review round's "full round after a major change"); else the incremental scope as it is.
  */
 export function majorChangeScope(scope: ReviewScope, change: PrChange, base: string): ReviewScope {
-  // shortcut: changed lines only, not files or lenses; the scope records both counts so later runs can measure it
-  if (scope.mode !== "incremental" || !scope.lines || scope.lines.since_review <= scope.lines.reviewed / 2) return scope;
+  if (scope.mode !== "incremental" || !scope.lines || !majorChange(scope.lines)) return scope;
   return {
     schema: "leveret.review-scope/v1", mode: "full", from: base, head: scope.head, files: Object.keys(change).sort(), interdiff: "",
     reason: `the change since the last review (${scope.lines.since_review} changed lines) is more than half of the reviewed change (${scope.lines.reviewed})`,

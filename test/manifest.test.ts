@@ -80,11 +80,11 @@ describe("publicHookProblem", () => {
     });
     expect(html).toContain('<h2 class="center">Unreachable server</h2>');
     expect(html).toContain("<code>LEVERET_PUBLIC_URL</code> is not configured");
-    expect(html).toContain("GitHub's Webhooks require a publicly-accessible endpoint");
-    // "documentation" is the link, not a bare URL dumped in the sentence
-    expect(html).toContain('<a href="https://github.com/leveret-dev/leveret/blob/main/docs/app.md#getting-started">documentation</a>');
+    expect(html).toContain("GitHub webhooks require a publicly reachable URL");
+    // the guide's name is the link, not a bare URL dumped in the sentence
+    expect(html).toContain('<a href="https://github.com/leveret-dev/leveret/blob/main/docs/app.md#getting-started">Getting Started guide</a>');
     expect(html).toContain("tailscale funnel");
-    expect(html).toContain("Then restart with a public URL set, run:");
+    expect(html).toContain("Then restart the server with <code>LEVERET_PUBLIC_URL</code> set:");
     expect(html).toContain("<pre><code>RESTART-ME</code></pre>");
     expect(html).not.toContain("server's own address");
     expect(html).not.toContain('name="manifest"');
@@ -134,8 +134,8 @@ describe("html escaping", () => {
 describe("configured page", () => {
   it("states the fact, then lists the exact files to delete by full path", () => {
     const html = renderConfiguredPage("/srv/leveret-data");
-    expect(html).toContain("Server configured and working!");
-    expect(html).toContain("To reconfigure this server, delete these files and reload:");
+    expect(html).toContain("Server is configured</h2>");
+    expect(html).toContain("To reconfigure, delete these files and restart or reload:");
     expect(html).toContain("center");
     expect(html).toContain("<li><code>/srv/leveret-data/app-credentials.json</code></li>");
     expect(html).toContain("<li><code>/srv/leveret-data/app.pem</code></li>");

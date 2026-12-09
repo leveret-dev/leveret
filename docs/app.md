@@ -326,12 +326,19 @@ The pieces, top to bottom:
   harness/model/effort assigned to each leg and verifier. All discovery completes
   before the bounded post-walk stream enters targeted verification. Project
   settings, instruction files, skills, hooks, work-item data, and repository content
-  cannot select modes, schedules, routes, prompts, or tools. The walkthrough
-  records exact routes, hashes, per-worker duration, wall time, summed worker
+  cannot select modes, schedules, routes, prompts, or tools. The private audit
+  trace records exact routes, hashes, per-worker duration, wall time, summed worker
   compute, lead/overflow accounting, capabilities, and tool metrics.
-- **The review.** In-diff findings become inline comments grouped by tier;
-  out-of-diff findings, reminders, coverage, and the engine table land in the
-  walkthrough summary.
+- **The review.** Actionable in-diff findings (critical, major, minor) become inline
+  comments, most severe first, each headed by its tier (`🟠 **Major** — title`) and
+  ending with a hidden `<!-- leveret:lenses=… -->` marker naming the lenses that own
+  it. The summary comment (`## 🐇 Leveret review`) states the reviewed range and scope,
+  lists the actionable findings, then the previously raised ones, and collapses the
+  rest into `<details>` blocks: nits (never posted inline), out-of-diff findings,
+  pre-existing reminders, and the review details (per-file verdicts, static checks,
+  warnings, filtered items, and the run environment with the lens outcomes). Each
+  finding appears in one place only. Later pushes still read comments in the earlier
+  wording: a trailing `Lenses: a, b.` sentence and a `🐇 Verified at` reply.
 - **Later pushes.** A pull request Leveret has not reviewed yet gets its whole change
   reviewed. Once a review completes, the review cache keeps the pull request's own
   change at that head, per file. A later push is reviewed only on the files whose own
