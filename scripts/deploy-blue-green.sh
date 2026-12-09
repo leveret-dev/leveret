@@ -12,7 +12,16 @@ if ! mkdir "$lock" 2>/dev/null; then
   echo "deploy: another deploy holds $lock; remove it if none runs" >&2
   exit 1
 fi
-trap 'rmdir "$lock"' EXIT
+# an exit before the endpoint switch, a signal included, stops the instance this deploy started: the next deploy needs it inactive
+cleanup() {
+  if [ -n "$started" ] && [ -z "$switched" ]; then
+    systemctl disable --quiet "leveret@$idle" || true
+    systemctl stop "leveret@$idle" || true
+  fi
+  rmdir "$lock"
+}
+started= switched=
+trap cleanup EXIT
 # sh runs no EXIT trap when a signal kills it: exit instead, so an interrupted deploy releases the lock
 trap 'exit 130' INT TERM HUP
 # the live instance is the one the public endpoint points at
@@ -36,13 +45,13 @@ git -C "$dir" checkout --quiet --detach "$ref"
 (cd "$dir" && npm ci --silent && npm run -s build)
 
 echo "deploy: starting leveret@$idle"
+started=1
 systemctl start "leveret@$idle"
 tries=0
 until curl -fsS -m 2 -o /dev/null "http://127.0.0.1:$idle/"; do
   tries=$((tries + 1))
   if [ "$tries" -ge 30 ]; then
     echo "deploy: leveret@$idle failed its health check; leveret@$live stays live" >&2
-    systemctl stop "leveret@$idle"
     exit 1
   fi
   sleep 1
@@ -53,10 +62,9 @@ systemctl enable --quiet "leveret@$idle"
 echo "deploy: switching the public endpoint to port $idle"
 if ! tailscale funnel --bg "$idle"; then
   echo "deploy: switching the public endpoint failed; leveret@$live stays live" >&2
-  systemctl disable --quiet "leveret@$idle"
-  systemctl stop "leveret@$idle"
   exit 1
 fi
+switched=1
 systemctl disable --quiet "leveret@$live"
 # its running reviews finish; its unit's ExecStopPost (handover-journal.sh) then hands what it journaled to the live one
 echo "deploy: draining leveret@$live"

@@ -914,7 +914,9 @@ WantedBy=multi-user.target
 To move from `leveret.service`:
 
 1. Copy the checkout to both instances: `cp -a /opt/leveret /opt/leveret-8090` and
-   `cp -a /opt/leveret /opt/leveret-8091`.
+   `cp -a /opt/leveret /opt/leveret-8091`. Then bring each copy to this version or later and
+   build it, leaving `/opt/leveret` as it is while it serves reviews: in each,
+   `git fetch origin && git checkout --detach origin/main && npm ci && npm run build`.
 2. Move `LEVERET_RUNNER` from `/etc/leveret/env` into `/etc/leveret/env.8090` and
    `/etc/leveret/env.8091`, each naming its own checkout.
 3. Install the unit, run `systemctl daemon-reload`, and start the first instance beside the

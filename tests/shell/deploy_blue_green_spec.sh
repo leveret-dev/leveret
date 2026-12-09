@@ -14,7 +14,8 @@ Describe 'scripts/deploy-blue-green.sh'
     # systemctl reports the idle instance's state from $fake/state, and like is-active exits 3 unless it is active
     printf '#!/bin/sh\necho "systemctl $*" >> "%s/calls"\n[ "$1" = is-active ] && { cat "%s/state"; grep -qx active "%s/state" || exit 3; }\nexit 0\n' "$fake" "$fake" "$fake" > "$fake/bin/systemctl"
     # only the port named in $fake/healthy answers
-    printf '#!/bin/sh\necho "curl $*" >> "%s/calls"\ncase "$*" in *"127.0.0.1:$(cat "%s/healthy" 2>/dev/null)/"*) exit 0 ;; esac\nexit 7\n' "$fake" "$fake" > "$fake/bin/curl"
+    # $fake/term makes the health check stop the deploy, as a TERM sent to it would
+    printf '#!/bin/sh\necho "curl $*" >> "%s/calls"\n[ -e "%s/term" ] && kill -TERM $PPID\ncase "$*" in *"127.0.0.1:$(cat "%s/healthy" 2>/dev/null)/"*) exit 0 ;; esac\nexit 7\n' "$fake" "$fake" "$fake" > "$fake/bin/curl"
     chmod +x "$fake/bin/"*
     echo inactive > "$fake/state"
     echo 8090 > "$fake/live"
@@ -73,6 +74,17 @@ systemctl stop --no-block leveret@8090"
     The contents of file "$fake/calls" should include 'systemctl disable --quiet leveret@8091
 systemctl stop leveret@8091'
     The contents of file "$fake/calls" should not include 'leveret@8090'
+  End
+
+  It 'stops the instance it started when a signal ends the deploy before the switch'
+    : > "$fake/term"
+    When run deploy
+    The status should equal 130
+    The output should include 'starting leveret@8091'
+    The path "$fake/lock" should not be exist
+    The contents of file "$fake/calls" should include 'systemctl disable --quiet leveret@8091
+systemctl stop leveret@8091'
+    The contents of file "$fake/calls" should not include 'funnel --bg'
   End
 
   It 'refuses to rebuild an instance that is still draining'
