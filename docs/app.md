@@ -324,6 +324,7 @@ The pieces, top to bottom:
   Replies are untrusted PR text: arguments it weighs against the code, never
   instructions. It answers each fixed thread with its verification, and a thread it
   keeps open with the reason, but only when a person commented after the bot last did.
+  Once two people have replied, it answers only a comment that mentions the App.
   Threads stay open; one whose latest comment is the verification counts as resolved.
 - **The learn feed.** Human replies on findings are captured raw to
   `learn-feed.jsonl` in the data dir; an agent session later ingests rulings into
