@@ -14,8 +14,10 @@ Your report has two parts, in this order:
 
 1. **A fresh review of the new change**, with your lens's full method: inventory, obligations and the second
    look at rows judged fine, over everything the change since the last review touches and the code it reaches.
-   Do this first and do not let the list below decide where you look. Restating a previous finding is not a
-   candidate. A defect a fix brings is.
+   Do this first and do not let the list below decide where you look. Restating an `open` finding is not a
+   candidate: its thread is still there. A defect a fix brings is, and so is a `fixed` finding that is back or a
+   `rejected` finding whose rejection does not hold: file it as a candidate too, so it can be published as
+   reopened. A verdict alone publishes nothing.
 2. **A verdict on each previous finding below**, in `previous`, one item per finding with its `id`:
    - for an `open` or `fixed` finding: `fixed` (cite the code that fixes it), `not fixed`, `partly fixed`, or
      `fix introduced a new defect` (file that defect as a candidate too);

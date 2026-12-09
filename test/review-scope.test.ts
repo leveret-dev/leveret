@@ -82,6 +82,33 @@ describe("reviewScope", () => {
     expect((await scopeOf(base, old, head, true)).lines).toEqual({ reviewed: 2, since_review: 2 });
   });
 
+  it("tells a removed line that reads like a file header from a header by the hunk it sits in", async () => {
+    await commit({ "q.sql": "-- a/foo\n-- b/foo\n-- c\n-- d\nselect 1;\n" }, "sql");
+    const base = git("rev-parse", "HEAD");
+    git("switch", "-q", "-c", "pr");
+    const old = await commit({ "q.sql": "select 1;\n" }, "drop comments");
+    // two of the four removals undone: an incremental review, on both the reviewed and the interdiff count
+    const head = await commit({ "q.sql": "-- a/foo\n-- b/foo\nselect 1;\n" }, "restore two");
+    expect(await scopeOf(base, old, head, true)).toMatchObject({ mode: "incremental", lines: { reviewed: 4, since_review: 2 } });
+  });
+
+  it("refuses to count an interdiff git did not finish", async () => {
+    const base = git("rev-parse", "HEAD");
+    git("switch", "-q", "-c", "pr");
+    const old = await commit({ "a.ts": lines(40, { 3: "changed" }) }, "pr");
+    const head = await commit({ "a.ts": lines(40, { 3: "changed again" }) }, "fix");
+    const change = await prChange(repo, base, head);
+    const reviewed = await prChange(repo, base, old);
+    const path = process.env.PATH;
+    // no git to run: a spawn failure (exit -1), whose empty output must not read as an empty interdiff
+    process.env.PATH = "";
+    try {
+      await expect(reviewScope(repo, base, head, change, { head: old, change: reviewed }, noFetch)).rejects.toThrow("git diff --no-index failed");
+    } finally {
+      process.env.PATH = path;
+    }
+  });
+
   it("finds nothing to review after a rebase onto a moved base that leaves the change alone", async () => {
     git("switch", "-q", "-c", "pr");
     const old = await commit({ "a.ts": lines(40, { 20: "changed" }) }, "pr");

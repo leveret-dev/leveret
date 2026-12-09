@@ -409,8 +409,11 @@ export function lensFindings(
     : unexamined.has(file)
     ? { file, verdict: "not-examined" as const, note: `not examined by the ${unexamined.get(file)!.join(", ")} lens` }
     : { file, verdict: "considered-fine" as const });
-  /** Files whose only findings were priced as declinable or disclosed. */
-  const priced = new Set(rows.filter((row) => (row.verdict === "declinable" || row.verdict === "disclosed") && !withFindings.has(row.file)).map((row) => row.file));
+  /** Files whose only findings were priced as declinable or disclosed, or repeat a previous finding (not probed, still posted). */
+  const priced = new Set([
+    ...rows.filter((row) => row.verdict === "declinable" || row.verdict === "disclosed").map((row) => row.file),
+    ...entries.filter(isRepeat).map((entry) => entry.file),
+  ].filter((file) => !withFindings.has(file)));
   return { report, verdicts, files, priced };
 }
 

@@ -68,8 +68,19 @@ async function commitReadable(repo: string, sha: string): Promise<boolean> {
   return (await run("git", ["cat-file", "-e", `${sha}^{commit}`], repo, { timeoutMs: GIT_TIMEOUT_MS })).code === 0;
 }
 
-/** A diff's added and removed lines, its file headers left out. */
-const changedLines = (diff: string): number => diff.split("\n").filter((line) => /^[+-]/.test(line) && !/^(?:\+\+\+|---) (?:"?[ab]\/|\/dev\/null)/.test(line)).length;
+/**
+ * Per line of a diff, whether it is an added or removed line: one inside a hunk, so a file header (`--- a/x`) is
+ * told from a removed `-- a/x` by where it sits, not by its text.
+ */
+const changeMask = (diff: string): boolean[] => {
+  let hunk = false;
+  return diff.split("\n").map((line) => {
+    if (line.startsWith("@@")) hunk = true;
+    else if (line.startsWith("diff --git ")) hunk = false;
+    return hunk && /^[+-]/.test(line);
+  });
+};
+const changedLines = (diff: string): number => changeMask(diff).filter(Boolean).length;
 
 /** The interdiff, and how many of the pull request's changed lines it adds or drops (counted before truncation). */
 async function interdiff(old: Map<string, string>, now: Map<string, string>, paths: string[]): Promise<{ text: string; lines: number }> {
@@ -84,11 +95,23 @@ async function interdiff(old: Map<string, string>, now: Map<string, string>, pat
       await writeFile(join(dir, "reviewed"), old.get(path) ?? "");
       await writeFile(join(dir, "current"), now.get(path) ?? "");
       const result = await run("git", ["diff", "--no-index", "--no-color", "--no-ext-diff", "reviewed", "current"], dir, { timeoutMs: GIT_TIMEOUT_MS, maxBuffer: 64 * 1024 * 1024 });
-      if (result.code > 1) throw new Error(`git diff --no-index failed with exit ${result.code}`);
+      // exit 0 or 1 is a finished diff; -1 (signal, timeout, spawn failure) or a cut-off output is not
+      if ((result.code !== 0 && result.code !== 1) || result.truncated) throw new Error(`git diff --no-index failed with exit ${result.code}${result.truncated ? " (output truncated)" : ""}`);
       // drop the diff --git, index, --- and +++ lines naming the two temp files
       const body = result.stdout.split("\n").slice(4).join("\n");
-      // a line of the PR's diff added or dropped (`++x`, `-+x`), not its context or headers moving (`+ x`, `+@@`)
-      lines += changedLines(body.split("\n").filter((line) => /^[+-]/.test(line)).map((line) => line.slice(1)).join("\n"));
+      // a line of the PR's diff added or dropped (`++x`, `-+x`), not its context or headers moving (`+ x`, `+@@`):
+      // each interdiff line is looked up at its own line number in the side it comes from
+      const reviewedMask = changeMask(old.get(path) ?? "");
+      const currentMask = changeMask(now.get(path) ?? "");
+      let r = 0;
+      let c = 0;
+      for (const line of body.split("\n")) {
+        const at = /^@@ -(\d+)(?:,\d+)? \+(\d+)/.exec(line);
+        if (at) { r = Number(at[1]) - 1; c = Number(at[2]) - 1; }
+        else if (line.startsWith("-")) { if (reviewedMask[r++]) lines++; }
+        else if (line.startsWith("+")) { if (currentMask[c++]) lines++; }
+        else if (line.startsWith(" ")) { r++; c++; }
+      }
       // past the budget, each remaining file is still counted and named, so none drops out of the review unseen
       if (left === 0) { omitted.push(`- ${JSON.stringify(path)} (${status})`); continue; }
       // a path is checkout content: quoted, it cannot add lines to the prompt

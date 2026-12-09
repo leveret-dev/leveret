@@ -217,6 +217,9 @@ describe("merge and probe", () => {
       .toEqual([{ file: "src/a.ts", verdict: "considered-fine" }, { file: "src/b.ts", verdict: "not-examined", note: "not examined by the security lens" }]);
     // a file whose findings were all priced is not called fine
     expect(lensFindings(entries, [row("M1", "declinable", "src/b.ts"), row("M2", "disclosed", "src/a.ts"), row("M3", "confirmed", "src/a.ts", "Low")], hunks, ["src/a.ts", "src/b.ts"]).priced).toEqual(new Set(["src/b.ts"]));
+    // nor is a file whose only entry repeats a previous finding: that finding is still posted there
+    const repeat = { ...entry("M4", [{ lens: "security", candidate: "C2" }], "src/b.ts"), same_as: "P1" };
+    expect(lensFindings([...entries, repeat], [row("M1", "refuted"), row("M2", "refuted"), row("M3", "refuted")], hunks, ["src/a.ts", "src/b.ts"]).priced).toEqual(new Set(["src/b.ts"]));
   });
 });
 
