@@ -25,6 +25,8 @@ jobs:
         with:
           node-version: 26
           cache: npm
+      # the search tools run ripgrep on the host; their tests need it
+      - run: sudo apt-get install -y -q ripgrep
       - run: npm ci
       - run: npm run build
       # The scan-engine and Java-inspector tests skip here: they need the tools volume and the built inspector.
