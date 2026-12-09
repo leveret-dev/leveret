@@ -80,10 +80,11 @@ export function parsePriorThreads(res: ThreadsResponse, botLogin: string, resolv
   const nodes = res.data?.repository?.pullRequest?.reviewThreads?.nodes ?? [];
   const out: PriorFinding[] = [];
   let left = MAX_REPLIES;
-  for (const t of nodes) {
+  // newest threads first, so settled old discussions do not spend the budget of the live ones
+  for (const t of [...nodes].reverse()) {
     const first = t.comments?.nodes?.[0];
     if (!first || !isBot(first.author, botLogin)) continue;
-    const latest = t.latest?.nodes?.[0];
+    const latest = t.latest?.nodes?.[0] ?? undefined;
     const verified = latest !== undefined && isBot(latest.author, botLogin) && (latest.body ?? "").startsWith(VERIFIED);
     if ((t.isResolved || verified) !== resolved) continue;
     const comments = (t.replies?.nodes ?? []).filter((comment) => comment !== null);
@@ -94,8 +95,8 @@ export function parsePriorThreads(res: ThreadsResponse, botLogin: string, resolv
     // two people talking to each other get no answer until one mentions the App (#141)
     const people = new Set(comments.filter((comment) => comment.author?.__typename !== "Bot").map((comment) => comment.author?.login));
     // a GitHub login holds only letters, digits and hyphens: nothing to escape
-    const mention = new RegExp(`@${bare(botLogin)}\\b`, "i");
-    out.push({
+    const mention = new RegExp(`@${bare(botLogin)}(?![A-Za-z0-9-])`, "i");
+    out.unshift({
       threadId: t.id,
       path: t.path ?? "",
       line: t.line,
@@ -103,7 +104,8 @@ export function parsePriorThreads(res: ThreadsResponse, botLogin: string, resolv
       excerpt: (first.body ?? "").slice(0, 400),
       ...(first.databaseId ? { commentId: first.databaseId } : {}),
       ...(replies.length > 0 ? { replies } : {}),
-      ...(since.some((comment) => comment.author?.__typename !== "Bot" && (people.size < 2 || mention.test(comment.body ?? "")))
+      // the newest person's comment is kept whenever any is: without it the verifier did not see what it would answer
+      ...(replies.length > 0 && since.some((comment) => comment.author?.__typename !== "Bot" && (people.size < 2 || mention.test(comment.body ?? "")))
         ? { awaitingReply: true as const } : {}),
     });
   }
@@ -136,7 +138,7 @@ export function parsePreviousFindings(res: ThreadsResponse, botLogin: string): P
     const first = t.comments?.nodes?.[0];
     if (!first || !isBot(first.author, botLogin)) continue;
     const body = first.body ?? "";
-    const latest = t.latest?.nodes?.[0];
+    const latest = t.latest?.nodes?.[0] ?? undefined;
     const verified = latest !== undefined && isBot(latest.author, botLogin) && (latest.body ?? "").startsWith(VERIFIED);
     out.push({
       threadId: t.id,

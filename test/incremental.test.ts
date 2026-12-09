@@ -202,6 +202,9 @@ describe("the people's replies reach the verifier (#141)", () => {
     const [quiet] = parsePriorThreads(talking, bot);
     expect(quiet).not.toHaveProperty("awaitingReply");
     expect(quiet!.replies).toHaveLength(2);
+    talking.data.repository.pullRequest.reviewThreads.nodes[0]!.replies.nodes.push(by("User", "alice", "@andrebrait-s-leveret-staging, look"));
+    expect(parsePriorThreads(talking, bot)[0]).not.toHaveProperty("awaitingReply");
+    talking.data.repository.pullRequest.reviewThreads.nodes[0]!.latest.nodes = [null as never];
     talking.data.repository.pullRequest.reviewThreads.nodes[0]!.replies.nodes.push(null as never, by("User", "alice", "@andrebrait-s-leveret what do you think?"));
     expect(parsePriorThreads(talking, bot)[0]).toMatchObject({ awaitingReply: true });
   });
@@ -210,9 +213,10 @@ describe("the people's replies reach the verifier (#141)", () => {
     const nodes = Array.from({ length: 12 }, (_, index) =>
       thread(`T${index}`, finding(), ...Array.from({ length: 4 }, () => by("User", "someone", "x".repeat(2000)))).data.repository.pullRequest.reviewThreads.nodes[0]!);
     const prior = parsePriorThreads({ data: { repository: { pullRequest: { reviewThreads: { nodes } } } } }, bot);
-    // 8000 characters per thread, 40000 in all: the first five threads carry their replies, the rest only the finding
-    expect(prior.map((thread) => thread.replies?.length ?? 0)).toEqual([4, 4, 4, 4, 4, 0, 0, 0, 0, 0, 0, 0]);
-    expect(prior.every((thread) => thread.awaitingReply)).toBe(true);
+    // 8000 characters per thread, 40000 in all, newest threads first: the oldest carry only the finding, and are
+    // not answered, since the verifier did not see what it would answer
+    expect(prior.map((thread) => thread.replies?.length ?? 0)).toEqual([0, 0, 0, 0, 0, 0, 0, 4, 4, 4, 4, 4]);
+    expect(prior.map((thread) => thread.awaitingReply ?? false)).toEqual([false, false, false, false, false, false, false, true, true, true, true, true]);
   });
 
   it("replies on every resolved thread, and on a still-open one only where a person spoke last", () => {
