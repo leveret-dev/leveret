@@ -1461,7 +1461,7 @@ describe("runReview with a scripted harness", () => {
     });
     // a prior finding to judge: the verifier runs, and must see what the lenses already publish
     const priorFile = join(scratch("leveret-prior-"), "prior.json");
-    writeFileSync(priorFile, JSON.stringify([{ threadId: "T1", file: "src/app.js", line: 9, title: "Stale comment" }]));
+    writeFileSync(priorFile, JSON.stringify([{ threadId: "T1", file: "src/app.js", line: 9, title: "Stale comment", replies: [{ author: "owner", body: "intended: see the caller" }], awaitingReply: true }]));
     let verifyPrompt = "";
     let probePrompt = "";
     let output = "";
@@ -1505,6 +1505,9 @@ describe("runReview with a scripted harness", () => {
     // the probe, the lenses' publication gate, sees the open threads, so it does not post one of them again
     expect(probePrompt).toContain("## Already posted on this PR (open review threads)");
     expect(probePrompt).toContain('"threadId":"T1"');
+    // the people's replies are the verifier's to weigh (#141): the probe gets the threads without them
+    expect(probePrompt).not.toContain("intended: see the caller");
+    expect(verifyPrompt).toContain("intended: see the caller");
     // the verifier sees what the lenses already publish, so it can drop a lead for the same defect
     expect(verifyPrompt).toContain("## Findings the lens probe already confirmed");
     expect(verifyPrompt).toMatch(/"id": "M1",\s*"file": "src\/app.js",\s*"line": 3,\s*"title": "Off by one"/);
