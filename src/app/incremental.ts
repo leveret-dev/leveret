@@ -50,7 +50,7 @@ interface ThreadsResponse {
  * GraphQL spells a Bot login without the [bot] suffix REST uses — this exact
  * mismatch silently emptied the prior list on the first live incremental run,
  * so both sides are normalized before comparing. */
-const bare = (login: string) => login.replace(/\[bot\]$/, "");
+export const bare = (login: string) => login.replace(/\[bot\]$/, "");
 interface Author { __typename?: string; login?: string }
 // GraphQL drops "[bot]" from a bot's login; __typename "Bot" carries it, so a User with the bare login never matches
 const isBot = (author: Author | null | undefined, botLogin: string): boolean =>

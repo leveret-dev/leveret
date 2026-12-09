@@ -77,6 +77,8 @@ export type Job =
       deliveryId?: string;
       installationId?: number;
       workItem: WorkItem;
+      /** the `@<app> review` comment that asked for this review */
+      commentId?: number;
     }
   | {
       kind: "review-command";
@@ -86,7 +88,6 @@ export type Job =
       author: string;
       /** the login the comment mentions; the App checks it is its own */
       mention: string;
-      event: "issue_comment";
       deliveryId?: string;
       installationId?: number;
     }
@@ -191,7 +192,6 @@ export function routeEvent(event: string, payload: PullPayload, deliveryId?: str
       commentId: c.id,
       author: c.user.login,
       mention: command[1]!,
-      event: "issue_comment",
       ...(deliveryId ? { deliveryId } : {}),
       ...(payload.installation ? { installationId: payload.installation.id } : {}),
     };

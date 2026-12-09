@@ -15,9 +15,9 @@ import type { Finding, ScanResult } from "../findings.js";
 import { ENGINES } from "../engines/registry.js";
 import { engineIdentity, engineVersions } from "../engines/sandbox.js";
 import { projectFacts, type ProjectFacts } from "../project-facts.js";
-import { appAccess, fetchReviewThreads, reviewForCommand, makeApp, postComment, postReview, replyInThread, tokenAccess, updateComment, type GitHubAccess } from "./github.js";
+import { appAccess, fetchReviewThreads, makeApp, reactToComment, reviewForCommand, postComment, postReview, replyInThread, tokenAccess, updateComment, type GitHubAccess } from "./github.js";
 import { CONFIG_VARIABLES, configReloader, routingOverlay, runnerArgv, type LoadedConfig } from "./config.js";
-import { parsePreviousFindings, parsePriorThreads, resolvedThreads, threadReplies, type PreviousFinding, type PriorFinding } from "./incremental.js";
+import { bare, parsePreviousFindings, parsePriorThreads, resolvedThreads, threadReplies, type PreviousFinding, type PriorFinding } from "./incremental.js";
 import { majorChangeScope, prChange, reviewScope, scopeLifecycle, unchangedSinceReview, type PrChange, type ReviewScope } from "../review-scope.js";
 import {
   convertManifestCode,
@@ -207,7 +207,7 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
         if (access && skip.notice !== "none") {
           try {
             const notice = skip.notice === "auto-off"
-              ? autoOffMessage(`@${(await access.botLogin()).replace(/\[bot\]$/, "")}`)
+              ? autoOffMessage(`@${bare(await access.botLogin())}`)
               : skipMessage(skip.reason);
             const commentId = await postComment(access, job.repo, job.pr, notice);
             await audit?.record("app", "publication_completed", { action: "skip-comment", comment_id: commentId });
@@ -216,6 +216,9 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
           }
         }
         return;
+      }
+      if (access && job.commentId) {
+        await reactToComment(access, job.repo, job.commentId).catch((error: unknown) => log.warn("review command reaction failed", { err: error }));
       }
 
       // the friendly heads-up, EDITED to the outcome when the job ends — a PR should
@@ -754,6 +757,8 @@ async function dispatch(job: Job, access?: GitHubAccess): Promise<void> {
     return null;
   });
   if (review) await reviewJob(review, access);
+  // no comment body: a mention of another App, a user without write access, or a closed pull request
+  else process.stdout.write(`${formatLine("info", "review command ignored", { component: "app", repo: job.repo, pr: job.pr, author: job.author, mention: job.mention })}\n`);
 }
 
 /** where GitHub delivers webhooks: tunnel/smee channel, or the request host */

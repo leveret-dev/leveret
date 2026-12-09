@@ -346,7 +346,7 @@ describe("manual review command (#171)", () => {
   const route = (payload: object) => routeEvent("issue_comment", payload as never, "d-1");
 
   /** A fake installation: the collaborator permission it answers, and every call it saw. */
-  const fakeAccess = (permission: string | Error) => {
+  const fakeAccess = (permission: string | Error, state = "open") => {
     const calls: string[] = [];
     const octokit = {
       rest: {
@@ -355,13 +355,9 @@ describe("manual review command (#171)", () => {
           if (permission instanceof Error) throw permission;
           return { data: { permission } };
         } },
-        reactions: { createForIssueComment: async ({ comment_id, content }: { comment_id: number; content: string }) => {
-          calls.push(`react:${comment_id}:${content}`);
-          return { data: {} };
-        } },
         pulls: { get: async () => {
           calls.push("pulls.get");
-          return { data: pr };
+          return { data: { ...pr, state } };
         } },
       },
     };
@@ -381,14 +377,17 @@ describe("manual review command (#171)", () => {
     expect(route({ ...comment("@leveret-ai review"), action: "edited" })).toBeNull();
   });
 
-  it("a write-access mention of this App reacts and reviews the current head", async () => {
+  it("a write-access mention of this App reviews the current head of an open pull request", async () => {
     const { reviewForCommand } = await import("../src/app/github.js");
     for (const permission of ["admin", "write"]) {
       const { access, calls } = fakeAccess(permission);
       const job = await reviewForCommand(route(comment("@leveret-ai review")) as never, access);
-      expect(job).toMatchObject({ kind: "review", action: "review-command", repo: "o/r", pr: 7, headSha: pr.head.sha, baseSha: pr.base.sha, installationId: 42 });
-      expect(calls).toEqual(["permission:maintainer", "react:55:eyes", "pulls.get"]);
+      // the review job reacts to comment 55 once the repository's settings let it run
+      expect(job).toMatchObject({ kind: "review", action: "review-command", repo: "o/r", pr: 7, headSha: pr.head.sha, baseSha: pr.base.sha, installationId: 42, commentId: 55 });
+      expect(calls).toEqual(["permission:maintainer", "pulls.get"]);
     }
+    const closed = fakeAccess("write", "closed");
+    expect(await reviewForCommand(route(comment("@leveret-ai review")) as never, closed.access)).toBeNull();
   });
 
   it("a read-only user, a failed permission lookup, or another App's mention do nothing", async () => {
