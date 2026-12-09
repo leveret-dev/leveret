@@ -87,6 +87,8 @@ export interface PreviousFinding {
 
 const MAX_FINDING = 4000;
 const MAX_REPLY = 2000;
+// anyone who can comment can reply: a few replies per thread bound what reaches the lens prompts
+const MAX_REPLIES = 5;
 
 /** Every finding the bot posted in a review thread, with its state, the lenses that own it and the people's replies. */
 export function parsePreviousFindings(res: ThreadsResponse, botLogin: string): PreviousFinding[] {
@@ -108,7 +110,7 @@ export function parsePreviousFindings(res: ThreadsResponse, botLogin: string): P
       // the runner keeps only names of its lens set; evidence quoting "Lenses:" earlier in the body is not the end
       lenses: /Lenses: ([a-z0-9-]+(?:, [a-z0-9-]+)*)\.\s*$/.exec(body)?.[1]!.split(", ") ?? [],
       replies: (t.replies?.nodes ?? []).filter((reply) => !isBot(reply.author, botLogin))
-        .map((reply) => ({ author: reply.author?.login ?? "", body: (reply.body ?? "").slice(0, MAX_REPLY) })),
+        .slice(-MAX_REPLIES).map((reply) => ({ author: reply.author?.login ?? "", body: (reply.body ?? "").slice(0, MAX_REPLY) })),
     });
   }
   return out;

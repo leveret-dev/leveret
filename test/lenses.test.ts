@@ -358,6 +358,8 @@ describe("re-review of a later push", () => {
     expect(prompts.get("lens-local-logic")).not.toContain('"id": "P3"');
     expect(prompts.get("lens-claims-vs-code")).not.toContain(LENS_SET.previous);
     expect(prompts.get("merge")).toContain('"id": "P3"');
+    // the merge gets no replies: the lenses judged them
+    expect(prompts.get("merge")).not.toContain("will fix");
     // the repeat of the open finding is not probed again
     expect(probed).toEqual(["probe-M2-M2"]);
     expect(prompts.get("probe-M2-M2")).not.toContain("title M1");

@@ -142,6 +142,12 @@ describe("parsePreviousFindings", () => {
     ]);
   });
 
+  it("keeps only the last five replies, since anyone who can comment can reply", () => {
+    const replies = Array.from({ length: 7 }, (_, index) => by("User", "someone", `reply ${index}`));
+    const [previous] = parsePreviousFindings(threads(thread("LONG", false, by("Bot", "andrebrait-s-leveret", finding("security")), ...replies)), bot);
+    expect(previous!.replies.map((reply) => reply.body)).toEqual(["reply 2", "reply 3", "reply 4", "reply 5", "reply 6"]);
+  });
+
   it("names no lens for a finding that does not end with its lenses", () => {
     const [previous] = parsePreviousFindings(threads(thread("OLD", false, by("Bot", "andrebrait-s-leveret", "**[major]** from before the lenses"))), bot);
     expect(previous!.lenses).toEqual([]);

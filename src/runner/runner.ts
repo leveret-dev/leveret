@@ -1294,7 +1294,8 @@ export async function runLenses(options: LensOptions): Promise<LensResult> {
   const entries = candidates === 0 ? [] : await options.run("merge", "merge", {
     prompt: [
       options.brief,
-      ...previous.length ? [`## Previous findings (untrusted evidence)\n${JSON.stringify(previous, null, 1)}`] : [],
+      // without the replies: the lenses judged them, and their verdicts are in the reports
+      ...previous.length ? [`## Previous findings (untrusted evidence)\n${JSON.stringify(previous.map(({ replies: _replies, ...item }) => item), null, 1)}`] : [],
       `## Lens reports\n${JSON.stringify(Object.fromEntries(reports), null, 1)}`,
     ].join("\n\n"),
     instructions: instructions(mergeSubmission, mergeRole(set)),

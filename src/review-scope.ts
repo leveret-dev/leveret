@@ -69,7 +69,7 @@ async function commitReadable(repo: string, sha: string): Promise<boolean> {
 }
 
 /** A diff's added and removed lines, its file headers left out. */
-const changedLines = (diff: string): number => diff.split("\n").filter((line) => /^[+-]/.test(line) && !/^(?:\+\+\+|---) /.test(line)).length;
+const changedLines = (diff: string): number => diff.split("\n").filter((line) => /^[+-]/.test(line) && !/^(?:\+\+\+|---) (?:"?[ab]\/|\/dev\/null)/.test(line)).length;
 
 /** The interdiff, and how many of the pull request's changed lines it adds or drops (counted before truncation). */
 async function interdiff(old: Map<string, string>, now: Map<string, string>, paths: string[]): Promise<{ text: string; lines: number }> {
