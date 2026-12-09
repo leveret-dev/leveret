@@ -1,4 +1,5 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
+import type { ReviewConfig } from "../profile.js";
 import { createPullRequestWorkItem, type WorkItem } from "../work-item.js";
 
 // GitHub webhook plumbing: signature verification and event → job routing.
@@ -72,10 +73,24 @@ export type Job =
       cloneUrl: string;
       action: string;
       title: string;
-      event: "pull_request";
+      event: "pull_request" | "issue_comment";
       deliveryId?: string;
       installationId?: number;
       workItem: WorkItem;
+      /** the `@<app> review` comment that asked for this review, and its author (for the audit trail) */
+      commentId?: number;
+      requestedBy?: string;
+    }
+  | {
+      kind: "review-command";
+      repo: string;
+      pr: number;
+      commentId: number;
+      author: string;
+      /** the login the comment mentions; the App checks it is its own */
+      mention: string;
+      deliveryId?: string;
+      installationId?: number;
     }
   | {
       kind: "learn-feed";
@@ -91,16 +106,26 @@ export type Job =
 
 const REVIEW_ACTIONS = new Set(["opened", "synchronize", "reopened", "ready_for_review"]);
 
+/** The action a review job carries when a writer's `@<app> review` comment asked for it. */
+export const REVIEW_COMMAND_ACTION = "review-command";
+
+/** The whole comment must be the command: a mention, then `review`, nothing else. */
+const REVIEW_COMMAND = /^@([A-Za-z0-9-]+)\s+review$/i;
+
+export interface PullRequest {
+  number: number;
+  title?: string;
+  body?: string | null;
+  user?: { login?: string } | null;
+  head: { sha: string };
+  base: { ref: string; sha: string; repo: { full_name: string; clone_url: string } };
+}
+
 interface PullPayload {
   action?: string;
-  pull_request?: {
-    number: number;
-    title?: string;
-    body?: string | null;
-    user?: { login?: string };
-    head: { sha: string };
-    base: { ref: string; sha: string; repo: { full_name: string; clone_url: string } };
-  };
+  pull_request?: PullRequest;
+  issue?: { number: number; pull_request?: unknown };
+  repository?: { full_name?: string };
   comment?: {
     id: number;
     user?: { login?: string; type?: string };
@@ -110,35 +135,64 @@ interface PullPayload {
   installation?: { id: number };
 }
 
+/** The review job for one pull request head, whichever event asked for it. */
+export function reviewJobFor(
+  pr: PullRequest,
+  action: string,
+  event: "pull_request" | "issue_comment",
+  deliveryId?: string,
+  installationId?: number,
+): Extract<Job, { kind: "review" }> {
+  return {
+    kind: "review",
+    repo: pr.base.repo.full_name,
+    pr: pr.number,
+    headSha: pr.head.sha,
+    baseSha: pr.base.sha,
+    baseRef: pr.base.ref,
+    cloneUrl: pr.base.repo.clone_url,
+    action,
+    title: pr.title ?? "",
+    workItem: createPullRequestWorkItem({
+      event,
+      deliveryId,
+      installationId,
+      repository: pr.base.repo.full_name,
+      number: pr.number,
+      action,
+      title: pr.title,
+      body: pr.body,
+      authorLogin: pr.user?.login,
+      baseRef: pr.base.ref,
+      baseSha: pr.base.sha,
+      headSha: pr.head.sha,
+    }),
+    event,
+    ...(deliveryId ? { deliveryId } : {}),
+    ...(installationId !== undefined ? { installationId } : {}),
+  };
+}
+
 export function routeEvent(event: string, payload: PullPayload, deliveryId?: string): Job | null {
   if (event === "pull_request" && payload.action && REVIEW_ACTIONS.has(payload.action)) {
     const pr = payload.pull_request;
     if (!pr) return null;
+    return reviewJobFor(pr, payload.action, "pull_request", deliveryId, payload.installation?.id);
+  }
+  if (event === "issue_comment" && payload.action === "created") {
+    const c = payload.comment;
+    const repo = payload.repository?.full_name;
+    // only a person's comment on a pull request, and only the bare command
+    if (!c || !repo || !payload.issue?.pull_request || c.user?.type === "Bot" || !c.user?.login) return null;
+    const command = REVIEW_COMMAND.exec((c.body ?? "").trim());
+    if (!command) return null;
     return {
-      kind: "review",
-      repo: pr.base.repo.full_name,
-      pr: pr.number,
-      headSha: pr.head.sha,
-      baseSha: pr.base.sha,
-      baseRef: pr.base.ref,
-      cloneUrl: pr.base.repo.clone_url,
-      action: payload.action,
-      title: pr.title ?? "",
-      workItem: createPullRequestWorkItem({
-        event: "pull_request",
-        deliveryId,
-        installationId: payload.installation?.id,
-        repository: pr.base.repo.full_name,
-        number: pr.number,
-        action: payload.action,
-        title: pr.title,
-        body: pr.body,
-        authorLogin: pr.user?.login,
-        baseRef: pr.base.ref,
-        baseSha: pr.base.sha,
-        headSha: pr.head.sha,
-      }),
-      event: "pull_request",
+      kind: "review-command",
+      repo,
+      pr: payload.issue.number,
+      commentId: c.id,
+      author: c.user.login,
+      mention: command[1]!,
       ...(deliveryId ? { deliveryId } : {}),
       ...(payload.installation ? { installationId: payload.installation.id } : {}),
     };
@@ -159,6 +213,23 @@ export function routeEvent(event: string, payload: PullPayload, deliveryId?: str
       ...(deliveryId ? { deliveryId } : {}),
       ...(payload.installation ? { installationId: payload.installation.id } : {}),
     };
+  }
+  return null;
+}
+
+/** Why a review job does not review under the trusted base's review settings, and
+ * which notice (if any) the PR gets; null reviews. `enabled: false` beats everything
+ * and posts nothing; a writer's command beats `auto: false` and `skipTitle`. */
+export function reviewSkip(
+  review: Pick<ReviewConfig, "enabled" | "auto" | "skipTitle">,
+  action: string,
+  title: string,
+): { reason: string; notice: "none" | "auto-off" | "skip-title" } | null {
+  if (!review.enabled) return { reason: "`review.enabled` is false in `.leveret.yml`", notice: "none" };
+  if (action === REVIEW_COMMAND_ACTION) return null;
+  if (!review.auto) return { reason: "`review.auto` is false in `.leveret.yml`", notice: action === "opened" ? "auto-off" : "none" };
+  if (review.skipTitle && new RegExp(review.skipTitle).test(title)) {
+    return { reason: `the PR title matches \`review.skipTitle\` (\`${review.skipTitle}\`)`, notice: action === "opened" ? "skip-title" : "none" };
   }
   return null;
 }

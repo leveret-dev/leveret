@@ -30,8 +30,10 @@ export interface CustomEngineDef {
 }
 
 export interface ReviewConfig {
-  /** false = Leveret stays out of this repository's PRs (a notice is posted once) */
+  /** false = Leveret stays out of this repository's PRs, silently; it beats `auto` and the review command */
   enabled: boolean;
+  /** false = no review on PR events; only an `@<app> review` comment from a writer starts one */
+  auto: boolean;
   /** regex; a matching PR title opts that PR out */
   skipTitle?: string;
   /** `off` turns every agent's web access off; validated by the runner (`narrowWeb`), which only narrows. */
@@ -56,7 +58,7 @@ export interface Suppression {
   reason: string;
 }
 
-const EMPTY: Profile = { engines: {}, suppress: [], custom: [], reminders: true, review: { enabled: true } };
+const EMPTY: Profile = { engines: {}, suppress: [], custom: [], reminders: true, review: { enabled: true, auto: true } };
 const SEV_ORDER: Record<Severity, number> = { info: 0, warning: 1, error: 2 };
 
 export async function loadProfile(path: string): Promise<Profile> {
@@ -71,7 +73,7 @@ export async function loadProfile(path: string): Promise<Profile> {
     suppress?: Partial<SuppressEntry>[];
     custom?: Partial<CustomEngineDef>[];
     reminders?: boolean;
-    review?: { enabled?: boolean; skipTitle?: string; web?: unknown; webAgents?: unknown };
+    review?: { enabled?: boolean; auto?: boolean; skipTitle?: string; web?: unknown; webAgents?: unknown };
   };
   const suppress = (doc.suppress ?? []).map((s) => {
     if (!s.rule) throw new Error(`profile ${path}: suppress entry missing rule`);
@@ -92,6 +94,7 @@ export async function loadProfile(path: string): Promise<Profile> {
     reminders: doc.reminders !== false,
     review: {
       enabled: doc.review?.enabled !== false,
+      auto: doc.review?.auto !== false,
       skipTitle: doc.review?.skipTitle,
       ...(doc.review?.web !== undefined ? { web: doc.review.web } : {}),
       ...(doc.review?.webAgents !== undefined ? { webAgents: doc.review.webAgents } : {}),

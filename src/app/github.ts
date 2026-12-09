@@ -1,5 +1,7 @@
 import { App, Octokit } from "octokit";
 import type { InlineComment } from "./render.js";
+import { bare } from "./incremental.js";
+import { REVIEW_COMMAND_ACTION, reviewJobFor, type Job } from "./webhook.js";
 
 // Thin GitHub App client: everything interesting happens in render/webhook/runner;
 // this file only moves bytes to the API.
@@ -139,4 +141,31 @@ export async function replyInThread(
     comment_id: commentId,
     body,
   });
+}
+
+/** Turn a `@<app> review` comment into a review of the PR's current head, or null.
+ * It must mention this App, and its author must hold write, maintain or admin on
+ * the repository (GitHub reports maintain as `write`). The review job reacts to
+ * the comment once the repository's settings let it run. */
+export async function reviewForCommand(
+  job: Extract<Job, { kind: "review-command" }>,
+  access: GitHubAccess,
+): Promise<Extract<Job, { kind: "review" }> | null> {
+  if (job.mention.toLowerCase() !== bare(await access.botLogin()).toLowerCase()) return null;
+  const octokit = await access.octokit();
+  const [owner, name] = job.repo.split("/") as [string, string];
+  // not a collaborator (404) or any other failure: no access
+  const permission = await octokit.rest.repos.getCollaboratorPermissionLevel({ owner, repo: name, username: job.author })
+    .then((response) => response.data.permission, () => "none");
+  if (permission !== "admin" && permission !== "write") return null;
+  const { data: pr } = await octokit.rest.pulls.get({ owner, repo: name, pull_number: job.pr });
+  if (pr.state !== "open") return null;
+  return { ...reviewJobFor(pr, REVIEW_COMMAND_ACTION, "issue_comment", job.deliveryId, job.installationId), commentId: job.commentId, requestedBy: job.author };
+}
+
+/** 👀 on the comment that asked for a review: it was taken. Needs Issues: write. */
+export async function reactToComment(access: GitHubAccess, repo: string, commentId: number): Promise<void> {
+  const octokit = await access.octokit();
+  const [owner, name] = repo.split("/") as [string, string];
+  await octokit.rest.reactions.createForIssueComment({ owner, repo: name, comment_id: commentId, content: "eyes" });
 }

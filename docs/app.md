@@ -194,6 +194,40 @@ Optional runner tuning goes in the [server configuration file](#server-configura
 review: { harness: codex, model: gpt-6.2-sol, effort: high }
 ```
 
+### Manual reviews
+
+By default every pull request is reviewed when it opens and on every push. To
+review only on request, set this in `.leveret.yml` on the default branch:
+
+```yaml
+review:
+  auto: false
+```
+
+Leveret reads it from the pull request's base commit, so a pull request cannot change
+it for itself. Pull request events then start no review. When a pull request opens,
+Leveret posts one comment saying that automatic reviews are off and how to ask for one;
+it posts nothing on later pushes or when a pull request is reopened.
+
+To ask for a review, comment exactly `@<app> review` on the pull request, where
+`<app>` is the App that serves the repository (`@leveret-ai review` for the shared
+App, `@leveret-<your-handle> review` for your own). The comment must be the mention
+and the word `review` alone. Leveret answers only users with write, maintain or admin
+access to the repository; comments from bots and anyone else, and comments on issues,
+are ignored. It reacts with 👀 to the comment and reviews the pull request's current
+head as a normal review job, with the usual incremental rules. The command works
+whether `auto` is on or off, and it overrides `review.skipTitle`.
+
+`review.enabled: false` always wins: Leveret neither reviews nor posts anything, not
+even for the command.
+
+The command needs the `issue_comment` webhook event, which GitHub only offers to an
+App with the **Issues** permission; the 👀 reaction needs it at **Read & write**. An
+App created by `/setup` asks for both. For an existing App, open its **Permissions &
+events** settings, set **Repository permissions → Issues** to **Read & write**, tick
+**Subscribe to events → Issue comment**, and save; each installation's owner then has
+to accept the new permissions before the command works there.
+
 ## How it works
 
 ```mermaid
@@ -239,8 +273,9 @@ The pieces, top to bottom:
 
 - **Webhook receiver.** GitHub sends every PR event to your public URL; the tunnel
   forwards it to the local server, which verifies the HMAC signature (the webhook
-  secret from setup) and acknowledges immediately. Only two event types are
-  subscribed: pull requests and replies on review comments.
+  secret from setup) and acknowledges immediately. Only three event types are
+  subscribed: pull requests, replies on review comments, and issue comments (for the
+  [review command](#manual-reviews)).
 - **Checkout, scan.** The server clones the PR head into a temp directory and runs
   the deterministic engines
   with delta scanning against the base: only findings the change introduced
@@ -340,8 +375,9 @@ secret — all owned by you, created by the setup flow, never leaving the machin
    keeps reviews signed `leveret-…[bot]`), and upload `assets/logo.png` as the
    avatar. Webhook URL: your public URL from step 2; set a webhook secret
    (`openssl rand -hex 32`).
-3. Repository permissions: **Pull requests: Read & write**, **Contents: Read-only**.
-   Events: **Pull request**, **Pull request review comment**.
+3. Repository permissions: **Pull requests: Read & write**, **Contents: Read-only**,
+   **Issues: Read & write** (the review command's event and its 👀 reaction).
+   Events: **Pull request**, **Pull request review comment**, **Issue comment**.
 4. Create, note the App ID, generate a private key, install on your repos.
 5. Start the server with explicit credentials (env beats stored):
 

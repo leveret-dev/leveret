@@ -15,9 +15,9 @@ import type { Finding, ScanResult } from "../findings.js";
 import { ENGINES } from "../engines/registry.js";
 import { engineIdentity, engineVersions } from "../engines/sandbox.js";
 import { projectFacts, type ProjectFacts } from "../project-facts.js";
-import { appAccess, fetchReviewThreads, makeApp, postComment, postReview, replyInThread, tokenAccess, updateComment, type GitHubAccess } from "./github.js";
+import { appAccess, fetchReviewThreads, makeApp, reactToComment, reviewForCommand, postComment, postReview, replyInThread, tokenAccess, updateComment, type GitHubAccess } from "./github.js";
 import { CONFIG_VARIABLES, configReloader, routingOverlay, runnerArgv, type LoadedConfig } from "./config.js";
-import { parsePreviousFindings, parsePriorThreads, resolvedThreads, threadReplies, type PreviousFinding, type PriorFinding } from "./incremental.js";
+import { bare, parsePreviousFindings, parsePriorThreads, resolvedThreads, threadReplies, type PreviousFinding, type PriorFinding } from "./incremental.js";
 import { majorChangeScope, prChange, reviewScope, scopeLifecycle, unchangedSinceReview, type PrChange, type ReviewScope } from "../review-scope.js";
 import {
   convertManifestCode,
@@ -30,11 +30,11 @@ import {
   saveCredentials,
   type AppCredentials,
 } from "./manifest.js";
-import { ackMessage, doneMessage, failMessage, renderInline, renderWalkthrough, skipMessage, unchangedMessage, type Tier, type VerifyOutput } from "./render.js";
+import { ackMessage, autoOffMessage, doneMessage, failMessage, renderInline, renderWalkthrough, skipMessage, unchangedMessage, type Tier, type VerifyOutput } from "./render.js";
 import { markPostWalkLeadPublication } from "../runner/post-walk-leads.js";
 import { formatLine, makeLogger } from "./log.js";
 import { materializeTrustedReviewState, type TrustedReviewState } from "../trusted-state.js";
-import { preBodyReject, readCappedBody, routeEvent, verifySignature, type Job } from "./webhook.js";
+import { preBodyReject, readCappedBody, reviewSkip, routeEvent, verifySignature, type Job } from "./webhook.js";
 import { relayChallengeAllowed, relayConfigFromEnv, verifyRelayDelivery } from "./relay.js";
 import { run, runStreaming, safeChildEnvironment, type RunOpts } from "../exec.js";
 import { writeWorkItem } from "../work-item.js";
@@ -201,21 +201,24 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
         },
         trusted_base: { source: baseRef, sha: base, profile },
       });
-      let skipReason: string | null = null;
-      if (!profile.review.enabled) skipReason = "`review.enabled` is false in `.leveret.yml`";
-      else if (profile.review.skipTitle && new RegExp(profile.review.skipTitle).test(job.title)) {
-        skipReason = `the PR title matches \`review.skipTitle\` (\`${profile.review.skipTitle}\`)`;
-      }
-      if (skipReason) {
-        if (access && job.action === "opened") {
+      const skip = reviewSkip(profile.review, job.action, job.title);
+      if (skip) {
+        log.info("review skipped by the repository's configuration", { reason: skip.reason });
+        if (access && skip.notice !== "none") {
           try {
-            const commentId = await postComment(access, job.repo, job.pr, skipMessage(skipReason));
+            const notice = skip.notice === "auto-off"
+              ? autoOffMessage(`@${bare(await access.botLogin())}`)
+              : skipMessage(skip.reason);
+            const commentId = await postComment(access, job.repo, job.pr, notice);
             await audit?.record("app", "publication_completed", { action: "skip-comment", comment_id: commentId });
           } catch (error) {
             await audit?.record("app", "publication_failed", { action: "skip-comment", error });
           }
         }
         return;
+      }
+      if (access && job.commentId) {
+        await reactToComment(access, job.repo, job.commentId).catch((error: unknown) => log.warn("review command reaction failed", { err: error }));
       }
 
       // the friendly heads-up, EDITED to the outcome when the job ends — a PR should
@@ -744,6 +747,20 @@ async function learnFeedJob(job: Extract<Job, { kind: "learn-feed" }>): Promise<
   );
 }
 
+/** One routed job's work; a review command becomes a review only when its author may ask. */
+async function dispatch(job: Job, access?: GitHubAccess): Promise<void> {
+  if (job.kind === "learn-feed") return learnFeedJob(job);
+  if (job.kind === "review") return reviewJob(job, access);
+  if (!access) return;
+  const review = await reviewForCommand(job, access).catch((error: unknown) => {
+    process.stderr.write(`${formatLine("warn", "review command failed", { component: "app", repo: job.repo, pr: job.pr }, { err: error })}\n`);
+    return null;
+  });
+  if (review) await reviewJob(review, access);
+  // no comment body: a mention of another App, a user without write access, or a closed pull request
+  else process.stdout.write(`${formatLine("info", "review command ignored", { component: "app", repo: job.repo, pr: job.pr, author: job.author, mention: job.mention })}\n`);
+}
+
 /** where GitHub delivers webhooks: tunnel/smee channel, or the request host */
 function hookUrl(req: IncomingMessage, port: number): string {
   return liveEnv().LEVERET_PUBLIC_URL ?? `http://${req.headers.host ?? `127.0.0.1:${port}`}`;
@@ -877,7 +894,7 @@ export async function main(): Promise<void> {
         res.writeHead(202).end();
         if (!job) return;
         const access = tokenAccess(verified.token, process.env.LEVERET_RELAY_BOT_LOGIN ?? "leveret-ai[bot]");
-        const run = job.kind === "review" ? reviewJob(job, access) : learnFeedJob(job);
+        const run = dispatch(job, access);
         run.catch(() => {});
       });
       return;
@@ -916,7 +933,7 @@ export async function main(): Promise<void> {
       const access = job.installationId
         ? appAccess(makeApp({ appId: activeCreds.appId, privateKey: activeCreds.privateKey }), job.installationId)
         : undefined;
-      const run = job.kind === "review" ? reviewJob(job, access) : learnFeedJob(job);
+      const run = dispatch(job, access);
       run.catch(() => {}); // job-level loggers already reported with the run id
     });
   });

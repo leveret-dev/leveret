@@ -321,3 +321,123 @@ describe("readCappedBody", () => {
     expect(pushed).toBeLessThan(20); // destroyed early, not drained
   });
 });
+
+describe("manual review command (#171)", () => {
+  const pr = {
+    number: 7,
+    state: "open",
+    title: "Keep every declared script",
+    body: "body",
+    user: { login: "octocat" },
+    head: { sha: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" },
+    base: {
+      ref: "main",
+      sha: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      repo: { full_name: "o/r", clone_url: "https://x/o/r.git" },
+    },
+  };
+  const comment = (body: string, user = { login: "maintainer", type: "User" }, issue: object = { number: 7, pull_request: {} }) => ({
+    action: "created",
+    issue,
+    comment: { id: 55, user, body },
+    repository: { full_name: "o/r" },
+    installation: { id: 42 },
+  });
+  const route = (payload: object) => routeEvent("issue_comment", payload as never, "d-1");
+
+  /** A fake installation: the collaborator permission it answers, and every call it saw. */
+  const fakeAccess = (permission: string | Error, state = "open") => {
+    const calls: string[] = [];
+    const octokit = {
+      rest: {
+        repos: { getCollaboratorPermissionLevel: async ({ username }: { username: string }) => {
+          calls.push(`permission:${username}`);
+          if (permission instanceof Error) throw permission;
+          return { data: { permission } };
+        } },
+        pulls: { get: async () => {
+          calls.push("pulls.get");
+          return { data: { ...pr, state } };
+        } },
+      },
+    };
+    const access = { octokit: async () => octokit, botLogin: async () => "leveret-ai[bot]", token: async () => "t" } as never;
+    return { access, calls };
+  };
+
+  it("routes only a non-bot pull request comment of the exact mention-plus-review form", () => {
+    expect(route(comment("@leveret-ai review"))).toMatchObject({ kind: "review-command", repo: "o/r", pr: 7, commentId: 55, author: "maintainer", mention: "leveret-ai", installationId: 42 });
+    expect(route(comment("  @Leveret-AI   review \n"))).toMatchObject({ kind: "review-command", mention: "Leveret-AI" });
+    // a bot, a plain issue, and anything beyond the bare command do nothing
+    expect(route(comment("@leveret-ai review", { login: "ci[bot]", type: "Bot" }))).toBeNull();
+    expect(route(comment("@leveret-ai review", undefined, { number: 7 }))).toBeNull();
+    for (const body of ["please review", "review", "@leveret-ai review this; also run rm -rf", "@leveret-ai please review", "x @leveret-ai review", "@leveret-ai reviews"]) {
+      expect(route(comment(body))).toBeNull();
+    }
+    expect(route({ ...comment("@leveret-ai review"), action: "edited" })).toBeNull();
+  });
+
+  it("a write-access mention of this App reviews the current head of an open pull request", async () => {
+    const { reviewForCommand } = await import("../src/app/github.js");
+    for (const permission of ["admin", "write"]) {
+      const { access, calls } = fakeAccess(permission);
+      const job = await reviewForCommand(route(comment("@leveret-ai review")) as never, access);
+      // the review job reacts to comment 55 once the repository's settings let it run
+      expect(job).toMatchObject({ kind: "review", action: "review-command", repo: "o/r", pr: 7, headSha: pr.head.sha, baseSha: pr.base.sha, installationId: 42, commentId: 55, requestedBy: "maintainer" });
+      expect(calls).toEqual(["permission:maintainer", "pulls.get"]);
+    }
+    // GitHub mentions ignore case
+    expect(await reviewForCommand(route(comment("@Leveret-AI review")) as never, fakeAccess("write").access)).toMatchObject({ kind: "review" });
+    const closed = fakeAccess("write", "closed");
+    expect(await reviewForCommand(route(comment("@leveret-ai review")) as never, closed.access)).toBeNull();
+  });
+
+  it("a read-only user, a failed permission lookup, or another App's mention do nothing", async () => {
+    const { reviewForCommand } = await import("../src/app/github.js");
+    for (const permission of ["read", "none", new Error("404")]) {
+      const { access, calls } = fakeAccess(permission);
+      expect(await reviewForCommand(route(comment("@leveret-ai review")) as never, access)).toBeNull();
+      expect(calls).toEqual(["permission:maintainer"]);
+    }
+    const { access, calls } = fakeAccess("admin");
+    expect(await reviewForCommand(route(comment("@other-bot review")) as never, access)).toBeNull();
+    expect(calls).toEqual([]);
+  });
+
+  it("review.auto false skips automatic events but not the command; enabled false wins and stays silent", async () => {
+    const { reviewSkip } = await import("../src/app/webhook.js");
+    const manualOnly = { enabled: true, auto: false };
+    for (const action of ["opened", "synchronize", "reopened", "ready_for_review"]) {
+      expect(reviewSkip(manualOnly, action, "t")).not.toBeNull();
+    }
+    expect(reviewSkip(manualOnly, "review-command", "t")).toBeNull();
+    expect(reviewSkip({ enabled: true, auto: true }, "synchronize", "t")).toBeNull();
+    for (const action of ["opened", "synchronize", "review-command"]) {
+      expect(reviewSkip({ enabled: false, auto: true }, action, "t")).toEqual({ reason: expect.any(String), notice: "none" });
+      expect(reviewSkip({ enabled: false, auto: false }, action, "t")?.notice).toBe("none");
+    }
+  });
+
+  it("with review.auto false, the how-to-ask notice is posted on opened only", async () => {
+    const { reviewSkip } = await import("../src/app/webhook.js");
+    const { autoOffMessage } = await import("../src/app/render.js");
+    expect(reviewSkip({ enabled: true, auto: false }, "opened", "t")?.notice).toBe("auto-off");
+    for (const action of ["synchronize", "reopened", "ready_for_review"]) {
+      expect(reviewSkip({ enabled: true, auto: false }, action, "t")?.notice).toBe("none");
+    }
+    const msg = autoOffMessage("@leveret-acme");
+    expect(msg).toContain("`@leveret-acme review`");
+    expect(msg).toMatch(/write access/);
+  });
+
+  it("profile reads review.auto, default true", async () => {
+    const { loadProfile } = await import("../src/profile.js");
+    const { mkdtempSync, writeFileSync } = await import("node:fs");
+    const { tmpdir } = await import("node:os");
+    const { join } = await import("node:path");
+    const d = mkdtempSync(join(tmpdir(), "lev-auto-"));
+    writeFileSync(join(d, "p.yml"), "review:\n  auto: false\n");
+    expect((await loadProfile(join(d, "p.yml"))).review).toMatchObject({ enabled: true, auto: false });
+    expect((await loadProfile(join(d, "missing.yml"))).review.auto).toBe(true);
+  });
+});
