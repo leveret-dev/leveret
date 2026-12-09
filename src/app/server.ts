@@ -832,11 +832,10 @@ async function dispatch(job: Job, access?: GitHubAccess): Promise<void> {
 }
 
 async function trackReview(job: Extract<Job, { kind: "review" }>, access?: GitHubAccess): Promise<void> {
-  const activity = operatorActivity;
-  const active = activity.start(job, access ? async () => {
+  const active = operatorActivity.start(job, access ? async () => {
     const retry = await reviewForRetry(job, access);
     if (!retry) return false;
-    if (activity.hasRunning(retry)) throw new Error("a review for this pull request is already running");
+    if (operatorActivity.hasRunning(retry)) throw new Error("a review for this pull request is already running");
     if (!enqueue) throw new Error("the server is still starting");
     await enqueue(retry, access);
     return true;
@@ -884,11 +883,6 @@ export async function main(): Promise<void> {
   let creds = await loadCredentials(DATA_DIR, process.env);
   const relayConfig = relayConfigFromEnv(process.env);
   const port = bound.port;
-  // the dashboard's way in, not the reviews': a socket that cannot listen (a path past 107 bytes) leaves reviews running
-  await listenForInstance(DATA_DIR, port, operatorActivity).then(
-    (socket) => process.stdout.write(`${formatLine("info", "instance API listening", { component: "app", socket })}\n`),
-    (error: unknown) => process.stderr.write(`${formatLine("error", "instance API failed; the dashboard cannot reach this server", { component: "app" }, { err: error })}\n`),
-  );
   // state token -> the org the setup page was opened for (undefined = personal
   // account); the callback needs it to link at the right App settings page
   const setupStates = new Map<string, string | undefined>();
@@ -1070,13 +1064,21 @@ export async function main(): Promise<void> {
   });
   await resumeJournal();
   if (stopping) return;
-  server.listen(port, () => process.stdout.write(`${formatLine("info", "server listening", {
-    component: "app",
-    port,
-    configured: Boolean(creds || relayConfig),
-    config: { path: CONFIG_PATH, sha256: configuration.current.sha256 },
-    mode: creds ? "github-app" : relayConfig ? "relay" : "setup",
-  })}\n`));
+  server.listen(port, () => {
+    process.stdout.write(`${formatLine("info", "server listening", {
+      component: "app",
+      port,
+      configured: Boolean(creds || relayConfig),
+      config: { path: CONFIG_PATH, sha256: configuration.current.sha256 },
+      mode: creds ? "github-app" : relayConfig ? "relay" : "setup",
+    })}\n`);
+    // only once the port is ours: the socket of that port is then a dead process's to replace.
+    // It is the dashboard's way in, not the reviews': one that cannot listen (a path past 107 bytes) leaves them running.
+    listenForInstance(DATA_DIR, port, operatorActivity).then(
+      (socket) => process.stdout.write(`${formatLine("info", "instance API listening", { component: "app", socket })}\n`),
+      (error: unknown) => process.stderr.write(`${formatLine("error", "instance API failed; the dashboard cannot reach this server", { component: "app" }, { err: error })}\n`),
+    );
+  });
 }
 
 main().catch((err) => {

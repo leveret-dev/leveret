@@ -4,7 +4,7 @@ import { join } from "node:path";
 import type { ControlResult } from "../app/activity.js";
 import type { Activity } from "./operator.js";
 
-interface Reply { instance: string; body: string }
+export interface Reply { instance: string; body: string }
 
 function call(socketPath: string, method: string, path: string): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -21,27 +21,37 @@ function call(socketPath: string, method: string, path: string): Promise<string>
   });
 }
 
-/** Sums the samples of each series across instances; HELP and TYPE lines appear once, each family's lines together. */
-export function sumMetrics(texts: string[]): string {
-  const families = new Map<string, Map<string, number | undefined>>();
-  for (const text of texts) {
+/**
+ * Labels each instance's samples with its port, as `server`, keeping HELP and TYPE once and each family's lines
+ * together. Not summed: an instance that exits after a drain would make the summed counters fall.
+ */
+export function mergeMetrics(replies: Reply[]): string {
+  const families = new Map<string, string[]>();
+  for (const { instance, body } of replies) {
     let family = "";
-    for (const line of text.split("\n")) {
+    for (const line of body.split("\n")) {
       if (!line) continue;
-      if (line.startsWith("#")) family = line.split(" ")[2] ?? "";
-      const lines = families.get(family) ?? families.set(family, new Map()).get(family)!;
-      if (line.startsWith("#")) {
-        if (!lines.has(line)) lines.set(line, undefined);
+      const comment = line.startsWith("#");
+      if (comment) family = line.split(" ")[2] ?? "";
+      const lines = families.get(family) ?? families.set(family, []).get(family)!;
+      if (comment) {
+        if (!lines.includes(line)) lines.push(line);
         continue;
       }
-      const cut = line.lastIndexOf(" ");
-      const series = line.slice(0, cut);
-      lines.set(series, (lines.get(series) ?? 0) + Number(line.slice(cut + 1)));
+      const brace = line.indexOf("{");
+      const space = line.indexOf(" ");
+      lines.push(brace !== -1 && brace < space
+        ? `${line.slice(0, brace + 1)}server="${instance}",${line.slice(brace + 1)}`
+        : `${line.slice(0, space)}{server="${instance}"}${line.slice(space)}`);
     }
   }
-  return [...families.values()].flatMap((lines) => [...lines])
-    .map(([line, value]) => value === undefined ? line : `${line} ${value}`).join("\n") + "\n";
+  return [...families.values()].flat().join("\n") + "\n";
 }
+
+interface Review { id: string; repo: string; pr: number; status: string; startedAt: string; canRetry: boolean; instance: string }
+
+const runningElsewhere = (reviews: Review[], { id, repo, pr }: Review): boolean => reviews.some((other) => other.id !== id &&
+  other.repo.toLowerCase() === repo.toLowerCase() && other.pr === pr && (other.status === "running" || other.status === "cancelling"));
 
 /** The App server instances that serve an instance API in `dir` (src/app/instance-api.ts), seen as one. */
 export class Instances implements Activity {
@@ -63,26 +73,37 @@ export class Instances implements Activity {
     return replies.filter((reply) => reply !== undefined);
   }
 
-  async list(): Promise<unknown[]> {
+  async list(): Promise<Review[]> {
     const reviews = (await this.each("GET", "/api/activity"))
-      .flatMap(({ instance, body }) => (JSON.parse(body) as { startedAt: string }[]).map((review) => ({ ...review, instance })));
+      .flatMap(({ instance, body }) => (JSON.parse(body) as Review[]).map((review) => ({ ...review, instance })));
+    // each instance knows only its own reviews: a pull request under review on another one is not retried
+    for (const review of reviews) if (review.canRetry && runningElsewhere(reviews, review)) review.canRetry = false;
     return reviews.sort((a, b) => b.startedAt.localeCompare(a.startedAt));
   }
 
   /** Review ids are UUIDs: the first instance that knows the review owns it. */
   private async control(id: string, action: "cancel" | "retry"): Promise<ControlResult> {
+    let unreachable = false;
     for (const name of await this.sockets()) {
-      const result = await call(join(this.dir, name), "POST", `/api/reviews/${id}/${action}`)
-        .then((body) => JSON.parse(body) as ControlResult, () => "missing" as const);
-      if (result !== "missing") return result;
+      try {
+        const result = JSON.parse(await call(join(this.dir, name), "POST", `/api/reviews/${id}/${action}`)) as ControlResult;
+        if (result !== "missing") return result;
+      } catch (error) {
+        // a refused connection is a gone instance's socket; any other failure may hide the owner
+        if ((error as NodeJS.ErrnoException).code !== "ECONNREFUSED") unreachable = true;
+      }
     }
-    return "missing";
+    return unreachable ? "unavailable" : "missing";
   }
 
   cancel(id: string): Promise<ControlResult> { return this.control(id, "cancel"); }
-  retry(id: string): Promise<ControlResult> { return this.control(id, "retry"); }
+  async retry(id: string): Promise<ControlResult> {
+    const reviews = await this.list();
+    const review = reviews.find((item) => item.id === id);
+    return review && runningElsewhere(reviews, review) ? "conflict" : this.control(id, "retry");
+  }
 
   async metrics(): Promise<string> {
-    return sumMetrics((await this.each("GET", "/metrics")).map((reply) => reply.body));
+    return mergeMetrics(await this.each("GET", "/metrics"));
   }
 }

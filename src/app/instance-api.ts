@@ -14,8 +14,9 @@ const send = (res: ServerResponse, status: number, body: unknown): void => {
   res.writeHead(status, { "content-type": "application/json; charset=utf-8" }).end(JSON.stringify(body));
 };
 
-export function instanceHandler(activity: ReviewActivity): RequestListener {
-  const handle = async (method: string | undefined, path: string, res: ServerResponse): Promise<void> => {
+function instanceHandler(activity: ReviewActivity): RequestListener {
+  const handle = async (method: string | undefined, url: string, res: ServerResponse): Promise<void> => {
+    const path = new URL(url, "http://localhost").pathname;
     if (path === "/api/activity" && method === "GET") return send(res, 200, await activity.list());
     if (path === "/metrics" && method === "GET") {
       res.writeHead(200, { "content-type": "text/plain; version=0.0.4; charset=utf-8" }).end(await activity.metrics());
@@ -28,7 +29,7 @@ export function instanceHandler(activity: ReviewActivity): RequestListener {
   };
   return (req, res) => {
     req.resume();
-    void handle(req.method, new URL(req.url ?? "/", "http://localhost").pathname, res).catch(() => {
+    void handle(req.method, req.url ?? "/", res).catch(() => {
       if (!res.headersSent && !res.destroyed) send(res, 500, { error: "instance request failed" });
     });
   };
@@ -38,8 +39,9 @@ export function instanceHandler(activity: ReviewActivity): RequestListener {
 export async function listenForInstance(dataDir: string, port: number, activity: ReviewActivity): Promise<string> {
   const dir = instanceSocketDir(dataDir);
   const path = join(dir, `${port}.sock`);
-  await mkdir(dir, { recursive: true, mode: 0o700 });
-  // one instance per port (the systemd template): a socket already there is a dead process's
+  await mkdir(dir, { recursive: true });
+  await chmod(dir, 0o700);
+  // the caller holds the port: a socket already there is a dead process's
   await rm(path, { force: true });
   const server = createServer({ headersTimeout: 5000, requestTimeout: 10000 }, instanceHandler(activity));
   await new Promise<void>((resolve, reject) => {

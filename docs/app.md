@@ -581,7 +581,8 @@ learnings larger than 128 KiB must be edited in the repository.
 
 #### Prometheus
 
-Scrape `/metrics` on the dashboard. It sums the counts of every instance. Set a distinct `LEVERET_METRICS_TOKEN`
+Scrape `/metrics` on the dashboard. It reports every instance, each sample labelled with
+the instance's port as `server`; `sum without (server)` gives the totals. Set a distinct `LEVERET_METRICS_TOKEN`
 to give the scraper read-only access. The endpoint reports counts of active reviews, phases,
 and containers, completed reviews by outcome, and accumulated review duration.
 

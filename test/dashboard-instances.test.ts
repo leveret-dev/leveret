@@ -1,11 +1,13 @@
 import { mkdir, mkdtemp, rm, stat, writeFile } from "node:fs/promises";
 import { request } from "node:http";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import { tmpdir } from "node:os";
 import { afterEach, expect, it } from "vitest";
 import { ReviewActivity } from "../src/app/activity.js";
 import { instanceSocketDir, listenForInstance } from "../src/app/instance-api.js";
-import { Instances, sumMetrics } from "../src/dashboard/instances.js";
+import { Instances, mergeMetrics } from "../src/dashboard/instances.js";
+import { runStreaming } from "../src/exec.js";
 
 const dirs: string[] = [];
 afterEach(async () => { await Promise.all(dirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true }))); });
@@ -33,9 +35,28 @@ it("serves one instance's activity on a private socket, replacing a stale one", 
   expect(await call("GET", "/api/learnings/owner/repo")).toMatchObject({ status: 404 });
   expect(JSON.parse((await call("POST", `/api/reviews/${run.id}/cancel`)).body)).toBe("accepted");
   expect(run.signal.aborted).toBe(true);
+  // an unparseable request target fails that request, not the App server
+  expect(await call("GET", "//")).toMatchObject({ status: 500 });
 });
 
-it("merges every reachable instance, routes controls to the owner, sums metrics, and skips a dead socket", async () => {
+it("removes its socket when the process exits", async () => {
+  const data = await mkdtemp(join(tmpdir(), "leveret-instance-exit-"));
+  dirs.push(data);
+  const api = pathToFileURL(resolve("src/app/instance-api.ts")).href;
+  const activity = pathToFileURL(resolve("src/app/activity.ts")).href;
+  const child = await runStreaming(process.execPath, ["--import", "tsx", "--input-type=module", "-e", `
+    import { listenForInstance } from ${JSON.stringify(api)};
+    import { ReviewActivity } from ${JSON.stringify(activity)};
+    const { statSync } = await import("node:fs");
+    const path = await listenForInstance(${JSON.stringify(data)}, 8090, new ReviewActivity());
+    console.log(statSync(path).isSocket());
+    process.exit(0);
+  `], process.cwd(), { timeoutMs: 10_000 });
+  expect(child.stdout).toBe("true\n");
+  await expect(stat(join(instanceSocketDir(data), "8090.sock"))).rejects.toThrow("ENOENT");
+});
+
+it("merges every reachable instance, routes controls to the owner, labels metrics, and skips a dead socket", async () => {
   const data = await mkdtemp(join(tmpdir(), "leveret-instances-"));
   dirs.push(data);
   const blue = new ReviewActivity();
@@ -46,6 +67,9 @@ it("merges every reachable instance, routes controls to the owner, sums metrics,
   let retried = false;
   const done = green.start(review("owner/done", 3), async () => { retried = true; return true; });
   done.finish("succeeded");
+  // blue's earlier review of the pull request green is reviewing now
+  const earlier = blue.start(review("owner/new", 2), async () => true);
+  earlier.finish("failed");
   await listenForInstance(data, 8090, blue);
   await listenForInstance(data, 8091, green);
   expect((await stat(instanceSocketDir(data))).mode & 0o777).toBe(0o700);
@@ -55,13 +79,15 @@ it("merges every reachable instance, routes controls to the owner, sums metrics,
   const instances = new Instances(instanceSocketDir(data));
 
   const listed = await instances.list();
-  expect(listed).toHaveLength(3);
+  expect(listed).toHaveLength(4);
   expect(listed).toEqual(expect.arrayContaining([
     expect.objectContaining({ id: draining.id, instance: "8090", status: "running" }),
     expect.objectContaining({ id: live.id, instance: "8091", status: "running" }),
     expect.objectContaining({ id: done.id, instance: "8091", status: "succeeded" }),
   ]));
   expect((listed[listed.length - 1] as { id: string }).id).toBe(draining.id);
+  expect(listed.find((item) => (item as { id: string }).id === earlier.id)).toMatchObject({ instance: "8090", canRetry: false });
+  expect(await instances.retry(earlier.id)).toBe("conflict");
 
   expect(await instances.cancel(live.id)).toBe("accepted");
   expect(live.signal.aborted).toBe(true);
@@ -72,8 +98,9 @@ it("merges every reachable instance, routes controls to the owner, sums metrics,
   expect(await instances.cancel("00000000-0000-4000-8000-000000000000")).toBe("missing");
 
   const metrics = await instances.metrics();
-  expect(metrics).toContain("leveret_reviews_active 2\n");
-  expect(metrics).toContain('leveret_reviews_completed_total{outcome="succeeded"} 1\n');
+  expect(metrics).toContain('leveret_reviews_active{server="8090"} 1\n');
+  expect(metrics).toContain('leveret_reviews_active{server="8091"} 1\n');
+  expect(metrics).toContain('leveret_reviews_completed_total{server="8091",outcome="succeeded"} 1\n');
   expect(metrics.match(/^# TYPE leveret_reviews_active gauge$/gm)).toHaveLength(1);
 });
 
@@ -83,8 +110,26 @@ it("lists nothing before any instance has started", async () => {
   expect(await instances.cancel("00000000-0000-4000-8000-000000000000")).toBe("missing");
 });
 
-it("sums each series across instances and keeps HELP and TYPE once", () => {
+it("labels each instance's samples and keeps HELP and TYPE once, each family together", () => {
   const one = '# HELP x_total X.\n# TYPE x_total counter\nx_total{outcome="a"} 1\n# TYPE x_seconds summary\nx_seconds_sum 0.5\n';
-  const two = '# HELP x_total X.\n# TYPE x_total counter\nx_total{outcome="a"} 2\nx_total{outcome="b"} 4\n# TYPE x_seconds summary\nx_seconds_sum 1.25\n';
-  expect(sumMetrics([one, two])).toBe('# HELP x_total X.\n# TYPE x_total counter\nx_total{outcome="a"} 3\nx_total{outcome="b"} 4\n# TYPE x_seconds summary\nx_seconds_sum 1.75\n');
+  const two = '# HELP x_total X.\n# TYPE x_total counter\nx_total{outcome="a"} 2\n# TYPE x_seconds summary\nx_seconds_sum 1.25\n';
+  expect(mergeMetrics([{ instance: "8090", body: one }, { instance: "8091", body: two }])).toBe([
+    "# HELP x_total X.", "# TYPE x_total counter", 'x_total{server="8090",outcome="a"} 1', 'x_total{server="8091",outcome="a"} 2',
+    "# TYPE x_seconds summary", 'x_seconds_sum{server="8090"} 0.5', 'x_seconds_sum{server="8091"} 1.25', "",
+  ].join("\n"));
+});
+
+it("answers unavailable, not missing, when an instance that may own the review does not answer", async () => {
+  const data = await mkdtemp(join(tmpdir(), "leveret-instances-"));
+  dirs.push(data);
+  // a socket that accepts but never answers: the 10 s timeout is too long here, so the server drops the connection
+  const { createServer } = await import("node:net");
+  const silent = createServer((socket) => socket.destroy());
+  await mkdir(instanceSocketDir(data));
+  await new Promise<void>((resolve) => silent.listen(join(instanceSocketDir(data), "8090.sock"), resolve));
+  try {
+    expect(await new Instances(instanceSocketDir(data)).cancel("00000000-0000-4000-8000-000000000000")).toBe("unavailable");
+  } finally {
+    silent.close();
+  }
 });
