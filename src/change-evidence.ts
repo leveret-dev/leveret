@@ -171,8 +171,13 @@ async function git(repo: string, args: string[], maxBuffer = GIT_OUTPUT_LIMIT) {
  * own content check alone decides what is binary.
  */
 async function diff(repo: string, sha: string, args: string[]) {
+  return git(repo, [...noAttributes(sha), "diff", "--no-ext-diff", "--no-textconv", ...args]);
+}
+
+/** Git options that read no attribute file, for a repository whose commits have `sha`'s object format; the caller also sets `GIT_ATTR_NOSYSTEM=1`. */
+export function noAttributes(sha: string): string[] {
   const emptyTree = sha.length === EMPTY_TREE_SHA256.length ? EMPTY_TREE_SHA256 : EMPTY_TREE_SHA1;
-  return git(repo, [`--attr-source=${emptyTree}`, "-c", "core.attributesFile=/dev/null", "diff", "--no-ext-diff", "--no-textconv", ...args]);
+  return [`--attr-source=${emptyTree}`, "-c", "core.attributesFile=/dev/null"];
 }
 
 async function commit(repo: string, ref: string): Promise<string> {
