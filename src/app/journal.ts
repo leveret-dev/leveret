@@ -17,7 +17,7 @@ export interface JournalEntry {
 export interface JobQueue {
   /** Journals the job, then starts it unless the queue is draining; resolves once the job is on disk. */
   accept(job: Job, token?: string): Promise<void>;
-  /** Starts every job a previous process journaled and never finished. */
+  /** Starts every journaled job this process has not seen: a previous process's, or one a stopped peer handed over. */
   resume(): Promise<number>;
   /** Starts no further job and resolves when running jobs and journal writes have ended; jobs accepted meanwhile stay journaled. */
   drain(): Promise<void>;
@@ -31,8 +31,9 @@ const warn = (message: string, fields: Record<string, unknown>, error?: unknown)
 };
 
 /**
- * Accepted jobs survive a restart or a crash: each is written under `dir` before it runs and removed when it
- * ends, failed or not, so a start re-runs only what a previous process left unfinished.
+ * Accepted jobs survive a restart or a crash: each is written under `dir`, this server's own (a stopped blue/green
+ * peer only moves entries in), before it runs and removed when it ends, failed or not, so a start re-runs only what
+ * a previous process left unfinished.
  */
 export function jobQueue(dir: string, run: (entry: JournalEntry) => Promise<void>): JobQueue {
   const running = new Set<Promise<void>>();
@@ -40,6 +41,9 @@ export function jobQueue(dir: string, run: (entry: JournalEntry) => Promise<void
   const writing = new Set<Promise<void>>();
   let draining = false;
   let resuming: Promise<number> | undefined;
+  // every job this process journaled or started: a resume leaves them, and their writes, alone
+  // (shortcut: one id a job for the life of the process; cheap next to what the job itself keeps)
+  const seen = new Set<string>();
   const file = (id: string): string => join(dir, `${id}.json`);
   // written whole or not at all: a crash mid-write leaves only a .tmp file, never a half entry
   const write = async (entry: JournalEntry): Promise<void> => {
@@ -57,6 +61,7 @@ export function jobQueue(dir: string, run: (entry: JournalEntry) => Promise<void
   return {
     async accept(job, token) {
       const entry: JournalEntry = { id: randomUUID(), job, ...(token ? { token } : {}) };
+      seen.add(entry.id);
       const written = mkdir(dir, { recursive: true, mode: 0o700 }).then(() => write(entry));
       const tracked: Promise<void> = written.catch(() => {}).finally(() => writing.delete(tracked));
       writing.add(tracked);
@@ -64,7 +69,8 @@ export function jobQueue(dir: string, run: (entry: JournalEntry) => Promise<void
       if (!draining) start(entry);
     },
     resume() {
-      resuming = resumeAll();
+      // one resume at a time, so a drain that waits for the last waits for all
+      resuming = (resuming ?? Promise.resolve(0)).catch(() => 0).then(resumeAll);
       return resuming;
     },
     async drain() {
@@ -84,6 +90,7 @@ export function jobQueue(dir: string, run: (entry: JournalEntry) => Promise<void
     for (const name of names) {
       if (draining) break;
       const path = join(dir, name);
+      if (seen.has(name.replace(/\.json(\.tmp)?$/, ""))) continue;
       // one entry's trouble never keeps the server from starting or the other entries from resuming
       try {
         // a write a crash cut short: the delivery it held was never acknowledged
@@ -114,7 +121,9 @@ export function jobQueue(dir: string, run: (entry: JournalEntry) => Promise<void
         // a stop mid-resume leaves the rest, attempts untouched, for the next process
         if (draining) break;
         entry = { ...entry, attempts };
+        // seen once on disk: a failed write leaves the entry to the next resume (resumes run one at a time)
         await write(entry);
+        seen.add(entry.id);
         start(entry);
         resumed += 1;
       } catch (error) {

@@ -805,18 +805,20 @@ post directly and the walkthrough says the agent lenses did not run.
 
 ### Restarts and deploys
 
-The server keeps a journal of accepted jobs in `$LEVERET_DATA/jobs/`, one file per job
-(mode 0600). A job is written there before the webhook is acknowledged and removed when it
+The server keeps a journal of accepted jobs in `$LEVERET_DATA/jobs/<port>/`, one file per
+job (mode 0600). A job is written there before the webhook is acknowledged and removed when it
 ends, whether it succeeded or failed. If writing it fails, the delivery gets a 500, which
 GitHub's delivery log shows so it can be redelivered by hand. A job from the relay is stored
 with the installation token it arrived with. That token expires an hour after the relay
 issued it, so a relay job resumed later than that fails.
 
-- **Start.** The server removes every `leveret-*` container on its container runtime (those of
-  a server that died mid-review), then runs again every job still in the journal. This also
-  removes the containers of a CLI review running on the same host, so run one server per host
-  and no CLI reviews beside it. An interrupted review starts over, so its pull request can get
-  a second acknowledgement comment. A job resumed three times whose process ended each
+- **Start.** Every container a review starts carries a `leveret.owner` label naming the
+  process that started it (the server, one of its runners, or a CLI review) and the boot it ran
+  in. The server removes the `leveret-*` containers whose owner is gone (those of a process that
+  died mid-review), then runs again every job left in its journal. On `SIGHUP` it also runs the
+  jobs that appeared in its journal since (a stopped blue/green peer's, below). An interrupted
+  review starts over, so its pull request can get a second acknowledgement
+  comment. A job resumed three times whose process ended each
   time before the job did (a crash, a kill, a reboot) is dropped with a warning instead of
   taking down the next one, and an entry that cannot be parsed is removed with a warning.
 - **Stop.** On `SIGTERM` the server starts no new job and lets running ones finish. Until then
@@ -838,7 +840,103 @@ TimeoutStopSec=110min
 `systemctl restart leveret` then waits for the running reviews. Deliveries that arrive while
 the old process drains are journaled and run after the restart. Deliveries that arrive after
 the old process stops listening and before the new one listens (after its container cleanup,
-a few seconds) are lost.
+a few seconds) are lost. Blue/green deploys (below) close that gap.
+
+#### Blue/green deploys
+
+Two instances, on ports 8090 and 8091, take turns: a deploy builds and starts the idle one,
+checks that it answers, points the public endpoint at it, then drains the live one. No delivery
+is refused and no review waits for the deploy. `scripts/deploy-blue-green.sh [git-ref]` (default
+`origin/main`) does this on the host, as root. The live instance is the one the Tailscale Funnel
+points at. If the new instance does not answer within about a minute, the script stops it and
+the live one stays. It refuses to rebuild an instance still draining from the previous deploy,
+and to run while another deploy holds its lock, `/run/leveret-deploy.lock`. It builds only the
+checkout: a ref that changes the harness image (`container/`, `npm run container:build`) or the
+tools volume needs them built by hand first, since both instances share them.
+
+Each instance runs from its own checkout, `/opt/leveret-<port>`, so a build never changes the
+code under a running review. Both share `$LEVERET_DATA`:
+
+- `config.yml` and the App credentials are only read, never written, by a configured server.
+- The review cache writes each file to a temporary name and renames it into place, and keeps
+  immutable generations. Two instances are no different from the concurrent reviews a single
+  server already runs.
+- Each audit run has a directory of its own, named by its run id.
+- `learn-feed.jsonl` takes one appended line per write.
+- `pool-state.json` is already shared by every runner process, under a lock file.
+- Each instance keeps its own journal, `jobs/<port>/`, so neither reads or deletes the other's
+  entries. `scripts/handover-journal.sh` moves unfinished jobs from a stopped instance to the
+  other. When an instance stops while its peer runs, the unit's `ExecStopPost` moves the jobs
+  that arrived while it drained, or that a kill cut short, into the peer's journal. Once the peer
+  answers on its port, the script sends its main process `SIGHUP`, which runs them. When an instance starts while its peer is
+  stopped, `ExecStartPre` first takes over the peer's journal, so jobs a power loss left behind
+  are not lost. The script reads `$LEVERET_DATA`, or the server's own default `~/.leveret-app`.
+- Each container carries a label naming the process that started it and the boot it ran in. A
+  start removes only containers whose owner process is gone, or that an earlier boot left, so
+  neither instance removes the other's. Owner processes are compared by pid, so both instances
+  must run in the same pid namespace (the case under one systemd).
+
+`server.port` must not be set in `config.yml`: each instance takes its port from the unit. Nor
+may `server.dashboardPort`, since both instances run at once during a deploy and cannot bind
+the same port: a dashboard moves to `/etc/leveret/env.<port>` as `LEVERET_DASHBOARD_PORT`, a
+different port for each instance (for example 9090 in `env.8090` and 9091 in `env.8091`). The
+runner command names the instance's checkout, so it moves out of `config.yml` (`runner.command`)
+and `/etc/leveret/env` into a file per instance, `/etc/leveret/env.<port>`, holding for example
+`LEVERET_RUNNER=node /opt/leveret-8091/dist/runner/runner.js`. The server then warns at each start
+that the setting comes from the environment; for this one setting that is expected. To reload the
+configuration of the live instance, send SIGHUP to its main process only:
+`systemctl kill --kill-whom=main --signal=SIGHUP leveret@<port>`. The unit replaces
+`leveret.service`:
+
+```ini
+# /etc/systemd/system/leveret@.service
+[Unit]
+Description=Leveret GitHub App server (port %i)
+# stops before Tailscale, so its handover still finds the live instance
+After=network-online.target docker.service tailscaled.service
+Wants=network-online.target
+Requires=docker.service
+
+[Service]
+WorkingDirectory=/opt/leveret-%i
+EnvironmentFile=/etc/leveret/env
+EnvironmentFile=/etc/leveret/env.%i
+Environment=PORT=%i
+ExecStart=/usr/bin/node /opt/leveret-%i/dist/app/server.js
+ExecStartPre=/bin/sh /opt/leveret-%i/scripts/handover-journal.sh %i start
+ExecStopPost=-/bin/sh /opt/leveret-%i/scripts/handover-journal.sh %i stop
+Restart=on-failure
+RestartSec=5
+KillMode=mixed
+TimeoutStopSec=110min
+
+[Install]
+WantedBy=multi-user.target
+```
+
+To move from `leveret.service`:
+
+1. Copy the checkout to both instances: `cp -a /opt/leveret /opt/leveret-8090` and
+   `cp -a /opt/leveret /opt/leveret-8091`. Then bring each copy to this version or later and
+   build it, leaving `/opt/leveret` as it is while it serves reviews: in each,
+   `git fetch origin && git checkout --detach origin/main && npm ci && npm run build`.
+2. Move `LEVERET_RUNNER` from `/etc/leveret/env` into `/etc/leveret/env.8090` and
+   `/etc/leveret/env.8091`, each naming its own checkout.
+3. Install the unit, run `systemctl daemon-reload`, and start the first instance beside the
+   old server: `systemctl enable --now leveret@8091`.
+4. Once `curl -fsS http://127.0.0.1:8091/` answers, switch the endpoint:
+   `tailscale funnel --bg 8091`.
+5. Stop the old server: `systemctl disable --now leveret`. If it kept a journal
+   (`$LEVERET_DATA/jobs/*.json`), move those entries into `jobs/8091/` once it has stopped,
+   then run `systemctl kill --kill-whom=main --signal=SIGHUP leveret@8091`.
+
+Containers started before this version carry no owner label, so no start removes them; after
+the move, remove any left over by hand (`docker ps -a --filter name=^leveret-`). Only the live
+instance is enabled for boot (the script moves it at each deploy).
+
+A ref older than this version has neither the per-port journal nor the handover script, so it
+cannot run under this unit: rolling back across this change means moving back to
+`leveret.service` by reversing the steps above.
 
 ### Review cache
 

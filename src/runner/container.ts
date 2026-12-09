@@ -1,6 +1,6 @@
 import { execFile, spawn, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { accessSync, constants, existsSync } from "node:fs";
+import { accessSync, constants, existsSync, readFileSync } from "node:fs";
 import { chmod, chown, lchown, lstat, mkdir, readdir, realpath, stat, writeFile } from "node:fs/promises";
 import { networkInterfaces } from "node:os";
 import { delimiter, dirname, join, resolve } from "node:path";
@@ -10,6 +10,7 @@ import type { Harness, ProcessLauncher } from "./harness.js";
 import { HARNESS_CLI_PATHS, HARNESS_PROVIDER_HOSTS } from "./harness-env.js";
 import { CONTAINER_HOME, CONTAINER_MCP_DIR, type RunDir } from "./run-dir.js";
 import { LSP_ROOT, PYTHON_LINK, TOOLCHAINS, toolchainEnvironment } from "./serena-catalog.js";
+import { alive } from "./pools.js";
 
 export type ContainerRuntime = "docker" | "podman";
 const RUNTIMES: readonly ContainerRuntime[] = ["podman", "docker"];
@@ -235,7 +236,7 @@ function ancestors(paths: readonly string[]): string[] {
 export function runArgs(spec: ContainerSpec): string[] {
   const { run, cli } = spec;
   return [
-    "run", "-d", "--rm", "--init", "--pull", "never", "--name", spec.name, "--hostname", CONTAINER_HOSTNAME,
+    "run", "-d", "--rm", "--init", "--pull", "never", "--name", spec.name, ...ownerLabel(), "--hostname", CONTAINER_HOSTNAME,
     ...operatorContainerArgs(),
     "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--user", spec.user,
     ...(spec.keepId ? ["--userns", "keep-id"] : []),
@@ -333,7 +334,7 @@ export function netLockArgs(spec: Pick<ContainerSpec, "name" | "image">, hostAdd
  */
 export function egressProxyArgs(spec: Pick<ContainerSpec, "name" | "image" | "packageDir">, allow: readonly string[]): string[] {
   return [
-    "run", "-d", "--rm", "--init", "--pull", "never", "--name", `${spec.name}-egress`, "--network", `container:${spec.name}`,
+    "run", "-d", "--rm", "--init", "--pull", "never", "--name", `${spec.name}-egress`, ...ownerLabel(), "--network", `container:${spec.name}`,
     ...operatorContainerArgs(),
     "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--user", `${PROXY_UID}:${PROXY_UID}`,
     "--read-only", "--pids-limit", "64", "--memory", "256m", "--memory-swap", "256m",
@@ -525,13 +526,34 @@ export async function runtimeCall(runtime: ContainerRuntime, args: string[], max
   }
 }
 
+// Linux names each boot: after a reboot an owner's pid may name another process
+const BOOT = ((): string => {
+  try {
+    return readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim();
+  } catch {
+    return "";
+  }
+})();
+
 /**
- * Removes every `leveret-*` container, as a process that ran reviews and died leaves them; egress proxies go first,
- * as Podman refuses to remove a container whose network namespace another one shares. Returns the names it removed.
+ * Labels a container with the process that starts it (the App server, a runner, a CLI review) as `<pid>@<boot>`,
+ * so a server's start removes only the containers of an owner that is gone.
+ */
+export const ownerLabel = (): string[] => ["--label", `leveret.owner=${process.pid}@${BOOT}`];
+
+/**
+ * Removes every container whose owner process is gone, as a server that died mid-review leaves them; another live
+ * server's, or a CLI review's, stay. Egress proxies go first, as Podman refuses to remove a container whose network
+ * namespace another one shares. Returns the names it removed.
  */
 export async function removeLeftoverContainers(runtime: ContainerRuntime): Promise<string[]> {
-  const list = async (): Promise<string[]> => (await runtimeCall(runtime, ["ps", "-a", "--filter", "name=^leveret-", "--format", "{{.Names}}"]))
-    .split("\n").filter((name) => name.startsWith("leveret-"));
+  // Docker prints labels as `k=v,k=v`, Podman as `map[k:v k:v]`
+  const owned = /^(leveret-\S+) .*\bleveret\.owner[=:](\d+)@([\w-]*)/;
+  const list = async (): Promise<string[]> => (await runtimeCall(runtime, ["ps", "-a", "--filter", "label=leveret.owner", "--format", "{{.Names}} {{.Labels}}"]))
+    .split("\n").flatMap((line) => {
+      const match = owned.exec(line);
+      return match && (match[3] !== BOOT || !alive(Number(match[2]))) ? [match[1]!] : [];
+    });
   const names = (await list()).sort((a, b) => Number(b.endsWith("-egress")) - Number(a.endsWith("-egress")));
   const removed: string[] = [];
   const failed: string[] = [];
@@ -676,7 +698,7 @@ export async function startSerenaContainer(runtime: ContainerRuntime, options: {
   try {
     await startDetachedContainer(runtime, [
       "run", "-d", "--rm", "--init", "--pull", "never", "--name", name,
-      ...operatorContainerArgs(),
+      ...ownerLabel(), ...operatorContainerArgs(),
       "--network", "none", "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--user", identity.user,
       ...(identity.keepId ? ["--userns", "keep-id"] : []),
       // Language servers keep caches and unpack helpers under /tmp (the home), and some run what they unpack there.

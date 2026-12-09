@@ -86,6 +86,8 @@ let operatorActivity: ReviewActivity | undefined;
 let enqueue: ((job: Job, access: GitHubAccess) => Promise<void>) | undefined;
 const listenPort = (env: Env): number => Number(env.PORT ?? 8090);
 const liveEnv = (): Env => ({ ...process.env, ...configuration.current.env });
+// a SIGHUP before main() takes its handlers (a blue/green peer's handover) must not end the process
+process.on("SIGHUP", () => {});
 const configuration = configReloader(CONFIG_PATH, process.env, {
   loaded(next) {
     const env = { ...process.env, ...next.env };
@@ -876,7 +878,7 @@ export async function main(): Promise<void> {
   // PORT is often the platform's to set (systemd, container hosts), so it is not one to move
   const fromEnvironment = CONFIG_VARIABLES.filter((name) => name !== "PORT" && process.env[name] !== undefined);
   if (fromEnvironment.length > 0) process.stdout.write(`${formatLine("warn", "settings come from the environment; move them to the configuration file", { component: "app", path: CONFIG_PATH, variables: fromEnvironment })}\n`);
-  // SIGTERM drains and SIGHUP reloads: neither may remove the containers of a running review
+  // SIGTERM drains, SIGHUP reloads and resumes: none of that may remove the containers of a running review
   ownSignals("SIGTERM", "SIGHUP");
   process.on("SIGHUP", () => { void configuration.reload(); });
   // reviews still run without them, degraded; each review records the gap too
@@ -905,9 +907,25 @@ export async function main(): Promise<void> {
     if (creds && job.installationId) return appAccess(makeApp({ appId: creds.appId, privateKey: creds.privateKey }), job.installationId);
     return undefined;
   };
-  const queue = jobQueue(join(DATA_DIR, "jobs"), ({ job, token }) => dispatch(job, accessFor(job, token)));
+  // each server keeps its own journal: blue/green peers share the data directory (docs/app.md)
+  const queue = jobQueue(join(DATA_DIR, "jobs", String(port)), ({ job, token }) => dispatch(job, accessFor(job, token)));
   // a relay server has no App credentials: its retry runs on the token the original delivery brought
   enqueue = async (job, access) => queue.accept(job, creds ? undefined : await access.token());
+  // a gone process's leftovers: its containers go before its unfinished jobs run again
+  const resumeJournal = async (): Promise<void> => {
+    try {
+      const removed = await removeLeftoverContainers(resolveSandbox({ runtime: env.LEVERET_CONTAINER_RUNTIME }));
+      if (removed.length > 0) process.stdout.write(`${formatLine("info", "leftover containers removed", { component: "app", containers: removed })}\n`);
+    } catch (error) {
+      process.stderr.write(`${formatLine("warn", "leftover container cleanup failed", { component: "app" }, { err: error })}\n`);
+    }
+    const resumed = await queue.resume();
+    if (resumed > 0) process.stdout.write(`${formatLine("info", "unfinished jobs resumed", { component: "app", jobs: resumed })}\n`);
+  };
+  // SIGHUP also runs the jobs a stopped blue/green peer moved into this server's journal, after removing its containers
+  process.on("SIGHUP", () => {
+    resumeJournal().catch((error: unknown) => process.stderr.write(`${formatLine("warn", "journal resume failed", { component: "app" }, { err: error })}\n`));
+  });
   const accept = (res: ServerResponse, job: Job | null, token?: string): void => { void acknowledge(queue, res, job, token); };
 
   const server = createServer((req, res) => {
@@ -1059,15 +1077,7 @@ export async function main(): Promise<void> {
       process.exit(0);
     });
   });
-  // a previous process's leftovers: its containers go before its unfinished jobs run again
-  try {
-    const removed = await removeLeftoverContainers(resolveSandbox({ runtime: env.LEVERET_CONTAINER_RUNTIME }));
-    if (removed.length > 0) process.stdout.write(`${formatLine("info", "leftover containers removed", { component: "app", containers: removed })}\n`);
-  } catch (error) {
-    process.stderr.write(`${formatLine("warn", "leftover container cleanup failed", { component: "app" }, { err: error })}\n`);
-  }
-  const resumed = await queue.resume();
-  if (resumed > 0) process.stdout.write(`${formatLine("info", "unfinished jobs resumed", { component: "app", jobs: resumed })}\n`);
+  await resumeJournal();
   if (stopping) return;
   server.listen(port, () => process.stdout.write(`${formatLine("info", "server listening", {
     component: "app",

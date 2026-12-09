@@ -36,7 +36,8 @@ export interface PoolData {
   inFlight: Record<string, number[]>;
 }
 
-const alive = (pid: number): boolean => {
+/** Whether process `pid` still runs on this host (one owned by another user counts). */
+export const alive = (pid: number): boolean => {
   try {
     process.kill(pid, 0);
     return true;
