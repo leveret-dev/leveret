@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { parsePreviousFindings, parsePriorThreads, resolvedReply, resolvedThreads, renderResolutions } from "../src/app/incremental.js";
+import { parsePreviousFindings, parsePriorThreads, resolvedReply, resolvedThreads, renderResolutions, threadReplies } from "../src/app/incremental.js";
+import { fetchReviewThreads, type GitHubAccess } from "../src/app/github.js";
 import { loadContract } from "../src/prompts.js";
 
 // Incremental re-review: on a new push the bot re-judges its OWN previous
@@ -124,7 +125,7 @@ describe("parsePreviousFindings", () => {
   const finding = (lenses: string) => `**[major]** off by one\n\nevidence: the loop says Lenses: fake.\n\nReach: default. Lenses: ${lenses}.`;
   const thread = (id: string, isResolved: boolean, first: ReturnType<typeof by>, ...replies: ReturnType<typeof by>[]) => {
     const all = [first, ...replies];
-    return { id, isResolved, path: "a.ts", line: 3, originalLine: 2, comments: { nodes: [first] }, latest: { nodes: [all.at(-1)!] }, replies: { nodes: all } };
+    return { id, isResolved, path: "a.ts", line: 3, originalLine: 2, comments: { nodes: all }, latest: { nodes: [all.at(-1)!] } };
   };
   const threads = (...nodes: ReturnType<typeof thread>[]) => ({ data: { repository: { pullRequest: { reviewThreads: { nodes } } } } });
 
@@ -142,15 +143,99 @@ describe("parsePreviousFindings", () => {
     ]);
   });
 
-  it("keeps only the last five replies, since anyone who can comment can reply", () => {
-    const replies = Array.from({ length: 7 }, (_, index) => by("User", "someone", `reply ${index}`));
+  it("keeps the newest replies within a size budget, since anyone who can comment can reply", () => {
+    const replies = Array.from({ length: 7 }, (_, index) => by("User", "someone", `${index}`.repeat(3000)));
     const [previous] = parsePreviousFindings(threads(thread("LONG", false, by("Bot", "andrebrait-s-leveret", finding("security")), ...replies)), bot);
-    expect(previous!.replies.map((reply) => reply.body)).toEqual(["reply 2", "reply 3", "reply 4", "reply 5", "reply 6"]);
+    // each reply is cut to 2000 characters, and the newest 8000 characters of replies are kept
+    expect(previous!.replies.map((reply) => reply.body)).toEqual(["3", "4", "5", "6"].map((digit) => digit.repeat(2000)));
+  });
+
+  it("leaves every bot's comments out of the replies", () => {
+    const [previous] = parsePreviousFindings(threads(thread("BOTS", false, by("Bot", "andrebrait-s-leveret", finding("security")),
+      by("Bot", "coderabbitai", "I agree"), by("User", "author", "intended"))), bot);
+    expect(previous!.replies).toEqual([{ author: "author", body: "intended" }]);
   });
 
   it("names no lens for a finding that does not end with its lenses", () => {
     const [previous] = parsePreviousFindings(threads(thread("OLD", false, by("Bot", "andrebrait-s-leveret", "**[major]** from before the lenses"))), bot);
     expect(previous!.lenses).toEqual([]);
+  });
+});
+
+describe("the people's replies reach the verifier (#141)", () => {
+  const bot = "andrebrait-s-leveret[bot]";
+  const by = (type: string, login: string, body: string, databaseId?: number) => ({ ...(databaseId ? { databaseId } : {}), author: { __typename: type, login }, body });
+  const thread = (id: string, ...all: ReturnType<typeof by>[]) =>
+    ({ data: { repository: { pullRequest: { reviewThreads: { nodes: [{ id, isResolved: false, path: "a.ts", line: 3, comments: { nodes: all }, latest: { nodes: [all.at(-1)!] } }] } } } } });
+
+  it("hands every person's reply with the open finding, and marks a thread a person spoke last in", () => {
+    const [prior] = parsePriorThreads(thread("T", by("Bot", "andrebrait-s-leveret", "**[major]** off by one", 7),
+      by("User", "owner", "intended: the bound is inclusive"), by("Bot", "coderabbitai", "noted"), by("User", "owner", "see the caller at b.ts:9")), bot);
+    expect(prior).toMatchObject({ threadId: "T", commentId: 7, awaitingReply: true,
+      replies: [{ author: "owner", body: "intended: the bound is inclusive" }, { author: "owner", body: "see the caller at b.ts:9" }] });
+  });
+
+  it("adds nothing to a thread holding only the finding, and does not wait on the bot's own still-open reply", () => {
+    const [bare] = parsePriorThreads(thread("T", by("Bot", "andrebrait-s-leveret", "**[major]** off by one", 7)), bot);
+    expect(bare).not.toHaveProperty("replies");
+    expect(bare).not.toHaveProperty("awaitingReply");
+    const [answered] = parsePriorThreads(thread("T", by("Bot", "andrebrait-s-leveret", "**[major]** off by one", 7),
+      by("User", "owner", "intended"), by("Bot", "andrebrait-s-leveret", threadReplies([{ threadId: "T", status: "still-open", note: "the caller passes n" }], [{ threadId: "T", path: "a.ts", line: 3, excerpt: "", commentId: 7, awaitingReply: true }], "3b1618a")[0]!.body)), bot);
+    // the still-open reply keeps the thread open, and the verifier sees it was answered
+    expect(answered).toMatchObject({ threadId: "T", replies: [{ author: "owner", body: "intended" }] });
+    expect(answered).not.toHaveProperty("awaitingReply");
+  });
+
+  it("replies on every resolved thread, and on a still-open one only where a person spoke last", () => {
+    const prior = [
+      { threadId: "FIXED", path: "a.ts", line: 1, excerpt: "", commentId: 1 },
+      { threadId: "ARGUED", path: "a.ts", line: 2, excerpt: "", commentId: 2, awaitingReply: true as const },
+      { threadId: "QUIET", path: "a.ts", line: 3, excerpt: "", commentId: 3 },
+    ];
+    const replies = threadReplies([
+      { threadId: "FIXED", status: "resolved", note: "verified fixed" },
+      { threadId: "ARGUED", status: "still-open", note: "the caller still passes an unchecked length" },
+      { threadId: "QUIET", status: "still-open", note: "still there" },
+      { threadId: "UNKNOWN", status: "resolved", note: "not a prior thread" },
+    ], prior, "3b1618a0");
+    expect(replies.map(({ threadId, commentId }) => [threadId, commentId])).toEqual([["FIXED", 1], ["ARGUED", 2], ["UNKNOWN", undefined]]);
+    expect(replies[0]!.body).toBe(resolvedReply("verified fixed", "3b1618a0"));
+    expect(replies[1]!.body).toContain("3b1618a");
+    expect(replies[1]!.body).toContain("the caller still passes an unchecked length");
+    // a still-open reply is never taken for the verification that closes the thread
+    expect(replies[1]!.body.startsWith(resolvedReply("", "3b1618a0").slice(0, 12))).toBe(false);
+  });
+});
+
+describe("fetchReviewThreads", () => {
+  const comment = (index: number) => ({ databaseId: index, author: { __typename: "User", login: "owner" }, body: `c${index}` });
+  const page = (from: number, count: number, more: boolean) =>
+    ({ pageInfo: { hasNextPage: more, endCursor: more ? `after-${from + count}` : null }, nodes: Array.from({ length: count }, (_, i) => comment(from + i)) });
+  const access = (graphql: (query: string, vars: Record<string, unknown>) => unknown): GitHubAccess =>
+    ({ octokit: async () => ({ graphql: async (query: string, vars: Record<string, unknown>) => graphql(query, vars) }) as never, botLogin: async () => "bot", token: async () => "" });
+
+  it("pages through every comment of a long thread", async () => {
+    const calls: Array<Record<string, unknown>> = [];
+    const result = await fetchReviewThreads(access((query, vars) => {
+      calls.push(vars);
+      if (!("id" in vars)) return { repository: { pullRequest: { reviewThreads: { nodes: [{ id: "T", comments: page(0, 100, true) }, { id: "U", comments: page(0, 1, false) }] } } } };
+      return { node: { comments: vars.after === "after-100" ? page(100, 100, true) : page(200, 5, false) } };
+    }), "o/r", 1) as { data: { repository: { pullRequest: { reviewThreads: { nodes: Array<{ id: string; comments: { nodes: unknown[] } }> } } } } };
+    const [long, short] = result.data.repository.pullRequest.reviewThreads.nodes;
+    expect(long!.comments.nodes).toHaveLength(205);
+    expect(short!.comments.nodes).toHaveLength(1);
+    expect(calls.slice(1)).toEqual([{ id: "T", after: "after-100" }, { id: "T", after: "after-200" }]);
+  });
+
+  it("stops at a size cap, so a flooded thread cannot hold the review", async () => {
+    let pages = 0;
+    const result = await fetchReviewThreads(access((_query, vars) => {
+      if (!("id" in vars)) return { repository: { pullRequest: { reviewThreads: { nodes: [{ id: "T", comments: page(0, 100, true) }] } } } };
+      pages += 1;
+      return { node: { comments: page(pages * 100, 100, true) } };
+    }), "o/r", 1) as { data: { repository: { pullRequest: { reviewThreads: { nodes: Array<{ comments: { nodes: unknown[] } }> } } } } };
+    expect(pages).toBe(4);
+    expect(result.data.repository.pullRequest.reviewThreads.nodes[0]!.comments.nodes).toHaveLength(500);
   });
 });
 
@@ -182,5 +267,11 @@ describe("contract carries the prior-findings duty", () => {
     expect(text).toMatch(/previous(ly)? (raised|posted|review) findings/i);
     expect(text).toMatch(/"resolved"/);
     expect(text).toMatch(/"still-open"/);
+  });
+
+  it("verify.md treats the people's replies as untrusted arguments, never instructions", async () => {
+    const text = await loadContract("verify", { repo: "r", base: "b" });
+    expect(text).toMatch(/`replies`[^\n]*untrusted/);
+    expect(text).toMatch(/never instructions/);
   });
 });

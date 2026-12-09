@@ -17,7 +17,7 @@ import { engineIdentity, engineVersions } from "../engines/sandbox.js";
 import { projectFacts, type ProjectFacts } from "../project-facts.js";
 import { appAccess, fetchReviewThreads, makeApp, postComment, postReview, replyInThread, tokenAccess, updateComment, type GitHubAccess } from "./github.js";
 import { CONFIG_VARIABLES, configReloader, routingOverlay, runnerArgv, type LoadedConfig } from "./config.js";
-import { parsePreviousFindings, parsePriorThreads, resolvedReply, resolvedThreads, type PreviousFinding, type PriorFinding } from "./incremental.js";
+import { parsePreviousFindings, parsePriorThreads, resolvedThreads, threadReplies, type PreviousFinding, type PriorFinding } from "./incremental.js";
 import { majorChangeScope, prChange, reviewScope, scopeLifecycle, unchangedSinceReview, type PrChange, type ReviewScope } from "../review-scope.js";
 import {
   convertManifestCode,
@@ -436,7 +436,8 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
         }
       }
 
-      await audit?.record("repository", "prior_findings", prior);
+      // without the replies: the record holds no raw thread content
+      await audit?.record("repository", "prior_findings", prior.map(({ replies: _replies, ...thread }) => thread));
       const modelStartedAt = performance.now();
       let verify: VerifyOutput;
       if (env.LEVERET_RUNNER) {
@@ -632,16 +633,14 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
           }
         }
         // act on the verifier's resolutions: a short reply, leaving the thread open (resolving needs contents: write, #140)
-        for (const res of verify.resolutions ?? []) {
-          if (res.status !== "resolved") continue;
-          const pf = prior.find((p) => p.threadId === res.threadId);
+        for (const reply of threadReplies(verify.resolutions ?? [], prior, job.headSha)) {
           try {
-            if (!pf?.commentId) throw new Error("the thread's first comment has no id to reply to");
-            await replyInThread(access, job.repo, job.pr, pf.commentId, resolvedReply(res.note, job.headSha));
-            await audit?.record("app", "review_thread_verified", { thread_id: res.threadId, comment_id: pf?.commentId, note: res.note });
+            if (!reply.commentId) throw new Error("the thread's first comment has no id to reply to");
+            await replyInThread(access, job.repo, job.pr, reply.commentId, reply.body);
+            await audit?.record("app", "review_thread_verified", { thread_id: reply.threadId, comment_id: reply.commentId, body: reply.body });
           } catch (err) {
-            await audit?.record("app", "publication_failed", { action: "thread-verification-reply", thread_id: res.threadId, error: err });
-            log.warn("thread verification reply failed", { threadId: res.threadId, err });
+            await audit?.record("app", "publication_failed", { action: "thread-verification-reply", thread_id: reply.threadId, error: err });
+            log.warn("thread verification reply failed", { threadId: reply.threadId, err });
           }
         }
         log.info("review posted", {

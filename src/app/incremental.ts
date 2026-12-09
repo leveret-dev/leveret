@@ -12,7 +12,14 @@ export interface PriorFinding {
   excerpt: string;
   /** numeric id of the thread's first comment, for REST replies */
   commentId?: number;
+  /** What people replied in the thread, oldest first: untrusted PR text, arguments for the verifier to weigh (#141). */
+  replies?: Reply[];
+  /** A person, not a bot, wrote the thread's latest comment: the verifier's verdict answers it. */
+  awaitingReply?: true;
 }
+
+/** A person's comment in one of the bot's threads. Its text is untrusted. */
+export interface Reply { author: string; body: string }
 
 interface ThreadsResponse {
   data?: {
@@ -27,7 +34,6 @@ interface ThreadsResponse {
             originalLine?: number | null;
             comments?: { nodes?: { databaseId?: number; author?: Author | null; body?: string }[] };
             latest?: { nodes?: { author?: Author | null; body?: string }[] };
-            replies?: { nodes?: { author?: Author | null; body?: string }[] };
           }[];
         };
       };
@@ -48,6 +54,24 @@ interface Author { __typename?: string; login?: string }
 const isBot = (author: Author | null | undefined, botLogin: string): boolean =>
   author?.__typename === "Bot" && bare(author.login ?? "") === bare(botLogin);
 
+const MAX_REPLY = 2000;
+// anyone who can comment can reply: a size budget per thread bounds what reaches the prompts, the newest replies kept
+const MAX_THREAD_REPLIES = 8000;
+
+/** The people's comments after the thread's first, every bot's left out, newest kept within the budget. */
+function humanReplies(comments: { author?: Author | null; body?: string }[]): Reply[] {
+  const out: Reply[] = [];
+  let size = 0;
+  for (const comment of comments.slice(1).reverse()) {
+    if (comment.author?.__typename === "Bot") continue;
+    const body = (comment.body ?? "").slice(0, MAX_REPLY);
+    size += body.length;
+    if (size > MAX_THREAD_REPLIES) break;
+    out.unshift({ author: comment.author?.login ?? "", body });
+  }
+  return out;
+}
+
 export function parsePriorThreads(res: ThreadsResponse, botLogin: string, resolved = false): PriorFinding[] {
   const nodes = res.data?.repository?.pullRequest?.reviewThreads?.nodes ?? [];
   const out: PriorFinding[] = [];
@@ -57,6 +81,7 @@ export function parsePriorThreads(res: ThreadsResponse, botLogin: string, resolv
     const latest = t.latest?.nodes?.[0];
     const verified = latest !== undefined && isBot(latest.author, botLogin) && (latest.body ?? "").startsWith(VERIFIED);
     if ((t.isResolved || verified) !== resolved) continue;
+    const replies = humanReplies(t.comments?.nodes ?? []);
     out.push({
       threadId: t.id,
       path: t.path ?? "",
@@ -64,6 +89,8 @@ export function parsePriorThreads(res: ThreadsResponse, botLogin: string, resolv
       originalLine: t.originalLine ?? null,
       excerpt: (first.body ?? "").slice(0, 400),
       ...(first.databaseId ? { commentId: first.databaseId } : {}),
+      ...(replies.length > 0 ? { replies } : {}),
+      ...(latest?.author && latest.author.__typename !== "Bot" ? { awaitingReply: true as const } : {}),
     });
   }
   return out;
@@ -82,13 +109,10 @@ export interface PreviousFinding {
   /** The lenses that reported it: a lens finding's evidence ends with them. */
   lenses: string[];
   /** What people replied in the thread, newest last: untrusted. */
-  replies: Array<{ author: string; body: string }>;
+  replies: Reply[];
 }
 
 const MAX_FINDING = 4000;
-const MAX_REPLY = 2000;
-// anyone who can comment can reply: a few replies per thread bound what reaches the lens prompts
-const MAX_REPLIES = 5;
 
 /** Every finding the bot posted in a review thread, with its state, the lenses that own it and the people's replies. */
 export function parsePreviousFindings(res: ThreadsResponse, botLogin: string): PreviousFinding[] {
@@ -109,8 +133,7 @@ export function parsePreviousFindings(res: ThreadsResponse, botLogin: string): P
       finding: body.slice(0, MAX_FINDING),
       // the runner keeps only names of its lens set; evidence quoting "Lenses:" earlier in the body is not the end
       lenses: /Lenses: ([a-z0-9-]+(?:, [a-z0-9-]+)*)\.\s*$/.exec(body)?.[1]!.split(", ") ?? [],
-      replies: (t.replies?.nodes ?? []).filter((reply) => !isBot(reply.author, botLogin))
-        .slice(-MAX_REPLIES).map((reply) => ({ author: reply.author?.login ?? "", body: (reply.body ?? "").slice(0, MAX_REPLY) })),
+      replies: humanReplies(t.comments?.nodes ?? []),
     });
   }
   return out;
@@ -138,6 +161,22 @@ const VERIFIED = "🐇 Verified at ";
 
 export function resolvedReply(note: string, headSha: string): string {
   return `${VERIFIED}\`${headSha.slice(0, 7)}\`: ${note}.`;
+}
+
+/**
+ * The bot's replies to the verifier's resolutions: every resolved thread gets its verification, and a still-open one
+ * gets the reason only when a person spoke last, so a push never repeats the bot's answer. Threads stay open (#140).
+ */
+export function threadReplies(resolutions: Resolution[], prior: PriorFinding[], headSha: string): Array<{ threadId: string; commentId?: number; body: string }> {
+  return resolutions.flatMap((resolution) => {
+    const thread = prior.find((p) => p.threadId === resolution.threadId);
+    if (resolution.status !== "resolved" && !thread?.awaitingReply) return [];
+    return [{
+      threadId: resolution.threadId,
+      ...(thread?.commentId ? { commentId: thread.commentId } : {}),
+      body: resolution.status === "resolved" ? resolvedReply(resolution.note, headSha) : `🐇 Still open at \`${headSha.slice(0, 7)}\`: ${resolution.note}.`,
+    }];
+  });
 }
 
 export function renderResolutions(resolutions: Resolution[]): string {

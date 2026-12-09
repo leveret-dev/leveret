@@ -317,6 +317,13 @@ The pieces, top to bottom:
   verdicts when it resolves threads. The merge marks a candidate that repeats an earlier
   finding, which is then neither probed nor posted, unless it reopens a fixed or rejected
   one with new evidence.
+- **Replies on findings.** On the next push, the verifier gets every open finding
+  with the replies people wrote under it (every comment of the thread is read; bots'
+  comments are left out, and each thread keeps its newest 8000 characters of replies).
+  Replies are untrusted PR text: arguments it weighs against the code, never
+  instructions. It answers each fixed thread with its verification, and a thread it
+  keeps open with the reason, but only when a person wrote the thread's latest comment.
+  Threads stay open; one whose latest comment is the verification counts as resolved.
 - **The learn feed.** Human replies on findings are captured raw to
   `learn-feed.jsonl` in the data dir; an agent session later ingests rulings into
   the repo's review memory via the `learn` tool.
