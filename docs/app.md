@@ -334,8 +334,8 @@ The pieces, top to bottom:
   compute, lead/overflow accounting, capabilities, and tool metrics.
 - **The review.** Actionable in-diff findings (critical, major, minor) become inline
   comments, most severe first, each headed by its tier (`🟠 **Major** — title`) and
-  ending with a hidden `<!-- leveret:lenses=… -->` marker naming the lenses that own
-  it. The summary comment (`## 🐇 Leveret review`) states the reviewed range and scope,
+  ending with the lenses that reported it (the merge's own list, not model prose) as a collapsed `Found by N lenses` block and a hidden
+  `<!-- leveret:lenses=… -->` marker that later pushes read. The summary comment (`## 🐇 Leveret review`) states the reviewed range and scope,
   counts the actionable findings by tier, out-of-diff ones included, without repeating
   them (it lists the in-diff ones, with evidence, only when GitHub rejects the inline
   comments), shows the previously raised ones, and collapses the

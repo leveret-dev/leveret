@@ -397,6 +397,7 @@ export function lensFindings(
         `Reach: ${row.reach}. Lenses: ${[...new Set(lenses)].join(", ")}.`,
       ].join("\n\n"),
       evidence_ids: [] as string[],
+      lenses: [...new Set(lenses)],
     };
   });
   const verdicts = sorted.map((row) => {
