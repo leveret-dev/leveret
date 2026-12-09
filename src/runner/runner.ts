@@ -100,11 +100,17 @@ import {
   type LensReport,
   type Probed,
   combine,
+  gateRole,
+  gateSchema,
+  gateText,
+  parseGate,
   parseSame,
   probedRows,
   published,
   sameSchema,
   sameText,
+  sortGroups,
+  type GateRow,
 } from "./lenses.js";
 import { selectionFacts, selectionFactsText, selectionLabelsText, type SelectionFacts } from "./selection-facts.js";
 import { accountVariables, PoolSelector, reviewPools, withoutLogins } from "./pools.js";
@@ -1149,13 +1155,15 @@ export interface LensResult {
   selection: StepRecord & { status: "completed" | "failed" | "decided"; decisions: LensDecision[]; facts?: SelectionFacts };
   /** Every probe row, with its candidate's location filled in. */
   rows: Probed[];
-  /** The same-location pairs the merge's same/different check judged, by finding ID, and those it called one problem (`pairKey`). */
-  combined: { pairs: string[][]; same: string[] };
+  /** The duplicate check's groups of one problem, by finding ID. */
+  combined: { same: string[][] };
+  /** The gate's row for each group it judged, with the group's findings by ID, head first. */
+  gate: Array<Omit<GateRow, "group"> & { findings: string[] }>;
   findings: ReturnType<typeof lensFindings>;
   coverage: Array<{ lens: string; outcome: string }>;
   runs: LensRun[];
   wall_duration_ms: number;
-  /** Selection, every scout and lens, every probe slice and the same/different check, end to end. */
+  /** Selection, every scout and lens, every probe slice, the duplicate check and every gate slice, end to end. */
   summed_worker_compute_ms: number;
   /** On a later push: the previous findings and each lens's verdict on them. */
   previous?: {
@@ -1167,10 +1175,11 @@ export interface LensResult {
 
 /**
  * Lens discovery (`lenses/v1`, RUN.md of the lens research): one session per lens, each in a container of its own
- * that goes when the lens is done, at most `scheduler.concurrency_bound` at once; then one probe session per twenty
- * candidates of each lens, on the `probe` route, and, when findings share a location, one same/different check on
- * the `merge` route. Any failed lens or probe session fails the review: a degraded run is never reported as complete;
- * a failed check only keeps every finding apart.
+ * that goes when the lens is done, at most `scheduler.concurrency_bound` at once; then the filter stages (#194), each
+ * on what the one before left: one truth probe per twenty candidates of each lens, on the `probe` route; one duplicate
+ * check over every lens's true findings, on the `merge` route; and one gate session per ten groups left, on the `probe`
+ * route, that tests reachability and demonstrates the consequence. Any failed lens, probe or gate session fails the
+ * review: a degraded run is never reported as complete; a failed duplicate check only keeps every finding apart.
  */
 export async function runLenses(options: LensOptions): Promise<LensResult> {
   const set = LENS_SET;
@@ -1339,29 +1348,50 @@ export async function runLenses(options: LensOptions): Promise<LensResult> {
     }) as Probed[];
   });
   const rows = probed.outputs.flat();
-  // Combining, once: findings that share a location and are not one exact identity go to the same/different check,
-  // which sees titles and claims only. When it fails, every finding is kept: two findings join only on a `same`.
-  const { pairs } = combine(published(rows));
-  const sameSubmission = zodPhaseSubmission(sameSchema, (value) => parseSame(value, pairs));
+  // Combining, once: findings that are not one exact identity go to the duplicate check, which sees locations, titles
+  // and claims only. When it fails, every finding is kept: findings join only in a group it returns.
+  const heads = combine(published(rows)).map((group) => group[0]!);
+  const sameSubmission = zodPhaseSubmission(sameSchema, (value) => parseSame(value, heads));
   const mergeStarted = performance.now();
-  let same: string[] = [];
+  let same: string[][] = [];
   let sameError: string | undefined;
-  if (pairs.length) {
+  if (heads.length > 1) {
     try {
       same = await options.run("merge", "merge", {
-        prompt: `## Pairs of findings at one location\n\n${sameText(pairs)}`,
+        prompt: `## Findings\n\n${sameText(heads)}`,
         instructions: instructions(sameSubmission, mergeRole(set)),
         tools,
         submission: sameSubmission,
-      }) as string[];
+      }) as string[][];
     } catch (failure) {
       // the harness's error can quote its stderr: the private trace keeps it, the published outcome does not
       sameError = String(failure);
-      await options.audit?.record("lifecycle", "same_check_failed", { pairs: pairs.length, error: sameError }, { phase: "merge" });
+      await options.audit?.record("lifecycle", "same_check_failed", { findings: heads.length, error: sameError }, { phase: "merge" });
     }
   }
-  const mergeMs = pairs.length ? Math.max(0, performance.now() - mergeStarted) : 0;
+  const mergeMs = heads.length > 1 ? Math.max(0, performance.now() - mergeStarted) : 0;
+  // The gate: reachability, then the consequence, of every group neither disclosed nor a repeat, ten groups a session.
+  const { fresh } = sortGroups(rows, same);
+  const gateWork = probeSlices(fresh.map((group, index) => ({ group, id: `G${index + 1}` })), LENS_DISCOVERY.gate_slice);
+  const gatePhases = gateWork.map((slice) => `gate-${slice[0]!.id}-${slice.at(-1)!.id}`);
+  const gated = await runScheduled(gateWork, options.scheduler, async (slice, index, signal) => {
+    const ids = slice.map((item) => item.id);
+    const submission = zodPhaseSubmission(gateSchema, (value) => parseGate(value, ids));
+    const gateRows = await options.run(gatePhases[index]!, "probe", {
+      prompt: [options.brief, `\n## Your findings: ${ids[0]} to ${ids.at(-1)}\n`, gateText(slice.map((item) => item.group), ids)].join("\n"),
+      instructions: instructions(submission, gateRole(set)),
+      tools,
+      submission,
+      signal,
+    }) as GateRow[];
+    return gateRows.map((row) => [slice.find((item) => item.id === row.group)!.group, row] as const);
+  });
+  const gateRows = gated.outputs.flat();
+  const gate = new Map(gateRows.map(([group, row]) => [group[0]!.id, row]));
+  const findings = lensFindings(rows, options.hunks, options.changedFiles, options.reviewedFiles, unexamined, same, gate);
   const probeUsage = usageSummary(options.usage.filter((item) => probePhases.includes(item.phase))).total;
+  const gateUsage = usageSummary(options.usage.filter((item) => gatePhases.includes(item.phase))).total;
+  const { withheld } = findings;
   const order = set.lenses.map((lens) => lens.name);
   runs.sort((a, b) => order.indexOf(a.lens) - order.indexOf(b.lens));
   const tokens = (usage: Usage) => usage.input + usage.cachedInput + (usage.cacheWrite ?? 0) + usage.output;
@@ -1387,24 +1417,31 @@ export async function runLenses(options: LensOptions): Promise<LensResult> {
     {
       lens: "probe",
       outcome: work.length === 0 ? "skipped: no candidates"
-        : `${rows.length} rows from ${candidates} candidates in ${probed.outputs.length} sessions, ${seconds(probed.wall_duration_ms)}; ${[...new Set(probePhases.map((phase) => by(served(phase, "probe"))))].join(", ")}; web ${options.web("probe").web}; ${tokens(probeUsage)} tokens`,
+        : `${rows.length} rows from ${candidates} candidates in ${probed.outputs.length} sessions, ${seconds(probed.wall_duration_ms)}; ${[...new Set(probePhases.map((phase) => by(served(phase, "probe"))))].join(", ")}; web ${options.web("probe").web}; ${tokens(probeUsage)} tokens; withheld ${withheld.refuted} refuted, ${withheld.unsettled} unsettled`,
     },
     {
       lens: "merge",
-      outcome: pairs.length === 0 ? "skipped: no findings share a location"
-        : sameError ? `failed, so all ${pairs.length} same-location pairs were kept apart`
-        : `${same.length} of ${pairs.length} same-location pairs judged one problem in ${seconds(mergeMs)}; ${by(served("merge", "merge"))}; ${tokens(total("merge"))} tokens`,
+      outcome: (heads.length < 2 ? "skipped: fewer than two findings"
+        : sameError ? `failed, so all ${heads.length} findings were kept apart`
+        : `${same.length} groups of one problem among ${heads.length} findings in ${seconds(mergeMs)}; ${by(served("merge", "merge"))}; ${tokens(total("merge"))} tokens`)
+        + `; withheld ${withheld.joined} as duplicates, ${withheld.disclosed} as already posted or disclosed`,
+    },
+    {
+      lens: "gate",
+      outcome: gateWork.length === 0 ? "skipped: no findings left"
+        : `${fresh.length} findings in ${gated.outputs.length} sessions, ${seconds(gated.wall_duration_ms)}; ${[...new Set(gatePhases.map((phase) => by(served(phase, "probe"))))].join(", ")}; web ${options.web("probe").web}; ${tokens(gateUsage)} tokens; withheld ${withheld.unreachable} not reachable, ${withheld.undemonstrated} without a demonstrated consequence`,
     },
   ];
   return {
     selection,
     rows,
-    combined: { pairs: pairs.map(([a, b]) => [a.id, b.id]), same },
-    findings: lensFindings(rows, options.hunks, options.changedFiles, options.reviewedFiles, unexamined, new Set(same)),
+    combined: { same },
+    gate: gateRows.map(([group, { group: _id, ...row }]) => ({ findings: group.map((item) => item.id), ...row })),
+    findings,
     coverage,
     runs,
     wall_duration_ms: Math.max(0, performance.now() - started),
-    summed_worker_compute_ms: selection.duration_ms + discovery.summed_worker_compute_ms + mergeMs + probed.summed_worker_compute_ms,
+    summed_worker_compute_ms: selection.duration_ms + discovery.summed_worker_compute_ms + mergeMs + probed.summed_worker_compute_ms + gated.summed_worker_compute_ms,
     ...previous.length ? {
       previous: {
         findings: previous.map(({ id, threadId, state, lenses }) => ({ id, threadId, state, lenses })),
@@ -2054,7 +2091,7 @@ export async function runReview(options: ReviewOptions): Promise<void> {
     if (lenses) {
       const { report, verdicts, priced } = lenses.findings;
       const files = mergedVerify.coverage.files.map((file) => file.verdict === "considered-fine" && priced.has(file.file)
-        ? { file: file.file, verdict: "findings-priced" as const, note: "every lens finding here was priced as declinable or disclosed" }
+        ? { file: file.file, verdict: "findings-priced" as const, note: "every lens finding here was withheld before publication" }
         : file);
       mergedVerify = { ...mergedVerify, report: [...report, ...mergedVerify.report], verdicts: [...verdicts, ...mergedVerify.verdicts], coverage: { ...mergedVerify.coverage, files } };
     }
@@ -2150,6 +2187,7 @@ export async function runReview(options: ReviewOptions): Promise<void> {
             lenses: lenses.runs,
             probe: lenses.rows.map(({ candidate: _candidate, ...row }) => row),
             combined: lenses.combined,
+            gate: lenses.gate,
             ...(lenses.previous ? { previous: lenses.previous } : {}),
             wall_duration_ms: lenses.wall_duration_ms,
           }

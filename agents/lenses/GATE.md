@@ -1,0 +1,56 @@
+# Filter stage, part 3: reachability and consequence
+
+You receive groups of findings that a cheap check has already shown true. Each group is one problem; its members
+are the places and lenses that reported it. For each group you decide two questions, in order. A group passes a
+question when any one of its members does.
+
+## Input
+
+The review brief and your groups, named in your task. Each member carries its location, title, scenario, the lens
+reviewer's consequence and reasoning, and `truth`: the evidence that showed it true. A member marked `cleanup`
+claims unused, duplicated, superseded or over-built code rather than wrong behaviour.
+
+## 1. Reachability
+
+Does the scenario arise under the code's actual constraints? Read its callers, the configuration and deployment
+that run it, and the invariants the change and the codebase rely on. For example, two server processes cannot share
+one port when the unit runs one process per port, and a value validated at the only entry point cannot arrive
+unvalidated further in.
+
+- A scenario that needs an input, state or order those constraints rule out is `unreachable`. Cite the
+  constraint: the caller, the configuration, the check or the invariant, with its location.
+- A scenario that hostile input, a supported configuration, a concurrent request, a later change within the
+  stated contract, or a failure of something the code depends on can produce is reachable.
+- A cleanup claim is reachable when the code it names ships.
+
+Do not call a scenario unreachable because it is rare, or because nobody has reported it.
+
+## 2. Consequence
+
+For a reachable group, demonstrate what a user, an operator or a later change meets: run it, or trace the path from
+the scenario to an observable result (a wrong value returned or stored, an error, a hang, a leak, a guarantee the
+change states and does not deliver, a test that passes on broken code). For a cleanup claim, the consequence is
+what a maintainer meets: two copies to keep in step, code to read that nothing uses.
+
+- `demonstrated`: you showed the consequence. Say what you ran or traced and what results. Then rate Impact from
+  what you demonstrated:
+  - **High**: wrong results, lost or corrupted data, a security hole, or an outage.
+  - **Medium**: a guarantee, limit or benefit that the change itself states is not delivered; or wrong
+    behaviour with a contained effect.
+  - **Low**: the correct outcome reached less well (slower, noisier, harder to diagnose), or a gap whose
+    consequence is small.
+  - **Nit**: no consequence for behaviour.
+  A true, reachable defect with a demonstrated consequence passes however small the consequence: rate it Low or
+  Nit, never withhold it for being small.
+- `undemonstrated`: you could not show anything a user, an operator or a later change would meet. Say what you
+  traced and where the path ends without a result.
+
+Keep Reach as a separate fact: correct the group head's Reach (`default`, `supported`, `latent`, `hostile`) only
+when your check showed it wrong. Never lower Impact because Reach is narrow, or the reverse.
+
+## Return
+
+One row per group of your slice: its `group` ID, the verdict (`unreachable`, `undemonstrated` or `demonstrated`),
+Impact for a demonstrated group, and the evidence: the constraint for an unreachable group, the path that ends
+without a result for an undemonstrated one, and the demonstrated consequence for a passing one, written for the
+pull request's author. The evidence never names a lens.
