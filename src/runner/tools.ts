@@ -153,7 +153,7 @@ const CACHED_TOOLS = new Set(["leveret_read", "leveret_grep", "leveret_find", "l
 /**
  * Serves a repeated call of a cached tool from the review's first result. A bundle serves one review, and the key
  * carries the pinned base and head as well; the evidence id is added per call (`executeWithEvidence`), so every call
- * keeps its own. Only settled results are kept, so no caller shares another's cancellation; failures and timeouts are not kept.
+ * keeps its own. Only settled results are kept, so no caller shares another's cancellation.
  */
 function memoized(tools: LeveretTool[], pin: { base: string; head: string }): LeveretTool[] {
   const results = new Map<string, ToolResult>();
@@ -163,8 +163,9 @@ function memoized(tools: LeveretTool[], pin: { base: string; head: string }): Le
       const key = JSON.stringify([pin.base, pin.head, leveretTool.name, params]);
       const kept = results.get(key);
       if (kept) return kept;
+      // a failure or timeout throws, so it is never kept
       const result = await leveretTool.execute(params, ctx);
-      if (result.details.timedOut !== true) results.set(key, result);
+      results.set(key, result);
       return result;
     },
   });
