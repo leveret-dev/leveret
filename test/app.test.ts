@@ -386,6 +386,8 @@ describe("manual review command (#171)", () => {
       expect(job).toMatchObject({ kind: "review", action: "review-command", repo: "o/r", pr: 7, headSha: pr.head.sha, baseSha: pr.base.sha, installationId: 42, commentId: 55, requestedBy: "maintainer" });
       expect(calls).toEqual(["permission:maintainer", "pulls.get"]);
     }
+    // GitHub mentions ignore case
+    expect(await reviewForCommand(route(comment("@Leveret-AI review")) as never, fakeAccess("write").access)).toMatchObject({ kind: "review" });
     const closed = fakeAccess("write", "closed");
     expect(await reviewForCommand(route(comment("@leveret-ai review")) as never, closed.access)).toBeNull();
   });
