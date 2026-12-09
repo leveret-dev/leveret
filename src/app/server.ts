@@ -82,6 +82,8 @@ const operatorLearnings = new OperatorLearnings(join(DATA_DIR, "operator-learnin
 // what main() bound once: a change to these takes a restart
 let bound: { port: number; runtime: string | undefined; dashboardPort: string | undefined } | undefined;
 let operatorActivity: ReviewActivity | undefined;
+/** Starts a job through the journal, so a drain waits for it and a restart resumes it; main() sets it. */
+let enqueue: ((job: Job, access: GitHubAccess) => Promise<void>) | undefined;
 const listenPort = (env: Env): number => Number(env.PORT ?? 8090);
 const liveEnv = (): Env => ({ ...process.env, ...configuration.current.env });
 const configuration = configReloader(CONFIG_PATH, process.env, {
@@ -836,7 +838,8 @@ async function trackReview(job: Extract<Job, { kind: "review" }>, access?: GitHu
     const retry = await reviewForRetry(job, access);
     if (!retry) return false;
     if (activity?.hasRunning(retry)) throw new Error("a review for this pull request is already running");
-    void trackReview(retry, access).catch(() => {});
+    if (!enqueue) throw new Error("the server is still starting");
+    await enqueue(retry, access);
     return true;
   } : undefined);
   let outcome: ReviewOutcome = "failed";
@@ -903,6 +906,8 @@ export async function main(): Promise<void> {
     return undefined;
   };
   const queue = jobQueue(join(DATA_DIR, "jobs"), ({ job, token }) => dispatch(job, accessFor(job, token)));
+  // a relay server has no App credentials: its retry runs on the token the original delivery brought
+  enqueue = async (job, access) => queue.accept(job, creds ? undefined : await access.token());
   const accept = (res: ServerResponse, job: Job | null, token?: string): void => { void acknowledge(queue, res, job, token); };
 
   const server = createServer((req, res) => {
