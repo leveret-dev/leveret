@@ -102,29 +102,34 @@ export function renderWalkthrough(
   const s: string[] = ["## 🐇 Leveret review", ""];
   if (scope) s.push(scopeLine(scope), "");
 
-  // an actionable finding outside the diff is collapsed, never hidden behind an all-clear
-  if (actionable.length > 0) {
-    if (inlinePosted) {
-      // the inline comments carry them; the summary only counts them
-      const counts = (["critical", "major", "minor"] as const)
-        .map((tier) => [tier, actionable.filter((r) => r.tier === tier).length] as const)
-        .filter(([, n]) => n > 0)
-        .map(([tier, n]) => `${LABEL[tier]} (${n})`);
-      const more = outsideActionable > 0 ? ` ${outsideActionable} more in **Out-of-diff findings** below.` : "";
-      s.push(`**${plural(actionable.length, "actionable finding")}** posted inline: ${counts.join(" · ")}.${more}`, "");
-    } else {
-      s.push(`### Actionable findings (${actionable.length})`, "", "*GitHub rejected the inline comments, so they are listed here.*", "");
-      s.push(...actionable.flatMap((r) => [headline(r), "", indent(visibleEvidence(r.evidence), 2), ...(r.suggested_fix ? ["", indent(`**Suggested fix:** ${r.suggested_fix}`, 2)] : []), ""]));
-    }
-    if (!inlinePosted && outsideActionable > 0) s.push(`Plus ${plural(outsideActionable, "actionable finding")} in **Out-of-diff findings** below.`, "");
-  } else if (outsideActionable > 0) {
-    s.push(`**No actionable findings in the diff** — ${plural(outsideActionable, "actionable finding")} ${outsideActionable === 1 ? "is" : "are"} in **Out-of-diff findings** below.`, "");
-  }
-  else s.push("✅ **No actionable findings.**", "");
+  // inline comments carry the in-diff findings; the summary lists them only when GitHub rejected those comments
+  if (!inlinePosted && actionable.length > 0) {
+    s.push(`### Actionable findings (${actionable.length})`, "");
+    s.push(...actionable.flatMap((r) => [headline(r), "", indent(visibleEvidence(r.evidence), 2), ...(r.suggested_fix ? ["", indent(`**Suggested fix:** ${r.suggested_fix}`, 2)] : []), ""]));
+  } else if (actionable.length + outsideActionable > 0) {
+    // an actionable finding outside the diff is counted, never hidden behind an all-clear
+    const counted = all.filter((r) => r.tier !== "nit");
+    const counts = (["critical", "major", "minor"] as const)
+      .map((tier) => [tier, counted.filter((r) => r.tier === tier).length] as const)
+      .filter(([, n]) => n > 0)
+      .map(([tier, n]) => `${LABEL[tier]} (${n})`);
+    const outside = outsideActionable > 0 ? ` (${outsideActionable} out of diff)` : "";
+    s.push(`**${plural(counted.length, "actionable finding")}**${outside}: ${counts.join(" · ")}`, "");
+  } else s.push("✅ **No actionable findings.**", "");
 
   const ledger = renderResolutions(v.resolutions ?? []);
   if (ledger) s.push(ledger, "");
 
+  if (outOfDiff.length > 0) {
+    s.push(...details(`Out-of-diff findings (${outOfDiff.length})`, [
+      ...outOfDiff.flatMap((r) => [
+        headline(r),
+        `  - **Why it relates:** ${indent(r.correlation ?? "unstated", 4).trimStart()}`,
+        ...field("Details", visibleEvidence(r.evidence)),
+        ...(r.suggested_fix ? field("Suggested fix", r.suggested_fix) : []),
+      ]),
+    ]));
+  }
   if (nits.length > 0) {
     s.push(...details(`Nits (${nits.length})`, nits.flatMap((r) => [
       // blank lines keep headline, evidence and fix separate paragraphs of the list item
@@ -134,22 +139,8 @@ export function renderWalkthrough(
       ...(r.suggested_fix ? ["", indent(`**Suggested fix:** ${r.suggested_fix}`, 2)] : []),
     ])));
   }
-  if (outOfDiff.length > 0) {
-    s.push(...details(`Out-of-diff findings (${outOfDiff.length})`, [
-      "Related issues in code outside this PR's diff (GitHub does not allow inline comments on untouched lines):",
-      "",
-      ...outOfDiff.flatMap((r) => [
-        headline(r),
-        `  - **Why it relates:** ${indent(r.correlation ?? "unstated", 4).trimStart()}`,
-        ...field("Details", visibleEvidence(r.evidence)),
-        ...(r.suggested_fix ? field("Suggested fix", r.suggested_fix) : []),
-      ]),
-    ]));
-  }
   if (scan.reminders.length > 0) {
     s.push(...details(`Pre-existing reminders (${scan.reminders.length})`, [
-      "Existing static-analysis notices adjacent to this change:",
-      "",
       ...scan.reminders.map((f: Finding) => `- \`${f.file}:${f.line}\` (\`${f.engine}/${f.rule}\`) — ${f.message}`),
     ]));
   }

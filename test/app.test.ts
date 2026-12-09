@@ -176,7 +176,7 @@ describe("rendering", () => {
     const posted = renderWalkthrough(layoutOutput, scanResult, scope);
     expect(posted).not.toContain("`a.ts:3`");
     const fallback = renderWalkthrough(layoutOutput, scanResult, scope, false);
-    expect(fallback).toContain("### Actionable findings (2)\n\n*GitHub rejected the inline comments, so they are listed here.*\n\n- 🔴 **Critical** — `a.ts:3`: big thing\n\n  e1\n");
+    expect(fallback).toContain("### Actionable findings (2)\n\n- 🔴 **Critical** — `a.ts:3`: big thing\n\n  e1\n");
     expect(fallback).toContain("- 🟡 **Minor** — `b.ts:5`: minor thing");
   });
 
@@ -187,13 +187,23 @@ describe("rendering", () => {
       "",
       "Reviewed `1111111..2222222` (full review · 2 files).",
       "",
-      "**2 actionable findings** posted inline: 🔴 **Critical** (1) · 🟡 **Minor** (1). 1 more in **Out-of-diff findings** below.",
+      "**3 actionable findings** (1 out of diff): 🔴 **Critical** (1) · 🟠 **Major** (1) · 🟡 **Minor** (1)",
       "",
       "### Previously raised",
       "",
       "1 resolved, **1 still open**:",
       "",
       "- backoff still trails",
+      "",
+      "<details>",
+      "<summary>Out-of-diff findings (1)</summary>",
+      "",
+      "- 🟠 **Major** — `c.ts:9`: sibling copy of the fixed bug",
+      "  - **Why it relates:** same pattern as the a.ts fix",
+      "  - **Details:** e3",
+      "  - **Suggested fix:** Apply the same guard.",
+      "",
+      "</details>",
       "",
       "<details>",
       "<summary>Nits (1)</summary>",
@@ -207,21 +217,7 @@ describe("rendering", () => {
       "</details>",
       "",
       "<details>",
-      "<summary>Out-of-diff findings (1)</summary>",
-      "",
-      "Related issues in code outside this PR's diff (GitHub does not allow inline comments on untouched lines):",
-      "",
-      "- 🟠 **Major** — `c.ts:9`: sibling copy of the fixed bug",
-      "  - **Why it relates:** same pattern as the a.ts fix",
-      "  - **Details:** e3",
-      "  - **Suggested fix:** Apply the same guard.",
-      "",
-      "</details>",
-      "",
-      "<details>",
       "<summary>Pre-existing reminders (1)</summary>",
-      "",
-      "Existing static-analysis notices adjacent to this change:",
       "",
       "- `a.ts:40` (`ruff/F821`) — old defect next door",
       "",
@@ -275,7 +271,7 @@ describe("rendering", () => {
 
   it("never shows the all-clear while an actionable finding sits outside the diff", () => {
     const md = renderWalkthrough({ ...layoutOutput, report: layoutOutput.report.filter((r) => r.id === "R3"), resolutions: [] }, scanResult);
-    expect(md).toContain("## 🐇 Leveret review\n\n**No actionable findings in the diff** — 1 actionable finding is in **Out-of-diff findings** below.\n\n<details>");
+    expect(md).toContain("## 🐇 Leveret review\n\n**1 actionable finding** (1 out of diff): 🟠 **Major** (1)\n\n<details>");
     expect(md).not.toContain("✅");
     // multi-line details start below their label
     const fenced = renderWalkthrough({ ...layoutOutput, report: layoutOutput.report.filter((r) => r.id === "R3").map((r) => ({ ...r, evidence: "e3\n```ts\nx()\n```" })), resolutions: [] }, scanResult);
