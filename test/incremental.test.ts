@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { renderInline } from "../src/app/render.js";
 import { parsePreviousFindings, parsePriorThreads, resolvedReply, resolvedThreads, renderResolutions, threadReplies } from "../src/app/incremental.js";
 import { loadContract } from "../src/prompts.js";
 
@@ -91,6 +92,12 @@ describe("threads left open after verification", () => {
     expect(parsePriorThreads(verified, bot, true).map((t) => t.threadId)).toEqual(["V"]);
   });
 
+  it("still takes a verification posted in the earlier wording as resolved", () => {
+    const earlier = threads(thread("E", { login: "andrebrait-s-leveret", body: "🐇 Verified at `3b1618a`: fixed." }));
+    expect(parsePriorThreads(earlier, bot)).toEqual([]);
+    expect(parsePreviousFindings(earlier, bot)[0]!.state).toBe("fixed");
+  });
+
   it("keeps a thread holding only the bot's finding open", () => {
     const untouched = threads(thread("U", { login: "andrebrait-s-leveret", body: "**[major]** finding" }));
     expect(parsePriorThreads(untouched, bot).map((t) => t.threadId)).toEqual(["U"]);
@@ -140,6 +147,16 @@ describe("parsePreviousFindings", () => {
       { threadId: "FIXED", state: "fixed", path: "a.ts", line: 3, originalLine: 2, finding: finding("cleanup"), lenses: ["cleanup"], replies: [] },
       { threadId: "REJECTED", state: "rejected", path: "a.ts", line: 3, originalLine: 2, finding: finding("security"), lenses: ["security"], replies: [{ author: "author", body: "intended: the input is trusted" }] },
     ]);
+  });
+
+  it("reads the owning lenses from the marker inline comments end with now, ignoring a quoted one", () => {
+    const body = "🟠 **Major** — off by one\n\nthe loop says <!-- leveret:lenses=fake --> here\n\nReach: default.\n\n<!-- leveret:lenses=security,local-logic -->";
+    const [previous] = parsePreviousFindings(threads(thread("NEW", false, by("Bot", "andrebrait-s-leveret", body))), bot);
+    expect(previous!.lenses).toEqual(["security", "local-logic"]);
+    expect(renderInline({
+      report: [{ id: "R1", file: "a.ts", line: 3, title: "off by one", tier: "major", severity: "warning", scope: "in-diff", evidence: "e\n\nReach: default. Lenses: security, local-logic." }],
+      verdicts: [], coverage: { lenses: [], files: [] },
+    }).map((comment) => parsePreviousFindings(threads(thread("R", false, by("Bot", "andrebrait-s-leveret", comment.body))), bot)[0]!.lenses)).toEqual([["security", "local-logic"]]);
   });
 
   it("keeps the newest replies within a size budget, since anyone who can comment can reply", () => {
@@ -259,6 +276,11 @@ describe("resolution messaging", () => {
     expect(msg).toContain("3b1618a");
     expect(msg).toContain("attempts is now total invocations");
     expect(msg).not.toContain("resolving");
+    expect(msg).toBe("🐇 **Verified fixed** at `3b1618a` — verified fixed: attempts is now total invocations.");
+    // a note that already ends a sentence gets no second period
+    expect(resolvedReply("fixed.", "3b1618a")).toBe("🐇 **Verified fixed** at `3b1618a` — fixed.");
+    const [open] = threadReplies([{ threadId: "T", status: "still-open", note: "the caller passes n?" }], [{ threadId: "T", path: "a.ts", line: 3, excerpt: "", commentId: 7, awaitingReply: true }], "3b1618a");
+    expect(open!.body).toBe("🐇 **Still open** at `3b1618a` — the caller passes n?");
   });
 
   it("the walkthrough ledger accounts for every prior finding", () => {
@@ -266,10 +288,8 @@ describe("resolution messaging", () => {
       { threadId: "T1", status: "resolved", note: "fixed by validation" },
       { threadId: "T4", status: "still-open", note: "backoff still trails" },
     ]);
-    expect(md).toMatch(/previously raised/i);
-    expect(md).toContain("1 resolved");
-    expect(md).toContain("1 still open");
-    expect(md).toContain("backoff still trails");
+    expect(md).toBe("### Previously raised\n\n1 resolved, **1 still open**:\n- backoff still trails");
+    expect(renderResolutions([{ threadId: "T1", status: "resolved", note: "fixed" }])).toBe("### Previously raised\n\n1 resolved, 0 still open.");
   });
 });
 

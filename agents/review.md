@@ -21,11 +21,10 @@ be verified and will be dropped.
    omitted path or hunk. There is no whole-diff route and you do not need the full
    text of every changed file.
 4. **Blast radius — mandatory.** For every changed function, class, constant, or
-   config key, find its callers and dependents **outside the diff** using the
-   Serena LSP tools where available, otherwise
-   `leveret.ast_search` and `git grep`. Cross-file breakage in files the diff never
-   touches is the class a diff-only review structurally misses; state explicitly
-   which changed symbols you traced and what you found.
+   config key, find its callers and dependents using the Serena LSP tools where
+   available, otherwise `leveret.ast_search` and `git grep`, to check whether the
+   change breaks them; state explicitly which changed symbols you traced and what
+   you found.
    For a supported Java method, use `leveret_java_references` with a position
    inside the exact declaration name token and the appropriate base/head side
    before inferring callers structurally. Follow continuation cursors and cite
@@ -101,15 +100,14 @@ Return only a JSON object; no prose around it:
 The coverage block is mandatory and covers **every changed file** with a verdict —
 `findings`, `considered-fine`, or `not-examined` (with why). Every lens appears with
 its outcome even when clean: the report must show what was checked, not only what
-was found. Raise concerns in files outside the diff with the same shape (list such
-files in `files` too). An empty concerns array is a valid result; do not invent
-concerns to look useful.
+was found. An empty concerns array is a valid result; do not invent concerns to look
+useful.
 
 Every discovery concern uses an empty `lead_ids` array. Deterministic lead IDs are
 created and routed only after this walk; never invent one.
 
-Out-of-diff concerns (`"scope": "out-of-diff"`) are wanted, not tolerated: a defect
-in untouched code that is *correlated* with this change — the same symbol the diff
-modifies, another copy of the pattern the diff fixes, a consumer of a contract the
-diff alters — belongs in the review. Every out-of-diff concern must state its
-`correlation`; an uncorrelated drive-by belongs in a separate report, not this one.
+Review the change itself; do not search untouched code for defects of its own. When
+the change breaks code it does not touch (a consumer of a contract the diff alters,
+for example), report it as an out-of-diff concern (`"scope": "out-of-diff"`, listing
+its file in `files`) whose `correlation` names the changed lines that cause it. An
+uncorrelated defect in untouched code belongs in a separate report, not this one.

@@ -1,4 +1,4 @@
-import { renderResolutions } from "./incremental.js";
+import { lensMarker, renderResolutions } from "./incremental.js";
 import type { Finding, ScanResult } from "../findings.js";
 import type { PostWalkLeadAccounting } from "../runner/post-walk-leads.js";
 import type { ReviewScope } from "../review-scope.js";
@@ -59,118 +59,112 @@ export interface VerifyOutput {
 
 const TIER_ORDER: Record<Tier, number> = { critical: 0, major: 1, minor: 2, nit: 3 };
 const byTier = (a: ReportItem, b: ReportItem) => TIER_ORDER[a.tier] - TIER_ORDER[b.tier];
+const LABEL: Record<Tier, string> = { critical: "🔴 **Critical**", major: "🟠 **Major**", minor: "🟡 **Minor**", nit: "⚪ **Nit**" };
+const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
+const LENSES = /\s*Lenses: ([a-z0-9-]+(?:, [a-z0-9-]+)*)\.\s*$/;
+/** The evidence without its trailing "Lenses: a, b." sentence, which only the lens marker carries now. */
+const visibleEvidence = (evidence: string) => evidence.replace(LENSES, "");
+/** Continuation lines of a list item, indented under it. */
+const indent = (text: string, by: number) => text.split("\n").map((line) => (line ? `${" ".repeat(by)}${line}` : "")).join("\n");
+const headline = (r: ReportItem) => `- ${LABEL[r.tier]} — \`${r.file}:${r.line}\`: ${r.title}`;
+const details = (summary: string, body: string[]) => ["<details>", `<summary>${summary}</summary>`, "", ...body, "", "</details>", ""];
 
+function scopeLine(scope: ReviewScope): string {
+  const range = `\`${scope.from.slice(0, 7)}..${scope.head.slice(0, 7)}\``;
+  if (scope.mode === "incremental") return `Reviewed ${range} (incremental · ${plural(scope.files.length, "file")} changed since last review).`;
+  if (scope.lines && scope.lines.since_review > scope.lines.reviewed / 2) {
+    return `Reviewed ${range} (full re-review — over half of the PR changed since the last review).`;
+  }
+  return `Reviewed ${range} (full review · ${plural(scope.files.length, "file")}).`;
+}
+
+/** The review's summary comment: actionable findings in sight, everything else in collapsed blocks. */
 export function renderWalkthrough(
   v: VerifyOutput,
   scan: ScanResult,
   scope?: ReviewScope,
 ): string {
   const all = [...v.report].sort(byTier);
+  // each finding appears in one section only
   const outOfDiff = all.filter((r) => r.scope === "out-of-diff");
-  const s: string[] = ["## Leveret review", ""];
-  if (scope) {
-    const range = `\`${scope.from.slice(0, 7)}..${scope.head.slice(0, 7)}\``;
-    s.push(scope.mode === "incremental"
-      ? `Reviewed ${range}: what changed since the last review, in ${scope.files.length} file${scope.files.length === 1 ? "" : "s"}.`
-      : `Reviewed ${range}: the whole change (${scope.reason}).`, "");
-  }
+  const nits = all.filter((r) => r.scope !== "out-of-diff" && r.tier === "nit");
+  const actionable = all.filter((r) => r.scope !== "out-of-diff" && r.tier !== "nit");
+  const s: string[] = ["## 🐇 Leveret review", ""];
+  if (scope) s.push(scopeLine(scope), "");
 
-  if (all.length === 0) {
-    s.push("No actionable findings.", "");
-  } else {
-    s.push("### Findings", "");
-    for (const r of all) {
-      const marker = r.scope === "out-of-diff" ? " *(out-of-diff)*" : "";
-      s.push(`- **[${r.tier}]** \`${r.file}:${r.line}\` — ${r.title}${marker}`);
-    }
-    s.push("");
-  }
+  if (actionable.length === 0) s.push("✅ **No actionable findings.**", "");
+  else s.push(`### Actionable findings (${actionable.length})`, "", ...actionable.map(headline), "");
 
+  const ledger = renderResolutions(v.resolutions ?? []);
+  if (ledger) s.push(ledger, "");
+
+  if (nits.length > 0) {
+    s.push(...details(`Nits (${nits.length})`, nits.flatMap((r) => [
+      headline(r),
+      indent(visibleEvidence(r.evidence), 2),
+      ...(r.suggested_fix ? [indent(`**Suggested fix:** ${r.suggested_fix}`, 2)] : []),
+    ])));
+  }
   if (outOfDiff.length > 0) {
-    s.push(
-      "### Out-of-diff findings",
+    s.push(...details(`Out-of-diff findings (${outOfDiff.length})`, [
+      "Related issues in code outside this PR's diff (GitHub does not allow inline comments on untouched lines):",
       "",
-      "Correlated defects in code this change does not touch (GitHub cannot attach these inline):",
-      "",
-    );
-    for (const r of outOfDiff) {
-      s.push(`- **[${r.tier}]** \`${r.file}:${r.line}\` — ${r.title}`);
-      s.push(`  - correlation: ${r.correlation ?? "unstated"}`);
-      s.push(`  - evidence: ${r.evidence}`);
-    }
-    s.push("");
+      ...outOfDiff.flatMap((r) => [
+        headline(r),
+        `  - **Why it relates:** ${indent(r.correlation ?? "unstated", 4).trimStart()}`,
+        `  - **Details:** ${indent(visibleEvidence(r.evidence), 4).trimStart()}`,
+        ...(r.suggested_fix ? [`  - **Suggested fix:** ${indent(r.suggested_fix, 4).trimStart()}`] : []),
+      ]),
+    ]));
   }
-
   if (scan.reminders.length > 0) {
-    s.push(
-      "### Reminders (pre-existing, adjacent to this change)",
+    s.push(...details(`Pre-existing reminders (${scan.reminders.length})`, [
+      "Existing static-analysis notices adjacent to this change:",
       "",
-      ...scan.reminders.map(
-        (f: Finding) => `- \`${f.file}:${f.line}\` ${f.engine}/${f.rule} — ${f.message}`,
-      ),
-      "",
-    );
+      ...scan.reminders.map((f: Finding) => `- \`${f.file}:${f.line}\` (\`${f.engine}/${f.rule}\`) — ${f.message}`),
+    ]));
   }
 
-  s.push("### What was checked", "", "| lens | outcome |", "| --- | --- |");
-  for (const l of v.coverage.lenses) s.push(`| ${l.lens} | ${l.outcome} |`);
-  s.push("", "| file | verdict |", "| --- | --- |");
-  for (const f of v.coverage.files) {
-    s.push(`| \`${f.file}\` | ${f.verdict}${f.note ? ` — ${f.note}` : ""} |`);
+  const filtered: string[] = [];
+  let filteredCount = scan.preExisting;
+  for (const sup of scan.suppressed) {
+    filteredCount += sup.count;
+    filtered.push(`- \`${sup.rule}\`: ${sup.count} suppressed (${sup.reason})`);
   }
-
-  const capabilities = v.run_configuration?.capabilities;
-  const discoveryMode = v.run_configuration?.discovery?.mode;
-  if (discoveryMode) s.push("", `Discovery: ${discoveryMode}.`);
-  const postWalk = v.post_walk_leads;
-  if (postWalk) {
-    const metrics = postWalk.accounting.metrics;
-    s.push(
-      "",
-      `Post-walk leads: ${metrics.generated} generated, ${metrics.routed} routed, ${metrics.supplied} supplied; ${metrics.adopted} adopted, ${metrics.verified} verified, ${metrics.refuted} refuted, ${metrics.priced} priced, ${metrics.ignored} ignored; adoption ${metrics.adoption_rate === null ? "unknown" : `${(metrics.adoption_rate * 100).toFixed(1)}%`}; ${postWalk.stream.overflow.count} overflow (${postWalk.stream.overflow.bytes} bytes).`,
-    );
-  }
-  if (capabilities) {
-    s.push(
-      "",
-      capabilities.lsp
-        ? `LSP: live${capabilities.serena_version ? ` (Serena ${capabilities.serena_version})` : ""}.`
-        : capabilities.lsp_error
-          ? "LSP: unavailable — startup failed; details are retained in the private run artifact."
-          : "LSP: unavailable — no staged server for this checkout.",
-      capabilities.probe
-        ? "Behavioral probe: available, in a separate container per call."
-        : "Behavioral probe: unavailable — no review sandbox was declared.",
-    );
-  }
-  {
-    const ledger = renderResolutions(v.resolutions ?? []);
-    if (ledger) s.push("", ledger);
-  }
-  s.push("", "### Engines", "", "| engine | status | found | kept |", "| --- | --- | --- | --- |");
-  for (const e of scan.engines) {
-    s.push(`| ${e.engine} | ${e.status} | ${e.found ?? "—"} | ${e.kept ?? "—"} |`);
-  }
-
-  const drops: string[] = [];
-  for (const sup of scan.suppressed) drops.push(`- ${sup.rule}: ${sup.count} (${sup.reason})`);
-  if (scan.preExisting > 0) drops.push(`- ${scan.preExisting} pre-existing (delta)`);
+  if (scan.preExisting > 0) filtered.push(`- ${scan.preExisting} pre-existing findings outside this PR's delta`);
   for (const verdict of v.verdicts) {
     if (verdict.grade === "actionable") continue;
-    drops.push(`- ${verdict.id}: ${verdict.grade}${verdict.reason ? ` (${verdict.reason})` : ""}`);
+    filteredCount += 1;
+    filtered.push(`- \`${verdict.id}\`: ${verdict.grade}${verdict.reason ? ` — ${verdict.reason}` : ""}`);
   }
-  if (drops.length > 0) {
-    s.push("", "### Examined and dropped (nothing is silent)", "", ...drops);
-  }
+
+  const body: string[] = ["#### Files reviewed", "| File | Result |", "| --- | --- |"];
+  for (const f of v.coverage.files) body.push(`| \`${f.file}\` | ${f.verdict}${f.note ? ` — ${f.note}` : ""} |`);
+  body.push("", "#### Static checks", "| Check | Status | Found | Kept |", "| --- | --- | --- | --- |");
+  for (const e of scan.engines) body.push(`| \`${e.engine}\` | ${e.status} | ${e.found ?? "—"} | ${e.kept ?? "—"} |`);
   if (scan.baseErrors.length > 0) {
-    s.push(
-      "",
-      "### Base-pass warnings",
-      "",
-      ...scan.baseErrors.map((e) => `- ${e.engine}: ${e.status}${e.detail ? ` — ${e.detail}` : ""}`),
-    );
+    body.push("", "#### Warnings", ...scan.baseErrors.map((e) => `- \`${e.engine}\`: ${e.status}${e.detail ? ` — ${e.detail}` : ""}`));
   }
-  return s.join("\n");
+  if (filtered.length > 0) body.push("", "#### Filtered items", ...filtered);
+  body.push("", "#### Run environment");
+  const capabilities = v.run_configuration?.capabilities;
+  if (capabilities) {
+    const lsp = capabilities.lsp
+      ? `LSP active${capabilities.serena_version ? ` (\`Serena ${capabilities.serena_version}\`)` : ""}`
+      : capabilities.lsp_error
+        ? "LSP unavailable — startup failed; details are in the private run artifact"
+        : "LSP unavailable — no language server staged for this checkout";
+    const probe = capabilities.probe
+      ? "sandboxed probes available, in a separate container per call"
+      : "sandboxed probes unavailable — no review sandbox declared";
+    body.push(`- Analysis: ${lsp} · ${probe}`);
+  }
+  body.push(`- Lenses: ${v.coverage.lenses.map((l) => `\`${l.lens}\` (${l.outcome})`).join(", ") || "none"}`);
+  s.push(...details(
+    `Review details — ${plural(v.coverage.files.length, "file")} checked · ${plural(scan.engines.length, "static check")} · ${plural(filteredCount, "item")} filtered`,
+    body,
+  ));
+  return s.join("\n").trimEnd();
 }
 
 export interface InlineComment {
@@ -179,22 +173,26 @@ export interface InlineComment {
   body: string;
 }
 
-/** In-diff findings become inline review comments; out-of-diff cannot anchor to
- * the diff and live in the walkthrough instead. */
+/** Actionable in-diff findings become inline review comments; out-of-diff findings cannot anchor to the diff and nits
+ * are not worth a thread, so both live in the summary instead. */
 export function renderInline(v: VerifyOutput): InlineComment[] {
   return v.report
-    .filter((r) => r.scope !== "out-of-diff")
+    .filter((r) => r.scope !== "out-of-diff" && r.tier !== "nit")
     .sort(byTier)
-    .map((r) => ({
-      path: r.file,
-      line: r.line,
-      body: [
-        `**[${r.tier}]** ${r.title}`,
-        "",
-        `evidence: ${r.evidence}`,
-        ...(r.suggested_fix ? ["", `suggested fix: ${r.suggested_fix}`] : []),
-      ].join("\n"),
-    }));
+    .map((r) => {
+      const lenses = LENSES.exec(r.evidence)?.[1]?.split(", ");
+      return {
+        path: r.file,
+        line: r.line,
+        body: [
+          `${LABEL[r.tier]} — ${r.title}`,
+          "",
+          visibleEvidence(r.evidence),
+          ...(r.suggested_fix ? ["", `**Suggested fix:** ${r.suggested_fix}`] : []),
+          ...(lenses ? ["", lensMarker(lenses)] : []),
+        ].join("\n"),
+      };
+    });
 }
 
 // ── Acknowledgement comment ─────────────────────────────────────────────────
@@ -203,58 +201,63 @@ export function renderInline(v: VerifyOutput): InlineComment[] {
 
 export function ackMessage(headSha: string, model: string): string {
   return [
-    `🐇 **Leveret is on it.**`,
+    `🐇 **Reviewing \`${headSha.slice(0, 7)}\`…**`,
     "",
-    `Checking out \`${headSha.slice(0, 7)}\`, running the engines, then handing the`,
-    `leads to the reviewing agent (${model}). Findings arrive as inline comments`,
-    `plus a walkthrough — give it a few minutes.`,
+    "Results will appear as inline comments and a summary comment in a few minutes.",
+    "",
+    `<sub>Model: \`${model}\`</sub>`,
   ].join("\n");
 }
 
 export function doneMessage(v: VerifyOutput): string {
   const counts = new Map<Tier, number>();
   for (const r of v.report) counts.set(r.tier, (counts.get(r.tier) ?? 0) + 1);
-  const tiers = (["critical", "major", "minor", "nit"] as Tier[])
+  const nits = counts.get("nit") ?? 0;
+  const tiers = (["critical", "major", "minor"] as Tier[])
     .filter((t) => counts.has(t))
     .map((t) => `${counts.get(t)} ${t}`)
     .join(", ");
-  const summary = v.report.length === 0 ? "no findings to report" : tiers;
-  return [
-    `🐇 **Review posted** — ${summary}; ${v.verdicts.length} items examined in total`,
-    `(everything judged is accounted for in the walkthrough, including what was`,
-    `dropped and why).`,
-  ].join("\n");
+  if (!tiers) return `🐇 **Review complete** — no actionable findings${nits ? ` (${plural(nits, "nit")} in the summary)` : ""}.`;
+  return `🐇 **Review complete** — ${tiers}${nits ? ` (plus ${plural(nits, "nit")} in the summary)` : ""}.`;
 }
 
-export function failMessage(err: unknown, runId?: string): string {
+/** `mention` is the App's `@login`, when known, for the retry command. */
+export function failMessage(err: unknown, runId?: string, mention?: string): string {
+  // a run of three backticks in the error would close the fence early
+  const error = String(err).slice(0, 300).replace(/`{3,}/g, "``");
   return [
-    `🐇 **Review failed** before it could post: \`${String(err).slice(0, 300)}\``,
+    "🐇 **Review failed**",
     "",
-    `Run \`${runId ?? "unknown"}\` — the server logs carry that id on every line;`,
-    `push a new commit or re-open to retry.`,
+    "```text",
+    error,
+    "```",
+    "",
+    mention
+      ? `Comment \`${mention} review\` or push a new commit to retry.`
+      : "Push a new commit or reopen this pull request to retry.",
+    "",
+    `<sub>Run ID: \`${runId ?? "unknown"}\`</sub>`,
   ].join("\n");
 }
 
 export function unchangedMessage(scope: ReviewScope): string {
-  return [
-    `🐇 **Nothing new to review.** This push leaves the pull request's own change as it was at`,
-    `\`${scope.from.slice(0, 7)}\`, the last reviewed head (a rebase or an empty commit), so the previous`,
-    `review still stands.`,
-  ].join("\n");
+  return `🐇 **Nothing new to review** — this PR's diff is unchanged since \`${scope.from.slice(0, 7)}\`, so the previous review still stands.`;
 }
 
-export function skipMessage(reason: string): string {
+/** The notice of a PR skipped by `review.skipTitle`; `reason` names the rule. */
+export function skipMessage(reason: string, mention: string): string {
   return [
-    `🐇 Noticed this pull request — but the repository's configuration asked me to`,
-    `sit this one out (${reason}). Not reviewing; ping me by changing the config if`,
-    `that's not what you wanted.`,
+    `🐇 **Review skipped** — ${reason} in \`.leveret.yml\`.`,
+    "",
+    `Comment \`${mention} review\` to run a review anyway, or update \`.leveret.yml\` to change this rule.`,
   ].join("\n");
 }
 
 /** The one notice a `review.auto: false` repository gets, on a newly opened PR. */
 export function autoOffMessage(mention: string): string {
   return [
-    `🐇 Automatic reviews are turned off for this repository. Someone with write access`,
-    `can ask for one by commenting \`${mention} review\` on this pull request.`,
+    "🐇 **Automatic reviews are off** for this repository.",
+    "",
+    `Anyone with write access can request a review by commenting \`${mention} review\`.`,
   ].join("\n");
 }

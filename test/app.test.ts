@@ -159,61 +159,137 @@ const scanResult: ScanResult = {
 };
 
 describe("rendering", () => {
-  it("walkthrough groups by tier (most severe first), sections out-of-diff and reminders, and shows coverage", () => {
-    const md = renderWalkthrough(verifyOutput, scanResult);
-    // tier order: critical before major before minor
-    expect(md.indexOf("big thing")).toBeLessThan(md.indexOf("sibling copy"));
-    expect(md.indexOf("sibling copy")).toBeLessThan(md.indexOf("minor thing"));
-    // out-of-diff section with correlation
-    expect(md).toMatch(/out-of-diff/i);
-    expect(md).toContain("same pattern as the a.ts fix");
-    // reminders section
-    expect(md).toContain("old defect next door");
-    // what-was-checked walkthrough: lenses incl clean, per-file verdicts
-    expect(md).toContain("test-honesty");
-    expect(md).toContain("clean");
-    expect(md).toContain("not-examined");
-    // nothing dropped silently
-    expect(md).toContain("fixture plants");
-    expect(md).toMatch(/4 pre-existing/);
-    expect(md).toMatch(/dropped/i);
+  const layoutOutput: VerifyOutput = {
+    ...verifyOutput,
+    report: [
+      ...verifyOutput.report.map((r) => (r.id === "R1" ? { ...r, evidence: "e1\n\nReach: default. Lenses: security, local-logic." } : r)),
+      { id: "R4", file: "a.ts", line: 12, title: "unused local", tier: "nit", severity: "info", scope: "in-diff", evidence: "`tmp` is never read.", suggested_fix: "Remove it." },
+    ],
+    verdicts: [...verifyOutput.verdicts, { id: "R4", grade: "actionable" }],
+    resolutions: [{ threadId: "T1", status: "resolved", note: "fixed" }, { threadId: "T2", status: "still-open", note: "backoff still trails" }],
+    run_configuration: { capabilities: { lsp: true, serena_version: "0.1.4", probe: false }, discovery: { mode: "specialized/v1" } },
+  };
+  const scope = { schema: "leveret.review-scope/v1", mode: "full", from: "1".repeat(40), head: "2".repeat(40), files: ["a.ts", "docs/x.md"], interdiff: "", reason: "first review of this pull request" } as const;
+
+  it("shows actionable findings, collapses nits, out-of-diff findings, reminders and details, and lists each finding once", () => {
+    const md = renderWalkthrough(layoutOutput, { ...scanResult, baseErrors: [{ engine: "tsc", status: "failed", detail: "exit 2" }] }, scope);
+    expect(md).toBe([
+      "## 🐇 Leveret review",
+      "",
+      "Reviewed `1111111..2222222` (full review · 2 files).",
+      "",
+      "### Actionable findings (2)",
+      "",
+      "- 🔴 **Critical** — `a.ts:3`: big thing",
+      "- 🟡 **Minor** — `b.ts:5`: minor thing",
+      "",
+      "### Previously raised",
+      "",
+      "1 resolved, **1 still open**:",
+      "- backoff still trails",
+      "",
+      "<details>",
+      "<summary>Nits (1)</summary>",
+      "",
+      "- ⚪ **Nit** — `a.ts:12`: unused local",
+      "  `tmp` is never read.",
+      "  **Suggested fix:** Remove it.",
+      "",
+      "</details>",
+      "",
+      "<details>",
+      "<summary>Out-of-diff findings (1)</summary>",
+      "",
+      "Related issues in code outside this PR's diff (GitHub does not allow inline comments on untouched lines):",
+      "",
+      "- 🟠 **Major** — `c.ts:9`: sibling copy of the fixed bug",
+      "  - **Why it relates:** same pattern as the a.ts fix",
+      "  - **Details:** e3",
+      "",
+      "</details>",
+      "",
+      "<details>",
+      "<summary>Pre-existing reminders (1)</summary>",
+      "",
+      "Existing static-analysis notices adjacent to this change:",
+      "",
+      "- `a.ts:40` (`ruff/F821`) — old defect next door",
+      "",
+      "</details>",
+      "",
+      "<details>",
+      "<summary>Review details — 2 files checked · 2 static checks · 9 items filtered</summary>",
+      "",
+      "#### Files reviewed",
+      "| File | Result |",
+      "| --- | --- |",
+      "| `a.ts` | findings |",
+      "| `docs/x.md` | not-examined — prose only |",
+      "",
+      "#### Static checks",
+      "| Check | Status | Found | Kept |",
+      "| --- | --- | --- | --- |",
+      "| `ruff` | filtered | 2 | 0 |",
+      "| `typos` | clean | 0 | 0 |",
+      "",
+      "#### Warnings",
+      "- `tsc`: failed — exit 2",
+      "",
+      "#### Filtered items",
+      "- `typos/typo`: 3 suppressed (fixture plants)",
+      "- 4 pre-existing findings outside this PR's delta",
+      "- `L1`: priced-noise — repo convention",
+      "- `L2`: dropped — unverifiable",
+      "",
+      "#### Run environment",
+      "- Analysis: LSP active (`Serena 0.1.4`) · sandboxed probes unavailable — no review sandbox declared",
+      "- Lenses: `correctness-hostile-inputs` (2 concerns), `test-honesty` (clean)",
+      "",
+      "</details>",
+    ].join("\n"));
+    // internal telemetry stays in the private artifact
+    expect(md).not.toContain("Discovery");
+  });
+
+  it("says so when nothing is actionable, and keeps the other blocks", () => {
+    const md = renderWalkthrough({ ...layoutOutput, report: layoutOutput.report.filter((r) => r.id === "R4"), resolutions: [] }, scanResult);
+    expect(md).toContain("## 🐇 Leveret review\n\n✅ **No actionable findings.**\n\n<details>\n<summary>Nits (1)</summary>");
+    expect(md).not.toContain("### Actionable findings");
   });
 
   it("publishes runner capability degradation instead of hiding it in the raw artifact", () => {
     const output: VerifyOutput = {
       ...verifyOutput,
-      run_configuration: { capabilities: { lsp: false, probe: false, lsp_error: "bundle missing" }, discovery: { mode: "specialized/v1" } },
+      run_configuration: { capabilities: { lsp: false, probe: false, lsp_error: "bundle missing" } },
     };
     const md = renderWalkthrough(output, scanResult);
-    expect(md).toContain("LSP: unavailable — startup failed");
+    expect(md).toContain("- Analysis: LSP unavailable — startup failed; details are in the private run artifact · sandboxed probes unavailable");
     expect(md).not.toContain("bundle missing");
-    expect(md).toContain("Behavioral probe: unavailable");
-    expect(md).toContain("Discovery: specialized/v1.");
   });
 
-  it("states the reviewed range, and says why a push with nothing new got no review", async () => {
+  it("states the reviewed range and how much was reviewed, and says why a push with nothing new got no review", async () => {
     const { unchangedMessage } = await import("../src/app/render.js");
-    const scope = { schema: "leveret.review-scope/v1", mode: "incremental", from: "1".repeat(40), head: "2".repeat(40), files: ["a.ts"], interdiff: "", reason: "changes since the last review" } as const;
-    expect(renderWalkthrough(verifyOutput, scanResult, scope)).toContain("Reviewed `1111111..2222222`: what changed since the last review, in 1 file.");
-    expect(renderWalkthrough(verifyOutput, scanResult, { ...scope, mode: "full", reason: "first review of this pull request" }))
-      .toContain("Reviewed `1111111..2222222`: the whole change (first review of this pull request).");
-    expect(unchangedMessage({ ...scope, files: [] })).toContain("as it was at\n`1111111`, the last reviewed head");
+    const incremental = { ...scope, mode: "incremental", files: ["a.ts"], reason: "changes since the last review" } as const;
+    expect(renderWalkthrough(verifyOutput, scanResult, incremental)).toContain("\nReviewed `1111111..2222222` (incremental · 1 file changed since last review).\n");
+    expect(renderWalkthrough(verifyOutput, scanResult, { ...scope, lines: { reviewed: 10, since_review: 6 } }))
+      .toContain("\nReviewed `1111111..2222222` (full re-review — over half of the PR changed since the last review).\n");
+    expect(unchangedMessage({ ...incremental, files: [] }))
+      .toBe("🐇 **Nothing new to review** — this PR's diff is unchanged since `1111111`, so the previous review still stands.");
   });
 
-  it("inline comments cover only in-diff findings, tier-tagged", () => {
-    const inline = renderInline(verifyOutput);
-    expect(inline).toHaveLength(2);
-    expect(inline[0]).toMatchObject({ path: "a.ts", line: 3 });
-    expect(inline[0]!.body).toContain("critical");
-    expect(inline[0]!.body).toContain("do X");
-    expect(inline.some((c) => c.path === "c.ts")).toBe(false);
+  it("inline comments cover only actionable in-diff findings, labelled, with the owning lenses out of sight", () => {
+    const inline = renderInline(layoutOutput);
+    expect(inline).toEqual([
+      { path: "a.ts", line: 3, body: "🔴 **Critical** — big thing\n\ne1\n\nReach: default.\n\n**Suggested fix:** do X\n\n<!-- leveret:lenses=security,local-logic -->" },
+      { path: "b.ts", line: 5, body: "🟡 **Minor** — minor thing\n\ne2" },
+    ]);
   });
 });
 
 describe("brand casing", () => {
   it("published surfaces say Leveret, never lowercase leveret", () => {
     const md = renderWalkthrough(verifyOutput, scanResult);
-    expect(md).toContain("## Leveret review");
+    expect(md).toContain("## 🐇 Leveret review");
     expect(md).not.toMatch(/(^|[^-.\/`a-zA-Z])leveret/);
   });
 });
@@ -222,28 +298,30 @@ describe("acknowledgement messages", () => {
   it("the ack names the commit and sets expectations, in Leveret's own voice", async () => {
     const { ackMessage } = await import("../src/app/render.js");
     const msg = ackMessage("abc123def456", "gpt-5.6-sol");
-    expect(msg).toContain("abc123d"); // short sha
-    expect(msg).toContain("gpt-5.6-sol");
+    expect(msg).toBe("🐇 **Reviewing `abc123d`…**\n\nResults will appear as inline comments and a summary comment in a few minutes.\n\n<sub>Model: `gpt-5.6-sol`</sub>");
     expect(msg).toMatch(/🐇/);
     // not CodeRabbit's furniture ("walkthrough" is Leveret's own established term)
     expect(msg).not.toMatch(/Tip:|<details>|Review Stack|chill/i);
   });
 
-  it("the done edit reports tier counts and examined totals", async () => {
+  it("the done edit reports tier counts, nits apart", async () => {
     const { doneMessage } = await import("../src/app/render.js");
-    const msg = doneMessage(verifyOutput);
-    expect(msg).toMatch(/1 critical/);
-    expect(msg).toMatch(/1 major/);
-    expect(msg).toMatch(/1 minor/);
-    expect(msg).toMatch(/5 .*(examined|judged)/);
-    expect(msg).toMatch(/🐇/);
+    expect(doneMessage(verifyOutput)).toBe("🐇 **Review complete** — 1 critical, 1 major, 1 minor.");
+    const nit = { ...verifyOutput.report[0]!, tier: "nit" as const };
+    expect(doneMessage({ ...verifyOutput, report: [...verifyOutput.report, nit] })).toBe("🐇 **Review complete** — 1 critical, 1 major, 1 minor (plus 1 nit in the summary).");
+    expect(doneMessage({ ...verifyOutput, report: [nit, nit] })).toBe("🐇 **Review complete** — no actionable findings (2 nits in the summary).");
+    expect(doneMessage({ ...verifyOutput, report: [] })).toBe("🐇 **Review complete** — no actionable findings.");
   });
 
   it("the failure edit says what broke instead of vanishing", async () => {
     const { failMessage } = await import("../src/app/render.js");
-    const msg = failMessage(new Error("runner exploded"));
-    expect(msg).toContain("runner exploded");
-    expect(msg).toMatch(/🐇/);
+    expect(failMessage(new Error("runner exploded"), "run-1", "@leveret-acme")).toBe(
+      "🐇 **Review failed**\n\n```text\nError: runner exploded\n```\n\nComment `@leveret-acme review` or push a new commit to retry.\n\n<sub>Run ID: `run-1`</sub>",
+    );
+    // without the App's login, and with an error that would close the fence
+    const msg = failMessage(new Error("bad ``` fence"));
+    expect(msg).toContain("```text\nError: bad `` fence\n```");
+    expect(msg).toContain("Push a new commit or reopen this pull request to retry.");
   });
 });
 
@@ -263,10 +341,11 @@ describe("skip configuration and notice", () => {
 
   it("the skip notice names the config that ruled, in Leveret's voice", async () => {
     const { skipMessage } = await import("../src/app/render.js");
-    const msg = skipMessage("review.enabled is false in .leveret.yml");
-    expect(msg).toMatch(/🐇/);
-    expect(msg).toContain("review.enabled is false in .leveret.yml");
-    expect(msg).toMatch(/noticed/i);
+    expect(skipMessage("the PR title matches `review.skipTitle` (`^WIP:`)", "@leveret-acme")).toBe([
+      "🐇 **Review skipped** — the PR title matches `review.skipTitle` (`^WIP:`) in `.leveret.yml`.",
+      "",
+      "Comment `@leveret-acme review` to run a review anyway, or update `.leveret.yml` to change this rule.",
+    ].join("\n"));
   });
 
   it("profile parses the review block; enabled defaults to true", async () => {
@@ -425,9 +504,9 @@ describe("manual review command (#171)", () => {
     for (const action of ["synchronize", "reopened", "ready_for_review"]) {
       expect(reviewSkip({ enabled: true, auto: false }, action, "t")?.notice).toBe("none");
     }
-    const msg = autoOffMessage("@leveret-acme");
-    expect(msg).toContain("`@leveret-acme review`");
-    expect(msg).toMatch(/write access/);
+    expect(autoOffMessage("@leveret-acme")).toBe(
+      "🐇 **Automatic reviews are off** for this repository.\n\nAnyone with write access can request a review by commenting `@leveret-acme review`.",
+    );
   });
 
   it("profile reads review.auto, default true", async () => {

@@ -78,12 +78,13 @@ flowchart TD
    tries to refute every concern and routed lead; claims it can neither refute nor
    ground in executed evidence are dropped, not published.
 5. **Reporting.** Findings publish in importance tiers (`critical / major / minor /
-   nit`, distinct from engine severity), out-of-diff findings appear with their
-   stated correlation to the change, pre-existing defects adjacent to edited lines
-   return as reminders, and every review carries a walkthrough: per-lens outcomes
-   (clean included), per-file verdicts, post-walk lead/overflow metrics, the engine
-   table, and a run-configuration line naming the harness, model, and thinking level
-   that produced the review.
+   nit`, distinct from engine severity). Actionable in-diff findings become inline
+   comments; the summary comment lists them in sight and collapses the rest: nits,
+   out-of-diff findings with their stated correlation to the change, pre-existing
+   defects adjacent to edited lines (reminders), and the review details (per-lens
+   outcomes, clean included, per-file verdicts, the engine table, and the run
+   environment). Internal telemetry such as post-walk lead metrics stays in the
+   private audit trace.
 
 ## Ways to run it
 

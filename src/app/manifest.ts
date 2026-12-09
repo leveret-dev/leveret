@@ -111,9 +111,9 @@ export function page(title: string, body: string): string {
 export function renderConfiguredPage(dataDir: string): string {
   return page(
     "Leveret",
-    `<h2 class="center">Server configured and working!</h2>
+    `<h2 class="center">Server is configured.</h2>
   <div class="card note">
-    <p>To reconfigure this server, delete these files and reload:</p>
+    <p>To reconfigure, delete these files and restart or reload:</p>
     <ul>
       <li><code>${esc(dataDir)}/app-credentials.json</code></li>
       <li><code>${esc(dataDir)}/app.pem</code></li>
@@ -201,16 +201,15 @@ export function renderSetupPage(
       "Set up Leveret",
       `<h2 class="center">Unreachable server</h2>
   <div class="card note">
-    <p>${cause} GitHub's Webhooks require a publicly-accessible endpoint. Check the
-    Getting Started <a href="${DOCS_URL}">documentation</a>. Here are some easy ways to
-    get this working:</p>
+    <p>${cause} GitHub webhooks require a publicly reachable URL. See the
+    <a href="${DOCS_URL}">Getting Started guide</a>. Quick options:</p>
     <ul>
       <li><code>tailscale funnel --bg 8090</code> — stable URL, nothing else to run</li>
       <li><code>cloudflared tunnel --url http://127.0.0.1:8090</code></li>
       <li><code>npx -y smee-client -u https://smee.io/YOUR_CHANNEL -t http://127.0.0.1:8090/</code>
       — relays webhooks only</li>
     </ul>
-    <p>Then restart with a public URL set, run:</p>
+    <p>Then restart the server with <code>LEVERET_PUBLIC_URL</code> set:</p>
     <pre><code>${esc(restart)}</code></pre>
   </div>`,
     );
@@ -259,9 +258,9 @@ export function renderCallbackPage(htmlUrl: string, org?: string): string {
     : `https://github.com/settings/apps/${slug}`;
   return page(
     "Leveret is yours",
-    `<p>The App is yours. Its credentials are on this machine, mode 0600. Two steps left:</p>
+    `<p>Your GitHub App is ready. Credentials were saved locally with owner-only permissions (<code>0600</code>). Two steps left:</p>
   <ol class="card">
-    <li><strong>Give it its face.</strong> <a href="/assets/logo.png" download>Download the logo</a>,
+    <li><strong>Upload the avatar.</strong> <a href="/assets/logo.png" download>Download the logo</a>,
     then upload it under <em>Display information</em> in
     <a href="${settings}" target="_blank" rel="noreferrer">the App's settings</a> — this is
     the logo that appears beside every review comment.</li>

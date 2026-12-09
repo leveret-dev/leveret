@@ -85,7 +85,7 @@ export function parsePriorThreads(res: ThreadsResponse, botLogin: string, resolv
     const first = t.comments?.nodes?.[0];
     if (!first || !isBot(first.author, botLogin)) return [];
     const latest = t.latest?.nodes?.[0] ?? undefined;
-    const verified = latest !== undefined && isBot(latest.author, botLogin) && (latest.body ?? "").startsWith(VERIFIED);
+    const verified = latest !== undefined && isBot(latest.author, botLogin) && isVerification(latest.body ?? "");
     if ((t.isResolved || verified) !== resolved) return [];
     const comments = (t.replies?.nodes ?? []).filter((comment) => comment !== null);
     return [{ t, first, comments, since: pending(comments) }];
@@ -151,7 +151,7 @@ export function parsePreviousFindings(res: ThreadsResponse, botLogin: string): P
     if (!first || !isBot(first.author, botLogin)) continue;
     const body = first.body ?? "";
     const latest = t.latest?.nodes?.[0] ?? undefined;
-    const verified = latest !== undefined && isBot(latest.author, botLogin) && (latest.body ?? "").startsWith(VERIFIED);
+    const verified = latest !== undefined && isBot(latest.author, botLogin) && isVerification(latest.body ?? "");
     out.push({
       threadId: t.id,
       state: verified ? "fixed" : t.isResolved ? "rejected" : "open",
@@ -159,8 +159,7 @@ export function parsePreviousFindings(res: ThreadsResponse, botLogin: string): P
       line: t.line,
       originalLine: t.originalLine ?? null,
       finding: body.slice(0, MAX_FINDING),
-      // the runner keeps only names of its lens set; evidence quoting "Lenses:" earlier in the body is not the end
-      lenses: /Lenses: ([a-z0-9-]+(?:, [a-z0-9-]+)*)\.\s*$/.exec(body)?.[1]!.split(", ") ?? [],
+      lenses: findingLenses(body),
       replies: humanReplies((t.replies?.nodes ?? []).filter((comment) => comment !== null)),
     });
   }
@@ -185,10 +184,24 @@ export function resolvedThreads(open: PriorFinding[], resolvedBefore: PriorFindi
   return [...open.filter((thread) => resolvedNow.has(thread.threadId)), ...resolvedBefore].filter((thread) => !stillOpen.has(at(thread)));
 }
 
-const VERIFIED = "🐇 Verified at ";
+/** The marker an inline finding ends with: the lenses that own it, out of sight. */
+export const lensMarker = (lenses: string[]): string => `<!-- leveret:lenses=${lenses.join(",")} -->`;
+
+/** The lenses that own a posted finding: the trailing marker, or the "Lenses: a, b." sentence earlier comments end with. */
+export function findingLenses(body: string): string[] {
+  // the runner keeps only names of its lens set; evidence quoting "Lenses:" earlier in the body is not the end
+  const marker = /<!-- leveret:lenses=([a-z0-9-]+(?:,[a-z0-9-]+)*) -->\s*$/.exec(body)?.[1];
+  if (marker) return marker.split(",");
+  return /Lenses: ([a-z0-9-]+(?:, [a-z0-9-]+)*)\.\s*$/.exec(body)?.[1]!.split(", ") ?? [];
+}
+
+// the reply that verifies a fix, and the prefix earlier versions wrote it with
+const VERIFIED = "🐇 **Verified fixed** at ";
+const isVerification = (body: string): boolean => body.startsWith(VERIFIED) || body.startsWith("🐇 Verified at ");
+const sentence = (note: string): string => (/[.!?]$/.test(note) ? note : `${note}.`);
 
 export function resolvedReply(note: string, headSha: string): string {
-  return `${VERIFIED}\`${headSha.slice(0, 7)}\`: ${note}.`;
+  return `${VERIFIED}\`${headSha.slice(0, 7)}\` — ${sentence(note)}`;
 }
 
 /**
@@ -203,7 +216,7 @@ export function threadReplies(resolutions: Resolution[], prior: PriorFinding[], 
       threadId: resolution.threadId,
       status: resolution.status,
       ...(thread?.commentId ? { commentId: thread.commentId } : {}),
-      body: resolution.status === "resolved" ? resolvedReply(resolution.note, headSha) : `🐇 Still open at \`${headSha.slice(0, 7)}\`: ${resolution.note}.`,
+      body: resolution.status === "resolved" ? resolvedReply(resolution.note, headSha) : `🐇 **Still open** at \`${headSha.slice(0, 7)}\` — ${sentence(resolution.note)}`,
     }];
   });
 }
@@ -212,12 +225,6 @@ export function renderResolutions(resolutions: Resolution[]): string {
   if (resolutions.length === 0) return "";
   const resolved = resolutions.filter((r) => r.status === "resolved");
   const open = resolutions.filter((r) => r.status === "still-open");
-  const s: string[] = [
-    "### Previously raised",
-    "",
-    `${resolved.length} resolved, ${open.length} still open.`,
-    "",
-  ];
-  for (const r of open) s.push(`- still open: ${r.note}`);
-  return s.join("\n");
+  if (open.length === 0) return `### Previously raised\n\n${resolved.length} resolved, 0 still open.`;
+  return ["### Previously raised", "", `${resolved.length} resolved, **${open.length} still open**:`, ...open.map((r) => `- ${r.note}`)].join("\n");
 }
