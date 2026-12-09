@@ -10,7 +10,7 @@ export interface JournalEntry {
   id: string;
   job: Job;
   token?: string;
-  /** how many processes started it before this one and died before it ended */
+  /** how many times a start resumed it */
   attempts?: number;
 }
 
@@ -23,7 +23,7 @@ export interface JobQueue {
   drain(): Promise<void>;
 }
 
-/** A job that took down this many processes is dropped instead of crashing the next one too. */
+/** A job resumed this many times without ending is dropped instead of taking down the next process too. */
 export const MAX_ATTEMPTS = 3;
 
 const warn = (message: string, fields: Record<string, unknown>, error?: unknown): void => {
@@ -67,39 +67,46 @@ export function jobQueue(dir: string, run: (entry: JournalEntry) => Promise<void
       for (const name of names) {
         if (draining) break;
         const path = join(dir, name);
-        // a write a crash cut short: the delivery it held was never acknowledged
-        if (name.endsWith(".json.tmp")) {
-          await rm(path, { force: true });
-          continue;
-        }
-        if (!name.endsWith(".json")) continue;
-        let entry: JournalEntry;
+        // one entry's trouble never keeps the server from starting or the other entries from resuming
         try {
-          entry = JSON.parse(await readFile(path, "utf8")) as JournalEntry;
-          if (entry?.id !== name.slice(0, -".json".length) || typeof entry.job?.kind !== "string") throw new Error("not a journal entry");
+          // a write a crash cut short: the delivery it held was never acknowledged
+          if (name.endsWith(".json.tmp")) {
+            await rm(path, { force: true });
+            continue;
+          }
+          if (!name.endsWith(".json")) continue;
+          // a read error may pass: the entry stays for the next start
+          const text = await readFile(path, "utf8");
+          let entry: JournalEntry;
+          try {
+            entry = JSON.parse(text) as JournalEntry;
+            if (entry?.id !== name.slice(0, -".json".length) || typeof entry.job?.kind !== "string") throw new Error("not a journal entry");
+          } catch (error) {
+            // it can never run, and it may hold a token
+            warn("unreadable journal entry removed", { file: name }, error);
+            await rm(path, { force: true });
+            continue;
+          }
+          const attempts = (entry.attempts ?? 0) + 1;
+          if (attempts > MAX_ATTEMPTS) {
+            warn("journal entry dropped: the process ended during each of its resumes", { job: entry.id, kind: entry.job.kind, repo: entry.job.repo, pr: entry.job.pr, resumes: entry.attempts });
+            await rm(path, { force: true });
+            continue;
+          }
+          entry = { ...entry, attempts };
+          await write(entry);
+          start(entry);
+          resumed += 1;
         } catch (error) {
-          // it can never run, and it may hold a token
-          warn("unreadable journal entry removed", { file: name }, error);
-          await rm(path, { force: true });
-          continue;
+          warn("journal entry not resumed", { file: name }, error);
         }
-        const attempts = (entry.attempts ?? 0) + 1;
-        if (attempts > MAX_ATTEMPTS) {
-          warn("journal entry dropped: every process that ran it died", { job: entry.id, kind: entry.job.kind, repo: entry.job.repo, pr: entry.job.pr, attempts: entry.attempts });
-          await rm(path, { force: true });
-          continue;
-        }
-        entry = { ...entry, attempts };
-        await write(entry);
-        start(entry);
-        resumed += 1;
       }
       return resumed;
     },
     async drain() {
       draining = true;
-      // nothing starts once draining is set, so the set only shrinks
-      await Promise.allSettled([...running]);
+      // a resume already past its draining check can still start one job
+      while (running.size > 0) await Promise.allSettled([...running]);
     },
   };
 }

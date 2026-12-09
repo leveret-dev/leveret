@@ -816,9 +816,9 @@ issued it, so a relay job resumed later than that fails.
   a server that died mid-review), then runs again every job still in the journal. This also
   removes the containers of a CLI review running on the same host, so run one server per host
   and no CLI reviews beside it. An interrupted review starts over, so its pull request can get
-  a second acknowledgement comment. A job that three processes in a row died running is
-  dropped with a warning instead of crashing the next one, and an entry that cannot be read is
-  removed with a warning.
+  a second acknowledgement comment. A job resumed three times whose process ended each
+  time before the job did (a crash, a kill, a reboot) is dropped with a warning instead of
+  taking down the next one, and an entry that cannot be parsed is removed with a warning.
 - **Stop.** On `SIGTERM` the server starts no new job and lets running ones finish. Until then
   it keeps accepting deliveries and journals them for the next start; it then stops listening,
   waits for the deliveries still being received, and exits. A second `SIGTERM` stops it at

@@ -1,4 +1,4 @@
-import { chmod, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -67,6 +67,18 @@ describe("jobQueue", () => {
     await queue.drain();
     expect(ran).toEqual([2]);
     expect(await readdir(dir)).toEqual([]);
+  });
+
+  it("keeps an entry it cannot read and resumes the rest", async () => {
+    // a read error (here EISDIR) is not proof the entry is bad: it stays for the next start
+    await mkdir(join(dir, "dir.json"));
+    await writeFile(join(dir, "ok.json"), JSON.stringify({ id: "ok", job: job(2) }));
+    const ran: number[] = [];
+    const queue = jobQueue(dir, async ({ job: j }) => { ran.push(j.pr); });
+    expect(await queue.resume()).toBe(1);
+    await queue.drain();
+    expect(ran).toEqual([2]);
+    expect(await readdir(dir)).toEqual(["dir.json"]);
   });
 
   it("removes the entry of a job that throws before it returns a promise", async () => {
