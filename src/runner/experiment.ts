@@ -172,10 +172,10 @@ export function phaseRoutes(routing: Pick<LoadedRouting, "pools">, phase: Routed
   return routing.pools[phase]?.routes.map(routeOf) ?? [];
 }
 
-/** A step's route when none is given: its harness's small model, at low effort; none when Leveret knows no small model for the harness. */
+/** A step's route when none is given: its harness's small model at the effort it needs; none when Leveret knows no small model for the harness. */
 export function stepDefault(harness: ModelRoute["harness"]): ModelRoute | undefined {
   const small = SMALL_MODELS[harness];
-  return small ? { harness, model: small, effort: "low" } : undefined;
+  return small ? { harness, ...small } : undefined;
 }
 
 export async function loadModelRouting(

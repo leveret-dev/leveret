@@ -6,8 +6,15 @@ export const DEFAULT_HARNESS: Harness["id"] = "codex";
  * so runs on two CLI versions stay apart.
  */
 export const modelLabel = (model: string | undefined, cli?: { name: string }): string => model ?? `harness default (${cli?.name ?? "CLI unknown"})`;
-/** The small, fast model lens selection and the pre-walk scouts run on when no route names one; the lens research's scouts ran on Haiku. */
-export const SMALL_MODELS: Partial<Record<Harness["id"], string>> = { claude: "haiku", codex: "gpt-6-luna" };
+/**
+ * The small, fast model lens selection and the pre-walk scouts run on when no route names one, with the effort it
+ * needs there: a wrongly skipped lens costs more than the step, and Luna at low effort misjudges (the lens research's
+ * scouts ran on Haiku, which keeps the medium every Claude 5.5 model defaults to).
+ */
+export const SMALL_MODELS: Partial<Record<Harness["id"], { model: string; effort: "medium" | "high" }>> = {
+  claude: { model: "haiku", effort: "medium" },
+  codex: { model: "gpt-6-luna", effort: "high" },
+};
 
 /** Leveret's effort scale, least first. */
 export const EFFORT_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
