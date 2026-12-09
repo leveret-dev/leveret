@@ -1115,8 +1115,8 @@ export interface LensOptions {
   hunks: ReadonlyMap<string, ReadonlyArray<readonly [number, number]>>;
   /** The PR's still-open review threads (`LEVERET_PRIOR`), which the probe must not post again. */
   prior: string;
-  /** How many reports the host's own scan made: `ENGINE_LENS` runs only with one. Unknown: selection decides it. */
-  engineReports?: number;
+  /** How many reports the host's own scan made: `ENGINE_LENS` runs only with one. */
+  engineReports: number;
   /** The host's selection facts (`selectionFacts`), logged with the selection; without them `ALWAYS_RUN` is the floor. */
   selectionFacts?: SelectionFacts;
   /** On a later push, the last review's findings (`LEVERET_PREVIOUS`, #104 section 2). */
@@ -1224,8 +1224,8 @@ export async function runLenses(options: LensOptions): Promise<LensResult> {
   // The host's fixed rules (#180) decide first; the session decides only the rest, and runs only when some are left.
   // A lens owning an open finding runs, to judge the fix and what it brought; a fixed one was judged when it was open.
   const forced = [...new Set([...options.selectionFacts?.forced ?? ALWAYS_RUN, ...previous.filter((item) => item.state === "open").flatMap((item) => item.lenses)])];
-  const decided = new Map<string, LensDecision>(forced.filter((lens) => names.includes(lens)).map((lens) => [lens, { lens, run: true, reason: "always runs on this change" }]));
-  if (options.engineReports !== undefined && !decided.has(ENGINE_LENS)) {
+  const decided = new Map<string, LensDecision>(forced.map((lens) => [lens, { lens, run: true, reason: "always runs on this change" }]));
+  if (!decided.has(ENGINE_LENS)) {
     decided.set(ENGINE_LENS, options.engineReports > 0
       ? { lens: ENGINE_LENS, run: true, reason: `the engines made ${options.engineReports} reports` }
       : { lens: ENGINE_LENS, run: false, reason: "the engines made no reports" });
@@ -1233,7 +1233,7 @@ export async function runLenses(options: LensOptions): Promise<LensResult> {
   const undecided = set.lenses.filter((lens) => !decided.has(lens.name));
   // the host's decisions stand whatever the session says of those lenses
   const withDecided = (items: readonly LensDecision[]) => names.map((lens) => decided.get(lens) ?? items.find((item) => item.lens === lens)!);
-  const selectionSubmission = zodPhaseSubmission(selectionSchema, (value) => withDecided(parseSelection(value, names, [])));
+  const selectionSubmission = zodPhaseSubmission(selectionSchema, (value) => withDecided(parseSelection(value, names)));
   let chosen: LensDecision[] | undefined;
   let selectionError: string | undefined;
   if (undecided.length === 0) chosen = withDecided([]);
@@ -1251,7 +1251,7 @@ export async function runLenses(options: LensOptions): Promise<LensResult> {
       await options.release("select");
     }
   }
-  const decisions = chosen ?? withDecided(names.map((lens) => ({ lens, run: true, reason: "selection failed: every lens runs" })));
+  const decisions = chosen ?? withDecided(names.map((lens) => ({ lens, run: true, reason: "selection failed: every undecided lens runs" })));
   const selection: LensResult["selection"] = {
     route: served("select", "select"),
     web: options.web("select"),

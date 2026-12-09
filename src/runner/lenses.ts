@@ -301,11 +301,11 @@ export const selectionSchema = z.object({
 export interface LensDecision { lens: string; run: boolean; reason: string }
 
 /**
- * Selection errs toward running: a lens runs unless the selection skips it with a reason, and never when it is
- * `forced`. A lens the selection leaves out runs too. Only a selection naming an unknown lens, or one twice, is
- * refused.
+ * Selection errs toward running: a lens runs unless the selection skips it with a reason. A lens the selection leaves
+ * out runs too. Only a selection naming an unknown lens, or one twice, is refused. The host's own decisions (forced
+ * lenses and the rest of its rules) are laid over the result by the runner.
  */
-export function parseSelection(value: unknown, names: readonly string[], forced: readonly string[]): LensDecision[] {
+export function parseSelection(value: unknown, names: readonly string[]): LensDecision[] {
   const { lenses } = selectionSchema.parse(value);
   const given = lenses.map((item) => item.lens);
   const gaps = [
@@ -316,21 +316,18 @@ export function parseSelection(value: unknown, names: readonly string[], forced:
   return names.map((lens) => {
     const item = lenses.find((entry) => entry.lens === lens);
     const reason = item?.reason?.trim();
-    if (item?.decision === "skip" && reason && !forced.includes(lens)) return { lens, run: false, reason };
+    if (item?.decision === "skip" && reason) return { lens, run: false, reason };
     return {
       lens,
       run: true,
-      reason: !item ? "not mentioned by selection"
-        : item.decision === "run" ? reason || "selected"
-        : forced.includes(lens) ? "always runs on this change"
-        : "skipped without a reason",
+      reason: !item ? "not mentioned by selection" : item.decision === "run" ? reason || "selected" : "skipped without a reason",
     };
   });
 }
 
 /** A lens file's "What correct means" paragraph, all selection reads of it (SELECT.md); the whole file when it has none. */
 export function whatCorrectMeans(text: string): string {
-  return /^\*\*What correct means\.\*\*[^]*?(?=\n\s*\n|\n#|$)/m.exec(text)?.[0] ?? text;
+  return text.split(/\n\s*\n/).find((paragraph) => paragraph.startsWith("**What correct means.**")) ?? text;
 }
 
 /** The selection's role: the method and the lenses the host's rules left to it, each by what it checks. */
