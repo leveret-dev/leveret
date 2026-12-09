@@ -1521,6 +1521,10 @@ describe("runReview with a scripted harness", () => {
     expect(new Set(scouts.values())).toEqual(new Set(["scout-model"]));
     expect(lensPrompts.get("security")).toContain("## Pre-walk file\n\n> Pre-walk by a quick scout. Not complete, possibly wrong, and no limit on where the reviewer looks.\n\n- src/app.js: read it for security");
     expect(lensPrompts.get("cleanup")).not.toContain("## Pre-walk file");
+    // the small diff of the targets is in the brief; reading material is not
+    expect(lensPrompts.get("security")).toContain("Its whole patch is below");
+    expect(lensPrompts.get("security")).toMatch(/^diff --git a\/src\/app\.js b\/src\/app\.js$/m);
+    expect(lensPrompts.get("security")).not.toContain('+{"a":1}');
     // one container for selection, per scout and per lens, plus the verifier's (which the probe shares: same web setting) and the
     // merge's (web on, unlike the verifier); each lens's was gone before the merge, and all are gone now
     expect(fake.runs).toHaveLength(2 * selected.length + 3);

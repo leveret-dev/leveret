@@ -125,6 +125,27 @@ describe("change evidence", () => {
     } finally {
       writeFileSync(objectPath, object);
     }
+    // the failure was not kept: with the object back, the patch is served
+    const retried = await evidence.retrieve({ kind: "patch", paths: ["fail.txt"], context: 0 });
+    expect(retried).toMatchObject({ complete: true, returned: [expect.objectContaining({ path: "fail.txt" })] });
+  });
+
+  it("computes each file's patch once per context and serves later pages and filters from it", async () => {
+    const file = evidence.manifest.files.find((item) => item.path === "unicodé.txt")!;
+    const first = await evidence.retrieve({ kind: "patch", paths: ["unicodé.txt"], context: 5 });
+    const objectPath = join(repo, ".git", "objects", file.new.oid!.slice(0, 2), file.new.oid!.slice(2));
+    const object = readFileSync(objectPath);
+    unlinkSync(objectPath);
+    try {
+      // git could not produce it now: these come from the first computation
+      expect(await evidence.retrieve({ kind: "patch", paths: ["unicodé.txt"], context: 5 })).toEqual(first);
+      const page = await evidence.retrieve({ kind: "patch", paths: ["unicodé.txt"], context: 5, byteBudget: 8 });
+      expect(page).toMatchObject({ errors: [], returned: [expect.objectContaining({ byteStart: 0, byteEnd: 8 })] });
+      // another context is another patch
+      expect((await evidence.retrieve({ kind: "patch", paths: ["unicodé.txt"], context: 4 })).errors.join("\n")).toContain("unicodé.txt");
+    } finally {
+      writeFileSync(objectPath, object);
+    }
   });
 
   it("loads only an exact manifest outside the checkout and rejects stale or malformed identity", async () => {

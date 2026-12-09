@@ -515,7 +515,9 @@ function utf8End(buffer: Buffer, start: number, budget: number): number {
   return end;
 }
 
-async function retrievePatches(repo: string, manifest: ChangeManifest, request: PatchEvidenceRequest): Promise<PatchEvidenceResponse> {
+type FilePatch = (file: ChangeFile, context: number) => ReturnType<typeof filePatch>;
+
+async function retrievePatches(manifest: ChangeManifest, request: PatchEvidenceRequest, patchOf: FilePatch): Promise<PatchEvidenceResponse> {
   if (!Array.isArray(request.paths) || request.paths.length === 0) throw new Error("patch evidence requires at least one manifest path");
   if (new Set(request.paths).size !== request.paths.length) throw new Error("patch evidence paths must be unique");
   const context = request.context ?? DEFAULT_CONTEXT_LINES;
@@ -538,7 +540,7 @@ async function retrievePatches(repo: string, manifest: ChangeManifest, request: 
   let auditBytes = 0;
   for (const file of selected) {
     errors.push(...file.errors.map((error) => `${file.path}: ${error}`));
-    const result = await filePatch(repo, manifest, file, context);
+    const result = await patchOf(file, context);
     auditBytes += Buffer.byteLength(result.stdout);
     if (result.code !== 0 || result.truncated) {
       const error = gitError(`git diff ${JSON.stringify(file.path)}`, result);
@@ -611,6 +613,19 @@ async function retrievePatches(repo: string, manifest: ChangeManifest, request: 
 async function openLoadedEvidence(repo: string, manifest: ChangeManifest): Promise<ChangeEvidence> {
   await validateChangeManifestCheckout(repo, manifest);
   const canonicalRepo = await realpath(repo);
+  // The manifest pins base and head, so each file's patch is the same for the whole review: computed once per context.
+  const patches = new Map<string, ReturnType<typeof filePatch>>();
+  const patchOf: FilePatch = (file, context) => {
+    const key = JSON.stringify([file.path, context]);
+    let patch = patches.get(key);
+    if (!patch) {
+      patch = filePatch(canonicalRepo, manifest, file, context);
+      patches.set(key, patch);
+      // a failure may be transient: the next request runs git again
+      void patch.then((result) => { if (result.code !== 0 || result.truncated) patches.delete(key); }, () => patches.delete(key));
+    }
+    return patch;
+  };
   return {
     manifest,
     retrieve: async (request) => {
@@ -627,7 +642,7 @@ async function openLoadedEvidence(repo: string, manifest: ChangeManifest): Promi
           truncated: manifest.truncated, errors,
         };
       }
-      return retrievePatches(canonicalRepo, manifest, request);
+      return retrievePatches(manifest, request, patchOf);
     },
     auditPatch: async (context = 80) => {
       if (!Number.isSafeInteger(context) || context < 0) throw new Error("audit patch context must be a non-negative integer");
