@@ -17,7 +17,15 @@ const load = async (yaml: string, env: NodeJS.ProcessEnv = {}) => { await writeF
 
 describe("loadServerConfig", () => {
   it("treats a missing file as no configuration", async () => {
-    expect(await loadServerConfig(path, {})).toEqual({ path, sha256: null, env: {}, route: {}, routing: null });
+    expect(await loadServerConfig(path, {})).toEqual({ path, sha256: null, env: {}, route: {}, routing: null, autoReview: true });
+  });
+
+  it("defaults to automatic reviews and accepts an explicit opt-out", async () => {
+    const schema = "schema: leveret.server-config/v1\n";
+    expect((await load(schema)).autoReview).toBe(true);
+    expect((await load(`${schema}review: { auto: false }\n`)).autoReview).toBe(false);
+    expect((await load(`${schema}review: { auto: true }\n`)).autoReview).toBe(true);
+    await expect(load(`${schema}review: { auto: \"true\" }\n`)).rejects.toThrow("review.auto");
   });
 
   it("maps each setting onto the variable the App and runner read", async () => {
@@ -288,11 +296,11 @@ describe("configReloader", () => {
     });
     await writeFile(path, "schema: leveret.server-config/v1\nreview: { harness: codex, model: m, effort: low }\n");
     expect((await reloader.start()).route.effort).toBe("low");
-    await writeFile(path, "schema: leveret.server-config/v1\nreview: { harness: codex, model: m, effort: medium }\n");
-    expect((await reloader.reload()).route.effort).toBe("medium");
+    await writeFile(path, "schema: leveret.server-config/v1\nreview: { harness: codex, model: m, effort: medium, auto: false }\n");
+    expect(await reloader.reload()).toMatchObject({ route: { effort: "medium" }, autoReview: false });
     expect((await reloader.reload()).route.effort).toBe("medium");
     await writeFile(path, "schema: leveret.server-config/v1\nreview: { efort: high }\n");
-    expect((await reloader.reload()).route.effort).toBe("medium");
+    expect(await reloader.reload()).toMatchObject({ route: { effort: "medium" }, autoReview: false });
     expect(reloader.current.route.effort).toBe("medium");
     expect(events).toEqual(["loaded medium", "rejected (true) kept medium"]);
   });
@@ -310,7 +318,7 @@ describe("configReloader", () => {
   it("applies reloads in the order they were asked for, however long each read takes", async () => {
     // the first read is the slow one: run side by side, it would land last and put the older file back
     const reads = [200, 0];
-    const config = (effort: string, sha256: string) => ({ path, sha256, env: {}, route: { effort } as const, routing: null });
+    const config = (effort: string, sha256: string) => ({ path, sha256, autoReview: true, env: {}, route: { effort } as const, routing: null });
     const slowFirst = async () => {
       const [delay, effort] = reads.length === 2 ? [reads.shift()!, "low"] : [reads.shift()!, "high"];
       await new Promise((resolve) => setTimeout(resolve, delay));
