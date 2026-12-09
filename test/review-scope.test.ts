@@ -3,7 +3,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { prChange, reviewScope, scopeLifecycle, unchangedSinceReview } from "../src/review-scope.js";
+import { majorChangeScope, prChange, reviewScope, scopeLifecycle, unchangedSinceReview } from "../src/review-scope.js";
 import { findingSnapshot } from "../src/review-cache.js";
 
 // #135: a reviewed pull request is re-reviewed only on what its own change gained since the last reviewed head.
@@ -54,6 +54,59 @@ describe("reviewScope", () => {
     expect(scope.interdiff).toContain('### "b.ts" (changed)');
     expect(scope.interdiff).toContain("+fixed");
     expect(scope.interdiff).not.toContain("a.ts");
+  });
+
+  it("reviews the whole change again when a push changes more than half of its changed lines, and records the counts", async () => {
+    const base = git("rev-parse", "HEAD");
+    git("switch", "-q", "-c", "pr");
+    const old = await commit({ "a.ts": lines(40, { 3: "one", 5: "two", 7: "three", 9: "four" }) }, "pr");
+    // two of four edited lines changed again, exactly half: an incremental review
+    const small = await commit({ "a.ts": lines(40, { 3: "one", 5: "two", 7: "three again", 9: "four again" }) }, "small fix");
+    const incremental = await scopeOf(base, old, small, true);
+    expect(incremental).toMatchObject({ mode: "incremental", files: ["a.ts"], lines: { reviewed: 8, since_review: 4 } });
+    expect(majorChangeScope(incremental, await prChange(repo, base, small), base)).toBe(incremental);
+    // three of four, and a new file: the whole change again
+    const large = await commit({ "a.ts": lines(40, { 3: "1", 5: "2", 7: "3", 9: "four" }), "b.ts": lines(40, { 1: "new" }) }, "rewrite");
+    expect(majorChangeScope(await scopeOf(base, old, large, true), await prChange(repo, base, large), base)).toMatchObject({
+      mode: "full", from: base, files: ["a.ts", "b.ts"], interdiff: "", lines: { reviewed: 8, since_review: 8 },
+      reason: "the change since the last review (8 changed lines) is more than half of the reviewed change (8)",
+    });
+  });
+
+  it("counts a removed line that starts with -- as a changed line, not as a file header", async () => {
+    await commit({ "q.sql": "-- one\n-- two\nselect 1;\n" }, "sql");
+    const base = git("rev-parse", "HEAD");
+    git("switch", "-q", "-c", "pr");
+    const old = await commit({ "q.sql": "select 1;\n" }, "drop comments");
+    const head = await commit({ "q.sql": "select 2;\n" }, "change query");
+    expect((await scopeOf(base, old, head, true)).lines).toEqual({ reviewed: 2, since_review: 2 });
+  });
+
+  it("tells a removed line that reads like a file header from a header by the hunk it sits in", async () => {
+    await commit({ "q.sql": "-- a/foo\n-- b/foo\n-- c\n-- d\nselect 1;\n" }, "sql");
+    const base = git("rev-parse", "HEAD");
+    git("switch", "-q", "-c", "pr");
+    const old = await commit({ "q.sql": "select 1;\n" }, "drop comments");
+    // two of the four removals undone: an incremental review, on both the reviewed and the interdiff count
+    const head = await commit({ "q.sql": "-- a/foo\n-- b/foo\nselect 1;\n" }, "restore two");
+    expect(await scopeOf(base, old, head, true)).toMatchObject({ mode: "incremental", lines: { reviewed: 4, since_review: 2 } });
+  });
+
+  it("refuses to count an interdiff git did not finish", async () => {
+    const base = git("rev-parse", "HEAD");
+    git("switch", "-q", "-c", "pr");
+    const old = await commit({ "a.ts": lines(40, { 3: "changed" }) }, "pr");
+    const head = await commit({ "a.ts": lines(40, { 3: "changed again" }) }, "fix");
+    const change = await prChange(repo, base, head);
+    const reviewed = await prChange(repo, base, old);
+    const path = process.env.PATH;
+    // no git to run: a spawn failure (exit -1), whose empty output must not read as an empty interdiff
+    process.env.PATH = "";
+    try {
+      await expect(reviewScope(repo, base, head, change, { head: old, change: reviewed }, noFetch)).rejects.toThrow("git diff --no-index failed");
+    } finally {
+      process.env.PATH = path;
+    }
   });
 
   it("finds nothing to review after a rebase onto a moved base that leaves the change alone", async () => {
@@ -187,6 +240,8 @@ describe("reviewScope", () => {
     expect(scope.interdiff).toContain("(interdiff truncated at 262144 bytes)");
     expect(scope.interdiff).toContain('### Files past the interdiff size limit');
     expect(scope.interdiff).toContain('- "small.ts" (new to the pull request)');
+    // a file past the limit still counts toward a full review: its one line with the 4000 and the dropped one
+    expect(scope.lines).toEqual({ reviewed: 1, since_review: 4002 });
     // a file that left the pull request comes first, where the limit cannot crowd its removed change out
     expect(scope.interdiff.startsWith('### "zgone.ts" (no longer in the pull request)\n')).toBe(true);
     expect(scope.interdiff).toContain("-+gone");

@@ -17,8 +17,8 @@ import { engineIdentity, engineVersions } from "../engines/sandbox.js";
 import { projectFacts, type ProjectFacts } from "../project-facts.js";
 import { appAccess, fetchReviewThreads, makeApp, postComment, postReview, replyInThread, tokenAccess, updateComment, type GitHubAccess } from "./github.js";
 import { CONFIG_VARIABLES, configReloader, routingOverlay, runnerArgv, type LoadedConfig } from "./config.js";
-import { parsePriorThreads, resolvedReply, resolvedThreads, type PriorFinding } from "./incremental.js";
-import { prChange, reviewScope, scopeLifecycle, unchangedSinceReview, type PrChange, type ReviewScope } from "../review-scope.js";
+import { parsePreviousFindings, parsePriorThreads, resolvedReply, resolvedThreads, type PreviousFinding, type PriorFinding } from "./incremental.js";
+import { majorChangeScope, prChange, reviewScope, scopeLifecycle, unchangedSinceReview, type PrChange, type ReviewScope } from "../review-scope.js";
 import {
   convertManifestCode,
   loadCredentials,
@@ -247,8 +247,8 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
       try {
         change = await prChange(work, base, job.headSha);
         // a disabled cache is a cold run: the last review's record narrows nothing
-        scope = await reviewScope(work, base, job.headSha, change, cache.enabled ? lastCompleted : null, (sha) =>
-          mustRun("git", ["fetch", "--quiet", "origin", sha], work, { env: gitEnv, timeoutMs: APP_CHILD_TIMEOUT_MS }));
+        scope = majorChangeScope(await reviewScope(work, base, job.headSha, change, cache.enabled ? lastCompleted : null, (sha) =>
+          mustRun("git", ["fetch", "--quiet", "origin", sha], work, { env: gitEnv, timeoutMs: APP_CHILD_TIMEOUT_MS })), change, base);
       } catch (error) {
         log.warn("review scope failed; reviewing the whole change", { err: error });
         scope = { schema: "leveret.review-scope/v1", mode: "full", from: base, head: job.headSha, files: Object.keys(change ?? {}).sort(), interdiff: "", reason: "the change since the last review could not be worked out" };
@@ -417,6 +417,7 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
       let prior: PriorFinding[] = [];
       // threads resolved before this review: the verifier does not see them, but they close their cached findings
       let resolvedBefore: PriorFinding[] = [];
+      let previous: PreviousFinding[] = [];
       if (access && job.action !== "opened") {
         try {
           const threads = await fetchReviewThreads(access, job.repo, job.pr) as Parameters<typeof parsePriorThreads>[0];
@@ -426,6 +427,10 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
           if (prior.length > 0) {
             await writeFile(join(runnerWork, "prior.json"), JSON.stringify(prior, null, 1));
           }
+          // a review of what changed since the last one hands the lenses every earlier finding with its state (#104 section 2)
+          const found = scope.mode === "incremental" ? parsePreviousFindings(threads, botLogin) : [];
+          if (found.length > 0) await writeFile(join(runnerWork, "previous.json"), JSON.stringify(found, null, 1));
+          previous = found;
         } catch (err) {
           log.warn("prior-thread fetch failed; reviewing without incremental context", { err });
         }
@@ -478,6 +483,7 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
           LEVERET_GUIDANCE_SHA256: guidanceFile.sha256,
           LEVERET_REQUIRE_INDEXES: env.LEVERET_REQUIRE_INDEXES ?? "1",
           ...(prior.length > 0 ? { LEVERET_PRIOR: join(runnerWork, "prior.json") } : {}),
+          ...(previous.length > 0 ? { LEVERET_PREVIOUS: join(runnerWork, "previous.json") } : {}),
           ...(scope.mode === "incremental" ? { LEVERET_SCOPE: scopePath } : {}),
           ...(audit ? { LEVERET_TRACE_DIR: audit.partialDir, LEVERET_RUN_ID: runId, LEVERET_DATA: DATA_DIR } : {}),
         };

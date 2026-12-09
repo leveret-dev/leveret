@@ -3,7 +3,7 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { ALWAYS_RUN, CLAUDE_SECURITY_REVIEW, engineReportsText, LENS_NAMES, LENS_SET, lensBrief, lensFindings, lensRole, loadLensSet, parseMerge, parseProbe, parseSelection, PREWALK_NOTICE, prewalkList, probeSlices, type LensReport, type MergedEntry } from "../src/runner/lenses.js";
+import { ALWAYS_RUN, CLAUDE_SECURITY_REVIEW, engineReportsText, LENS_NAMES, LENS_SET, lensBrief, lensFindings, lensRole, loadLensSet, parseLensReport, parseMerge, parsePrevious, parseProbe, parseSelection, PREWALK_NOTICE, prewalkList, probeSlices, type LensReport, type MergedEntry, type PreviousFinding } from "../src/runner/lenses.js";
 import { loadModelRouting } from "../src/runner/experiment.js";
 import { ZERO_USAGE } from "../src/runner/harness.js";
 import { runLenses, type LensResult, type PhaseUsage } from "../src/runner/runner.js";
@@ -12,7 +12,7 @@ import type { AuditWriter } from "../src/audit.js";
 
 function lensDir(files: Record<string, string>): string {
   const dir = mkdtempSync(join(tmpdir(), "leveret-lenses-"));
-  for (const [name, text] of Object.entries({ "COMMON.md": "common", "SELECT.md": "select", "PREWALK.md": "prewalk", "MERGE.md": "merge", "PROBE.md": "probe", ...files })) writeFileSync(join(dir, name), text);
+  for (const [name, text] of Object.entries({ "COMMON.md": "common", "SELECT.md": "select", "PREWALK.md": "prewalk", "MERGE.md": "merge", "PROBE.md": "probe", "PREVIOUS.md": "previous", ...files })) writeFileSync(join(dir, name), text);
   return dir;
 }
 
@@ -30,7 +30,7 @@ describe("the lens set", () => {
     expect(set.lenses.map((lens) => lens.name)).toEqual(["architecture", "zeta"]);
     expect(set.merge).toBe("merge");
     expect(loadLensSet(lensDir({ "zeta.md": "changed", "architecture.md": "a" })).sha256).not.toBe(set.sha256);
-    for (const reserved of ["verifier", "select", "prewalk", "merge", "probe"]) expect(() => loadLensSet(lensDir({ [`${reserved}.md`]: "v" }))).toThrow(`invalid lens file name: ${reserved}.md`);
+    for (const reserved of ["verifier", "select", "prewalk", "merge", "probe", "previous"]) expect(() => loadLensSet(lensDir({ [`${reserved}.md`]: "v" }))).toThrow(`invalid lens file name: ${reserved}.md`);
     expect(() => loadLensSet(lensDir({ "Bad Name.md": "v" }))).toThrow("invalid lens file name");
     expect(() => loadLensSet(lensDir({}))).toThrow("no lens files");
   });
@@ -217,6 +217,9 @@ describe("merge and probe", () => {
       .toEqual([{ file: "src/a.ts", verdict: "considered-fine" }, { file: "src/b.ts", verdict: "not-examined", note: "not examined by the security lens" }]);
     // a file whose findings were all priced is not called fine
     expect(lensFindings(entries, [row("M1", "declinable", "src/b.ts"), row("M2", "disclosed", "src/a.ts"), row("M3", "confirmed", "src/a.ts", "Low")], hunks, ["src/a.ts", "src/b.ts"]).priced).toEqual(new Set(["src/b.ts"]));
+    // nor is a file whose only entry repeats a previous finding: that finding is still posted there
+    const repeat = { ...entry("M4", [{ lens: "security", candidate: "C2" }], "src/b.ts"), same_as: "P1" };
+    expect(lensFindings([...entries, repeat], [row("M1", "refuted"), row("M2", "refuted"), row("M3", "refuted")], hunks, ["src/a.ts", "src/b.ts"]).priced).toEqual(new Set(["src/b.ts"]));
   });
 });
 
@@ -277,5 +280,97 @@ describe("lens summary", () => {
     const outcome = (lens: string) => result.coverage.find((row) => row.lens === lens)!.outcome;
     expect(outcome("merge")).toMatch(/^21 entries from 1 candidates in \d+s; codex\/a at high effort; web on; 10 tokens$/);
     expect(outcome("probe")).toMatch(/^21 rows in 2 sessions, \d+s; codex\/a at high effort, codex\/b at high effort; web on; 20 tokens$/);
+  });
+});
+
+describe("re-review of a later push", () => {
+  const previous: PreviousFinding[] = [
+    { id: "P1", threadId: "T1", state: "open", path: "src/a.ts", line: 3, originalLine: 3, finding: "**[major]** off by one", lenses: ["local-logic"], replies: [{ author: "author", body: "will fix" }] },
+    { id: "P2", threadId: "T2", state: "fixed", path: "src/a.ts", line: 9, originalLine: 9, finding: "**[nit]** dead code", lenses: ["cleanup"], replies: [] },
+    { id: "P3", threadId: "T3", state: "rejected", path: "src/b.ts", line: 4, originalLine: 4, finding: "**[major]** injection", lenses: ["security"], replies: [{ author: "author", body: "the input is trusted" }] },
+  ];
+
+  it("reads the host's list, numbering it and keeping only known lenses", () => {
+    const { id: _id, ...host } = previous[0]!;
+    expect(parsePrevious([{ ...host, lenses: ["local-logic", "no-such-lens"] }], LENS_NAMES)).toEqual([previous[0]]);
+    expect(() => parsePrevious([{ ...host, state: "gone" }], LENS_NAMES)).toThrow();
+  });
+
+  it("takes one verdict per previous finding the lens owns, a fix verdict for a fix and a rejection verdict for a rejection", () => {
+    const report = (items: unknown[]) => ({ candidates: [], report: "r", previous: items });
+    const mine = [previous[0]!, previous[2]!];
+    const fixed = { id: "P1", verdict: "not fixed", evidence: "src/a.ts:3 still loops to <=" };
+    const holds = { id: "P3", verdict: "rejection holds", evidence: "only the CLI reaches it" };
+    expect(parseLensReport(report([fixed, holds]), mine).previous).toEqual([fixed, holds]);
+    expect(() => parseLensReport(report([fixed]), mine)).toThrow("no verdict for P3");
+    expect(() => parseLensReport(report([fixed, holds, { ...fixed, id: "P2" }]), mine)).toThrow("P2 is not one of your previous findings");
+    expect(() => parseLensReport(report([fixed, fixed, holds]), mine)).toThrow("P1 judged twice");
+    expect(() => parseLensReport(report([{ ...fixed, verdict: "rejection holds" }, holds]), mine)).toThrow("P1 needs a fix verdict");
+    expect(() => parseLensReport(report([fixed, { ...holds, verdict: "fixed" }]), mine)).toThrow("P3 needs a rejection verdict");
+    // a lens owning none returns none
+    expect(parseLensReport({ candidates: [], report: "r" }).previous).toBeUndefined();
+  });
+
+  it("lets the merge mark a repeat, and reopen only a fixed or rejected finding", () => {
+    const reports = new Map<string, LensReport>([["security", { candidates: [candidate("C1")], report: "r" }]]);
+    const sameAs = (fields: Partial<MergedEntry>) => ({ entries: [{ ...entry("M1", [{ lens: "security", candidate: "C1" }]), ...fields }] });
+    expect(parseMerge(sameAs({ same_as: "P1" }), reports, previous)[0]).toMatchObject({ same_as: "P1" });
+    expect(parseMerge(sameAs({ same_as: "P3", reopened: true }), reports, previous)[0]).toMatchObject({ reopened: true });
+    expect(() => parseMerge(sameAs({ same_as: "P9" }), reports, previous)).toThrow("M1 is the same as unknown P9");
+    expect(() => parseMerge(sameAs({ same_as: "P1", reopened: true }), reports, previous)).toThrow("M1 reopens P1, which is still open");
+    expect(() => parseMerge(sameAs({ reopened: true }), reports, previous)).toThrow("M1 is reopened without same_as");
+  });
+
+  it("forces the lenses of open findings, briefs each lens on its own, keeps repeats from the probe, and publishes a reopened finding as such", async () => {
+    const prompts = new Map<string, string>();
+    const probed: string[] = [];
+    const facts: SelectionFacts = { labels: { "src/a.ts": "uncertain" }, readingMaterial: [], binary: [], attributeChanges: [], attributeFiles: [], forced: ["claims-vs-code", "project-rules"] };
+    const result = await runLenses({
+      brief: "b", selectionBrief: "b", tools: [], engineTools: [], scheduler: { id: "serial/v1", concurrency_bound: 1 }, usage: [],
+      route: () => ({ harness: "codex", model: "a", effort: "low" }),
+      web: () => ({ web: "on", source: "default" }),
+      run: async (phase, _agent, extra) => {
+        prompts.set(phase, extra.prompt);
+        if (phase === "select") return extra.submission!.parse({ lenses: LENS_NAMES.map((lens) => ({ lens, decision: "skip", reason: "not touched" })) });
+        if (phase.startsWith("prewalk-")) throw new Error("no scout");
+        if (phase === "lens-local-logic") {
+          return extra.submission!.parse({ candidates: [candidate("C1"), candidate("C2")], report: "r", previous: [{ id: "P1", verdict: "not fixed", evidence: "still <=" }] });
+        }
+        if (phase.startsWith("lens-")) return extra.submission!.parse({ candidates: [], report: "r" });
+        if (phase === "merge") {
+          return extra.submission!.parse({ entries: [
+            { ...entry("M1", [{ lens: "local-logic", candidate: "C1" }]), same_as: "P1" },
+            { ...entry("M2", [{ lens: "local-logic", candidate: "C2" }]), same_as: "P3", reopened: true },
+          ] });
+        }
+        probed.push(phase);
+        return [{ id: "M2", verdict: "confirmed", impact: "High", reach: "default", file: "src/a.ts", line: 3, title: "injection", evidence: "e" }];
+      },
+      release: async () => {},
+      changedFiles: ["src/a.ts"],
+      hunks: new Map([["src/a.ts", [[1, 9]]]]),
+      prior: "",
+      selectionFacts: facts,
+      previous,
+    });
+    // the open finding's lens runs; the fixed and rejected ones' do not
+    expect(result.runs.map((run) => run.lens)).toEqual(["claims-vs-code", "local-logic", "project-rules"]);
+    expect(result.selection.decisions.find((decision) => decision.lens === "local-logic")).toMatchObject({ run: true });
+    expect(prompts.get("lens-local-logic")).toContain(LENS_SET.previous);
+    expect(prompts.get("lens-local-logic")).toContain('"id": "P1"');
+    expect(prompts.get("lens-local-logic")).not.toContain('"id": "P3"');
+    expect(prompts.get("lens-claims-vs-code")).not.toContain(LENS_SET.previous);
+    expect(prompts.get("merge")).toContain('"id": "P3"');
+    // the merge gets no replies: the lenses judged them
+    expect(prompts.get("merge")).not.toContain("will fix");
+    // the repeat of the open finding is not probed again
+    expect(probed).toEqual(["probe-M2-M2"]);
+    expect(prompts.get("probe-M2-M2")).not.toContain("title M1");
+    expect(result.findings.report.map((item) => item.title)).toEqual(["Reopened: injection"]);
+    // the record keeps no thread text
+    expect(result.previous).toEqual({
+      findings: previous.map(({ id, threadId, state, lenses }) => ({ id, threadId, state, lenses })),
+      verdicts: [{ lens: "local-logic", threadId: "T1", state: "open", id: "P1", verdict: "not fixed", evidence: "still <=" }],
+    });
   });
 });

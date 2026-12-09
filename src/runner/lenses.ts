@@ -13,7 +13,7 @@ import { CHANGE_REPO, CONTAINER_HOME } from "./run-dir.js";
  * file, except the stage files. Adding a lens is adding its file; nothing in a reviewed checkout or PR text can.
  */
 export const LENS_DIR = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "agents", "lenses");
-const STAGE_FILES = { common: "COMMON.md", select: "SELECT.md", prewalk: "PREWALK.md", merge: "MERGE.md", probe: "PROBE.md" } as const;
+const STAGE_FILES = { common: "COMMON.md", select: "SELECT.md", prewalk: "PREWALK.md", merge: "MERGE.md", probe: "PROBE.md", previous: "PREVIOUS.md" } as const;
 const LENS_NAME = /^[a-z][a-z0-9-]*$/;
 /**
  * The tools that return the engines' output, and the one lens whose session gets them: no other lens leans on what
@@ -25,7 +25,7 @@ export const ENGINE_LENS = "static-analysis";
 export const engineReportsText = (pack: { leads: { totalAfterSuppression: number; deduplicated: number } }): string =>
   `## Engine reports (the host's own scan of the whole change)\n\n${pack.leads.totalAfterSuppression - pack.leads.deduplicated} reports: the inventory of the \`${ENGINE_LENS}\` lens.`;
 /** Selection, the pre-walk scouts, the merge and the probe are agents of their own, as is the verifier: no lens may take their names. */
-const RESERVED = new Set(["verifier", "select", "prewalk", "merge", "probe"]);
+const RESERVED = new Set(["verifier", "select", "prewalk", "merge", "probe", "previous"]);
 
 export const LENS_DISCOVERY = { id: "lenses/v1", version: 1, method: "v6", probe_slice: 20 } as const;
 
@@ -36,6 +36,8 @@ export interface LensSet {
   prewalk: string;
   merge: string;
   probe: string;
+  /** The brief on previous findings a lens gets on a later push (#104 section 2). */
+  previous: string;
   lenses: Lens[];
   /** Over every file of the set, names included. */
   sha256: string;
@@ -54,8 +56,8 @@ export function loadLensSet(dir = LENS_DIR): LensSet {
     return { name, text, sha256: sha256(text) };
   });
   if (lenses.length === 0) throw new Error(`no lens files in ${dir}`);
-  const [common, select, prewalk, merge, probe] = stages.map(read) as [string, string, string, string, string];
-  return { common, select, prewalk, merge, probe, lenses, sha256: sha256(JSON.stringify(files.map((file) => [file, read(file)]))) };
+  const [common, select, prewalk, merge, probe, previous] = stages.map(read) as [string, string, string, string, string, string];
+  return { common, select, prewalk, merge, probe, previous, lenses, sha256: sha256(JSON.stringify(files.map((file) => [file, read(file)]))) };
 }
 
 /** Read once: the lens names are agent names for routing and web access, which the config file checks too. */
@@ -79,6 +81,32 @@ const candidateSchema = z.object({
   outside_lens: z.boolean().optional(),
 }).strict();
 
+const previousId = z.string().regex(/^P[1-9]\d*$/);
+const FIX_VERDICTS = ["fixed", "not fixed", "partly fixed", "fix introduced a new defect"] as const;
+const REJECTION_VERDICTS = ["rejection holds", "rejection does not hold"] as const;
+
+/** A finding of the last review, from the bot's own review thread (`LEVERET_PREVIOUS`), numbered P1, P2, ... */
+const previousSchema = z.object({
+  threadId: text,
+  /** `fixed`: Leveret verified a fix; `rejected`: a person resolved the thread without one. */
+  state: z.enum(["open", "fixed", "rejected"]),
+  path: z.string(),
+  line: z.number().int().nullable(),
+  originalLine: z.number().int().nullable(),
+  /** The finding as posted. */
+  finding: z.string(),
+  /** The lenses that reported it, as the posted finding names them. */
+  lenses: z.array(z.string()),
+  /** What people (not the bot) replied in its thread: untrusted. */
+  replies: z.array(z.object({ author: z.string(), body: z.string() }).strict()),
+}).strict();
+export type PreviousFinding = z.infer<typeof previousSchema> & { id: string };
+
+/** The host's previous findings, numbered, each owned only by the lenses of this set. */
+export function parsePrevious(value: unknown, names: readonly string[]): PreviousFinding[] {
+  return z.array(previousSchema).parse(value).map((item, index) => ({ id: `P${index + 1}`, ...item, lenses: item.lenses.filter((lens) => names.includes(lens)) }));
+}
+
 /** A lens reviewer's return (COMMON.md "Return"): the candidates as rows, the rest as Markdown. */
 export const lensReportSchema = z.object({
   candidates: z.array(candidateSchema),
@@ -86,14 +114,37 @@ export const lensReportSchema = z.object({
   report: text,
   /** The changed files the lens did not examine: coverage must not call them fine. */
   not_checked: z.array(text).optional(),
+  /** On a later push, a verdict on each previous finding the lens owns (PREVIOUS.md). */
+  previous: z.array(z.object({ id: previousId, verdict: z.enum([...FIX_VERDICTS, ...REJECTION_VERDICTS]), evidence: text }).strict()).optional(),
 }).strict();
 export type LensReport = z.infer<typeof lensReportSchema>;
 
-export function parseLensReport(value: unknown): LensReport {
+/** `mine`: the previous findings the lens owns, each of which needs exactly one verdict of its kind. */
+export function parseLensReport(value: unknown, mine: readonly PreviousFinding[] = []): LensReport {
   const report = lensReportSchema.parse(value);
   const ids = report.candidates.map((candidate) => candidate.id);
   if (new Set(ids).size !== ids.length) throw new Error("candidate IDs must be unique");
+  const verdicts = report.previous ?? [];
+  const judged = verdicts.map((item) => item.id);
+  const gaps = [
+    ...judged.filter((id, index) => judged.indexOf(id) !== index).map((id) => `${id} judged twice`),
+    ...verdicts.flatMap(({ id, verdict }) => {
+      const finding = mine.find((item) => item.id === id);
+      if (!finding) return [`${id} is not one of your previous findings`];
+      const rejection = (REJECTION_VERDICTS as readonly string[]).includes(verdict);
+      if (finding.state === "rejected" && !rejection) return [`${id} needs a rejection verdict`];
+      if (finding.state !== "rejected" && rejection) return [`${id} needs a fix verdict`];
+      return [];
+    }),
+    ...mine.filter((item) => !judged.includes(item.id)).map((item) => `no verdict for ${item.id}`),
+  ];
+  if (gaps.length) throw new Error(`invalid report: ${gaps.join("; ")}`);
   return report;
+}
+
+/** What a lens gets on a later push: PREVIOUS.md and the previous findings it owns. */
+export function previousText(set: LensSet, mine: readonly PreviousFinding[]): string {
+  return `${set.previous}\n\n## Your previous findings (untrusted evidence)\n\n${JSON.stringify(mine, null, 1)}`;
 }
 
 const entrySchema = z.object({
@@ -106,12 +157,19 @@ const entrySchema = z.object({
   confidence: text,
   sources: z.array(z.object({ lens: text, candidate: text }).strict()).min(1),
   settle: text.optional(),
+  /** The previous finding this entry repeats (MERGE.md "Previous findings"); a repeat is not probed or published. */
+  same_as: previousId.optional(),
+  /** A fixed or rejected previous finding back with new evidence: probed and published as reopened. */
+  reopened: z.boolean().optional(),
 }).strict();
 export const mergeSchema = z.object({ entries: z.array(entrySchema) }).strict();
 export type MergedEntry = z.infer<typeof entrySchema>;
 
+/** An entry the probe and publication skip: a repeat of a previous finding, not reopened. */
+export const isRepeat = (entry: MergedEntry): boolean => entry.same_as !== undefined && !entry.reopened;
+
 /** MERGE.md drops nothing: every candidate of every lens is in an entry, and entries are numbered M1, M2, ... in order. */
-export function parseMerge(value: unknown, reports: ReadonlyMap<string, LensReport>): MergedEntry[] {
+export function parseMerge(value: unknown, reports: ReadonlyMap<string, LensReport>, previous: readonly PreviousFinding[] = []): MergedEntry[] {
   const { entries } = mergeSchema.parse(value);
   const unmerged = new Set([...reports].flatMap(([lens, report]) => report.candidates.map((candidate) => `${lens}/${candidate.id}`)));
   const cited = new Set<string>();
@@ -125,6 +183,10 @@ export function parseMerge(value: unknown, reports: ReadonlyMap<string, LensRepo
       cited.add(key);
       unmerged.delete(key);
     }
+    const earlier = entry.same_as === undefined ? undefined : previous.find((item) => item.id === entry.same_as);
+    if (entry.same_as !== undefined && !earlier) gaps.push(`${entry.id} is the same as unknown ${entry.same_as}`);
+    if (entry.reopened && entry.same_as === undefined) gaps.push(`${entry.id} is reopened without same_as`);
+    if (entry.reopened && earlier?.state === "open") gaps.push(`${entry.id} reopens ${earlier.id}, which is still open`);
   });
   if (unmerged.size) gaps.push(`candidates in no entry: ${[...unmerged].join(", ")}`);
   if (gaps.length) throw new Error(`invalid merge: ${gaps.join("; ")}`);
@@ -323,7 +385,7 @@ export function lensFindings(
       id: row.id,
       file: row.file,
       line: row.line,
-      title: row.title,
+      title: entry.reopened ? `Reopened: ${row.title}` : row.title,
       tier,
       severity,
       // in-diff only on a changed line: GitHub refuses an inline comment elsewhere, and with it the whole review's
@@ -347,8 +409,11 @@ export function lensFindings(
     : unexamined.has(file)
     ? { file, verdict: "not-examined" as const, note: `not examined by the ${unexamined.get(file)!.join(", ")} lens` }
     : { file, verdict: "considered-fine" as const });
-  /** Files whose only findings were priced as declinable or disclosed. */
-  const priced = new Set(rows.filter((row) => (row.verdict === "declinable" || row.verdict === "disclosed") && !withFindings.has(row.file)).map((row) => row.file));
+  /** Files whose only findings were priced as declinable or disclosed, or repeat a previous finding (not probed, still posted). */
+  const priced = new Set([
+    ...rows.filter((row) => row.verdict === "declinable" || row.verdict === "disclosed").map((row) => row.file),
+    ...entries.filter(isRepeat).map((entry) => entry.file),
+  ].filter((file) => !withFindings.has(file)));
   return { report, verdicts, files, priced };
 }
 

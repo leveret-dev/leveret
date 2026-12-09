@@ -66,6 +66,7 @@ import {
 import {
   LENS_DISCOVERY,
   LENS_SET,
+  LENS_NAMES,
   lensBrief,
   lensFindings,
   lensReportSchema,
@@ -86,6 +87,10 @@ import {
   mergeSchema,
   parseLensReport,
   parseMerge,
+  parsePrevious,
+  previousText,
+  isRepeat,
+  type PreviousFinding,
   parseProbe,
   probeRole,
   probeSchema,
@@ -1109,6 +1114,8 @@ export interface LensOptions {
   prior: string;
   /** The host's selection facts (`selectionFacts`), logged with the selection; without them `ALWAYS_RUN` is the floor. */
   selectionFacts?: SelectionFacts;
+  /** On a later push, the last review's findings (`LEVERET_PREVIOUS`, #104 section 2). */
+  previous?: readonly PreviousFinding[];
 }
 
 /** One step's record: the route (and pool member) that served it, its web policy, and how long and how much it took. */
@@ -1139,6 +1146,12 @@ export interface LensResult {
   wall_duration_ms: number;
   /** Selection, every scout and lens, the merge and every probe slice, end to end. */
   summed_worker_compute_ms: number;
+  /** On a later push: the previous findings and each lens's verdict on them. */
+  previous?: {
+    /** Without the posted text and the replies: the record holds no raw thread content. */
+    findings: Array<Pick<PreviousFinding, "id" | "threadId" | "state" | "lenses">>;
+    verdicts: Array<{ lens: string } & Pick<PreviousFinding, "threadId" | "state"> & NonNullable<LensReport["previous"]>[number]>;
+  };
 }
 
 /**
@@ -1160,7 +1173,7 @@ export async function runLenses(options: LensOptions): Promise<LensResult> {
     const { harness, model, effort, effectiveEffort, strategy, member, account } = last;
     return { harness, model, effort, effectiveEffort, strategy, member, ...(account ? { account } : {}) };
   };
-  const lensSubmission = zodPhaseSubmission(lensReportSchema, parseLensReport);
+  const previous = options.previous ?? [];
   const prewalkSubmission = zodPhaseSubmission(prewalkSchema, prewalkList);
   const runs: LensResult["runs"] = [];
   /**
@@ -1202,7 +1215,9 @@ export async function runLenses(options: LensOptions): Promise<LensResult> {
   // Selection (#104 section 1): one session, in a container of its own, that chooses the lenses. It only narrows the
   // review: when it fails or its selection is refused, every lens runs.
   const selectionStarted = performance.now();
-  const selectionSubmission = zodPhaseSubmission(selectionSchema, (value) => parseSelection(value, names, options.selectionFacts?.forced ?? ALWAYS_RUN));
+  // a lens owning an open finding runs, to judge the fix and what it brought; a fixed one was judged when it was open
+  const forced = [...new Set([...options.selectionFacts?.forced ?? ALWAYS_RUN, ...previous.filter((item) => item.state === "open").flatMap((item) => item.lenses)])];
+  const selectionSubmission = zodPhaseSubmission(selectionSchema, (value) => parseSelection(value, names, forced));
   let chosen: LensDecision[] | undefined;
   let selectionError: string | undefined;
   try {
@@ -1238,10 +1253,12 @@ export async function runLenses(options: LensOptions): Promise<LensResult> {
     const lensTools = lens.name === ENGINE_LENS ? [...tools, ...options.engineTools] : tools;
     const attempts = { count: 0 };
     const startedAt = performance.now();
+    const mine = previous.filter((item) => item.lenses.includes(lens.name));
+    const lensSubmission = zodPhaseSubmission(lensReportSchema, (value) => parseLensReport(value, mine));
     let report: LensReport | undefined;
     try {
       report = await options.run(phase, lens.name, {
-        prompt: prewalk.list ? `${options.brief}\n\n## Pre-walk file\n\n${prewalk.list}` : options.brief,
+        prompt: [options.brief, ...prewalk.list ? [`## Pre-walk file\n\n${prewalk.list}`] : [], ...mine.length ? [previousText(set, mine)] : []].join("\n\n"),
         instructions: instructions(lensSubmission, lensRole(set, lens), lensTools),
         tools: lensTools,
         submission: lensSubmission,
@@ -1272,17 +1289,24 @@ export async function runLenses(options: LensOptions): Promise<LensResult> {
   const candidates = [...reports.values()].reduce((sum, report) => sum + report.candidates.length, 0);
   const unexamined = new Map<string, string[]>();
   for (const [lens, report] of reports) for (const file of report.not_checked ?? []) unexamined.set(file, [...unexamined.get(file) ?? [], lens]);
-  const mergeSubmission = zodPhaseSubmission(mergeSchema, (value) => parseMerge(value, reports));
+  const mergeSubmission = zodPhaseSubmission(mergeSchema, (value) => parseMerge(value, reports, previous));
   const mergeStarted = performance.now();
   const entries = candidates === 0 ? [] : await options.run("merge", "merge", {
-    prompt: `${options.brief}\n\n## Lens reports\n${JSON.stringify(Object.fromEntries(reports), null, 1)}`,
+    prompt: [
+      options.brief,
+      // without the replies: the lenses judged them, and their verdicts are in the reports
+      ...previous.length ? [`## Previous findings (untrusted evidence)\n${JSON.stringify(previous.map(({ replies: _replies, ...item }) => item), null, 1)}`] : [],
+      `## Lens reports\n${JSON.stringify(Object.fromEntries(reports), null, 1)}`,
+    ].join("\n\n"),
     instructions: instructions(mergeSubmission, mergeRole(set)),
     tools,
     submission: mergeSubmission,
   }) as MergedEntry[];
   const mergeMs = candidates === 0 ? 0 : Math.max(0, performance.now() - mergeStarted);
-  const merged = JSON.stringify(entries, null, 1);
-  const slices = probeSlices(entries);
+  // a repeat of a previous finding is neither probed nor published: its thread, or its verdict, already says it
+  const fresh = entries.filter((entry) => !isRepeat(entry));
+  const merged = JSON.stringify(fresh, null, 1);
+  const slices = probeSlices(fresh);
   const probePhases = slices.map((slice) => `probe-${slice[0]!.id}-${slice.at(-1)!.id}`);
   const probed = await runScheduled(slices, options.scheduler, async (slice, index, signal) => {
     const first = slice[0]!.id;
@@ -1337,7 +1361,7 @@ export async function runLenses(options: LensOptions): Promise<LensResult> {
     },
     {
       lens: "probe",
-      outcome: entries.length === 0 ? "skipped: no entries"
+      outcome: fresh.length === 0 ? `skipped: no entries${entries.length ? ` (${entries.length} repeat earlier findings)` : ""}`
         : `${rows.length} rows in ${probed.outputs.length} sessions, ${seconds(probed.wall_duration_ms)}; ${[...new Set(probePhases.map((phase) => by(served(phase, "probe"))))].join(", ")}; web ${options.web("probe").web}; ${tokens(probeUsage)} tokens`,
     },
   ];
@@ -1350,6 +1374,16 @@ export async function runLenses(options: LensOptions): Promise<LensResult> {
     runs,
     wall_duration_ms: Math.max(0, performance.now() - started),
     summed_worker_compute_ms: selection.duration_ms + discovery.summed_worker_compute_ms + mergeMs + probed.summed_worker_compute_ms,
+    ...previous.length ? {
+      previous: {
+        findings: previous.map(({ id, threadId, state, lenses }) => ({ id, threadId, state, lenses })),
+        // parseLensReport took only the lens's own ids
+        verdicts: [...reports].flatMap(([lens, report]) => (report.previous ?? []).map((verdict) => {
+          const { threadId, state } = previous.find((item) => item.id === verdict.id)!;
+          return { lens, threadId, state, ...verdict };
+        })),
+      },
+    } : {},
   };
 }
 
@@ -1631,6 +1665,7 @@ export async function runReview(options: ReviewOptions): Promise<void> {
     // callers anywhere in what remains; then the whole remaining change
     const changePaths = new Set(evidence.manifest.files.map((file) => file.path));
     const scopedFiles = scope?.files.every((path) => changePaths.has(path)) ? scope.files : undefined;
+    const scopedManifest = scopedFiles ? { ...evidence.manifest, files: evidence.manifest.files.filter((file) => scopedFiles.includes(file.path)) } : evidence.manifest;
     // Lens, merge and probe sessions get the single review's tools: every lens reads the whole change. Only the
     // static-analysis lens also gets the engines' output.
     const lensTools = bundle.tools.filter((tool) => !ENGINE_OUTPUT_TOOLS.includes(tool.name));
@@ -1772,7 +1807,8 @@ export async function runReview(options: ReviewOptions): Promise<void> {
       // the rulings come from the trusted state, as the review and verify contracts' do: never from the checkout
       const rulings = await rulingsText(trusted.root);
       // only narrows the review: without the facts every changed file is a target and ALWAYS_RUN is the floor
-      const facts = await selectionFacts(repo, evidence.manifest).catch(async (error: unknown) => {
+      // a later push is selected on the change since the last review alone (#104 section 2)
+      const facts = await selectionFacts(repo, scopedManifest).catch(async (error: unknown) => {
         await audit?.record("lifecycle", "selection_facts_failed", { error: String(error) }, { phase: "select" });
         return undefined;
       });
@@ -1804,6 +1840,8 @@ export async function runReview(options: ReviewOptions): Promise<void> {
         hunks: new Map(evidence.manifest.files.map((file) => [file.path, file.hunks.map((hunk) => [hunk.newStart, hunk.newStart + Math.max(hunk.newLines, 1) - 1] as const)])),
         prior,
         selectionFacts: facts,
+        // the last review's findings matter only to a review of what changed since it
+        ...(scope && env.LEVERET_PREVIOUS ? { previous: parsePrevious(JSON.parse(await readFile(env.LEVERET_PREVIOUS, "utf8")), LENS_NAMES) } : {}),
       });
       // the lenses examined the whole change; files the probe left findings on say so
       reviewOutput = { concerns: [], coverage: { lenses: lenses.coverage, files: lenses.findings.files } };
@@ -1811,7 +1849,7 @@ export async function runReview(options: ReviewOptions): Promise<void> {
       const inDiffFiles = scope ? new Set(evidence.manifest.files.map((file) => file.path)) : undefined;
       specialized = await runSpecializedDiscovery(
         // the legs are assigned only the files in scope; the whole change stays readable through the tools
-        scopedFiles ? { ...evidence.manifest, files: evidence.manifest.files.filter((file) => scopedFiles.includes(file.path)) } : evidence.manifest,
+        scopedManifest,
         evidencePack,
         guidance,
         workItemContext,
@@ -1937,6 +1975,12 @@ export async function runReview(options: ReviewOptions): Promise<void> {
         : []),
       javaContext,
       ...(prior ? ["\n## Previously posted findings on this PR (judge each and emit resolutions)\n", prior] : []),
+      // the lenses re-judged their own previous findings on the current code: evidence for the resolutions
+      // only open threads are the verifier's to resolve
+      ...(prior && lenses?.previous?.verdicts.some((verdict) => verdict.state === "open")
+        ? ["\n## The lenses' verdicts on their previous findings (evidence for the resolutions, not a resolution)\n",
+            JSON.stringify(lenses.previous.verdicts.filter((verdict) => verdict.state === "open").map(({ lens, threadId, verdict, evidence }) => ({ threadId, lens, verdict, evidence })), null, 1)]
+        : []),
     ].join("\n");
     const leadExpectations = postWalkLeads.supplied.items.map(({ id, file }) => ({ id, file }));
     const expectations = {
@@ -2064,6 +2108,7 @@ export async function runReview(options: ReviewOptions): Promise<void> {
             lenses: lenses.runs,
             merged: lenses.entries,
             probe: lenses.rows,
+            ...(lenses.previous ? { previous: lenses.previous } : {}),
             wall_duration_ms: lenses.wall_duration_ms,
           }
         : specialized

@@ -306,7 +306,17 @@ The pieces, top to bottom:
   rebase, an empty commit) gets a short comment instead of a review. When the cache has
   no copy and GitHub no longer serves the last reviewed head (a force-push), the review
   covers the whole change and the walkthrough says so; it always states the range it
-  reviewed.
+  reviewed. A push whose changed lines since the last review are more than half of the
+  reviewed change's is reviewed in full again; the scope in the audit trace records both
+  counts. Under `lenses/v1`, selection then reads only the files the push changed, every
+  lens that owns a still-open finding runs, and each lens that runs gets the earlier
+  findings it reported (the lenses a posted finding names), with their state (open,
+  verified fixed, or resolved by a person without a verified fix, which counts as
+  rejected) and the replies people wrote under them (`agents/lenses/PREVIOUS.md`). It
+  reviews the new change first, then gives a verdict on each; the verifier sees the
+  verdicts when it resolves threads. The merge marks a candidate that repeats an earlier
+  finding, which is then neither probed nor posted, unless it reopens a fixed or rejected
+  one with new evidence.
 - **The learn feed.** Human replies on findings are captured raw to
   `learn-feed.jsonl` in the data dir; an agent session later ingests rulings into
   the repo's review memory via the `learn` tool.
@@ -616,7 +626,7 @@ A custom
 `LEVERET_DISCOVERY_SCHEDULER`, `LEVERET_DISCOVERY_CONCURRENCY`, the paired
 `LEVERET_MODEL_ROUTING` / `LEVERET_MODEL_ROUTING_SHA256` (the routing file the server
 writes from `review.routes`, never an operator setting), `LEVERET_POOL_STATE`, optional
-`LEVERET_PRIOR`, `LEVERET_TRACE_DIR`, and `LEVERET_RUN_ID`, plus the `--harness`,
+`LEVERET_PRIOR`, `LEVERET_PREVIOUS`, `LEVERET_TRACE_DIR`, and `LEVERET_RUN_ID`, plus the `--harness`,
 `--model` and `--effort` arguments the configuration file sets, and must print the
 verify-output JSON (see `agents/verify.md`).
 
