@@ -1,32 +1,12 @@
-# Filter stage, part 1: merge
+# Filter stage, part 2: same or different
 
-The lens reviewers reported every suspicion without proving any. You turn their reports into one ordered list
-of distinct findings. You judge nothing and drop nothing; the probe stage does that.
+Probed findings that sit at the same location reach you in pairs. For each pair, decide whether the two are the
+same problem: the same mechanism, which one fix resolves. You see only each finding's title and claim, and you
+judge from those alone.
 
-## Input
+- `same`: one defect, described twice. Publication keeps one of them, with both reporting lenses.
+- `different`: two problems that happen to share a location, or two that need different fixes. Both are
+  published.
 
-The review brief and the lens reports named in your task. Read each report's candidate list in full, and its
-inventory where you need it to understand a candidate.
-
-## Method
-
-1. **Merge.** Two candidates are the same finding when one fix would resolve both. Merge them into one entry
-   that keeps every reporting lens with its candidate id, the clearest scenario, and any detail only one of
-   them had. Candidates that share a location or a file and need different fixes stay separate: when in doubt,
-   do not merge. Test gaps merge per behaviour left unpinned, not per missing test case.
-2. **Order** the entries by what is lost if the finding is real and ignored, then by reach, then by how many
-   lenses reported it independently.
-
-## Return
-
-Write the list to the path named in your task: one entry per finding, numbered `M1`, `M2`, ... in order, each
-with a title, `file:line`, the scenario and consequence, reach, the lenses' own confidence, the reporting
-lenses with their candidate ids, and what each lens said would settle it. End with the counts: raw candidates
-and distinct entries.
-
-## Previous findings
-
-When your task lists previous findings (a later push to a pull request already reviewed), mark an entry that is
-the same defect as one of them with `same_as` and its id. Such an entry is a repeat and is not published again,
-unless the previous finding was `fixed` or `rejected` and the entry brings evidence the earlier verdict did not
-have: then also set `reopened`. An `open` finding is never reopened; its thread is still there.
+When you are unsure, answer `different`: a finding joined by mistake is lost, a pair kept apart only repeats a
+line.

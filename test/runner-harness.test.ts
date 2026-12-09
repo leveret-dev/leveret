@@ -1379,7 +1379,7 @@ describe("runReview with a scripted harness", () => {
     expect(configuration.usage.attempts.map((attempt: PhaseUsage) => attempt.model)).toEqual(["harness default (codex-0.173.0)", "harness default (codex-0.173.0)"]);
   });
 
-  it("runs lenses/v1: one session per lens in a container of its own, bounded, then merge and probe", async () => {
+  it("runs lenses/v1: one session per lens in a container of its own, bounded, then a probe per lens and the same/different check", async () => {
     // a lockfile both sides mark generated: reading material, not a target
     const { repo, base } = fixtureRepo({ base: { "package-lock.json": "{}\n" }, head: { "package-lock.json": "{\"a\":1}\n" } });
     const fake = fakeReviewContainer();
@@ -1432,27 +1432,30 @@ describe("runReview with a scripted harness", () => {
         for (let waited = 0; peak < 4 && waited < 3000; waited += 10) await new Promise((resolve) => setTimeout(resolve, 10));
         // and every lens takes a known time, so the sessions' sum is well above the wall time of four at once
         await new Promise((resolve) => setTimeout(resolve, 40));
+        // two lenses report one problem at one line, in different words
         const candidates = lens === "security" || lens === "local-logic"
-          ? [{ id: "C1", file: "src/app.js", line: 3, title: "Off by one", reach: "default", confidence: "sure", scenario: "items [1, 2]", consequence: "total 1, not 3", reasoning: "the bound stops one short" }]
+          ? [{ id: "C1", file: "src/app.js", line: 3, title: lens === "security" ? "Off by one" : "Loop stops one short", reach: "default", confidence: "sure", scenario: "items [1, 2]", consequence: "total 1, not 3", reasoning: "the bound stops one short" }]
           : [];
         const reply = await turn.call("leveret_submit_phase", { candidates, report: `inventory of ${lens}` });
         if (reply.isError) throw new Error(reply.text);
-      } else if (turn.prompt.includes("## Your entries: M1 to M1")) {
+      } else if (/^## Your candidates: the (\S+) lens's C1 to C1$/m.test(turn.prompt)) {
         stages.push("probe");
         stageModels.set("probe", `${turn.options.model} web ${turn.options.web ?? "on"}`);
-        probePrompt = turn.prompt;
+        probePrompts.set(/^## Your candidates: the (\S+) lens's/m.exec(turn.prompt)![1]!, turn.prompt);
         toolLists.set("probe", await turn.listTools());
-        const reply = await turn.call("leveret_submit_phase", { rows: [{ id: "M1", verdict: "confirmed", impact: "High", reach: "default", file: "src/app.js", line: 3, title: "Off by one", evidence: "read the loop bound" }] });
+        // the row inherits the candidate's location and title
+        const reply = await turn.call("leveret_submit_phase", { rows: [{ id: "C1", verdict: "confirmed", impact: "High", evidence: "read the loop bound" }] });
         if (reply.isError) throw new Error(reply.text);
-      } else if (turn.prompt.includes("## Lens reports")) {
+      } else if (turn.prompt.includes("## Pairs of findings at one location")) {
         stages.push("merge");
         stageModels.set("merge", `${turn.options.model} web ${turn.options.web ?? "on"}`);
         toolLists.set("merge", await turn.listTools());
+        mergePrompt = turn.prompt;
         lensRunsAtMerge = fake.runs.filter(existsSync);
-        // a merge that drops a candidate is refused, and the reviewer completes it
-        const first = await turn.call("leveret_submit_phase", { entries: [{ id: "M1", file: "src/app.js", line: 3, title: "Off by one", scenario: "items [1, 2]", consequence: "total 1, not 3", reach: "default", confidence: "sure", sources: [{ lens: "security", candidate: "C1" }] }] });
-        expect(first.text).toContain("candidates in no entry: local-logic/C1");
-        const reply = await turn.call("leveret_submit_phase", { entries: [{ id: "M1", file: "src/app.js", line: 3, title: "Off by one", scenario: "items [1, 2]", consequence: "total 1, not 3", reach: "default", confidence: "sure", sources: [{ lens: "security", candidate: "C1" }, { lens: "local-logic", candidate: "C1" }] }] });
+        // a check that leaves a pair unanswered is refused, and the reviewer completes it
+        const first = await turn.call("leveret_submit_phase", { answers: [] });
+        expect(first.text).toContain("no answer for pair 1");
+        const reply = await turn.call("leveret_submit_phase", { answers: [{ pair: 1, answer: "same" }] });
         if (reply.isError) throw new Error(reply.text);
       } else {
         stages.push("verify");
@@ -1465,7 +1468,8 @@ describe("runReview with a scripted harness", () => {
     const priorFile = join(scratch("leveret-prior-"), "prior.json");
     writeFileSync(priorFile, JSON.stringify([{ threadId: "T1", file: "src/app.js", line: 9, title: "Stale comment", replies: [{ author: "owner", body: "intended: see the caller" }], awaitingReply: true }]));
     let verifyPrompt = "";
-    let probePrompt = "";
+    let mergePrompt = "";
+    const probePrompts = new Map<string, string>();
     let output = "";
     await runReview({
       runtimeDir: scratch("leveret-runner-runtime-"),
@@ -1498,13 +1502,23 @@ describe("runReview with a scripted harness", () => {
     expect([...toolLists.keys()]).toEqual(expect.arrayContaining(["select", "prewalk-security", "merge", "probe"]));
     expect([...lensTurns.keys()].sort()).toEqual([...selected].sort());
     expect(peak).toBe(4);
-    expect(stages).toEqual(["merge", "probe", "verify"]);
+    expect(stages).toEqual(["probe", "probe", "merge", "verify"]);
     // the merge and the probe ran on their own routes; the probe took the verifier's web setting, the merge its own
     expect(Object.fromEntries(stageModels)).toEqual({ merge: "merge-model web on", probe: "probe-model web off" });
     expect(result.run_configuration.model_routing.routes).toMatchObject({ merge: { model: "merge-model" }, probe: { model: "probe-model" }, verifier: { model: "gpt-test" } });
     expect(result.run_configuration.web).toMatchObject({ merge: { web: "on", source: "env" }, probe: { web: "off", source: "env" } });
-    expect(result.coverage.lenses.find((lens: { lens: string }) => lens.lens === "merge").outcome).toMatch(/^1 entries from 2 candidates in \d+s; codex\/merge-model at low effort; web on; 1060 tokens$/);
-    expect(result.coverage.lenses.find((lens: { lens: string }) => lens.lens === "probe").outcome).toMatch(/^1 rows in 1 sessions, \d+s; codex\/probe-model at low effort; web off; 1060 tokens$/);
+    expect(result.coverage.lenses.find((lens: { lens: string }) => lens.lens === "merge").outcome).toMatch(/^1 of 1 same-location pairs judged one problem in \d+s; codex\/merge-model at low effort; 1060 tokens$/);
+    expect(result.coverage.lenses.find((lens: { lens: string }) => lens.lens === "probe").outcome).toMatch(/^2 rows from 2 candidates in 2 sessions, \d+s; codex\/probe-model at low effort; web off; 2120 tokens$/);
+    // each probe sees its own lens's candidates only, and no lens's inventory
+    const probePrompt = probePrompts.get("security")!;
+    expect(probePrompt).toContain('"title": "Off by one"');
+    expect(probePrompt).not.toContain("Loop stops one short");
+    expect(probePrompt).not.toContain("inventory of");
+    expect(probePrompts.get("local-logic")).not.toContain('"title": "Off by one"');
+    // the same/different check sees titles and claims, not the reasoning or the evidence
+    expect(mergePrompt).toContain("Loop stops one short");
+    expect(mergePrompt).not.toContain("the bound stops one short");
+    expect(mergePrompt).not.toContain("read the loop bound");
     // the probe, the lenses' publication gate, sees the open threads, so it does not post one of them again
     expect(probePrompt).toContain("## Already posted on this PR (open review threads)");
     expect(probePrompt).toContain('"threadId":"T1"');
@@ -1513,7 +1527,7 @@ describe("runReview with a scripted harness", () => {
     expect(verifyPrompt).toContain("intended: see the caller");
     // the verifier sees what the lenses already publish, so it can drop a lead for the same defect
     expect(verifyPrompt).toContain("## Findings the lens probe already confirmed");
-    expect(verifyPrompt).toMatch(/"id": "M1",\s*"file": "src\/app.js",\s*"line": 3,\s*"title": "Off by one"/);
+    expect(verifyPrompt).toMatch(/"id": "local-logic\/C1",\s*"file": "src\/app.js",\s*"line": 3,\s*"title": "Loop stops one short"/);
     // the security lens ran on its own route and without the web; the others on the default route, with it
     expect(lensTurns.get("security")).toEqual({ model: "sec-model", web: "off" });
     expect(lensTurns.get("local-logic")).toEqual({ model: "gpt-test", web: "on" });
@@ -1527,14 +1541,15 @@ describe("runReview with a scripted harness", () => {
     expect(lensPrompts.get("security")).toMatch(/^diff --git a\/src\/app\.js b\/src\/app\.js$/m);
     expect(lensPrompts.get("security")).not.toContain('+{"a":1}');
     // one container for selection, per scout and per lens, plus the verifier's (which the probe shares: same web setting) and the
-    // merge's (web on, unlike the verifier); each lens's was gone before the merge, and all are gone now
+    // merge's (web on, unlike the verifier); each lens's was gone before the merge, which only the probe's outlives, and all are gone now
     expect(fake.runs).toHaveLength(2 * selected.length + 3);
-    expect(lensRunsAtMerge).toHaveLength(1);
+    expect(lensRunsAtMerge).toHaveLength(2);
     expect(fake.runs.filter(existsSync)).toEqual([]);
-    expect(result.report).toEqual([expect.objectContaining({ id: "M1", file: "src/app.js", tier: "major", scope: "in-diff" })]);
-    expect(result.verdicts).toContainEqual({ id: "M1", grade: "actionable" });
+    // judged one problem: published once, with both lenses
+    expect(result.report).toEqual([expect.objectContaining({ id: "local-logic/C1", file: "src/app.js", tier: "major", scope: "in-diff", lenses: ["local-logic", "security"] })]);
+    expect(result.verdicts).toContainEqual({ id: "local-logic/C1", grade: "actionable" });
     const discovery = result.run_configuration.discovery;
-    expect(discovery).toMatchObject({ mode: "lenses/v1", scheduler: { id: "bounded-concurrent/v1", concurrency_bound: 4 }, merged: [{ id: "M1" }], probe: [{ id: "M1", verdict: "confirmed" }] });
+    expect(discovery).toMatchObject({ mode: "lenses/v1", scheduler: { id: "bounded-concurrent/v1", concurrency_bound: 4 }, probe: [{ id: "local-logic/C1", row: { verdict: "confirmed" } }, { id: "security/C1" }], combined: { pairs: [["local-logic/C1", "security/C1"]], same: ["local-logic/C1 security/C1"] } });
     expect(discovery.lenses).toHaveLength(selected.length);
     expect(discovery.selection).toMatchObject({ status: "completed", route: { model: "select-model" }, usage: { cachedInput: 900 } });
     expect(discovery.selection.decisions).toContainEqual({ lens: "cleanup", run: true, reason: "not mentioned by selection" });
@@ -1552,7 +1567,7 @@ describe("runReview with a scripted harness", () => {
     const discoveryRecord = result.run_configuration.discovery;
     const sessions = discoveryRecord.selection.duration_ms + discoveryRecord.lenses.reduce((sum: number, run: { duration_ms: number; prewalk: { duration_ms: number } }) => sum + run.duration_ms + run.prewalk.duration_ms, 0);
     expect(result.run_configuration.timings.summed_worker_compute_ms).toBeGreaterThanOrEqual(sessions);
-    expect(Object.keys(result.run_configuration.usage.phases)).toEqual(expect.arrayContaining(["select", "prewalk-security", "lens-security", "merge", "probe-M1-M1"]));
+    expect(Object.keys(result.run_configuration.usage.phases)).toEqual(expect.arrayContaining(["select", "prewalk-security", "lens-security", "merge", "probe-security-C1-C1"]));
   });
 
   it("gives the lenses the trusted rulings, and pins every lens's effective route in the run identity", async () => {

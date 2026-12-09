@@ -88,12 +88,9 @@ import {
   selectionRole,
   selectionSchema,
   type LensDecision,
-  mergeSchema,
   parseLensReport,
-  parseMerge,
   parsePrevious,
   previousText,
-  isRepeat,
   type PreviousFinding,
   parseProbe,
   probeRole,
@@ -101,8 +98,13 @@ import {
   probeSlices,
   type Lens,
   type LensReport,
-  type MergedEntry,
-  type ProbeRow,
+  type Probed,
+  combine,
+  parseSame,
+  probedRows,
+  published,
+  sameSchema,
+  sameText,
 } from "./lenses.js";
 import { selectionFacts, selectionFactsText, selectionLabelsText, type SelectionFacts } from "./selection-facts.js";
 import { accountVariables, PoolSelector, reviewPools, withoutLogins } from "./pools.js";
@@ -1145,13 +1147,15 @@ export interface LensRun extends StepRecord {
 export interface LensResult {
   /** `decided`: the host's rules decided every lens, so no session ran. */
   selection: StepRecord & { status: "completed" | "failed" | "decided"; decisions: LensDecision[]; facts?: SelectionFacts };
-  entries: MergedEntry[];
-  rows: ProbeRow[];
+  /** Every probe row, with its candidate's location filled in. */
+  rows: Probed[];
+  /** The same-location pairs the merge's same/different check judged, by finding ID, and those it called one problem (`pairKey`). */
+  combined: { pairs: string[][]; same: string[] };
   findings: ReturnType<typeof lensFindings>;
   coverage: Array<{ lens: string; outcome: string }>;
   runs: LensRun[];
   wall_duration_ms: number;
-  /** Selection, every scout and lens, the merge and every probe slice, end to end. */
+  /** Selection, every scout and lens, every probe slice and the same/different check, end to end. */
   summed_worker_compute_ms: number;
   /** On a later push: the previous findings and each lens's verdict on them. */
   previous?: {
@@ -1163,9 +1167,10 @@ export interface LensResult {
 
 /**
  * Lens discovery (`lenses/v1`, RUN.md of the lens research): one session per lens, each in a container of its own
- * that goes when the lens is done, at most `scheduler.concurrency_bound` at once; then one merge session and one
- * probe session per twenty merged entries, on the `merge` and `probe` routes. Any failed session fails the review: a
- * degraded run is never reported as complete.
+ * that goes when the lens is done, at most `scheduler.concurrency_bound` at once; then one probe session per twenty
+ * candidates of each lens, on the `probe` route, and, when findings share a location, one same/different check on
+ * the `merge` route. Any failed lens or probe session fails the review: a degraded run is never reported as complete;
+ * a failed check only keeps every finding apart.
  */
 export async function runLenses(options: LensOptions): Promise<LensResult> {
   const set = LENS_SET;
@@ -1309,50 +1314,51 @@ export async function runLenses(options: LensOptions): Promise<LensResult> {
   const candidates = [...reports.values()].reduce((sum, report) => sum + report.candidates.length, 0);
   const unexamined = new Map<string, string[]>();
   for (const [lens, report] of reports) for (const file of report.not_checked ?? []) unexamined.set(file, [...unexamined.get(file) ?? [], lens]);
-  const mergeSubmission = zodPhaseSubmission(mergeSchema, (value) => parseMerge(value, reports, previous));
-  const mergeStarted = performance.now();
-  const entries = candidates === 0 ? [] : await options.run("merge", "merge", {
-    prompt: [
-      options.brief,
-      // without the replies: the lenses judged them, and their verdicts are in the reports
-      ...previous.length ? [`## Previous findings (untrusted evidence)\n${JSON.stringify(previous.map(({ replies: _replies, ...item }) => item), null, 1)}`] : [],
-      `## Lens reports\n${JSON.stringify(Object.fromEntries(reports), null, 1)}`,
-    ].join("\n\n"),
-    instructions: instructions(mergeSubmission, mergeRole(set)),
-    tools,
-    submission: mergeSubmission,
-  }) as MergedEntry[];
-  const mergeMs = candidates === 0 ? 0 : Math.max(0, performance.now() - mergeStarted);
-  // a repeat of a previous finding is neither probed nor published: its thread, or its verdict, already says it
-  const fresh = entries.filter((entry) => !isRepeat(entry));
-  const merged = JSON.stringify(fresh, null, 1);
-  const slices = probeSlices(fresh);
-  const probePhases = slices.map((slice) => `probe-${slice[0]!.id}-${slice.at(-1)!.id}`);
-  const probed = await runScheduled(slices, options.scheduler, async (slice, index, signal) => {
-    const first = slice[0]!.id;
-    const last = slice.at(-1)!.id;
-    const cited = new Set(slice.flatMap((entry) => entry.sources.map((source) => source.lens)));
-    const submission = zodPhaseSubmission(probeSchema, (value) => parseProbe(value, slice));
+  // Each lens's candidates go to that lens's own probe, in slices (#178): a probe sees its lens's candidates and the
+  // evidence they cite, never another lens's, and the lens's inventory stays in the lens's session.
+  const work = [...reports].flatMap(([lens, report]) => probeSlices(report.candidates).map((slice) => ({ lens, slice })));
+  const probePhases = work.map(({ lens, slice }) => `probe-${lens}-${slice[0]!.id}-${slice.at(-1)!.id}`);
+  const probed = await runScheduled(work, options.scheduler, async ({ lens, slice }, index, signal) => {
+    const submission = zodPhaseSubmission(probeSchema, (value) => probedRows(lens, slice, parseProbe(value, slice, previous)));
     return await options.run(probePhases[index]!, "probe", {
       prompt: [
         options.brief,
-        "\n## Merged list\n",
-        merged,
-        `\n## Your entries: ${first} to ${last}\n`,
+        `\n## Your candidates: the ${lens} lens's ${slice[0]!.id} to ${slice.at(-1)!.id}\n`,
+        JSON.stringify(slice, null, 1),
         // the probe is the lenses' publication gate: a defect already posted in an open thread is not posted again
         ...(options.prior
-          ? ["## Already posted on this PR (open review threads)\n", "An entry that is the same defect as one of these threads, still present, gets the verdict `disclosed`, with evidence naming the thread's `threadId`.", options.prior]
+          ? ["\n## Already posted on this PR (open review threads)\n", "A candidate that is the same defect as one of these threads, still present, gets the verdict `disclosed`, with evidence naming the thread's `threadId`.", options.prior]
           : []),
-        "## Lens reports for detail\n",
-        JSON.stringify(Object.fromEntries([...reports].filter(([lens]) => cited.has(lens))), null, 1),
+        // without the replies: the lenses judged them, and their verdicts are in the reports
+        ...(previous.length ? [`\n## Previous findings (untrusted evidence)\n${JSON.stringify(previous.map(({ replies: _replies, ...item }) => item), null, 1)}`] : []),
       ].join("\n"),
       instructions: instructions(submission, probeRole(set)),
       tools,
       submission,
       signal,
-    }) as ProbeRow[];
+    }) as Probed[];
   });
   const rows = probed.outputs.flat();
+  // Combining, once: findings that share a location and are not one exact identity go to the same/different check,
+  // which sees titles and claims only. When it fails, every finding is kept: two findings join only on a `same`.
+  const { pairs } = combine(published(rows));
+  const sameSubmission = zodPhaseSubmission(sameSchema, (value) => parseSame(value, pairs));
+  const mergeStarted = performance.now();
+  let same: string[] = [];
+  let sameError: string | undefined;
+  if (pairs.length) {
+    try {
+      same = await options.run("merge", "merge", {
+        prompt: `## Pairs of findings at one location\n\n${sameText(pairs)}`,
+        instructions: instructions(sameSubmission, mergeRole(set)),
+        tools,
+        submission: sameSubmission,
+      }) as string[];
+    } catch (failure) {
+      sameError = String(failure);
+    }
+  }
+  const mergeMs = pairs.length ? Math.max(0, performance.now() - mergeStarted) : 0;
   const probeUsage = usageSummary(options.usage.filter((item) => probePhases.includes(item.phase))).total;
   const order = set.lenses.map((lens) => lens.name);
   runs.sort((a, b) => order.indexOf(a.lens) - order.indexOf(b.lens));
@@ -1377,21 +1383,22 @@ export async function runLenses(options: LensOptions): Promise<LensResult> {
       };
     }),
     {
-      lens: "merge",
-      outcome: candidates === 0 ? "skipped: no candidates"
-        : `${entries.length} entries from ${candidates} candidates in ${seconds(mergeMs)}; ${by(served("merge", "merge"))}; web ${options.web("merge").web}; ${tokens(total("merge"))} tokens`,
+      lens: "probe",
+      outcome: work.length === 0 ? "skipped: no candidates"
+        : `${rows.length} rows from ${candidates} candidates in ${probed.outputs.length} sessions, ${seconds(probed.wall_duration_ms)}; ${[...new Set(probePhases.map((phase) => by(served(phase, "probe"))))].join(", ")}; web ${options.web("probe").web}; ${tokens(probeUsage)} tokens`,
     },
     {
-      lens: "probe",
-      outcome: fresh.length === 0 ? `skipped: no entries${entries.length ? ` (${entries.length} repeat earlier findings)` : ""}`
-        : `${rows.length} rows in ${probed.outputs.length} sessions, ${seconds(probed.wall_duration_ms)}; ${[...new Set(probePhases.map((phase) => by(served(phase, "probe"))))].join(", ")}; web ${options.web("probe").web}; ${tokens(probeUsage)} tokens`,
+      lens: "merge",
+      outcome: pairs.length === 0 ? "skipped: no findings share a location"
+        : sameError ? `failed, so all ${pairs.length} same-location pairs were kept apart: ${sameError}`
+        : `${same.length} of ${pairs.length} same-location pairs judged one problem in ${seconds(mergeMs)}; ${by(served("merge", "merge"))}; ${tokens(total("merge"))} tokens`,
     },
   ];
   return {
     selection,
-    entries,
     rows,
-    findings: lensFindings(entries, rows, options.hunks, options.changedFiles, options.reviewedFiles, unexamined),
+    combined: { pairs: pairs.map(([a, b]) => [a.id, b.id]), same },
+    findings: lensFindings(rows, options.hunks, options.changedFiles, options.reviewedFiles, unexamined, new Set(same)),
     coverage,
     runs,
     wall_duration_ms: Math.max(0, performance.now() - started),
@@ -2139,8 +2146,8 @@ export async function runReview(options: ReviewOptions): Promise<void> {
             scheduler: runtime.discoveryScheduler,
             selection: lenses.selection,
             lenses: lenses.runs,
-            merged: lenses.entries,
-            probe: lenses.rows,
+            probe: lenses.rows.map(({ candidate: _candidate, ...row }) => row),
+            combined: lenses.combined,
             ...(lenses.previous ? { previous: lenses.previous } : {}),
             wall_duration_ms: lenses.wall_duration_ms,
           }
