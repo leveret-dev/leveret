@@ -41,6 +41,7 @@ describe("agent contracts", () => {
     // the blast radius is traced to judge the change, not to hunt defects in untouched code
     expect(text).toContain("find its callers and dependents");
     expect(text).toContain("do not search untouched code for defects of its own");
+    expect(text).not.toContain("copied pattern");
     expect(text).not.toContain("`leveret.scan`");
     expect(text).toContain("exclude scan, semantic-rule, mutation, and hunt");
     expect(text).toContain("`leveret.context`");

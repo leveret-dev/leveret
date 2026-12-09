@@ -1,7 +1,7 @@
-import { lensMarker, renderResolutions } from "./incremental.js";
+import { LENSES_SENTENCE, lensMarker, renderResolutions } from "./incremental.js";
 import type { Finding, ScanResult } from "../findings.js";
 import type { PostWalkLeadAccounting } from "../runner/post-walk-leads.js";
-import type { ReviewScope } from "../review-scope.js";
+import { majorChange, type ReviewScope } from "../review-scope.js";
 
 // Rendering the verify output + scan result into the published review: tier-grouped
 // inline comments and the what-was-checked walkthrough. Pure functions — the App's
@@ -61,18 +61,19 @@ const TIER_ORDER: Record<Tier, number> = { critical: 0, major: 1, minor: 2, nit:
 const byTier = (a: ReportItem, b: ReportItem) => TIER_ORDER[a.tier] - TIER_ORDER[b.tier];
 const LABEL: Record<Tier, string> = { critical: "🔴 **Critical**", major: "🟠 **Major**", minor: "🟡 **Minor**", nit: "⚪ **Nit**" };
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
-const LENSES = /\s*Lenses: ([a-z0-9-]+(?:, [a-z0-9-]+)*)\.\s*$/;
 /** The evidence without its trailing "Lenses: a, b." sentence, which only the lens marker carries now. */
-const visibleEvidence = (evidence: string) => evidence.replace(LENSES, "");
+const visibleEvidence = (evidence: string) => evidence.replace(LENSES_SENTENCE, "");
 /** Continuation lines of a list item, indented under it. */
 const indent = (text: string, by: number) => text.split("\n").map((line) => (line ? `${" ".repeat(by)}${line}` : "")).join("\n");
+/** Posted inline: actionable and on the diff. Everything else lives in the summary. */
+const inline = (r: ReportItem) => r.scope !== "out-of-diff" && r.tier !== "nit";
 const headline = (r: ReportItem) => `- ${LABEL[r.tier]} — \`${r.file}:${r.line}\`: ${r.title}`;
 const details = (summary: string, body: string[]) => ["<details>", `<summary>${summary}</summary>`, "", ...body, "", "</details>", ""];
 
 function scopeLine(scope: ReviewScope): string {
   const range = `\`${scope.from.slice(0, 7)}..${scope.head.slice(0, 7)}\``;
   if (scope.mode === "incremental") return `Reviewed ${range} (incremental · ${plural(scope.files.length, "file")} changed since last review).`;
-  if (scope.lines && scope.lines.since_review > scope.lines.reviewed / 2) {
+  if (majorChange(scope.lines)) {
     return `Reviewed ${range} (full re-review — over half of the PR changed since the last review).`;
   }
   return `Reviewed ${range} (full review · ${plural(scope.files.length, "file")}).`;
@@ -88,12 +89,15 @@ export function renderWalkthrough(
   // each finding appears in one section only
   const outOfDiff = all.filter((r) => r.scope === "out-of-diff");
   const nits = all.filter((r) => r.scope !== "out-of-diff" && r.tier === "nit");
-  const actionable = all.filter((r) => r.scope !== "out-of-diff" && r.tier !== "nit");
+  const actionable = all.filter(inline);
+  const outsideActionable = outOfDiff.filter((r) => r.tier !== "nit").length;
   const s: string[] = ["## 🐇 Leveret review", ""];
   if (scope) s.push(scopeLine(scope), "");
 
-  if (actionable.length === 0) s.push("✅ **No actionable findings.**", "");
-  else s.push(`### Actionable findings (${actionable.length})`, "", ...actionable.map(headline), "");
+  // an actionable finding outside the diff is collapsed, never hidden behind an all-clear
+  if (actionable.length > 0) s.push(`### Actionable findings (${actionable.length})`, "", ...actionable.map(headline), "");
+  else if (outsideActionable > 0) s.push(`**No actionable findings in the diff**; ${plural(outsideActionable, "actionable finding")} outside it, below.`, "");
+  else s.push("✅ **No actionable findings.**", "");
 
   const ledger = renderResolutions(v.resolutions ?? []);
   if (ledger) s.push(ledger, "");
@@ -112,8 +116,10 @@ export function renderWalkthrough(
       ...outOfDiff.flatMap((r) => [
         headline(r),
         `  - **Why it relates:** ${indent(r.correlation ?? "unstated", 4).trimStart()}`,
-        `  - **Details:** ${indent(visibleEvidence(r.evidence), 4).trimStart()}`,
-        ...(r.suggested_fix ? [`  - **Suggested fix:** ${indent(r.suggested_fix, 4).trimStart()}`] : []),
+        // block-valued text (a code fence) starts on its own line
+        "  - **Details:**",
+        indent(visibleEvidence(r.evidence), 4),
+        ...(r.suggested_fix ? ["  - **Suggested fix:**", indent(r.suggested_fix, 4)] : []),
       ]),
     ]));
   }
@@ -138,9 +144,14 @@ export function renderWalkthrough(
     filtered.push(`- \`${verdict.id}\`: ${verdict.grade}${verdict.reason ? ` — ${verdict.reason}` : ""}`);
   }
 
-  const body: string[] = ["#### Files reviewed", "| File | Result |", "| --- | --- |"];
-  for (const f of v.coverage.files) body.push(`| \`${f.file}\` | ${f.verdict}${f.note ? ` — ${f.note}` : ""} |`);
-  body.push("", "#### Static checks", "| Check | Status | Found | Kept |", "| --- | --- | --- | --- |");
+  const body: string[] = [];
+  // a deterministic-only review has no per-file verdicts
+  if (v.coverage.files.length > 0) {
+    body.push("#### Files reviewed", "| File | Result |", "| --- | --- |");
+    for (const f of v.coverage.files) body.push(`| \`${f.file}\` | ${f.verdict}${f.note ? ` — ${f.note}` : ""} |`);
+    body.push("");
+  }
+  body.push("#### Static checks", "| Check | Status | Found | Kept |", "| --- | --- | --- | --- |");
   for (const e of scan.engines) body.push(`| \`${e.engine}\` | ${e.status} | ${e.found ?? "—"} | ${e.kept ?? "—"} |`);
   if (scan.baseErrors.length > 0) {
     body.push("", "#### Warnings", ...scan.baseErrors.map((e) => `- \`${e.engine}\`: ${e.status}${e.detail ? ` — ${e.detail}` : ""}`));
@@ -161,7 +172,7 @@ export function renderWalkthrough(
   }
   body.push(`- Lenses: ${v.coverage.lenses.map((l) => `\`${l.lens}\` (${l.outcome})`).join(", ") || "none"}`);
   s.push(...details(
-    `Review details — ${plural(v.coverage.files.length, "file")} checked · ${plural(scan.engines.length, "static check")} · ${plural(filteredCount, "item")} filtered`,
+    `Review details — ${plural(v.coverage.files.filter((f) => f.verdict !== "not-examined").length, "file")} checked · ${plural(scan.engines.length, "static check")} · ${plural(filteredCount, "item")} filtered`,
     body,
   ));
   return s.join("\n").trimEnd();
@@ -177,10 +188,10 @@ export interface InlineComment {
  * are not worth a thread, so both live in the summary instead. */
 export function renderInline(v: VerifyOutput): InlineComment[] {
   return v.report
-    .filter((r) => r.scope !== "out-of-diff" && r.tier !== "nit")
+    .filter(inline)
     .sort(byTier)
     .map((r) => {
-      const lenses = LENSES.exec(r.evidence)?.[1]?.split(", ");
+      const lenses = LENSES_SENTENCE.exec(r.evidence)?.[1]!.split(", ");
       return {
         path: r.file,
         line: r.line,

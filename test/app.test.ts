@@ -204,7 +204,8 @@ describe("rendering", () => {
       "",
       "- 🟠 **Major** — `c.ts:9`: sibling copy of the fixed bug",
       "  - **Why it relates:** same pattern as the a.ts fix",
-      "  - **Details:** e3",
+      "  - **Details:**",
+      "    e3",
       "",
       "</details>",
       "",
@@ -218,7 +219,7 @@ describe("rendering", () => {
       "</details>",
       "",
       "<details>",
-      "<summary>Review details — 2 files checked · 2 static checks · 9 items filtered</summary>",
+      "<summary>Review details — 1 file checked · 2 static checks · 9 items filtered</summary>",
       "",
       "#### Files reviewed",
       "| File | Result |",
@@ -255,6 +256,14 @@ describe("rendering", () => {
     const md = renderWalkthrough({ ...layoutOutput, report: layoutOutput.report.filter((r) => r.id === "R4"), resolutions: [] }, scanResult);
     expect(md).toContain("## 🐇 Leveret review\n\n✅ **No actionable findings.**\n\n<details>\n<summary>Nits (1)</summary>");
     expect(md).not.toContain("### Actionable findings");
+    // without per-file verdicts (a deterministic-only review), no empty table
+    expect(renderWalkthrough({ ...layoutOutput, coverage: { ...layoutOutput.coverage, files: [] } }, scanResult)).not.toContain("#### Files reviewed");
+  });
+
+  it("never shows the all-clear while an actionable finding sits outside the diff", () => {
+    const md = renderWalkthrough({ ...layoutOutput, report: layoutOutput.report.filter((r) => r.id === "R3"), resolutions: [] }, scanResult);
+    expect(md).toContain("## 🐇 Leveret review\n\n**No actionable findings in the diff**; 1 actionable finding outside it, below.\n\n<details>");
+    expect(md).not.toContain("✅");
   });
 
   it("publishes runner capability degradation instead of hiding it in the raw artifact", () => {

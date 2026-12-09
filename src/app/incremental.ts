@@ -187,12 +187,15 @@ export function resolvedThreads(open: PriorFinding[], resolvedBefore: PriorFindi
 /** The marker an inline finding ends with: the lenses that own it, out of sight. */
 export const lensMarker = (lenses: string[]): string => `<!-- leveret:lenses=${lenses.join(",")} -->`;
 
+/** The "Lenses: a, b." sentence a lens finding's evidence ends with, and earlier inline comments with it. */
+export const LENSES_SENTENCE = /\s*\bLenses: ([a-z0-9-]+(?:, [a-z0-9-]+)*)\.\s*$/;
+
 /** The lenses that own a posted finding: the trailing marker, or the "Lenses: a, b." sentence earlier comments end with. */
 export function findingLenses(body: string): string[] {
   // the runner keeps only names of its lens set; evidence quoting "Lenses:" earlier in the body is not the end
   const marker = /<!-- leveret:lenses=([a-z0-9-]+(?:,[a-z0-9-]+)*) -->\s*$/.exec(body)?.[1];
   if (marker) return marker.split(",");
-  return /Lenses: ([a-z0-9-]+(?:, [a-z0-9-]+)*)\.\s*$/.exec(body)?.[1]!.split(", ") ?? [];
+  return LENSES_SENTENCE.exec(body)?.[1]!.split(", ") ?? [];
 }
 
 // the reply that verifies a fix, and the prefix earlier versions wrote it with
