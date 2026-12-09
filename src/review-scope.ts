@@ -25,6 +25,8 @@ export interface ReviewScope {
   /** The last review's per-file diff against the current one, for every file that differs (incremental only). */
   interdiff: string;
   reason: string;
+  /** Changed lines of the reviewed change and of the change since (#104 section 2.3), when a review is on record. */
+  lines?: { reviewed: number; since_review: number };
 }
 
 const GIT_TIMEOUT_MS = 5 * 60_000;
@@ -66,9 +68,14 @@ async function commitReadable(repo: string, sha: string): Promise<boolean> {
   return (await run("git", ["cat-file", "-e", `${sha}^{commit}`], repo, { timeoutMs: GIT_TIMEOUT_MS })).code === 0;
 }
 
-async function interdiff(old: Map<string, string>, now: Map<string, string>, paths: string[]): Promise<string> {
+/** A diff's added and removed lines, its file headers left out. */
+const changedLines = (diff: string): number => diff.split("\n").filter((line) => /^[+-]/.test(line) && !/^(?:\+\+\+|---) /.test(line)).length;
+
+/** The interdiff, and how many of the pull request's changed lines it adds or drops (counted before truncation). */
+async function interdiff(old: Map<string, string>, now: Map<string, string>, paths: string[]): Promise<{ text: string; lines: number }> {
   const dir = await mkdtemp(join(tmpdir(), "leveret-interdiff-"));
   try {
+    let lines = 0;
     const parts: string[] = [];
     const omitted: string[] = [];
     let left = MAX_INTERDIFF_BYTES;
@@ -82,6 +89,8 @@ async function interdiff(old: Map<string, string>, now: Map<string, string>, pat
       if (result.code > 1) throw new Error(`git diff --no-index failed with exit ${result.code}`);
       // drop the diff --git, index, --- and +++ lines naming the two temp files
       const body = result.stdout.split("\n").slice(4).join("\n");
+      // a line of the PR's diff added or dropped (`++x`, `-+x`), not its context or headers moving (`+ x`, `+@@`)
+      lines += changedLines(body.split("\n").filter((line) => /^[+-]/.test(line)).map((line) => line.slice(1)).join("\n"));
       // a path is checkout content: quoted, it cannot add lines to the prompt
       const part = `### ${JSON.stringify(path)} (${status})\n${body}`;
       const bytes = Buffer.byteLength(part);
@@ -100,7 +109,7 @@ async function interdiff(old: Map<string, string>, now: Map<string, string>, pat
         ...omitted,
       ].join("\n"));
     }
-    return parts.join("\n");
+    return { text: parts.join("\n"), lines };
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
@@ -130,15 +139,32 @@ export async function reviewScope(
   if (!reviewed) return full(`the last reviewed head ${last.head} is no longer available`);
   const old = new Map(Object.entries(reviewed));
   const differing = [...new Set([...old.keys(), ...now.keys()])].filter((path) => old.get(path) !== now.get(path)).sort();
+  // a file that left the pull request has no current diff to read its removed change from, so it goes first
+  const since = await interdiff(old, now, [...differing.filter((path) => !now.has(path)), ...differing.filter((path) => now.has(path))]);
+  const lines = { reviewed: [...old.values()].reduce((sum, diff) => sum + changedLines(diff), 0), since_review: since.lines };
   return {
     schema: "leveret.review-scope/v1",
     mode: "incremental",
     from: last.head,
     head,
     files: differing,
-    // a file that left the pull request has no current diff to read its removed change from, so it goes first
-    interdiff: await interdiff(old, now, [...differing.filter((path) => !now.has(path)), ...differing.filter((path) => now.has(path))]),
+    interdiff: since.text,
     reason: differing.length === 0 ? "the pull request's own change is unchanged since the last review" : "changes since the last review",
+    lines,
+  };
+}
+
+/**
+ * The whole change again when the change since the last review is more than half of the reviewed one (#104 section
+ * 2.3, the review round's "full round after a major change"); else the incremental scope as it is.
+ */
+export function majorChangeScope(scope: ReviewScope, change: PrChange, base: string): ReviewScope {
+  // shortcut: changed lines only, not files or lenses; the scope records both counts so later runs can measure it
+  if (scope.mode !== "incremental" || !scope.lines || scope.lines.since_review <= scope.lines.reviewed / 2) return scope;
+  return {
+    schema: "leveret.review-scope/v1", mode: "full", from: base, head: scope.head, files: Object.keys(change).sort(), interdiff: "",
+    reason: `the change since the last review (${scope.lines.since_review} changed lines) is more than half of the reviewed change (${scope.lines.reviewed})`,
+    lines: scope.lines,
   };
 }
 

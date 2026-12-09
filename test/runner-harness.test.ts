@@ -9,7 +9,7 @@ import { afterAll, describe, expect, it, vi } from "vitest";
 import { Type } from "typebox";
 import { auditConfig, createAuditRun } from "../src/audit.js";
 import { SPECIALIZED_LEG_DEFINITIONS } from "../src/runner/discovery-legs.js";
-import { LENS_NAMES } from "../src/runner/lenses.js";
+import { LENS_NAMES, LENS_SET } from "../src/runner/lenses.js";
 import { onePool, type Account, type LoadedRouting, type RoutedPhase, type RoutePool } from "../src/runner/experiment.js";
 import { accountVariables, LIMIT_COOLDOWN_MS, memberId, PoolSelector, reviewPools, type PoolData } from "../src/runner/pools.js";
 import { HarnessPool, loginFile, main, runPhase, SUBMISSION_REMINDER, type HarnessId, runReview, usageSummary, type HarnessRuntime, type PhaseUsage, type RunPhaseOptions, type ToolMetric } from "../src/runner/runner.js";
@@ -1654,6 +1654,66 @@ describe("runReview with a scripted harness", () => {
       container: fakeReviewContainer().container,
       write: () => {},
     })).rejects.toThrow("lenses/v1 needs a route for select and prewalk: grok has no small model");
+  });
+
+  it("re-reviews a later push with the lenses that own open findings, each judging its own, and selects on the new change alone", async () => {
+    const { repo, base } = fixtureRepo({ head: { "src/other.js": "export const other = 1;\n" } });
+    const dir = scratch("leveret-previous-");
+    const scopeFile = join(dir, "review-scope.v1.json");
+    writeFileSync(scopeFile, JSON.stringify({ schema: "leveret.review-scope/v1", mode: "incremental", from: "a".repeat(40), head: "b".repeat(40), files: ["src/app.js"], interdiff: "### src/app.js (changed)\n+INTERDIFF-LINE", reason: "changes since the last review" }));
+    const priorFile = join(dir, "prior.json");
+    writeFileSync(priorFile, JSON.stringify([{ threadId: "T1", path: "src/app.js", line: 3, excerpt: "**[major]** Off by one" }]));
+    const previousFile = join(dir, "previous.json");
+    writeFileSync(previousFile, JSON.stringify([
+      { threadId: "T1", state: "open", path: "src/app.js", line: 3, originalLine: 3, finding: "**[major]** Off by one", lenses: ["local-logic"], replies: [{ author: "author", body: "fixed in the next push" }] },
+    ]));
+    let selectPrompt = "";
+    let verifyPrompt = "";
+    const lensPrompts = new Map<string, string>();
+    const harness = scripted(async (turn) => {
+      const lens = /^# Your lens: (\S+)$/m.exec(turn.prompt)?.[1];
+      if (turn.prompt.includes("# Selection: choose the lenses that run")) {
+        selectPrompt = turn.prompt;
+        const reply = await turn.call("leveret_submit_phase", { lenses: LENS_NAMES.map((name) => ({ lens: name, decision: "skip", reason: "not touched" })) });
+        if (reply.isError) throw new Error(reply.text);
+      } else if (/^# The lens file you scout for: /m.test(turn.prompt)) {
+        throw new Error("no scout");
+      } else if (lens) {
+        lensPrompts.set(lens, turn.prompt);
+        // the lens owning P1 must judge it
+        const verdicts = lens === "local-logic" ? [{ id: "P1", verdict: "fixed", evidence: "src/app.js:3 now loops to <" }] : [];
+        if (lens === "local-logic") expect((await turn.call("leveret_submit_phase", { candidates: [], report: "r" })).text).toContain("no verdict for P1");
+        const reply = await turn.call("leveret_submit_phase", { candidates: [], report: "r", ...(verdicts.length ? { previous: verdicts } : {}) });
+        if (reply.isError) throw new Error(reply.text);
+      } else {
+        verifyPrompt = turn.prompt;
+        const reply = await turn.call("leveret_submit_phase", { decisions: [], lenses, resolutions: [{ threadId: "T1", status: "resolved", note: "fixed" }] });
+        if (reply.isError) throw new Error(reply.text);
+      }
+    });
+    let output = "";
+    await runReview({
+      runtimeDir: scratch("leveret-runner-runtime-"),
+      env: { PATH: process.env.PATH, LEVERET_REPO: repo, LEVERET_BASE: base, CODEX_API_KEY: "test-key", LEVERET_SCOPE: scopeFile, LEVERET_PRIOR: priorFile, LEVERET_PREVIOUS: previousFile },
+      argv: ["--discovery-mode", "lenses/v1", "--model", "gpt-test", "--effort", "low"],
+      factory: () => harness,
+      container: fakeReviewContainer().container,
+      write: (text) => { output += text; },
+    });
+    const result = JSON.parse(output);
+    // selection labels only the file the push changed
+    expect(selectPrompt).toContain(`- "src/app.js": uncertain`);
+    expect(selectPrompt).not.toContain(`- "src/other.js": uncertain`);
+    // the forced floor plus the lens owning the open finding
+    expect([...lensPrompts.keys()].sort()).toEqual(["claims-vs-code", "local-logic", "project-rules", "security"]);
+    expect(lensPrompts.get("local-logic")).toContain(LENS_SET.previous);
+    expect(lensPrompts.get("local-logic")).toContain("fixed in the next push");
+    expect(lensPrompts.get("security")).not.toContain(LENS_SET.previous);
+    // the verifier resolving the thread sees the lens's verdict on it
+    expect(verifyPrompt).toContain("## The lenses' verdicts on their previous findings");
+    expect(verifyPrompt).toMatch(/"threadId": "T1",\s*"lens": "local-logic",\s*"verdict": "fixed"/);
+    expect(result.run_configuration.discovery.previous.verdicts).toEqual([{ lens: "local-logic", id: "P1", verdict: "fixed", evidence: "src/app.js:3 now loops to <" }]);
+    expect(result.resolutions).toEqual([{ threadId: "T1", status: "resolved", note: "fixed" }]);
   });
 
   it("narrows discovery to an incremental scope while the whole change stays context", async () => {

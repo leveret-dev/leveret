@@ -3,7 +3,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { prChange, reviewScope, scopeLifecycle, unchangedSinceReview } from "../src/review-scope.js";
+import { majorChangeScope, prChange, reviewScope, scopeLifecycle, unchangedSinceReview } from "../src/review-scope.js";
 import { findingSnapshot } from "../src/review-cache.js";
 
 // #135: a reviewed pull request is re-reviewed only on what its own change gained since the last reviewed head.
@@ -54,6 +54,23 @@ describe("reviewScope", () => {
     expect(scope.interdiff).toContain('### "b.ts" (changed)');
     expect(scope.interdiff).toContain("+fixed");
     expect(scope.interdiff).not.toContain("a.ts");
+  });
+
+  it("reviews the whole change again when a push changes more than half of its changed lines, and records the counts", async () => {
+    const base = git("rev-parse", "HEAD");
+    git("switch", "-q", "-c", "pr");
+    const old = await commit({ "a.ts": lines(40, { 3: "one", 5: "two", 7: "three", 9: "four" }) }, "pr");
+    // one of four edited lines changed again: an incremental review
+    const small = await commit({ "a.ts": lines(40, { 3: "one", 5: "two", 7: "three", 9: "four again" }) }, "small fix");
+    const incremental = await scopeOf(base, old, small, true);
+    expect(incremental).toMatchObject({ mode: "incremental", files: ["a.ts"], lines: { reviewed: 8, since_review: 2 } });
+    expect(majorChangeScope(incremental, await prChange(repo, base, small), base)).toBe(incremental);
+    // three of four, and a new file: the whole change again
+    const large = await commit({ "a.ts": lines(40, { 3: "1", 5: "2", 7: "3", 9: "four" }), "b.ts": lines(40, { 1: "new" }) }, "rewrite");
+    expect(majorChangeScope(await scopeOf(base, old, large, true), await prChange(repo, base, large), base)).toMatchObject({
+      mode: "full", from: base, files: ["a.ts", "b.ts"], interdiff: "", lines: { reviewed: 8, since_review: 8 },
+      reason: "the change since the last review (8 changed lines) is more than half of the reviewed change (8)",
+    });
   });
 
   it("finds nothing to review after a rebase onto a moved base that leaves the change alone", async () => {

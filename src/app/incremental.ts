@@ -27,6 +27,7 @@ interface ThreadsResponse {
             originalLine?: number | null;
             comments?: { nodes?: { databaseId?: number; author?: Author | null; body?: string }[] };
             latest?: { nodes?: { author?: Author | null; body?: string }[] };
+            replies?: { nodes?: { author?: Author | null; body?: string }[] };
           }[];
         };
       };
@@ -63,6 +64,51 @@ export function parsePriorThreads(res: ThreadsResponse, botLogin: string, resolv
       originalLine: t.originalLine ?? null,
       excerpt: (first.body ?? "").slice(0, 400),
       ...(first.databaseId ? { commentId: first.databaseId } : {}),
+    });
+  }
+  return out;
+}
+
+/** A finding of an earlier review, for the lenses on a later push (`LEVERET_PREVIOUS`, #104 section 2). */
+export interface PreviousFinding {
+  threadId: string;
+  /** `fixed`: the bot verified a fix; `rejected`: a person resolved the thread without one. */
+  state: "open" | "fixed" | "rejected";
+  path: string;
+  line: number | null;
+  originalLine: number | null;
+  /** The finding as the bot posted it. */
+  finding: string;
+  /** The lenses that reported it: a lens finding's evidence ends with them. */
+  lenses: string[];
+  /** What people replied in the thread, newest last: untrusted. */
+  replies: Array<{ author: string; body: string }>;
+}
+
+const MAX_FINDING = 4000;
+const MAX_REPLY = 2000;
+
+/** Every finding the bot posted in a review thread, with its state, the lenses that own it and the people's replies. */
+export function parsePreviousFindings(res: ThreadsResponse, botLogin: string): PreviousFinding[] {
+  const nodes = res.data?.repository?.pullRequest?.reviewThreads?.nodes ?? [];
+  const out: PreviousFinding[] = [];
+  for (const t of nodes) {
+    const first = t.comments?.nodes?.[0];
+    if (!first || !isBot(first.author, botLogin)) continue;
+    const body = first.body ?? "";
+    const latest = t.latest?.nodes?.[0];
+    const verified = latest !== undefined && isBot(latest.author, botLogin) && (latest.body ?? "").startsWith(VERIFIED);
+    out.push({
+      threadId: t.id,
+      state: verified ? "fixed" : t.isResolved ? "rejected" : "open",
+      path: t.path ?? "",
+      line: t.line,
+      originalLine: t.originalLine ?? null,
+      finding: body.slice(0, MAX_FINDING),
+      // the runner keeps only names of its lens set; evidence quoting "Lenses:" earlier in the body is not the end
+      lenses: /Lenses: ([a-z0-9-]+(?:, [a-z0-9-]+)*)\.\s*$/.exec(body)?.[1]!.split(", ") ?? [],
+      replies: (t.replies?.nodes ?? []).filter((reply) => !isBot(reply.author, botLogin))
+        .map((reply) => ({ author: reply.author?.login ?? "", body: (reply.body ?? "").slice(0, MAX_REPLY) })),
     });
   }
   return out;

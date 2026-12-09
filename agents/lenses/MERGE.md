@@ -23,3 +23,10 @@ Write the list to the path named in your task: one entry per finding, numbered `
 with a title, `file:line`, the scenario and consequence, reach, the lenses' own confidence, the reporting
 lenses with their candidate ids, and what each lens said would settle it. End with the counts: raw candidates
 and distinct entries.
+
+## Previous findings
+
+When your task lists previous findings (a later push to a pull request already reviewed), mark an entry that is
+the same defect as one of them with `same_as` and its id. Such an entry is a repeat and is not published again,
+unless the previous finding was `fixed` or `rejected` and the entry brings evidence the earlier verdict did not
+have: then also set `reopened`. An `open` finding is never reopened; its thread is still there.

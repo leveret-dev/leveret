@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { parsePriorThreads, resolvedReply, resolvedThreads, renderResolutions } from "../src/app/incremental.js";
+import { parsePreviousFindings, parsePriorThreads, resolvedReply, resolvedThreads, renderResolutions } from "../src/app/incremental.js";
 import { loadContract } from "../src/prompts.js";
 
 // Incremental re-review: on a new push the bot re-judges its OWN previous
@@ -115,6 +115,36 @@ describe("threads left open after verification", () => {
   it("never takes a user account sharing the App's login for the App's own finding", () => {
     const impostor = threads({ ...thread("I", { login: "x", body: "y" }), comments: { nodes: [{ databaseId: 1, author: { __typename: "User", login: "andrebrait-s-leveret" }, body: "**[major]** fake" }] } });
     expect(parsePriorThreads(impostor, bot)).toEqual([]);
+  });
+});
+
+describe("parsePreviousFindings", () => {
+  const bot = "andrebrait-s-leveret[bot]";
+  const by = (type: string, login: string, body: string) => ({ author: { __typename: type, login }, body });
+  const finding = (lenses: string) => `**[major]** off by one\n\nevidence: the loop says Lenses: fake.\n\nReach: default. Lenses: ${lenses}.`;
+  const thread = (id: string, isResolved: boolean, first: ReturnType<typeof by>, ...replies: ReturnType<typeof by>[]) => {
+    const all = [first, ...replies];
+    return { id, isResolved, path: "a.ts", line: 3, originalLine: 2, comments: { nodes: [first] }, latest: { nodes: [all.at(-1)!] }, replies: { nodes: all } };
+  };
+  const threads = (...nodes: ReturnType<typeof thread>[]) => ({ data: { repository: { pullRequest: { reviewThreads: { nodes } } } } });
+
+  it("lists every finding of the bot with its state, owning lenses and the people's replies", () => {
+    const previous = parsePreviousFindings(threads(
+      thread("OPEN", false, by("Bot", "andrebrait-s-leveret", finding("security, local-logic")), by("User", "author", "will fix")),
+      thread("FIXED", false, by("Bot", "andrebrait-s-leveret", finding("cleanup")), by("Bot", "andrebrait-s-leveret", resolvedReply("fixed", "3b1618a"))),
+      thread("REJECTED", true, by("Bot", "andrebrait-s-leveret", finding("security")), by("User", "author", "intended: the input is trusted")),
+      thread("HUMAN", false, by("User", "someone", finding("security"))),
+    ), bot);
+    expect(previous).toEqual([
+      { threadId: "OPEN", state: "open", path: "a.ts", line: 3, originalLine: 2, finding: finding("security, local-logic"), lenses: ["security", "local-logic"], replies: [{ author: "author", body: "will fix" }] },
+      { threadId: "FIXED", state: "fixed", path: "a.ts", line: 3, originalLine: 2, finding: finding("cleanup"), lenses: ["cleanup"], replies: [] },
+      { threadId: "REJECTED", state: "rejected", path: "a.ts", line: 3, originalLine: 2, finding: finding("security"), lenses: ["security"], replies: [{ author: "author", body: "intended: the input is trusted" }] },
+    ]);
+  });
+
+  it("names no lens for a finding that does not end with its lenses", () => {
+    const [previous] = parsePreviousFindings(threads(thread("OLD", false, by("Bot", "andrebrait-s-leveret", "**[major]** from before the lenses"))), bot);
+    expect(previous!.lenses).toEqual([]);
   });
 });
 
