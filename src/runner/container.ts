@@ -398,6 +398,13 @@ export function containerLauncher(spec: Pick<ContainerSpec, "runtime" | "name" |
 
 const live = new Map<string, ContainerRuntime>();
 export const liveContainerNames = (): string[] => [...live.keys()];
+/** Signals the process handles itself (the App server drains on SIGTERM and reloads on SIGHUP): they remove no container. */
+const ownedSignals = new Set<NodeJS.Signals>();
+
+/** Leaves `signals` to the process: a container it tracks is then removed at exit only, never on those signals. */
+export function ownSignals(...signals: NodeJS.Signals[]): void {
+  for (const signal of signals) ownedSignals.add(signal);
+}
 
 const operatorLabel = (id: string | undefined): string | undefined =>
   id && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(id) ? `io.leveret.operator-run=${id}` : undefined;
@@ -436,6 +443,7 @@ function hookExit(): void {
   exitHooked = true;
   process.once("exit", () => removeLive());
   for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) {
+    if (ownedSignals.has(signal)) continue;
     process.on(signal, function stopContainers() {
       // The App owns SIGHUP when it uses it to reload configuration.
       if (signal === "SIGHUP" && process.listenerCount(signal) > 1) return;
@@ -515,6 +523,20 @@ export async function runtimeCall(runtime: ContainerRuntime, args: string[], max
     const stderr = (error as { stderr?: string }).stderr?.trim();
     throw new Error(`${runtime} ${args[0]} failed: ${stderr || (error as Error).message}`);
   }
+}
+
+/**
+ * Removes every `leveret-*` container, as a process that ran reviews and died leaves them; egress proxies go first,
+ * as Podman refuses to remove a container whose network namespace another one shares. Returns the names it removed.
+ */
+export async function removeLeftoverContainers(runtime: ContainerRuntime): Promise<string[]> {
+  const names = (await runtimeCall(runtime, ["ps", "-a", "--filter", "name=^leveret-", "--format", "{{.Names}}"]))
+    .split("\n").filter((name) => name.startsWith("leveret-"))
+    .sort((a, b) => Number(b.endsWith("-egress")) - Number(a.endsWith("-egress")));
+  const removed: string[] = [];
+  // a --rm container can go away between the listing and its removal
+  for (const name of names) await runtimeCall(runtime, ["rm", "-f", name]).then(() => removed.push(name), () => {});
+  return removed;
 }
 
 /**

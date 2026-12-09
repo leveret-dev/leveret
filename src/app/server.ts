@@ -43,7 +43,8 @@ import { missingHostCommands, run, runStreaming, safeChildEnvironment, type RunO
 import { writeWorkItem } from "../work-item.js";
 import { DEFAULT_HARNESS, harnessTelemetry } from "../runner/harness-env.js";
 import { HARNESS_IDS } from "../runner/harness.js";
-import { removeOperatorContainers, resolveSandbox, shareWithContainer } from "../runner/container.js";
+import { ownSignals, removeLeftoverContainers, removeOperatorContainers, resolveSandbox, shareWithContainer } from "../runner/container.js";
+import { jobQueue } from "./journal.js";
 import { autoupdateSettings, scheduleUpdates } from "../runner/harness-install.js";
 import {
   ReviewCache,
@@ -872,6 +873,8 @@ export async function main(): Promise<void> {
   // PORT is often the platform's to set (systemd, container hosts), so it is not one to move
   const fromEnvironment = CONFIG_VARIABLES.filter((name) => name !== "PORT" && process.env[name] !== undefined);
   if (fromEnvironment.length > 0) process.stdout.write(`${formatLine("warn", "settings come from the environment; move them to the configuration file", { component: "app", path: CONFIG_PATH, variables: fromEnvironment })}\n`);
+  // SIGTERM drains and SIGHUP reloads: neither may remove the containers of a running review
+  ownSignals("SIGTERM", "SIGHUP");
   process.on("SIGHUP", () => { void configuration.reload(); });
   // reviews still run without them, degraded; each review records the gap too
   const missing = await missingHostCommands();
@@ -893,6 +896,21 @@ export async function main(): Promise<void> {
   // state token -> the org the setup page was opened for (undefined = personal
   // account); the callback needs it to link at the right App settings page
   const setupStates = new Map<string, string | undefined>();
+  // a relay delivery runs on the installation token it came with; a direct one on the App's own
+  const queue = jobQueue(join(DATA_DIR, "jobs"), ({ job, token }) => dispatch(job, token
+    ? tokenAccess(token, process.env.LEVERET_RELAY_BOT_LOGIN ?? "leveret-ai[bot]")
+    : creds && job.installationId ? appAccess(makeApp({ appId: creds.appId, privateKey: creds.privateKey }), job.installationId) : undefined));
+  /** Acknowledges a delivery once its job is journaled: neither GitHub nor the relay retries one that failed. */
+  const accept = (res: ServerResponse, job: Job | null, token?: string): void => {
+    if (!job) {
+      res.writeHead(202).end();
+      return;
+    }
+    queue.accept(job, token).then(() => res.writeHead(202).end(), (error: unknown) => {
+      process.stderr.write(`${formatLine("error", "job journaling failed", { component: "app", repo: job.repo, pr: job.pr }, { err: error })}\n`);
+      res.writeHead(500).end();
+    });
+  };
 
   const server = createServer((req, res) => {
     const url = new URL(req.url ?? "/", "http://x");
@@ -987,11 +1005,7 @@ export async function main(): Promise<void> {
           res.writeHead(400).end();
           return;
         }
-        res.writeHead(202).end();
-        if (!job) return;
-        const access = tokenAccess(verified.token, process.env.LEVERET_RELAY_BOT_LOGIN ?? "leveret-ai[bot]");
-        const run = dispatch(job, access);
-        run.catch(() => {});
+        accept(res, job, verified.token);
       });
       return;
     }
@@ -1006,13 +1020,13 @@ export async function main(): Promise<void> {
       res.writeHead(503).end();
       return;
     }
-    const activeCreds = creds;
+    const webhookSecret = creds.webhookSecret;
     void readCappedBody(req).then((body) => {
       if (body === null) {
         res.writeHead(413).end();
         return;
       }
-      if (!verifySignature(activeCreds.webhookSecret, body, req.headers["x-hub-signature-256"] as string | undefined)) {
+      if (!verifySignature(webhookSecret, body, req.headers["x-hub-signature-256"] as string | undefined)) {
         res.writeHead(401).end();
         return;
       }
@@ -1024,13 +1038,7 @@ export async function main(): Promise<void> {
       } catch {
         /* unparseable payload: acknowledge and ignore */
       }
-      res.writeHead(202).end(); // ack fast; work happens after
-      if (!job) return;
-      const access = job.installationId
-        ? appAccess(makeApp({ appId: activeCreds.appId, privateKey: activeCreds.privateKey }), job.installationId)
-        : undefined;
-      const run = dispatch(job, access);
-      run.catch(() => {}); // job-level loggers already reported with the run id
+      accept(res, job);
     });
   });
   // Harness updates on LEVERET_<HARNESS>_AUTOUPDATE (hourly or daily); a bad value refuses to start.
@@ -1041,6 +1049,23 @@ export async function main(): Promise<void> {
     const runtime = resolveSandbox({ runtime: env.LEVERET_CONTAINER_RUNTIME });
     scheduleUpdates(runtime, autoupdate, (harness, error) => process.stderr.write(`${formatLine("warn", "harness update failed", { component: "app", harness, error: error.message })}\n`));
   }
+  // a previous process's leftovers: its containers go before its unfinished jobs run again
+  try {
+    const removed = await removeLeftoverContainers(resolveSandbox({ runtime: env.LEVERET_CONTAINER_RUNTIME }));
+    if (removed.length > 0) process.stdout.write(`${formatLine("info", "leftover containers removed", { component: "app", containers: removed })}\n`);
+  } catch (error) {
+    process.stderr.write(`${formatLine("warn", "leftover container cleanup failed", { component: "app" }, { err: error })}\n`);
+  }
+  const resumed = await queue.resume();
+  if (resumed > 0) process.stdout.write(`${formatLine("info", "unfinished jobs resumed", { component: "app", jobs: resumed })}\n`);
+  // a stop lets running reviews finish; deliveries still arrive and wait in the journal for the next process
+  process.once("SIGTERM", () => {
+    process.stdout.write(`${formatLine("info", "draining: running jobs finish, new ones wait in the journal", { component: "app" })}\n`);
+    void queue.drain().then(() => {
+      process.stdout.write(`${formatLine("info", "drained; exiting", { component: "app" })}\n`);
+      process.exit(0);
+    });
+  });
   server.listen(port, () => process.stdout.write(`${formatLine("info", "server listening", {
     component: "app",
     port,
