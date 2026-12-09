@@ -12,20 +12,26 @@ if ! mkdir "$lock" 2>/dev/null; then
   echo "deploy: another deploy holds $lock; remove it if none runs" >&2
   exit 1
 fi
-# an exit before the endpoint switch, a signal included, stops the instance this deploy started: the next deploy needs it inactive
+# the port the public endpoint points at, empty when the Funnel cannot tell
+funnel_port() { tailscale funnel status 2>/dev/null | sed -n 's/.*127\.0\.0\.1:\(809[01]\).*/\1/p' | head -n 1; }
+# an exit, a signal included, stops the instance this deploy started unless the endpoint already points at it (a
+# signal can land while the switch runs): the next deploy needs it inactive. An unknown target leaves it running.
 cleanup() {
-  if [ -n "$started" ] && [ -z "$switched" ]; then
-    systemctl disable --quiet "leveret@$idle" || true
-    systemctl stop "leveret@$idle" || true
+  if [ -n "$started" ]; then
+    target=$(funnel_port || true)
+    if [ -n "$target" ] && [ "$target" != "$idle" ]; then
+      systemctl disable --quiet "leveret@$idle" || true
+      systemctl stop "leveret@$idle" || true
+    fi
   fi
   rmdir "$lock"
 }
-started= switched=
+started=
 trap cleanup EXIT
 # sh runs no EXIT trap when a signal kills it: exit instead, so an interrupted deploy releases the lock
 trap 'exit 130' INT TERM HUP
 # the live instance is the one the public endpoint points at
-live=$(tailscale funnel status | sed -n 's/.*127\.0\.0\.1:\(809[01]\).*/\1/p' | head -n 1)
+live=$(funnel_port)
 case $live in
   8090) idle=8091 ;;
   8091) idle=8090 ;;
@@ -64,7 +70,8 @@ if ! tailscale funnel --bg "$idle"; then
   echo "deploy: switching the public endpoint failed; leveret@$live stays live" >&2
   exit 1
 fi
-switched=1
+# switched: this instance is the live one now
+started=
 systemctl disable --quiet "leveret@$live"
 # its running reviews finish; its unit's ExecStopPost (handover-journal.sh) then hands what it journaled to the live one
 echo "deploy: draining leveret@$live"
