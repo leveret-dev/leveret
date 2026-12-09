@@ -8,7 +8,7 @@ import { pathToFileURL } from "node:url";
 import { expect, it, vi } from "vitest";
 import { ReviewActivity } from "../src/app/activity.js";
 import { OperatorLearnings } from "../src/app/learnings.js";
-import { operatorHandler } from "../src/app/operator.js";
+import { operatorHandler } from "../src/dashboard/operator.js";
 import { runStreaming } from "../src/exec.js";
 import { operatorContainerArgs } from "../src/runner/container.js";
 
@@ -80,7 +80,7 @@ it("marks runner containers with their generated review ID", () => {
 });
 
 it("keeps edited text when a save settles after switching repositories", async () => {
-  const { operatorPage } = await import("../src/app/operator-ui.js");
+  const { operatorPage } = await import("../src/dashboard/operator-ui.js");
   const script = /<script nonce="[^"]+">([\s\S]*)<\/script>/.exec(operatorPage("fixture"))![1]!;
   const callbacks = new Map<string, () => void>();
   const fields = new Map<string, { value: string; disabled: boolean; textContent: string }>();

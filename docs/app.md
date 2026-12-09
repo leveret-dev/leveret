@@ -428,7 +428,6 @@ schema: leveret.server-config/v1
 server:
   port: 8090                     # PORT; read at startup, a change needs a restart
   publicUrl: https://leveret.example.ts.net
-  # dashboardPort: 8091          # optional operator listener; requires LEVERET_DASHBOARD_TOKEN
 runner:
   command: node /opt/leveret/dist/runner/runner.js
   timeout: 100m                  # the whole runner (LEVERET_RUNNER_TIMEOUT_MS); raise it for lenses/v1,
@@ -467,7 +466,7 @@ accounts:                        # where each secret lives, never the secret its
 - **Reload without a restart.** The server re-reads the file at the start of every review and
   on `SIGHUP`. A review in flight keeps the settings it started with. A file that does not load
   is rejected whole, and so is a file deleted after one loaded: the server keeps the last good
-  settings and logs why. `server.port`, `server.dashboardPort`, and `runner.containerRuntime`
+  settings and logs why. `server.port` and `runner.containerRuntime`
   (which the harness updates use) are read once at startup. The log reports changes that need a restart.
 - **One source per setting.** A setting made both in the file and in the environment stops the
   server from starting (or a reload from applying) instead of silently picking one. At startup
@@ -529,14 +528,50 @@ accounts:                        # where each secret lives, never the secret its
 
 ### Operator dashboard
 
-Set `server.dashboardPort` in the host configuration and supply a random
-`LEVERET_DASHBOARD_TOKEN` of at least 32 characters in the server environment.
-Restart the App and open `http://127.0.0.1:8091` if you chose port 8091. The dashboard
-listener binds to loopback separately from the GitHub webhook listener. For remote
-use, reach it through an SSH tunnel or an authenticated HTTPS reverse proxy.
+The dashboard is a service of its own, `leveret-dashboard` (`dist/dashboard/server.js`), so
+it restarts or updates without touching a review. It reads three variables:
 
-The dashboard lists active reviews and the last 100 completed reviews since the
-App started. It shows the repository, PR, trigger, elapsed time, and active phases
+- `LEVERET_DASHBOARD_TOKEN`: a random token of at least 32 characters (required).
+- `LEVERET_DASHBOARD_PORT`: its loopback port (default 9090).
+- `LEVERET_DATA`: the App server's data directory (same default, `~/.leveret-app`).
+
+Open `http://127.0.0.1:9090`. For remote use, reach it through an SSH tunnel or an
+authenticated HTTPS reverse proxy.
+
+Each App server serves its reviews on a unix socket, `$LEVERET_DATA/instances/<port>.sock`
+(mode 0600; access to the file is the credential). The dashboard reads every socket there, so
+it shows the reviews of all instances, and sends cancel and retry to the instance that runs the
+review. A socket whose server is gone is skipped. The socket path must stay under 108 bytes;
+with a longer `$LEVERET_DATA`, the server logs an error and runs reviews without the dashboard.
+The dashboard must run as the user that owns `$LEVERET_DATA`.
+
+```ini
+# /etc/systemd/system/leveret-dashboard.service
+[Unit]
+Description=Leveret operator dashboard
+
+[Service]
+WorkingDirectory=/opt/leveret-dashboard
+# LEVERET_DATA (if set for the servers), LEVERET_DASHBOARD_TOKEN, LEVERET_METRICS_TOKEN
+EnvironmentFile=/etc/leveret/dashboard.env
+ExecStart=/usr/bin/node /opt/leveret-dashboard/dist/dashboard/server.js
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target
+```
+
+An App server no longer runs a dashboard: before upgrading one that did, remove
+`server.dashboardPort` from `config.yml` (the server refuses to start with it) and move
+`LEVERET_DASHBOARD_TOKEN` and `LEVERET_METRICS_TOKEN` to the dashboard's environment.
+A retry of a review on a draining instance waits in that instance's journal until the
+handover moves it to the live one.
+
+It runs from its own checkout, `/opt/leveret-dashboard`: to update it, check out the new
+version there, run `npm ci && npm run build`, then `systemctl restart leveret-dashboard`.
+
+The dashboard lists active reviews and the last 100 completed reviews of each
+instance since that instance started. It shows the repository, PR, trigger, elapsed time, and active phases
 and containers. Cancel interrupts running commands and waits for their cleanup.
 Once publication starts, cancel is unavailable. Retry fetches the PR's current
 head and runs a full review. It requires
@@ -552,7 +587,8 @@ learnings larger than 128 KiB must be edited in the repository.
 
 #### Prometheus
 
-Scrape `/metrics` on the operator listener. Set a distinct `LEVERET_METRICS_TOKEN`
+Scrape `/metrics` on the dashboard. It reports every instance, each sample labelled with
+the instance's port as `server`; `sum without (server)` gives the totals. Set a distinct `LEVERET_METRICS_TOKEN`
 to give the scraper read-only access. The endpoint reports counts of active reviews, phases,
 and containers, completed reviews by outcome, and accumulated review duration.
 
@@ -560,7 +596,7 @@ and containers, completed reviews by outcome, and accumulated review duration.
 scrape_configs:
   - job_name: leveret
     static_configs:
-      - targets: ["127.0.0.1:8091"]
+      - targets: ["127.0.0.1:9090"]
     authorization:
       type: Bearer
       credentials_file: /etc/prometheus/leveret-metrics-token
@@ -876,10 +912,9 @@ code under a running review. Both share `$LEVERET_DATA`:
   neither instance removes the other's. Owner processes are compared by pid, so both instances
   must run in the same pid namespace (the case under one systemd).
 
-`server.port` must not be set in `config.yml`: each instance takes its port from the unit. Nor
-may `server.dashboardPort`, since both instances run at once during a deploy and cannot bind
-the same port: a dashboard moves to `/etc/leveret/env.<port>` as `LEVERET_DASHBOARD_PORT`, a
-different port for each instance (for example 9090 in `env.8090` and 9091 in `env.8091`). The
+`server.port` must not be set in `config.yml`: each instance takes its port from the unit. One
+dashboard service (see [Operator dashboard](#operator-dashboard)) shows the reviews of both
+instances, the draining one included. The
 runner command names the instance's checkout, so it moves out of `config.yml` (`runner.command`)
 and `/etc/leveret/env` into a file per instance, `/etc/leveret/env.<port>`, holding for example
 `LEVERET_RUNNER=node /opt/leveret-8091/dist/runner/runner.js`. The server then warns at each start
