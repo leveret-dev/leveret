@@ -1,0 +1,52 @@
+import { rmSync } from "node:fs";
+import { chmod, mkdir, rm } from "node:fs/promises";
+import { createServer, type RequestListener, type ServerResponse } from "node:http";
+import { join } from "node:path";
+import type { ReviewActivity } from "./activity.js";
+
+// Each App server instance serves its review activity on a unix socket for the dashboard service
+// (src/dashboard/server.ts). Access to the socket file is the credential: no token, no HTML.
+
+/** Where the instances of one data directory put their sockets, one per port. */
+export const instanceSocketDir = (dataDir: string): string => join(dataDir, "instances");
+
+const send = (res: ServerResponse, status: number, body: unknown): void => {
+  res.writeHead(status, { "content-type": "application/json; charset=utf-8" }).end(JSON.stringify(body));
+};
+
+export function instanceHandler(activity: ReviewActivity): RequestListener {
+  const handle = async (method: string | undefined, path: string, res: ServerResponse): Promise<void> => {
+    if (path === "/api/activity" && method === "GET") return send(res, 200, await activity.list());
+    if (path === "/metrics" && method === "GET") {
+      res.writeHead(200, { "content-type": "text/plain; version=0.0.4; charset=utf-8" }).end(await activity.metrics());
+      return;
+    }
+    const review = /^\/api\/reviews\/([a-f0-9-]+)\/(cancel|retry)$/.exec(path);
+    // every control answers 200 with its result; "missing" tells the dashboard to ask the next instance
+    if (review && method === "POST") return send(res, 200, await (review[2] === "cancel" ? activity.cancel(review[1]!) : activity.retry(review[1]!)));
+    send(res, 404, { error: "not found" });
+  };
+  return (req, res) => {
+    req.resume();
+    void handle(req.method, new URL(req.url ?? "/", "http://localhost").pathname, res).catch(() => {
+      if (!res.headersSent && !res.destroyed) send(res, 500, { error: "instance request failed" });
+    });
+  };
+}
+
+/** Serves the instance API at `<dataDir>/instances/<port>.sock`, replacing a stale socket, and removes it on exit. */
+export async function listenForInstance(dataDir: string, port: number, activity: ReviewActivity): Promise<string> {
+  const dir = instanceSocketDir(dataDir);
+  const path = join(dir, `${port}.sock`);
+  await mkdir(dir, { recursive: true, mode: 0o700 });
+  // one instance per port (the systemd template): a socket already there is a dead process's
+  await rm(path, { force: true });
+  const server = createServer({ headersTimeout: 5000, requestTimeout: 10000 }, instanceHandler(activity));
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(path, () => { server.off("error", reject); resolve(); });
+  });
+  await chmod(path, 0o600);
+  process.on("exit", () => rmSync(path, { force: true }));
+  return path;
+}

@@ -4,7 +4,7 @@ import { z } from "zod";
 
 const outcomes = ["succeeded", "failed", "cancelled", "skipped"] as const;
 export type ReviewOutcome = typeof outcomes[number];
-type ControlResult = "accepted" | "missing" | "conflict" | "unavailable";
+export type ControlResult = "accepted" | "missing" | "conflict" | "unavailable";
 
 interface ReviewIdentity {
   repo: string;

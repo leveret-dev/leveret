@@ -18,7 +18,7 @@ import { projectFacts, type ProjectFacts } from "../project-facts.js";
 import { appAccess, fetchReviewThreads, makeApp, reactToComment, reviewForCommand, reviewForRetry, postComment, postReview, replyInThread, tokenAccess, updateComment, type GitHubAccess } from "./github.js";
 import { ReviewActivity, type ActiveReview, type ReviewOutcome } from "./activity.js";
 import { OperatorLearnings } from "./learnings.js";
-import { listenForOperator } from "./operator.js";
+import { listenForInstance } from "./instance-api.js";
 import { CONFIG_VARIABLES, configReloader, routingOverlay, runnerArgv, type LoadedConfig } from "./config.js";
 import { bare, parsePreviousFindings, parsePriorThreads, resolvedThreads, threadReplies, type PreviousFinding, type PriorFinding } from "./incremental.js";
 import { majorChangeScope, prChange, reviewScope, scopeLifecycle, unchangedSinceReview, type PrChange, type ReviewScope } from "../review-scope.js";
@@ -80,8 +80,8 @@ const operatorLearnings = new OperatorLearnings(join(DATA_DIR, "operator-learnin
 
 // The live configuration: main() loads it before serving; every review and every SIGHUP reloads it.
 // what main() bound once: a change to these takes a restart
-let bound: { port: number; runtime: string | undefined; dashboardPort: string | undefined } | undefined;
-let operatorActivity: ReviewActivity | undefined;
+let bound: { port: number; runtime: string | undefined } | undefined;
+const operatorActivity = new ReviewActivity();
 /** Starts a job through the journal, so a drain waits for it and a restart resumes it; main() sets it. */
 let enqueue: ((job: Job, access: GitHubAccess) => Promise<void>) | undefined;
 const listenPort = (env: Env): number => Number(env.PORT ?? 8090);
@@ -93,7 +93,6 @@ const configuration = configReloader(CONFIG_PATH, process.env, {
     const env = { ...process.env, ...next.env };
     const stale = bound ? [
       ...(listenPort(env) !== bound.port ? ["server.port"] : []),
-      ...(env.LEVERET_DASHBOARD_PORT !== bound.dashboardPort ? ["server.dashboardPort"] : []),
       ...(env.LEVERET_CONTAINER_RUNTIME !== bound.runtime ? ["runner.containerRuntime (harness updates)"] : []),
     ] : [];
     const restart = stale.length > 0 ? { restart_required: stale } : {};
@@ -199,10 +198,8 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
       const base = job.baseSha;
       let memoryOverlay: TrustedMemoryOverlay | undefined;
       const memory = await operatorLearnings.override(job.repo);
-      if (operatorActivity) {
-        await operatorLearnings.observe(job.repo, (await versionedMemory(work, base)) ?? "")
-          .catch((error: unknown) => log.warn("could not snapshot repository learnings for the operator", { err: error }));
-      }
+      await operatorLearnings.observe(job.repo, (await versionedMemory(work, base)) ?? "")
+        .catch((error: unknown) => log.warn("could not snapshot repository learnings for the operator", { err: error }));
       if (memory !== undefined) {
         const path = join(runnerWork, "operator-memory.jsonl");
         await writeFile(path, memory, { mode: 0o600 });
@@ -836,17 +833,17 @@ async function dispatch(job: Job, access?: GitHubAccess): Promise<void> {
 
 async function trackReview(job: Extract<Job, { kind: "review" }>, access?: GitHubAccess): Promise<void> {
   const activity = operatorActivity;
-  const active = activity?.start(job, access ? async () => {
+  const active = activity.start(job, access ? async () => {
     const retry = await reviewForRetry(job, access);
     if (!retry) return false;
-    if (activity?.hasRunning(retry)) throw new Error("a review for this pull request is already running");
+    if (activity.hasRunning(retry)) throw new Error("a review for this pull request is already running");
     if (!enqueue) throw new Error("the server is still starting");
     await enqueue(retry, access);
     return true;
   } : undefined);
   let outcome: ReviewOutcome = "failed";
   try { outcome = await reviewJob(job, access, active); }
-  finally { active?.finish(active.signal.aborted ? "cancelled" : outcome); }
+  finally { active.finish(active.signal.aborted ? "cancelled" : outcome); }
 }
 
 /** where GitHub delivers webhooks: tunnel/smee channel, or the request host */
@@ -874,7 +871,7 @@ export async function main(): Promise<void> {
   // a configuration file that does not load refuses to start; later edits reload at each review and on SIGHUP
   await configuration.start();
   const env = liveEnv();
-  bound = { port: listenPort(env), runtime: env.LEVERET_CONTAINER_RUNTIME, dashboardPort: env.LEVERET_DASHBOARD_PORT };
+  bound = { port: listenPort(env), runtime: env.LEVERET_CONTAINER_RUNTIME };
   // PORT is often the platform's to set (systemd, container hosts), so it is not one to move
   const fromEnvironment = CONFIG_VARIABLES.filter((name) => name !== "PORT" && process.env[name] !== undefined);
   if (fromEnvironment.length > 0) process.stdout.write(`${formatLine("warn", "settings come from the environment; move them to the configuration file", { component: "app", path: CONFIG_PATH, variables: fromEnvironment })}\n`);
@@ -887,17 +884,11 @@ export async function main(): Promise<void> {
   let creds = await loadCredentials(DATA_DIR, process.env);
   const relayConfig = relayConfigFromEnv(process.env);
   const port = bound.port;
-  if (bound.dashboardPort !== undefined) {
-    const dashboardPort = Number(bound.dashboardPort);
-    const token = env.LEVERET_DASHBOARD_TOKEN;
-    if (!Number.isInteger(dashboardPort) || dashboardPort < 1 || dashboardPort > 65535 || dashboardPort === port) {
-      throw new Error("server.dashboardPort must be a separate valid port");
-    }
-    if (!token || token.length < 32) throw new Error("LEVERET_DASHBOARD_TOKEN must be at least 32 characters when the dashboard is enabled");
-    operatorActivity = new ReviewActivity();
-    await listenForOperator(dashboardPort, { activity: operatorActivity, learnings: operatorLearnings, token, metricsToken: env.LEVERET_METRICS_TOKEN });
-    process.stdout.write(`${formatLine("info", "operator listener started", { component: "app", address: "127.0.0.1", port: dashboardPort })}\n`);
-  }
+  // the dashboard's way in, not the reviews': a socket that cannot listen (a path past 107 bytes) leaves reviews running
+  await listenForInstance(DATA_DIR, port, operatorActivity).then(
+    (socket) => process.stdout.write(`${formatLine("info", "instance API listening", { component: "app", socket })}\n`),
+    (error: unknown) => process.stderr.write(`${formatLine("error", "instance API failed; the dashboard cannot reach this server", { component: "app" }, { err: error })}\n`),
+  );
   // state token -> the org the setup page was opened for (undefined = personal
   // account); the callback needs it to link at the right App settings page
   const setupStates = new Map<string, string | undefined>();

@@ -1,12 +1,20 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, type RequestListener, type ServerResponse } from "node:http";
-import type { ReviewActivity } from "./activity.js";
-import { InvalidLearning, MAX_LEARNINGS_BYTES, OperatorLearnings, validLearningRepo } from "./learnings.js";
+import type { ControlResult } from "../app/activity.js";
+import { InvalidLearning, MAX_LEARNINGS_BYTES, OperatorLearnings, validLearningRepo } from "../app/learnings.js";
 import { operatorPage } from "./operator-ui.js";
-import { readCappedBody } from "./webhook.js";
+import { readCappedBody } from "../app/webhook.js";
+
+/** The reviews the dashboard shows and controls: every App server instance's, or one ReviewActivity in tests. */
+export interface Activity {
+  list(): Promise<unknown[]>;
+  cancel(id: string): ControlResult | Promise<ControlResult>;
+  retry(id: string): Promise<ControlResult>;
+  metrics(): Promise<string>;
+}
 
 interface OperatorOptions {
-  activity: ReviewActivity;
+  activity: Activity;
   learnings: OperatorLearnings;
   token: string;
   metricsToken?: string;

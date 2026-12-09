@@ -36,7 +36,7 @@ describe("loadServerConfig", () => {
     vi.stubEnv("PATH", join(dir, "bin"));
     const loaded = await load(`
 schema: leveret.server-config/v1
-server: { port: 8090, publicUrl: https://leveret.example.test, dashboardPort: 8091 }
+server: { port: 8090, publicUrl: https://leveret.example.test }
 runner:
   command: node /opt/leveret/dist/runner/runner.js
   timeout: 100m
@@ -60,7 +60,6 @@ review:
     expect(loaded.env).toEqual({
       PORT: "8090",
       LEVERET_PUBLIC_URL: "https://leveret.example.test",
-      LEVERET_DASHBOARD_PORT: "8091",
       LEVERET_RUNNER: "node /opt/leveret/dist/runner/runner.js",
       LEVERET_RUNNER_TIMEOUT_MS: String(100 * 60_000),
       LEVERET_RUNNER_MAX_TIME: "30m",
