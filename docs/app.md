@@ -803,6 +803,43 @@ Checkout-provided resources remain untrusted.
 Without any runner configured, reviews are deterministic-only: engine findings
 post directly and the walkthrough says the agent lenses did not run.
 
+### Restarts and deploys
+
+The server keeps a journal of accepted jobs in `$LEVERET_DATA/jobs/`, one file per job
+(mode 0600). A job is written there before the webhook is acknowledged and removed when it
+ends, whether it succeeded or failed. If writing it fails, the delivery gets a 500, which
+GitHub's delivery log shows so it can be redelivered by hand. A job from the relay is stored
+with the installation token it arrived with. That token expires an hour after the relay
+issued it, so a relay job resumed later than that fails.
+
+- **Start.** The server removes every `leveret-*` container on its container runtime (those of
+  a server that died mid-review), then runs again every job still in the journal. This also
+  removes the containers of a CLI review running on the same host, so run one server per host
+  and no CLI reviews beside it. An interrupted review starts over, so its pull request can get
+  a second acknowledgement comment. A job resumed three times whose process ended each
+  time before the job did (a crash, a kill, a reboot) is dropped with a warning instead of
+  taking down the next one, and an entry that cannot be parsed is removed with a warning.
+- **Stop.** On `SIGTERM` the server starts no new job and lets running ones finish. Until then
+  it keeps accepting deliveries and journals them for the next start; it then stops listening,
+  waits for the deliveries still being received, and exits. A second `SIGTERM` stops it at
+  once.
+
+A drain can take as long as a review, so the systemd unit needs two settings; add them with
+`systemctl edit leveret`, then run `systemctl daemon-reload`:
+
+```ini
+[Service]
+# SIGTERM to the server only: the default (control-group) also signals the runners, which stops their reviews
+KillMode=mixed
+# at least runner.timeout (default 100m) plus time to publish; systemd sends SIGKILL after it
+TimeoutStopSec=110min
+```
+
+`systemctl restart leveret` then waits for the running reviews. Deliveries that arrive while
+the old process drains are journaled and run after the restart. Deliveries that arrive after
+the old process stops listening and before the new one listens (after its container cleanup,
+a few seconds) are lost.
+
 ### Review cache
 
 The production App enables the host-owned versioned review cache by default at
