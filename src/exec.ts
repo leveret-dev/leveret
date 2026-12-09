@@ -214,3 +214,12 @@ export async function executableIdentity(command: string, cwd = "/"): Promise<Ex
   const version = (versionResult.stdout || versionResult.stderr).trim().split("\n")[0];
   return { command, available: true, path, ...(version ? { version } : {}), ...(sha256 ? { sha256 } : {}) };
 }
+
+/** Commands Leveret runs on its own host; the review agents' search tools need `rg`. */
+export const HOST_COMMANDS = ["git", "rg"] as const;
+
+/** The host commands that cannot be started (not installed or not on PATH). */
+export async function missingHostCommands(commands: readonly string[] = HOST_COMMANDS): Promise<string[]> {
+  const results = await Promise.all(commands.map(async (cmd) => ({ cmd, result: await run(cmd, ["--version"], process.cwd(), { timeoutMs: 10_000 }) })));
+  return results.filter(({ result }) => result.code === -1 && !result.signal && !result.timedOut).map(({ cmd }) => cmd);
+}

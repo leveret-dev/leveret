@@ -6,7 +6,13 @@ import { readFile, readdir, realpath } from "node:fs/promises";
 import type { ChangeEvidence } from "../change-evidence.js";
 import { astSearch } from "../astsearch.js";
 import { context } from "../context.js";
-import { run, safeChildEnvironment } from "../exec.js";
+import { run, safeChildEnvironment, type ExecResult } from "../exec.js";
+
+/** A failed ripgrep call, naming a missing binary instead of an empty `rc=-1`. */
+const rgFailure = (cmd: string, result: ExecResult) =>
+  result.code === -1 && !result.signal && !result.timedOut
+    ? "ripgrep (rg) is not installed on the Leveret host; use leveret_ls and leveret_read instead"
+    : `${cmd} rc=${result.code}: ${result.stderr.slice(0, 500)}`;
 import { memoryList } from "../memory.js";
 import { scan } from "../scan.js";
 import { ENGINES } from "../engines/registry.js";
@@ -216,7 +222,7 @@ export async function buildLeveretTools(options: LeveretToolsOptions): Promise<L
           env: safeChildEnvironment(),
           maxBuffer: 2 * 1024 * 1024,
         });
-        if (result.code !== 0 && result.code !== 1) throw new ToolExecutionError(`rg rc=${result.code}: ${result.stderr.slice(0, 500)}`, result.timedOut);
+        if (result.code !== 0 && result.code !== 1) throw new ToolExecutionError(rgFailure("rg", result), result.timedOut);
         return text(result.stdout.replaceAll(`${repo}/`, ""), { matches: result.stdout ? result.stdout.split("\n").length - 1 : 0 });
       },
     }),
@@ -231,7 +237,7 @@ export async function buildLeveretTools(options: LeveretToolsOptions): Promise<L
           env: safeChildEnvironment(),
           maxBuffer: 2 * 1024 * 1024,
         });
-        if (result.code !== 0 && result.code !== 1) throw new ToolExecutionError(`rg --files rc=${result.code}: ${result.stderr.slice(0, 500)}`, result.timedOut);
+        if (result.code !== 0 && result.code !== 1) throw new ToolExecutionError(rgFailure("rg --files", result), result.timedOut);
         return text(result.stdout.replaceAll(`${repo}/`, ""));
       },
     }),

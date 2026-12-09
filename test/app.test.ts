@@ -302,6 +302,9 @@ describe("rendering", () => {
     };
     const md = renderWalkthrough(output, scanResult);
     expect(md).toContain("- **LSP:** unavailable — startup failed; details are in the private run artifact\n- **Sandboxed probes:** unavailable");
+    expect(md).not.toContain("Missing on the Leveret host");
+    const missing = renderWalkthrough({ ...verifyOutput, run_configuration: { capabilities: { lsp: true, probe: false, host_commands_missing: ["rg"] } } }, scanResult);
+    expect(missing).toContain("- **Sandboxed probes:** unavailable — no review sandbox declared\n- **Missing on the Leveret host:** `rg`");
     expect(md).not.toContain("bundle missing");
   });
 
