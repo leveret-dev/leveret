@@ -64,6 +64,10 @@ const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
 /** The evidence without its trailing "Reach: x. Lenses: a, b." sentences: the lens marker carries the lenses, and reach is
  * internal triage that nothing reads back from a posted comment. */
 const visibleEvidence = (evidence: string) => evidence.replace(LENSES_SENTENCE, "").replace(/\s*\bReach: (?:default|supported|latent|hostile)\.\s*$/, "");
+/** The lenses that reported a finding, as a collapsed list. */
+const lensesOf = (evidence: string) => LENSES_SENTENCE.exec(evidence)?.[1]!.split(", ");
+const lensList = (lenses: string[] | undefined) =>
+  lenses ? details(`Lenses (${lenses.length})`, lenses.map((lens) => `- \`${lens}\``)).slice(0, -1) : [];
 /** A sub-bullet field: one-line text on the label's line, multi-line or fenced text indented below it. */
 const field = (label: string, text: string) => (text.includes("\n") ? [`  - **${label}:**`, indent(text, 4)] : [`  - **${label}:** ${text}`]);
 /** Internal slugs in reader words; an unknown slug reads with spaces. */
@@ -105,7 +109,10 @@ export function renderWalkthrough(
   // inline comments carry the in-diff findings; the summary lists them only when GitHub rejected those comments
   if (!inlinePosted && actionable.length > 0) {
     s.push(`### Actionable findings (${actionable.length})`, "");
-    s.push(...actionable.flatMap((r) => [headline(r), "", indent(visibleEvidence(r.evidence), 2), ...(r.suggested_fix ? ["", indent(`**Suggested fix:** ${r.suggested_fix}`, 2)] : []), ""]));
+    s.push(...actionable.flatMap((r) => {
+      const lenses = lensList(lensesOf(r.evidence));
+      return [headline(r), "", indent(visibleEvidence(r.evidence), 2), ...(r.suggested_fix ? ["", indent(`**Suggested fix:** ${r.suggested_fix}`, 2)] : []), ...(lenses.length ? ["", indent(lenses.join("\n"), 2)] : []), ""];
+    }));
   } else if (actionable.length + outsideActionable > 0) {
     // an actionable finding outside the diff is counted, never hidden behind an all-clear
     const counted = all.filter((r) => r.tier !== "nit");
@@ -206,7 +213,7 @@ export function renderInline(v: VerifyOutput): InlineComment[] {
     .filter(inline)
     .sort(byTier)
     .map((r) => {
-      const lenses = LENSES_SENTENCE.exec(r.evidence)?.[1]!.split(", ");
+      const lenses = lensesOf(r.evidence);
       return {
         path: r.file,
         line: r.line,
@@ -215,7 +222,7 @@ export function renderInline(v: VerifyOutput): InlineComment[] {
           "",
           visibleEvidence(r.evidence),
           ...(r.suggested_fix ? ["", `**Suggested fix:** ${r.suggested_fix}`] : []),
-          ...(lenses ? ["", lensMarker(lenses)] : []),
+          ...(lenses ? ["", ...lensList(lenses), "", lensMarker(lenses)] : []),
         ].join("\n"),
       };
     });

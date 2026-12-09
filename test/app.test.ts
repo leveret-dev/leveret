@@ -178,6 +178,7 @@ describe("rendering", () => {
     const fallback = renderWalkthrough(layoutOutput, scanResult, scope, false);
     expect(fallback).toContain("### Actionable findings (2)\n\n- 🔴 **Critical** — `a.ts:3`: big thing\n\n  e1\n");
     expect(fallback).toContain("- 🟡 **Minor** — `b.ts:5`: minor thing");
+    expect(fallback).toContain("**Suggested fix:** do X\n\n  <details>\n  <summary>Lenses (2)</summary>\n\n  - `security`\n  - `local-logic`\n\n  </details>\n");
   });
 
   it("posts the summary that lists the findings when GitHub rejects the inline comments", async () => {
@@ -315,10 +316,10 @@ describe("rendering", () => {
       .toBe("🐇 **Nothing new to review** — this PR's diff is unchanged since `1111111`, so the previous review still stands.");
   });
 
-  it("inline comments cover only actionable in-diff findings, labelled, with the owning lenses out of sight", () => {
+  it("inline comments cover only actionable in-diff findings, labelled, with the owning lenses as a collapsed list", () => {
     const inline = renderInline(layoutOutput);
     expect(inline).toEqual([
-      { path: "a.ts", line: 3, body: "🔴 **Critical** — big thing\n\ne1\n\n**Suggested fix:** do X\n\n<!-- leveret:lenses=security,local-logic -->" },
+      { path: "a.ts", line: 3, body: "🔴 **Critical** — big thing\n\ne1\n\n**Suggested fix:** do X\n\n<details>\n<summary>Lenses (2)</summary>\n\n- `security`\n- `local-logic`\n\n</details>\n\n<!-- leveret:lenses=security,local-logic -->" },
       { path: "b.ts", line: 5, body: "🟡 **Minor** — minor thing\n\ne2" },
     ]);
   });

@@ -47,4 +47,5 @@ reports named in your task are there for detail on your entries.
 ## Return
 
 Write to the path named in your task one row per entry of your slice: id, verdict, Impact, Reach, `file:line`,
-title, reporting lenses, and the evidence (what you ran or read, and what it showed).
+title, and the evidence (what you ran or read, and what it showed). The evidence never names the reporting lenses:
+Leveret lists them itself.
