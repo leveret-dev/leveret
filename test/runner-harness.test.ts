@@ -1477,24 +1477,25 @@ describe("runReview with a scripted harness", () => {
     });
     const result = JSON.parse(output);
     // every selected lens ran once, as its own session, at most four at a time and never one by one
-    const selected = LENS_NAMES.filter((name) => name !== "ui-behaviour");
+    const selected = LENS_NAMES.filter((name) => name !== "ui-behaviour" && name !== "static-analysis");
     expect(selectModel).toBe("select-model");
     // selection never sees the PR's description, which could argue a lens out of running
     expect(selectPrompt).toContain("selection decides from the change itself, not from its description");
     expect(lensPrompts.get("security")).not.toContain("selection decides from the change itself");
-    // selection learns whether the engines reported anything, so it can choose the static-analysis lens
-    expect(selectPrompt).toContain("## Engine reports (the host's own scan of the whole change)");
+    // the host decides the static-analysis lens by its own scan, and the forced lenses; selection is asked only about the rest
+    expect(selectPrompt).not.toContain("# Lens: static-analysis");
+    expect(selectPrompt).not.toContain("# Lens: security");
+    expect(selectPrompt).toContain("# Lens: concurrency");
     // and the host's label for every changed file, which only selection gets; the record keeps them with the decisions
     expect(selectPrompt).toContain(`- "src/app.js": uncertain`);
     expect(lensPrompts.get("security")).not.toContain("## File labels");
     expect(lensPrompts.get("security")).toContain(`## Reading material, not review targets (base and head both mark them generated or vendored)\n\nRead only the parts you need`);
     expect(lensPrompts.get("security")!.split("## Reading material")[0]).not.toContain(`- "package-lock.json"`);
-    // the engines' output reaches the static-analysis lens's session, and its instructions name it, and no other session
+    // the host's scan made no reports, so the static-analysis lens did not run (lenses.test.ts gives it the engines' output)
     expect(toolLists.get("lens-security")).toContain("leveret_read");
-    expect([...toolLists].filter(([, names]) => names.includes("leveret_scan")).map(([step]) => step)).toEqual(["lens-static-analysis"]);
-    expect(lensPrompts.get("static-analysis")).toMatch(/^- leveret_scan$/m);
+    expect([...toolLists].filter(([, names]) => names.includes("leveret_scan"))).toEqual([]);
     expect(lensPrompts.get("security")).not.toMatch(/^- leveret_scan$/m);
-    expect([...toolLists.keys()]).toEqual(expect.arrayContaining(["select", "prewalk-static-analysis", "merge", "probe"]));
+    expect([...toolLists.keys()]).toEqual(expect.arrayContaining(["select", "prewalk-security", "merge", "probe"]));
     expect([...lensTurns.keys()].sort()).toEqual([...selected].sort());
     expect(peak).toBe(4);
     expect(stages).toEqual(["merge", "probe", "verify"]);
@@ -1541,7 +1542,7 @@ describe("runReview with a scripted harness", () => {
     // reading material is not reviewed: coverage never calls it fine
     expect(result.coverage.files).toContainEqual(expect.objectContaining({ file: "package-lock.json", verdict: "not-examined" }));
     expect(result.coverage.lenses.find((lens: { lens: string }) => lens.lens === "ui-behaviour").outcome).toBe("skipped by selection: no UI in this change");
-    expect(result.coverage.lenses[0].outcome).toMatch(/^chose 16 of 17 lenses in \d+s; codex\/select-model at low effort; 1060 tokens$/);
+    expect(result.coverage.lenses[0].outcome).toMatch(/^chose 15 of 17 lenses in \d+s; codex\/select-model at low effort; 1060 tokens$/);
     expect(discovery.lenses.find((run: { lens: string }) => run.lens === "security")).toMatchObject({ status: "completed", candidates: 1, route: { model: "sec-model" }, web: { web: "off", source: "env" }, usage: { cachedInput: 900 }, prewalk: { supplied: true, route: { model: "scout-model" }, usage: { cachedInput: 900 } } });
     expect(discovery.lenses.find((run: { lens: string }) => run.lens === "cleanup").prewalk).toMatchObject({ supplied: false, error: expect.stringContaining("scout crashed") });
     expect(result.run_configuration.web).toHaveProperty("external-contracts");
@@ -1643,13 +1644,13 @@ describe("runReview with a scripted harness", () => {
     const head = execFileSync("git", ["rev-parse", "HEAD"], { cwd: repo, encoding: "utf8" }).trim();
     expect(containers.changes.length).toBe(containers.runs.length);
     expect(new Set(containers.changes)).toEqual(new Set([head]));
-    // selection (two attempts), a scout and a session per lens, and the verifier
-    expect(harness.opened).toHaveLength(2 + 2 * LENS_NAMES.length + 1);
+    // selection (two attempts), a scout and a session per lens but static-analysis (no engine reports), and the verifier
+    expect(harness.opened).toHaveLength(2 + 2 * (LENS_NAMES.length - 1) + 1);
     // without select and prewalk routes both steps run on the default harness's small model, not on a lens's route
-    expect(harness.opened.filter((options) => options.model === "haiku")).toHaveLength(2 + LENS_NAMES.length);
+    expect(harness.opened.filter((options) => options.model === "haiku")).toHaveLength(2 + LENS_NAMES.length - 1);
     expect(result.run_configuration.discovery.lenses[0].prewalk.route).toEqual({ harness: "claude", model: "haiku", effort: "medium", effectiveEffort: "medium", strategy: "failover", member: 0 });
     expect(result.run_configuration.discovery.selection).toMatchObject({ status: "failed", route: { model: "haiku" }, error: expect.stringContaining("selection crashed") });
-    expect(result.run_configuration.discovery.lenses).toHaveLength(LENS_NAMES.length);
+    expect(result.run_configuration.discovery.lenses).toHaveLength(LENS_NAMES.length - 1);
     expect(result.report).toEqual([]);
     expect(result.resolutions).toEqual([{ threadId: "T1", status: "resolved", note: "the loop bound is fixed" }]);
     expect(result.coverage.files).toContainEqual({ file: "src/app.js", verdict: "considered-fine" });

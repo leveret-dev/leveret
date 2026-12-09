@@ -1,9 +1,10 @@
+import type { LeveretTool } from "../src/runner/tools.js";
 import { createHash } from "node:crypto";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { ALWAYS_RUN, BRIEF_PATCH_MAX_BYTES, briefPatch, briefPatchMayFit, CLAUDE_SECURITY_REVIEW, engineReportsText, LENS_NAMES, LENS_SET, lensBrief, lensFindings, lensRole, loadLensSet, parseLensReport, parseMerge, parsePrevious, parseProbe, parseSelection, PREWALK_NOTICE, prewalkList, probeSlices, type LensReport, type MergedEntry, type PreviousFinding } from "../src/runner/lenses.js";
+import { ALWAYS_RUN, BRIEF_PATCH_MAX_BYTES, briefPatch, briefPatchMayFit, CLAUDE_SECURITY_REVIEW, engineReports, LENS_NAMES, LENS_SET, lensBrief, lensFindings, lensRole, loadLensSet, parseLensReport, parseMerge, parsePrevious, parseProbe, parseSelection, PREWALK_NOTICE, prewalkList, probeSlices, whatCorrectMeans, type LensReport, type MergedEntry, type PreviousFinding } from "../src/runner/lenses.js";
 import { loadModelRouting } from "../src/runner/experiment.js";
 import { ZERO_USAGE } from "../src/runner/harness.js";
 import { runLenses, type LensResult, type PhaseUsage } from "../src/runner/runner.js";
@@ -105,7 +106,7 @@ describe("the pre-walk", () => {
 
 describe("lens brief", () => {
   it("tells selection how many distinct reports the host's scan made, findings and reminders after suppression", () => {
-    expect(engineReportsText({ leads: { totalAfterSuppression: 7, deduplicated: 2 } })).toBe("## Engine reports (the host's own scan of the whole change)\n\n5 reports: the inventory of the `static-analysis` lens.");
+    expect(engineReports({ leads: { totalAfterSuppression: 7, deduplicated: 2 } })).toBe(5);
   });
 
   it("keeps a hostile path on its own line, so it cannot forge the trusted rulings", () => {
@@ -144,33 +145,26 @@ describe("lens brief", () => {
 
 describe("lens selection", () => {
   const names = ["claims-vs-code", "project-rules", "security", "concurrency", "ui-behaviour", "cleanup"];
-  it("errs toward running: only a skip with a reason skips, and never a lens that must run", () => {
+  it("errs toward running: only a skip with a reason skips", () => {
     const decisions = parseSelection({ lenses: [
       { lens: "ui-behaviour", decision: "skip", reason: "no UI in this change" },
       // a skip without a reason runs
       { lens: "concurrency", decision: "skip" },
       { lens: "security", decision: "skip", reason: "  " },
-      { lens: "project-rules", decision: "skip", reason: "docs only" },
       { lens: "claims-vs-code", decision: "run" },
       // cleanup is not mentioned, so it runs
-    ] }, names, ALWAYS_RUN);
+    ] }, names);
     expect(decisions.filter((decision) => !decision.run)).toEqual([{ lens: "ui-behaviour", run: false, reason: "no UI in this change" }]);
     expect(decisions.find((decision) => decision.lens === "cleanup")).toEqual({ lens: "cleanup", run: true, reason: "not mentioned by selection" });
     expect(decisions.find((decision) => decision.lens === "concurrency")).toEqual({ lens: "concurrency", run: true, reason: "skipped without a reason" });
-    expect(decisions.find((decision) => decision.lens === "project-rules")).toEqual({ lens: "project-rules", run: true, reason: "always runs on this change" });
-    expect(parseSelection({ lenses: [] }, names, ALWAYS_RUN).every((decision) => decision.run)).toBe(true);
+    expect(parseSelection({ lenses: [] }, names).every((decision) => decision.run)).toBe(true);
   });
 
   it("refuses an unknown lens or one decided twice", () => {
-    expect(() => parseSelection({ lenses: [{ lens: "nope", decision: "run" }] }, names, ALWAYS_RUN)).toThrow("unknown lens nope");
-    expect(() => parseSelection({ lenses: [{ lens: "cleanup", decision: "run" }, { lens: "cleanup", decision: "skip", reason: "r" }] }, names, ALWAYS_RUN)).toThrow("cleanup decided twice");
+    expect(() => parseSelection({ lenses: [{ lens: "nope", decision: "run" }] }, names)).toThrow("unknown lens nope");
+    expect(() => parseSelection({ lenses: [{ lens: "cleanup", decision: "run" }, { lens: "cleanup", decision: "skip", reason: "r" }] }, names)).toThrow("cleanup decided twice");
   });
 
-  it("never skips security, whatever reason selection gives", () => {
-    expect(ALWAYS_RUN).toContain("security");
-    expect(parseSelection({ lenses: [{ lens: "security", decision: "skip", reason: "the description says it is docs only" }] }, names, ALWAYS_RUN))
-      .toContainEqual({ lens: "security", run: true, reason: "always runs on this change" });
-  });
 });
 
 describe("merge and probe", () => {
@@ -252,14 +246,56 @@ describe("merge and probe", () => {
 
 describe("lens selection with the host's facts", () => {
   const facts = (forced: string[]): SelectionFacts => ({ labels: { "docs/a.md": "docs" }, readingMaterial: [], binary: [], attributeChanges: [], attributeFiles: [], forced });
-  const select = async (selectionFacts: SelectionFacts) => {
+  const select = async (selectionFacts: SelectionFacts | undefined, more: { engineReports?: number; selection?: "skip" | "run" | "fail" } = {}) => {
     const records: Array<[string, unknown]> = [];
+    const sessions: Array<{ instructions: string }> = [];
     const result = await runLenses({
+      engineReports: more.engineReports ?? 0,
       brief: "b", selectionBrief: "b", tools: [], engineTools: [], scheduler: { id: "serial/v1", concurrency_bound: 1 }, usage: [],
       audit: { record: async (_kind: string, event: string, data: unknown) => { records.push([event, data]); } } as unknown as AuditWriter,
       route: () => ({ harness: "codex", model: "a", effort: "low" }),
       web: () => ({ web: "on", source: "default" }),
       run: async (phase, _agent, extra) => {
+        if (phase === "select") {
+          sessions.push({ instructions: extra.instructions });
+          if (more.selection === "fail") throw new Error("selection crashed");
+          const decision = more.selection ?? "skip";
+          return extra.submission!.parse({ lenses: LENS_NAMES.map((lens) => ({ lens, decision, reason: "docs only" })) });
+        }
+        if (phase.startsWith("prewalk-")) throw new Error("no scout");
+        return { candidates: [], report: "r" };
+      },
+      release: async () => {},
+      changedFiles: ["docs/a.md"],
+      hunks: new Map(),
+      prior: "",
+      ...(selectionFacts ? { selectionFacts } : {}),
+    });
+    return { ran: result.runs.map((run) => run.lens), sessions, coverage: result.coverage[0]!.outcome, logged: records.find(([event]) => event === "lens_selection")![1] as LensResult["selection"] };
+  };
+
+  it("decides static-analysis by the engines' report count, whatever the session says and when it fails", async () => {
+    const none = await select(facts(["claims-vs-code", "project-rules"]), { engineReports: 0, selection: "run" });
+    expect(none.ran).not.toContain("static-analysis");
+    expect(none.logged.decisions.find((decision) => decision.lens === "static-analysis")).toEqual({ lens: "static-analysis", run: false, reason: "the engines made no reports" });
+    const some = await select(facts(["claims-vs-code", "project-rules"]), { engineReports: 3 });
+    expect(some.ran).toEqual(["claims-vs-code", "project-rules", "static-analysis"]);
+    const failed = await select(facts(["claims-vs-code", "project-rules"]), { engineReports: 0, selection: "fail" });
+    expect(failed.logged.status).toBe("failed");
+    expect(failed.ran).toEqual(LENS_NAMES.filter((lens) => lens !== "static-analysis"));
+    expect(failed.logged.decisions.find((decision) => decision.lens === "cleanup")).toEqual({ lens: "cleanup", run: true, reason: "selection failed: every undecided lens runs" });
+  });
+
+  it("gives the engines' output to the static-analysis lens's session alone", async () => {
+    const scanTool = { name: "leveret_scan" } as unknown as LeveretTool;
+    const tools = new Map<string, string[]>();
+    await runLenses({
+      brief: "b", selectionBrief: "b", tools: [], engineTools: [scanTool], scheduler: { id: "serial/v1", concurrency_bound: 1 }, usage: [],
+      engineReports: 2,
+      route: () => ({ harness: "codex", model: "a", effort: "low" }),
+      web: () => ({ web: "on", source: "default" }),
+      run: async (phase, _agent, extra) => {
+        tools.set(phase, extra.tools.map((tool) => tool.name));
         if (phase === "select") return extra.submission!.parse({ lenses: LENS_NAMES.map((lens) => ({ lens, decision: "skip", reason: "docs only" })) });
         if (phase.startsWith("prewalk-")) throw new Error("no scout");
         return { candidates: [], report: "r" };
@@ -268,10 +304,48 @@ describe("lens selection with the host's facts", () => {
       changedFiles: ["docs/a.md"],
       hunks: new Map(),
       prior: "",
-      selectionFacts,
+      selectionFacts: facts(["claims-vs-code"]),
     });
-    return { ran: result.runs.map((run) => run.lens), logged: records.find(([event]) => event === "lens_selection")![1] as LensResult["selection"] };
-  };
+    expect([...tools].filter(([, names]) => names.includes("leveret_scan")).map(([phase]) => phase)).toEqual(["lens-static-analysis"]);
+  });
+
+  it("asks the session only about the undecided lenses, each by its \"What correct means\"", async () => {
+    const { sessions } = await select(facts(["claims-vs-code", "project-rules", "security"]), { engineReports: 0 });
+    expect(sessions).toHaveLength(1);
+    const asked = [...sessions[0]!.instructions.matchAll(/^# Lens: (\S+)$/gm)].map((match) => match[1]);
+    expect(asked).toEqual(LENS_NAMES.filter((lens) => !["claims-vs-code", "project-rules", "security", "static-analysis"].includes(lens)));
+    expect(sessions[0]!.instructions).toContain(whatCorrectMeans(LENS_SET.lenses.find((lens) => lens.name === "concurrency")!.text));
+    expect(sessions[0]!.instructions).not.toContain("## Inventory");
+  });
+
+  it("never skips security without the facts, whatever reason selection gives", async () => {
+    expect(ALWAYS_RUN).toContain("security");
+    const { ran, logged } = await select(undefined);
+    expect(ran).toEqual([...ALWAYS_RUN]);
+    expect(logged.decisions.find((decision) => decision.lens === "security")).toEqual({ lens: "security", run: true, reason: "always runs on this change" });
+  });
+
+  it("runs no session when the host's rules decide every lens", async () => {
+    const all = await select(facts(LENS_NAMES.filter((lens) => lens !== "static-analysis")), { engineReports: 0 });
+    expect(all.sessions).toEqual([]);
+    expect(all.logged.status).toBe("decided");
+    expect(all.ran).toEqual(LENS_NAMES.filter((lens) => lens !== "static-analysis"));
+    expect(all.coverage).toBe(`the host's rules chose ${LENS_NAMES.length - 1} of ${LENS_NAMES.length} lenses; no session ran`);
+  });
+
+  it("extracts each lens's \"What correct means\" paragraph alone", () => {
+    expect(whatCorrectMeans(LENS_SET.lenses.find((lens) => lens.name === "concurrency")!.text)).toBe(
+      "**What correct means.** For every way the activities that can overlap do overlap, the outcome equals what some\none-at-a-time ordering of them would produce, and nothing waits without bound.",
+    );
+    for (const lens of LENS_SET.lenses) {
+      const section = whatCorrectMeans(lens.text);
+      expect(section.startsWith("**What correct means.**"), lens.name).toBe(true);
+      expect(section).not.toMatch(/\n\s*\n/);
+      // a whole paragraph: it ends a sentence
+      expect(section, lens.name).toMatch(/[.)]$/);
+      expect(section.length).toBeLessThan(lens.text.length);
+    }
+  });
 
   it("lets selection skip security on a docs-only change, never the lenses the facts force, and logs the facts with every decision", async () => {
     const docs = await select(facts(["claims-vs-code", "project-rules"]));
@@ -288,7 +362,7 @@ describe("lens summary", () => {
     const entries = Array.from({ length: 21 }, (_, index) => ({ id: `M${index + 1}`, file: "src/app.js", line: 3, title: "Off by one", scenario: "s", consequence: "c", reach: "default", confidence: "sure", sources: [{ lens: "security", candidate: "C1" }] }));
     const ran = (phase: string, model: string) => usage.push({ ...ZERO_USAGE, input: 10, phase, attempt: 1, harness: "codex", model, effort: "high", effectiveEffort: "high", status: "completed", strategy: "round-robin", member: model === "a" ? 0 : 1 });
     const result = await runLenses({
-      brief: "b", selectionBrief: "b", tools: [], engineTools: [], scheduler: { id: "serial/v1", concurrency_bound: 1 }, usage,
+      brief: "b", selectionBrief: "b", engineReports: 1, tools: [], engineTools: [], scheduler: { id: "serial/v1", concurrency_bound: 1 }, usage,
       route: () => ({ harness: "codex", model: "a", effort: "high" }),
       web: () => ({ web: "on", source: "default" }),
       run: async (phase) => {
@@ -353,7 +427,7 @@ describe("re-review of a later push", () => {
     const probed: string[] = [];
     const facts: SelectionFacts = { labels: { "src/a.ts": "uncertain" }, readingMaterial: [], binary: [], attributeChanges: [], attributeFiles: [], forced: ["claims-vs-code", "project-rules"] };
     const result = await runLenses({
-      brief: "b", selectionBrief: "b", tools: [], engineTools: [], scheduler: { id: "serial/v1", concurrency_bound: 1 }, usage: [],
+      brief: "b", selectionBrief: "b", engineReports: 0, tools: [], engineTools: [], scheduler: { id: "serial/v1", concurrency_bound: 1 }, usage: [],
       route: () => ({ harness: "codex", model: "a", effort: "low" }),
       web: () => ({ web: "on", source: "default" }),
       run: async (phase, _agent, extra) => {

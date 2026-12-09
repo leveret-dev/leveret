@@ -79,7 +79,7 @@ import {
   ALWAYS_RUN,
   ENGINE_LENS,
   ENGINE_OUTPUT_TOOLS,
-  engineReportsText,
+  engineReports,
   LENS_STAGE_SCHEMAS,
   parseSelection,
   prewalkList,
@@ -1116,6 +1116,8 @@ export interface LensOptions {
   hunks: ReadonlyMap<string, ReadonlyArray<readonly [number, number]>>;
   /** The PR's still-open review threads (`LEVERET_PRIOR`), which the probe must not post again. */
   prior: string;
+  /** How many reports the host's own scan made: `ENGINE_LENS` runs only with one. */
+  engineReports: number;
   /** The host's selection facts (`selectionFacts`), logged with the selection; without them `ALWAYS_RUN` is the floor. */
   selectionFacts?: SelectionFacts;
   /** On a later push, the last review's findings (`LEVERET_PREVIOUS`, #104 section 2). */
@@ -1141,7 +1143,8 @@ export interface LensRun extends StepRecord {
 }
 
 export interface LensResult {
-  selection: StepRecord & { status: "completed" | "failed"; decisions: LensDecision[]; facts?: SelectionFacts };
+  /** `decided`: the host's rules decided every lens, so no session ran. */
+  selection: StepRecord & { status: "completed" | "failed" | "decided"; decisions: LensDecision[]; facts?: SelectionFacts };
   entries: MergedEntry[];
   rows: ProbeRow[];
   findings: ReturnType<typeof lensFindings>;
@@ -1217,30 +1220,43 @@ export async function runLenses(options: LensOptions): Promise<LensResult> {
   };
   const names = set.lenses.map((lens) => lens.name);
   // Selection (#104 section 1): one session, in a container of its own, that chooses the lenses. It only narrows the
-  // review: when it fails or its selection is refused, every lens runs.
+  // review: when it fails or its selection is refused, every lens the host has not decided runs.
   const selectionStarted = performance.now();
-  // a lens owning an open finding runs, to judge the fix and what it brought; a fixed one was judged when it was open
+  // The host's fixed rules (#180) decide first; the session decides only the rest, and runs only when some are left.
+  // A lens owning an open finding runs, to judge the fix and what it brought; a fixed one was judged when it was open.
   const forced = [...new Set([...options.selectionFacts?.forced ?? ALWAYS_RUN, ...previous.filter((item) => item.state === "open").flatMap((item) => item.lenses)])];
-  const selectionSubmission = zodPhaseSubmission(selectionSchema, (value) => parseSelection(value, names, forced));
+  const decided = new Map<string, LensDecision>(forced.map((lens) => [lens, { lens, run: true, reason: "always runs on this change" }]));
+  if (!decided.has(ENGINE_LENS)) {
+    decided.set(ENGINE_LENS, options.engineReports > 0
+      ? { lens: ENGINE_LENS, run: true, reason: `the engines made ${options.engineReports} reports` }
+      : { lens: ENGINE_LENS, run: false, reason: "the engines made no reports" });
+  }
+  const undecided = set.lenses.filter((lens) => !decided.has(lens.name));
+  // the host's decisions stand whatever the session says of those lenses
+  const withDecided = (items: readonly LensDecision[]) => names.map((lens) => decided.get(lens) ?? items.find((item) => item.lens === lens)!);
+  const selectionSubmission = zodPhaseSubmission(selectionSchema, (value) => withDecided(parseSelection(value, names)));
   let chosen: LensDecision[] | undefined;
   let selectionError: string | undefined;
-  try {
-    chosen = await options.run("select", "select", {
-      prompt: options.selectionBrief,
-      instructions: instructions(selectionSubmission, selectionRole(set)),
-      tools,
-      submission: selectionSubmission,
-    }, "select") as LensDecision[];
-  } catch (failure) {
-    selectionError = String(failure);
-  } finally {
-    await options.release("select");
+  if (undecided.length === 0) chosen = withDecided([]);
+  else {
+    try {
+      chosen = await options.run("select", "select", {
+        prompt: options.selectionBrief,
+        instructions: instructions(selectionSubmission, selectionRole(set, undecided)),
+        tools,
+        submission: selectionSubmission,
+      }, "select") as LensDecision[];
+    } catch (failure) {
+      selectionError = String(failure);
+    } finally {
+      await options.release("select");
+    }
   }
-  const decisions = chosen ?? names.map((lens) => ({ lens, run: true, reason: "selection failed: every lens runs" }));
+  const decisions = chosen ?? withDecided(names.map((lens) => ({ lens, run: true, reason: "selection failed: every undecided lens runs" })));
   const selection: LensResult["selection"] = {
     route: served("select", "select"),
     web: options.web("select"),
-    status: chosen ? "completed" : "failed",
+    status: undecided.length === 0 ? "decided" : chosen ? "completed" : "failed",
     duration_ms: Math.max(0, performance.now() - selectionStarted),
     usage: total("select"),
     ...(selectionError ? { error: selectionError } : {}),
@@ -1346,7 +1362,9 @@ export async function runLenses(options: LensOptions): Promise<LensResult> {
   const coverage = [
     {
       lens: "selection",
-      outcome: `${chosen ? `chose ${selected.length} of ${names.length} lenses` : "failed, so every lens ran"} in ${seconds(selection.duration_ms)}; ${by(selection.route)}; ${tokens(selection.usage)} tokens`,
+      outcome: selection.status === "decided"
+        ? `the host's rules chose ${selected.length} of ${names.length} lenses; no session ran`
+        : `${chosen ? `chose ${selected.length} of ${names.length} lenses` : "failed, so every undecided lens ran"} in ${seconds(selection.duration_ms)}; ${by(selection.route)}; ${tokens(selection.usage)} tokens`,
     },
     ...names.map((name) => {
       const run = runs.find((item) => item.lens === name);
@@ -1838,7 +1856,8 @@ export async function runReview(options: ReviewOptions): Promise<void> {
       lenses = await runLenses({
         brief: brief(workItemContext.mode === "review-context" ? workItemContext.workItem : { context_mode: "diff-only", availability: "unavailable" }),
         // the host's own scan: selection cannot run the engines, and the static-analysis lens has nothing without reports
-        selectionBrief: `${brief({ withheld: "selection decides from the change itself, not from its description" })}\n\n${engineReportsText(evidencePack)}${facts ? `\n${selectionLabelsText(facts)}` : ""}`,
+        selectionBrief: `${brief({ withheld: "selection decides from the change itself, not from its description" })}${facts ? `\n${selectionLabelsText(facts)}` : ""}`,
+        engineReports: engineReports(evidencePack),
         tools: lensTools,
         engineTools,
         scheduler: runtime.discoveryScheduler,

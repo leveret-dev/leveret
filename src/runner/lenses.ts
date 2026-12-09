@@ -21,9 +21,9 @@ const LENS_NAME = /^[a-z][a-z0-9-]*$/;
  */
 export const ENGINE_OUTPUT_TOOLS: readonly string[] = ["leveret_scan"];
 export const ENGINE_LENS = "static-analysis";
-/** Selection's one host fact about the engines, which it cannot run: how many reports the host's own scan made. */
-export const engineReportsText = (pack: { leads: { totalAfterSuppression: number; deduplicated: number } }): string =>
-  `## Engine reports (the host's own scan of the whole change)\n\n${pack.leads.totalAfterSuppression - pack.leads.deduplicated} reports: the inventory of the \`${ENGINE_LENS}\` lens.`;
+/** How many distinct reports the host's own scan of the whole change made: the `ENGINE_LENS` lens runs only with one. */
+export const engineReports = (pack: { leads: { totalAfterSuppression: number; deduplicated: number } }): number =>
+  pack.leads.totalAfterSuppression - pack.leads.deduplicated;
 /** Selection, the pre-walk scouts, the merge and the probe are agents of their own, as is the verifier: no lens may take their names. */
 const RESERVED = new Set(["verifier", "select", "prewalk", "merge", "probe", "previous"]);
 
@@ -301,11 +301,11 @@ export const selectionSchema = z.object({
 export interface LensDecision { lens: string; run: boolean; reason: string }
 
 /**
- * Selection errs toward running: a lens runs unless the selection skips it with a reason, and never when it is
- * `forced`. A lens the selection leaves out runs too. Only a selection naming an unknown lens, or one twice, is
- * refused.
+ * Selection errs toward running: a lens runs unless the selection skips it with a reason. A lens the selection leaves
+ * out runs too. Only a selection naming an unknown lens, or one twice, is refused. The host's own decisions (forced
+ * lenses and the rest of its rules) are laid over the result by the runner.
  */
-export function parseSelection(value: unknown, names: readonly string[], forced: readonly string[]): LensDecision[] {
+export function parseSelection(value: unknown, names: readonly string[]): LensDecision[] {
   const { lenses } = selectionSchema.parse(value);
   const given = lenses.map((item) => item.lens);
   const gaps = [
@@ -316,24 +316,26 @@ export function parseSelection(value: unknown, names: readonly string[], forced:
   return names.map((lens) => {
     const item = lenses.find((entry) => entry.lens === lens);
     const reason = item?.reason?.trim();
-    if (item?.decision === "skip" && reason && !forced.includes(lens)) return { lens, run: false, reason };
+    if (item?.decision === "skip" && reason) return { lens, run: false, reason };
     return {
       lens,
       run: true,
-      reason: !item ? "not mentioned by selection"
-        : item.decision === "run" ? reason || "selected"
-        : forced.includes(lens) ? "always runs on this change"
-        : "skipped without a reason",
+      reason: !item ? "not mentioned by selection" : item.decision === "run" ? reason || "selected" : "skipped without a reason",
     };
   });
 }
 
-/** The selection's role: the method and every lens it chooses among. */
-export function selectionRole(set: LensSet): string {
+/** A lens file's "What correct means" paragraph, all selection reads of it (SELECT.md); the whole file when it has none. */
+export function whatCorrectMeans(text: string): string {
+  return text.split(/\n\s*\n/).find((paragraph) => paragraph.startsWith("**What correct means.**")) ?? text;
+}
+
+/** The selection's role: the method and the lenses the host's rules left to it, each by what it checks. */
+export function selectionRole(set: LensSet, lenses: readonly Lens[]): string {
   return [
     set.select,
-    "Return through `leveret_submit_phase` one item of `lenses` per lens, with its `decision` and, for a skip, the `reason`.",
-    ...set.lenses.map((lens) => `\n# Lens file: ${lens.name}\n\n${lens.text}`),
+    "Return through `leveret_submit_phase` one item of `lenses` per lens below, with its `decision` and, for a skip, the `reason`.",
+    ...lenses.map((lens) => `\n# Lens: ${lens.name}\n\n${whatCorrectMeans(lens.text)}`),
   ].join("\n");
 }
 
