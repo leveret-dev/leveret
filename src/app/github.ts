@@ -46,7 +46,7 @@ export async function postReview(
   repo: string,
   pr: number,
   headSha: string,
-  walkthrough: string,
+  walkthrough: (inlinePosted: boolean) => string,
   inline: InlineComment[],
 ): Promise<{ id?: number; inline: boolean; inlineFailure?: unknown }> {
   const octokit = await access.octokit();
@@ -57,16 +57,16 @@ export async function postReview(
     pull_number: pr,
     commit_id: headSha,
     event: "COMMENT" as const,
-    body: walkthrough,
   };
   try {
     const response = await octokit.rest.pulls.createReview({
       ...base,
+      body: walkthrough(true),
       comments: inline.map((c) => ({ path: c.path, line: c.line, side: "RIGHT" as const, body: c.body })),
     });
     return { id: response.data.id, inline: true };
   } catch (inlineFailure) {
-    const response = await octokit.rest.pulls.createReview(base);
+    const response = await octokit.rest.pulls.createReview({ ...base, body: walkthrough(false) });
     return { id: response.data.id, inline: false, inlineFailure };
   }
 }

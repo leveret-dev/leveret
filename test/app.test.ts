@@ -4,7 +4,7 @@ import { renderInline, renderWalkthrough } from "../src/app/render.js";
 import { MAX_BODY_BYTES, preBodyReject, readCappedBody, routeEvent, verifySignature } from "../src/app/webhook.js";
 import type { ScanResult } from "../src/findings.js";
 import type { VerifyOutput } from "../src/app/render.js";
-import { appAccess } from "../src/app/github.js";
+import { appAccess, postReview } from "../src/app/github.js";
 
 // App layer: GitHub plumbing only. The pure parts — signature check, event
 // routing, report rendering — are what these tests pin; API calls stay thin.
@@ -172,6 +172,31 @@ describe("rendering", () => {
   };
   const scope = { schema: "leveret.review-scope/v1", mode: "full", from: "1".repeat(40), head: "2".repeat(40), files: ["a.ts", "docs/x.md"], interdiff: "", reason: "first review of this pull request" } as const;
 
+  it("lists the actionable findings with their evidence only when GitHub rejected the inline comments", () => {
+    const posted = renderWalkthrough(layoutOutput, scanResult, scope);
+    expect(posted).not.toContain("`a.ts:3`");
+    const fallback = renderWalkthrough(layoutOutput, scanResult, scope, false);
+    expect(fallback).toContain("### Actionable findings (2)\n\n- 🔴 **Critical** — `a.ts:3`: big thing\n\n  e1\n");
+    expect(fallback).toContain("- 🟡 **Minor** — `b.ts:5`: minor thing");
+  });
+
+  it("posts the summary that lists the findings when GitHub rejects the inline comments", async () => {
+    const bodies: { body: string; inline: number }[] = [];
+    const octokit = { rest: { pulls: { createReview: async (req: { body: string; comments?: unknown[] }) => {
+      bodies.push({ body: req.body, inline: req.comments?.length ?? 0 });
+      if (req.comments) throw new Error("Unprocessable Entity: line must be part of the diff");
+      return { data: { id: 9 } };
+    } } } };
+    const access = { octokit: async () => octokit, botLogin: async () => "leveret-ai[bot]", token: async () => "t" } as never;
+    const result = await postReview(access, "o/r", 7, "2".repeat(40), (posted) => renderWalkthrough(layoutOutput, scanResult, scope, posted), renderInline(layoutOutput));
+    expect(result).toMatchObject({ id: 9, inline: false });
+    expect(bodies).toHaveLength(2);
+    expect(bodies[0]!.inline).toBe(2);
+    expect(bodies[0]!.body).not.toContain("### Actionable findings");
+    expect(bodies[1]!.inline).toBe(0);
+    expect(bodies[1]!.body).toContain("### Actionable findings (2)");
+  });
+
   it("shows actionable findings, collapses nits, out-of-diff findings, reminders and details, and lists each finding once", () => {
     const md = renderWalkthrough(layoutOutput, { ...scanResult, baseErrors: [{ engine: "tsc", status: "failed", detail: "exit 2" }] }, scope);
     expect(md).toBe([
@@ -179,18 +204,23 @@ describe("rendering", () => {
       "",
       "Reviewed `1111111..2222222` (full review · 2 files).",
       "",
-      "### Actionable findings (2)",
-      "",
-      "- 🔴 **Critical** — `a.ts:3`: big thing",
-      "- 🟡 **Minor** — `b.ts:5`: minor thing",
-      "",
-      "Plus 1 actionable finding in **Out-of-diff findings** below.",
+      "**3 actionable findings** (1 out of diff): 🔴 **Critical** (1) · 🟠 **Major** (1) · 🟡 **Minor** (1)",
       "",
       "### Previously raised",
       "",
       "1 resolved, **1 still open**:",
       "",
       "- backoff still trails",
+      "",
+      "<details>",
+      "<summary>Out-of-diff findings (1)</summary>",
+      "",
+      "- 🟠 **Major** — `c.ts:9`: sibling copy of the fixed bug",
+      "  - **Why it relates:** same pattern as the a.ts fix",
+      "  - **Details:** e3",
+      "  - **Suggested fix:** Apply the same guard.",
+      "",
+      "</details>",
       "",
       "<details>",
       "<summary>Nits (1)</summary>",
@@ -204,21 +234,7 @@ describe("rendering", () => {
       "</details>",
       "",
       "<details>",
-      "<summary>Out-of-diff findings (1)</summary>",
-      "",
-      "Related issues in code outside this PR's diff (GitHub does not allow inline comments on untouched lines):",
-      "",
-      "- 🟠 **Major** — `c.ts:9`: sibling copy of the fixed bug",
-      "  - **Why it relates:** same pattern as the a.ts fix",
-      "  - **Details:** e3",
-      "  - **Suggested fix:** Apply the same guard.",
-      "",
-      "</details>",
-      "",
-      "<details>",
       "<summary>Pre-existing reminders (1)</summary>",
-      "",
-      "Existing static-analysis notices adjacent to this change:",
       "",
       "- `a.ts:40` (`ruff/F821`) — old defect next door",
       "",
@@ -272,7 +288,7 @@ describe("rendering", () => {
 
   it("never shows the all-clear while an actionable finding sits outside the diff", () => {
     const md = renderWalkthrough({ ...layoutOutput, report: layoutOutput.report.filter((r) => r.id === "R3"), resolutions: [] }, scanResult);
-    expect(md).toContain("## 🐇 Leveret review\n\n**No actionable findings in the diff** — 1 actionable finding is in **Out-of-diff findings** below.\n\n<details>");
+    expect(md).toContain("## 🐇 Leveret review\n\n**1 actionable finding** (1 out of diff): 🟠 **Major** (1)\n\n<details>");
     expect(md).not.toContain("✅");
     // multi-line details start below their label
     const fenced = renderWalkthrough({ ...layoutOutput, report: layoutOutput.report.filter((r) => r.id === "R3").map((r) => ({ ...r, evidence: "e3\n```ts\nx()\n```" })), resolutions: [] }, scanResult);

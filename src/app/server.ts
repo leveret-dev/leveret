@@ -619,7 +619,7 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
             job.repo,
             job.pr,
             job.headSha,
-            renderWalkthrough(publicationVerify, result, scope),
+            (inlinePosted) => renderWalkthrough(publicationVerify, result, scope, inlinePosted),
             renderInline(publicationVerify),
           );
         } catch (error) {
