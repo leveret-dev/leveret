@@ -25,8 +25,8 @@ describe("buildManifest", () => {
     const m = buildManifest("https://smee.io/abc123", "http://127.0.0.1:8090");
     expect(m.hook_attributes.url).toBe("https://smee.io/abc123/");
     expect(m.redirect_url).toBe("http://127.0.0.1:8090/setup/callback");
-    expect(m.default_permissions).toEqual({ pull_requests: "write", contents: "read" });
-    expect(m.default_events).toEqual(["pull_request", "pull_request_review_comment"]);
+    expect(m.default_permissions).toEqual({ pull_requests: "write", contents: "read", issues: "write" });
+    expect(m.default_events).toEqual(["pull_request", "pull_request_review_comment", "issue_comment"]);
     expect(m.public).toBe(false);
     expect(m.name).toMatch(/leveret/i);
     expect(m.description).toMatch(/leveret/i);

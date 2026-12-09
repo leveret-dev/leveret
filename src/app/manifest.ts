@@ -40,8 +40,8 @@ export function buildManifest(hookUrl: string, redirectBase: string, name = bran
     hook_attributes: { url: `${hook}/` },
     redirect_url: `${redirect}/setup/callback`,
     public: false,
-    default_permissions: { pull_requests: "write", contents: "read" },
-    default_events: ["pull_request", "pull_request_review_comment"],
+    default_permissions: { pull_requests: "write", contents: "read", issues: "write" },
+    default_events: ["pull_request", "pull_request_review_comment", "issue_comment"],
   };
 }
 

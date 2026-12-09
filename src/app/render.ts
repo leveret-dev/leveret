@@ -250,3 +250,11 @@ export function skipMessage(reason: string): string {
     `that's not what you wanted.`,
   ].join("\n");
 }
+
+/** The one notice a `review.auto: false` repository gets, on a newly opened PR. */
+export function autoOffMessage(mention: string): string {
+  return [
+    `🐇 Automatic reviews are turned off for this repository. Someone with write access`,
+    `can ask for one by commenting \`${mention} review\` on this pull request.`,
+  ].join("\n");
+}

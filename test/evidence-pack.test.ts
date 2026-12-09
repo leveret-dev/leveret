@@ -29,7 +29,7 @@ const env = {
   GIT_COMMITTER_EMAIL: "leveret@example.invalid",
 };
 const git = (args: string[]) => execFileSync("git", args, { cwd: repo, env, encoding: "utf8" }).trim();
-const profile: Profile = { engines: {}, suppress: [], custom: [], reminders: true, review: { enabled: true } };
+const profile: Profile = { engines: {}, suppress: [], custom: [], reminders: true, review: { enabled: true, auto: true } };
 const engine = (id: string): Engine => ({ id, bin: process.execPath, select: (context) => context.files, scan: async () => [] });
 const engines = [engine("clean"), engine("degraded"), engine("failure"), engine("none")];
 let evidence: ChangeEvidence;

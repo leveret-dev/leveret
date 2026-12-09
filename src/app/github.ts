@@ -1,5 +1,6 @@
 import { App, Octokit } from "octokit";
 import type { InlineComment } from "./render.js";
+import { REVIEW_COMMAND_ACTION, reviewJobFor, type Job, type PullRequest } from "./webhook.js";
 
 // Thin GitHub App client: everything interesting happens in render/webhook/runner;
 // this file only moves bytes to the API.
@@ -139,4 +140,26 @@ export async function replyInThread(
     comment_id: commentId,
     body,
   });
+}
+
+/** Turn a `@<app> review` comment into a review of the PR's current head, or null.
+ * It must mention this App, and its author must hold write, maintain or admin on
+ * the repository (GitHub reports maintain as `write`); an `eyes` reaction tells
+ * them it was taken. */
+export async function reviewForCommand(
+  job: Extract<Job, { kind: "review-command" }>,
+  access: GitHubAccess,
+): Promise<Extract<Job, { kind: "review" }> | null> {
+  const self = (await access.botLogin()).replace(/\[bot\]$/, "");
+  if (job.mention.toLowerCase() !== self.toLowerCase()) return null;
+  const octokit = await access.octokit();
+  const [owner, name] = job.repo.split("/") as [string, string];
+  // not a collaborator (404) or any other failure: no access
+  const permission = await octokit.rest.repos.getCollaboratorPermissionLevel({ owner, repo: name, username: job.author })
+    .then((response) => response.data.permission, () => "none");
+  if (permission !== "admin" && permission !== "write") return null;
+  await octokit.rest.reactions.createForIssueComment({ owner, repo: name, comment_id: job.commentId, content: "eyes" }).catch(() => {});
+  const { data: pr } = await octokit.rest.pulls.get({ owner, repo: name, pull_number: job.pr });
+  if (pr.state !== "open") return null;
+  return reviewJobFor(pr as PullRequest, REVIEW_COMMAND_ACTION, "issue_comment", job.deliveryId, job.installationId);
 }
