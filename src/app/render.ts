@@ -19,6 +19,8 @@ export interface ReportItem {
   scope?: "in-diff" | "out-of-diff";
   correlation?: string;
   evidence: string;
+  /** The lenses that reported it, set by the lenses/v1 merge; older reports carry them only in the evidence. */
+  lenses?: string[];
   suggested_fix?: string;
   extra_real?: boolean | null;
   beyond_diff?: boolean | null;
@@ -65,9 +67,9 @@ const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
  * internal triage that nothing reads back from a posted comment. */
 const visibleEvidence = (evidence: string) => evidence.replace(LENSES_SENTENCE, "").replace(/\s*\bReach: (?:default|supported|latent|hostile)\.\s*$/, "");
 /** The lenses that reported a finding, as a collapsed list. */
-const lensesOf = (evidence: string) => LENSES_SENTENCE.exec(evidence)?.[1]!.split(", ");
+const lensesOf = (r: ReportItem) => (r.lenses?.length ? r.lenses : LENSES_SENTENCE.exec(r.evidence)?.[1]!.split(", "));
 const lensList = (lenses: string[] | undefined) =>
-  lenses ? details(`Lenses (${lenses.length})`, lenses.map((lens) => `- \`${lens}\``)).slice(0, -1) : [];
+  lenses ? details(`Found by ${lenses.length} ${lenses.length === 1 ? "lens" : "lenses"}`, lenses.map((lens) => `- \`${lens}\``)).slice(0, -1) : [];
 /** A sub-bullet field: one-line text on the label's line, multi-line or fenced text indented below it. */
 const field = (label: string, text: string) => (text.includes("\n") ? [`  - **${label}:**`, indent(text, 4)] : [`  - **${label}:** ${text}`]);
 /** Internal slugs in reader words; an unknown slug reads with spaces. */
@@ -110,7 +112,7 @@ export function renderWalkthrough(
   if (!inlinePosted && actionable.length > 0) {
     s.push(`### Actionable findings (${actionable.length})`, "");
     s.push(...actionable.flatMap((r) => {
-      const lenses = lensList(lensesOf(r.evidence));
+      const lenses = lensList(lensesOf(r));
       return [headline(r), "", indent(visibleEvidence(r.evidence), 2), ...(r.suggested_fix ? ["", indent(`**Suggested fix:** ${r.suggested_fix}`, 2)] : []), ...(lenses.length ? ["", indent(lenses.join("\n"), 2)] : []), ""];
     }));
   } else if (actionable.length + outsideActionable > 0) {
@@ -213,7 +215,7 @@ export function renderInline(v: VerifyOutput): InlineComment[] {
     .filter(inline)
     .sort(byTier)
     .map((r) => {
-      const lenses = lensesOf(r.evidence);
+      const lenses = lensesOf(r);
       return {
         path: r.file,
         line: r.line,

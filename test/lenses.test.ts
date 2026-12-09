@@ -197,6 +197,7 @@ describe("merge and probe", () => {
     expect(found.report[0]!.evidence).not.toContain("scenario M1");
     expect(found.report[1]!.evidence).toContain("Scenario: scenario M3");
     expect(found.report[0]!.evidence).toContain("Lenses: security.");
+    expect(found.report[0]!.lenses).toEqual(["security"]);
     expect(found.verdicts).toEqual([
       { id: "M1a", grade: "actionable" },
       { id: "M3", grade: "actionable" },

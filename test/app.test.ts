@@ -178,7 +178,7 @@ describe("rendering", () => {
     const fallback = renderWalkthrough(layoutOutput, scanResult, scope, false);
     expect(fallback).toContain("### Actionable findings (2)\n\n- 🔴 **Critical** — `a.ts:3`: big thing\n\n  e1\n");
     expect(fallback).toContain("- 🟡 **Minor** — `b.ts:5`: minor thing");
-    expect(fallback).toContain("**Suggested fix:** do X\n\n  <details>\n  <summary>Lenses (2)</summary>\n\n  - `security`\n  - `local-logic`\n\n  </details>\n");
+    expect(fallback).toContain("**Suggested fix:** do X\n\n  <details>\n  <summary>Found by 2 lenses</summary>\n\n  - `security`\n  - `local-logic`\n\n  </details>\n");
   });
 
   it("posts the summary that lists the findings when GitHub rejects the inline comments", async () => {
@@ -316,10 +316,15 @@ describe("rendering", () => {
       .toBe("🐇 **Nothing new to review** — this PR's diff is unchanged since `1111111`, so the previous review still stands.");
   });
 
+  it("lists the lenses from the report's own field, one lens in the singular", () => {
+    const [comment] = renderInline({ ...verifyOutput, report: [{ id: "R9", file: "a.ts", line: 3, title: "t", tier: "major", severity: "error", scope: "in-diff", evidence: "e", lenses: ["security"] }] });
+    expect(comment!.body).toBe("🟠 **Major** — t\n\ne\n\n<details>\n<summary>Found by 1 lens</summary>\n\n- `security`\n\n</details>\n\n<!-- leveret:lenses=security -->");
+  });
+
   it("inline comments cover only actionable in-diff findings, labelled, with the owning lenses as a collapsed list", () => {
     const inline = renderInline(layoutOutput);
     expect(inline).toEqual([
-      { path: "a.ts", line: 3, body: "🔴 **Critical** — big thing\n\ne1\n\n**Suggested fix:** do X\n\n<details>\n<summary>Lenses (2)</summary>\n\n- `security`\n- `local-logic`\n\n</details>\n\n<!-- leveret:lenses=security,local-logic -->" },
+      { path: "a.ts", line: 3, body: "🔴 **Critical** — big thing\n\ne1\n\n**Suggested fix:** do X\n\n<details>\n<summary>Found by 2 lenses</summary>\n\n- `security`\n- `local-logic`\n\n</details>\n\n<!-- leveret:lenses=security,local-logic -->" },
       { path: "b.ts", line: 5, body: "🟡 **Minor** — minor thing\n\ne2" },
     ]);
   });
