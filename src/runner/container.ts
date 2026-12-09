@@ -236,8 +236,8 @@ function ancestors(paths: readonly string[]): string[] {
 export function runArgs(spec: ContainerSpec): string[] {
   const { run, cli } = spec;
   return [
-    "run", "-d", "--rm", "--init", "--pull", "never", "--name", spec.name, "--hostname", CONTAINER_HOSTNAME,
-    ...ownerLabel(), ...operatorContainerArgs(),
+    "run", "-d", "--rm", "--init", "--pull", "never", "--name", spec.name, ...ownerLabel(), "--hostname", CONTAINER_HOSTNAME,
+    ...operatorContainerArgs(),
     "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--user", spec.user,
     ...(spec.keepId ? ["--userns", "keep-id"] : []),
     // A hostile checkout can make the harness fork, fill /tmp or read without end (a file linked to /dev/zero): the
@@ -334,8 +334,8 @@ export function netLockArgs(spec: Pick<ContainerSpec, "name" | "image">, hostAdd
  */
 export function egressProxyArgs(spec: Pick<ContainerSpec, "name" | "image" | "packageDir">, allow: readonly string[]): string[] {
   return [
-    "run", "-d", "--rm", "--init", "--pull", "never", "--name", `${spec.name}-egress`, "--network", `container:${spec.name}`,
-    ...ownerLabel(), ...operatorContainerArgs(),
+    "run", "-d", "--rm", "--init", "--pull", "never", "--name", `${spec.name}-egress`, ...ownerLabel(), "--network", `container:${spec.name}`,
+    ...operatorContainerArgs(),
     "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--user", `${PROXY_UID}:${PROXY_UID}`,
     "--read-only", "--pids-limit", "64", "--memory", "256m", "--memory-swap", "256m",
     ...volume(join(spec.packageDir, "dist"), `${LEVERET_PACKAGE_MOUNT}/dist`, true),
