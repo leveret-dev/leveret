@@ -140,3 +140,37 @@ describe("change evidence", () => {
     await expect(openChangeEvidence(repo, manifestPath)).rejects.toThrow(/base\/head.*checkout/);
   });
 });
+
+describe("change evidence against the head's own attributes", () => {
+  it.each(["sha1", "sha256"])("keeps the hunks of text files the head marks -diff or binary, and real binaries out of them (%s)", async (format) => {
+    const outer = mkdtempSync(join(tmpdir(), "leveret-change-evidence-attrs-"));
+    const dir = join(outer, "repo");
+    mkdirSync(dir);
+    const run = (args: string[]) => execFileSync("git", args, { cwd: dir, env, encoding: "utf8" }).trim();
+    try {
+      run(["init", "-b", "main", `--object-format=${format}`]);
+      for (const name of ["app.js", "lib.js"]) writeFileSync(join(dir, name), "const a = 1;\n");
+      writeFileSync(join(dir, "real.bin"), Buffer.from([0, 1, 2, 3]));
+      run(["add", "--", "."]);
+      run(["-c", "commit.gpgsign=false", "commit", "-m", "base"]);
+      const base = run(["rev-parse", "HEAD"]);
+      writeFileSync(join(dir, ".gitattributes"), "app.js -diff\nlib.js binary\nreal.bin diff\n");
+      for (const name of ["app.js", "lib.js"]) writeFileSync(join(dir, name), "const a = 2;\n");
+      writeFileSync(join(dir, "real.bin"), Buffer.from([0, 9, 8, 7]));
+      run(["add", "--", "."]);
+      run(["-c", "commit.gpgsign=false", "commit", "-m", "head"]);
+      const marked = await materializeChangeEvidence(dir, base, join(outer, "change-evidence.v1.json"));
+      const byPath = new Map(marked.manifest.files.map((file) => [file.path, file]));
+      for (const path of ["app.js", "lib.js"]) {
+        expect(byPath.get(path)).toMatchObject({ binary: false, lines: { added: 1, deleted: 1 }, hunks: [expect.objectContaining({ newStart: 1 })] });
+      }
+      expect(byPath.get("real.bin")).toMatchObject({ binary: true, hunks: [] });
+      const page = await marked.retrieve({ kind: "patch", paths: ["app.js"] });
+      if (page.kind !== "patch") throw new Error("expected patch evidence");
+      expect(page.returned.map((item) => item.patch).join("")).toContain("+const a = 2;");
+      expect((await marked.auditPatch()).patch).toContain("+const a = 2;");
+    } finally {
+      rmSync(outer, { recursive: true, force: true });
+    }
+  });
+});
