@@ -35,7 +35,9 @@ export function mergeMetrics(replies: Reply[]): string {
       if (comment) family = line.split(" ")[2] ?? "";
       const lines = families.get(family) ?? families.set(family, []).get(family)!;
       if (comment) {
-        if (!lines.includes(line)) lines.push(line);
+        // one HELP and one TYPE per family, even when two versions word them differently
+        const directive = line.split(" ", 3).join(" ");
+        if (!lines.some((seen) => seen.split(" ", 3).join(" ") === directive)) lines.push(line);
         continue;
       }
       const brace = line.indexOf("{");
@@ -89,8 +91,8 @@ export class Instances implements Activity {
         const result = JSON.parse(await call(join(this.dir, name), "POST", `/api/reviews/${id}/${action}`)) as ControlResult;
         if (result !== "missing") return result;
       } catch (error) {
-        // a refused connection is a gone instance's socket; any other failure may hide the owner
-        if ((error as NodeJS.ErrnoException).code !== "ECONNREFUSED") unreachable = true;
+        // a refused or vanished socket is a gone instance's; any other failure may hide the owner
+        if (!["ECONNREFUSED", "ENOENT"].includes((error as NodeJS.ErrnoException).code ?? "")) unreachable = true;
       }
     }
     return unreachable ? "unavailable" : "missing";

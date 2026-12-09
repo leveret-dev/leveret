@@ -1062,8 +1062,14 @@ export async function main(): Promise<void> {
       process.exit(0);
     });
   });
+  // the dashboard's way in, not the reviews': one that cannot listen (a path past 107 bytes) leaves them running
+  const serveInstance = (): void => void listenForInstance(DATA_DIR, port, operatorActivity).then(
+    (socket) => process.stdout.write(`${formatLine("info", "instance API listening", { component: "app", socket })}\n`),
+    (error: unknown) => process.stderr.write(`${formatLine("error", "instance API failed; the dashboard cannot reach this server", { component: "app" }, { err: error })}\n`),
+  );
   await resumeJournal();
-  if (stopping) return;
+  // a stop during the resume still drains the resumed reviews, so the dashboard must reach them
+  if (stopping) return serveInstance();
   server.listen(port, () => {
     process.stdout.write(`${formatLine("info", "server listening", {
       component: "app",
@@ -1072,12 +1078,8 @@ export async function main(): Promise<void> {
       config: { path: CONFIG_PATH, sha256: configuration.current.sha256 },
       mode: creds ? "github-app" : relayConfig ? "relay" : "setup",
     })}\n`);
-    // only once the port is ours: the socket of that port is then a dead process's to replace.
-    // It is the dashboard's way in, not the reviews': one that cannot listen (a path past 107 bytes) leaves them running.
-    listenForInstance(DATA_DIR, port, operatorActivity).then(
-      (socket) => process.stdout.write(`${formatLine("info", "instance API listening", { component: "app", socket })}\n`),
-      (error: unknown) => process.stderr.write(`${formatLine("error", "instance API failed; the dashboard cannot reach this server", { component: "app" }, { err: error })}\n`),
-    );
+    // only once the port is ours: the socket of that port is then a dead process's to replace
+    serveInstance();
   });
 }
 

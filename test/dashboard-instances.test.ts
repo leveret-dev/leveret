@@ -112,7 +112,7 @@ it("lists nothing before any instance has started", async () => {
 
 it("labels each instance's samples and keeps HELP and TYPE once, each family together", () => {
   const one = '# HELP x_total X.\n# TYPE x_total counter\nx_total{outcome="a"} 1\n# TYPE x_seconds summary\nx_seconds_sum 0.5\n';
-  const two = '# HELP x_total X.\n# TYPE x_total counter\nx_total{outcome="a"} 2\n# TYPE x_seconds summary\nx_seconds_sum 1.25\n';
+  const two = '# HELP x_total X, reworded.\n# TYPE x_total counter\nx_total{outcome="a"} 2\n# TYPE x_seconds summary\nx_seconds_sum 1.25\n';
   expect(mergeMetrics([{ instance: "8090", body: one }, { instance: "8091", body: two }])).toBe([
     "# HELP x_total X.", "# TYPE x_total counter", 'x_total{server="8090",outcome="a"} 1', 'x_total{server="8091",outcome="a"} 2',
     "# TYPE x_seconds summary", 'x_seconds_sum{server="8090"} 0.5', 'x_seconds_sum{server="8091"} 1.25', "",
