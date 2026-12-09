@@ -876,7 +876,10 @@ code under a running review. Both share `$LEVERET_DATA`:
   neither instance removes the other's. Owner processes are compared by pid, so both instances
   must run in the same pid namespace (the case under one systemd).
 
-`server.port` must not be set in `config.yml`: each instance takes its port from the unit. The
+`server.port` must not be set in `config.yml`: each instance takes its port from the unit. Nor
+may `server.dashboardPort`, since both instances run at once during a deploy and cannot bind
+the same port: a dashboard moves to `/etc/leveret/env.<port>` as `LEVERET_DASHBOARD_PORT`, a
+different port for each instance (for example 9090 in `env.8090` and 9091 in `env.8091`). The
 runner command names the instance's checkout, so it moves out of `config.yml` (`runner.command`)
 and `/etc/leveret/env` into a file per instance, `/etc/leveret/env.<port>`, holding for example
 `LEVERET_RUNNER=node /opt/leveret-8091/dist/runner/runner.js`. The server then warns at each start
