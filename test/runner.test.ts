@@ -223,8 +223,6 @@ describe("runner configuration and tools", () => {
     try {
       const first = await tool("leveret_read").execute("ev-1", { path: "a.txt" });
       const firstList = await tool("leveret_ls").execute("ev-2", {});
-      const firstGrep = await tool("leveret_grep").execute("ev-2g", { pattern: "e" });
-      const firstFind = await tool("leveret_find").execute("ev-2f", { glob: "*.txt" });
       // the checkout is pinned for the review: a change behind its back is not seen
       writeFileSync(join(repo, "a.txt"), "second\n");
       writeFileSync(join(repo, "b.txt"), "new\n");
@@ -232,8 +230,6 @@ describe("runner configuration and tools", () => {
       expect(repeated.content[0]).toEqual({ type: "text", text: "evidence_id: ev-3" });
       expect(repeated.content.slice(1)).toEqual(first.content.slice(1));
       expect((await tool("leveret_ls").execute("ev-4", {})).content.slice(1)).toEqual(firstList.content.slice(1));
-      expect((await tool("leveret_grep").execute("ev-4g", { pattern: "e" })).content.slice(1)).toEqual(firstGrep.content.slice(1));
-      expect((await tool("leveret_find").execute("ev-4f", { glob: "*.txt" })).content.slice(1)).toEqual(firstFind.content.slice(1));
       // other arguments are another call
       expect((await tool("leveret_read").execute("ev-5", { path: "b.txt" })).content[1]).toMatchObject({ text: "1: new\n2: " });
       // a failure is not kept
@@ -245,6 +241,23 @@ describe("runner configuration and tools", () => {
       try {
         expect((await fresh.tools.find((item) => item.name === "leveret_read")!.execute("ev-8", { path: "a.txt" })).content[1]).toMatchObject({ text: "1: second\n2: " });
       } finally { await fresh.close(); }
+    } finally {
+      await bundle.close();
+      rmSync(repo, { recursive: true, force: true });
+    }
+  });
+
+  it.skipIf(spawnSync("rg", ["--version"]).status !== 0)("serves repeated grep and find calls from the review's first result", async () => {
+    const repo = mkdtempSync(join(tmpdir(), "leveret-search-cache-"));
+    writeFileSync(join(repo, "a.txt"), "first\n");
+    const bundle = await buildEvidenceTools(toolOptions(repo));
+    const tool = (name: string) => bundle.tools.find((item) => item.name === name)!;
+    try {
+      const grep = await tool("leveret_grep").execute("ev-1", { pattern: "e" });
+      const find = await tool("leveret_find").execute("ev-2", { glob: "*.txt" });
+      writeFileSync(join(repo, "b.txt"), "every\n");
+      expect((await tool("leveret_grep").execute("ev-3", { pattern: "e" })).content.slice(1)).toEqual(grep.content.slice(1));
+      expect((await tool("leveret_find").execute("ev-4", { glob: "*.txt" })).content.slice(1)).toEqual(find.content.slice(1));
     } finally {
       await bundle.close();
       rmSync(repo, { recursive: true, force: true });
