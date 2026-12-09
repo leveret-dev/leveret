@@ -91,6 +91,7 @@ export function renderWalkthrough(
   v: VerifyOutput,
   scan: ScanResult,
   scope?: ReviewScope,
+  inlinePosted = true,
 ): string {
   const all = [...v.report].sort(byTier);
   // each finding appears in one section only
@@ -103,8 +104,19 @@ export function renderWalkthrough(
 
   // an actionable finding outside the diff is collapsed, never hidden behind an all-clear
   if (actionable.length > 0) {
-    s.push(`### Actionable findings (${actionable.length})`, "", ...actionable.map(headline), "");
-    if (outsideActionable > 0) s.push(`Plus ${plural(outsideActionable, "actionable finding")} in **Out-of-diff findings** below.`, "");
+    if (inlinePosted) {
+      // the inline comments carry them; the summary only counts them
+      const counts = (["critical", "major", "minor"] as const)
+        .map((tier) => [tier, actionable.filter((r) => r.tier === tier).length] as const)
+        .filter(([, n]) => n > 0)
+        .map(([tier, n]) => `${LABEL[tier]} (${n})`);
+      const more = outsideActionable > 0 ? ` ${outsideActionable} more in **Out-of-diff findings** below.` : "";
+      s.push(`**${plural(actionable.length, "actionable finding")}** posted inline: ${counts.join(" · ")}.${more}`, "");
+    } else {
+      s.push(`### Actionable findings (${actionable.length})`, "", "*GitHub rejected the inline comments, so they are listed here.*", "");
+      s.push(...actionable.flatMap((r) => [headline(r), "", indent(visibleEvidence(r.evidence), 2), ...(r.suggested_fix ? ["", indent(`**Suggested fix:** ${r.suggested_fix}`, 2)] : []), ""]));
+    }
+    if (!inlinePosted && outsideActionable > 0) s.push(`Plus ${plural(outsideActionable, "actionable finding")} in **Out-of-diff findings** below.`, "");
   } else if (outsideActionable > 0) {
     s.push(`**No actionable findings in the diff** — ${plural(outsideActionable, "actionable finding")} ${outsideActionable === 1 ? "is" : "are"} in **Out-of-diff findings** below.`, "");
   }

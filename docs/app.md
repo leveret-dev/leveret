@@ -333,7 +333,9 @@ The pieces, top to bottom:
   comments, most severe first, each headed by its tier (`🟠 **Major** — title`) and
   ending with a hidden `<!-- leveret:lenses=… -->` marker naming the lenses that own
   it. The summary comment (`## 🐇 Leveret review`) states the reviewed range and scope,
-  lists the actionable findings, then the previously raised ones, and collapses the
+  counts the actionable findings by tier without repeating them (it lists them, with
+  evidence, only when GitHub rejects the inline comments), shows the previously raised
+  ones, and collapses the
   rest into `<details>` blocks: nits (never posted inline), out-of-diff findings,
   pre-existing reminders, and the review details (per-file verdicts, static checks,
   warnings, filtered items, and the run environment with the lens outcomes). Each

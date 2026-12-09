@@ -172,6 +172,14 @@ describe("rendering", () => {
   };
   const scope = { schema: "leveret.review-scope/v1", mode: "full", from: "1".repeat(40), head: "2".repeat(40), files: ["a.ts", "docs/x.md"], interdiff: "", reason: "first review of this pull request" } as const;
 
+  it("lists the actionable findings with their evidence only when GitHub rejected the inline comments", () => {
+    const posted = renderWalkthrough(layoutOutput, scanResult, scope);
+    expect(posted).not.toContain("`a.ts:3`");
+    const fallback = renderWalkthrough(layoutOutput, scanResult, scope, false);
+    expect(fallback).toContain("### Actionable findings (2)\n\n*GitHub rejected the inline comments, so they are listed here.*\n\n- 🔴 **Critical** — `a.ts:3`: big thing\n\n  e1\n");
+    expect(fallback).toContain("- 🟡 **Minor** — `b.ts:5`: minor thing");
+  });
+
   it("shows actionable findings, collapses nits, out-of-diff findings, reminders and details, and lists each finding once", () => {
     const md = renderWalkthrough(layoutOutput, { ...scanResult, baseErrors: [{ engine: "tsc", status: "failed", detail: "exit 2" }] }, scope);
     expect(md).toBe([
@@ -179,12 +187,7 @@ describe("rendering", () => {
       "",
       "Reviewed `1111111..2222222` (full review · 2 files).",
       "",
-      "### Actionable findings (2)",
-      "",
-      "- 🔴 **Critical** — `a.ts:3`: big thing",
-      "- 🟡 **Minor** — `b.ts:5`: minor thing",
-      "",
-      "Plus 1 actionable finding in **Out-of-diff findings** below.",
+      "**2 actionable findings** posted inline: 🔴 **Critical** (1) · 🟡 **Minor** (1). 1 more in **Out-of-diff findings** below.",
       "",
       "### Previously raised",
       "",
