@@ -78,7 +78,7 @@ In the returned inventory, mark the rows that had this second look.
 
 **Confidence**: `sure` (you traced it end to end), `likely`, or `suspicion`.
 
-Do not rate severity. A later stage does that, with every lens's candidates in front of it. Your part is to
+Do not rate severity. A later stage does that. Your part is to
 state the consequence in plain words: what a user, an operator or another component ends up seeing, losing or
 paying. Never soften a consequence because reach is narrow.
 

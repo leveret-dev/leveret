@@ -213,23 +213,34 @@ export interface InlineComment {
 /** Actionable in-diff findings become inline review comments; out-of-diff findings cannot anchor to the diff and nits
  * are not worth a thread, so both live in the summary instead. */
 export function renderInline(v: VerifyOutput): InlineComment[] {
-  return v.report
-    .filter(inline)
-    .sort(byTier)
-    .map((r) => {
-      const lenses = lensesOf(r);
-      return {
-        path: r.file,
-        line: r.line,
-        body: [
-          `${LABEL[r.tier]} — ${r.title}`,
-          "",
-          visibleEvidence(r.evidence),
-          ...(r.suggested_fix ? ["", `**Suggested fix:** ${r.suggested_fix}`] : []),
-          ...(lenses ? ["", ...lensList(lenses), "", lensMarker(lenses)] : []),
-        ].join("\n"),
-      };
-    });
+  // findings on one line share one comment, each kept whole: GitHub threads are per line, and a reply answers them all
+  const lines = new Map<string, ReportItem[]>();
+  for (const r of v.report.filter(inline).sort(byTier)) {
+    const key = `${r.file}\0${r.line}`;
+    lines.set(key, [...lines.get(key) ?? [], r]);
+  }
+  return [...lines.values()].map((group) => {
+    const lenses = [...new Set(group.flatMap((r) => lensesOf(r) ?? []))];
+    return {
+      path: group[0]!.file,
+      line: group[0]!.line,
+      body: [
+        // several findings open with their headlines: a later push reads a thread's start, and each must be in it
+        ...(group.length > 1 ? [`**${group.length} findings on this line:**`, ...group.map((r) => `- ${LABEL[r.tier]} — ${r.title}`), "", "---", ""] : []),
+        group.map((r) => {
+          const own = lensesOf(r);
+          return [
+            `${LABEL[r.tier]} — ${r.title}`,
+            "",
+            visibleEvidence(r.evidence),
+            ...(r.suggested_fix ? ["", `**Suggested fix:** ${r.suggested_fix}`] : []),
+            ...(own ? ["", ...lensList(own)] : []),
+          ].join("\n");
+        }).join("\n\n---\n\n"),
+        ...(lenses.length ? ["", lensMarker(lenses)] : []),
+      ].join("\n"),
+    };
+  });
 }
 
 // ── Acknowledgement comment ─────────────────────────────────────────────────

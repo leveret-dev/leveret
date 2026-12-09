@@ -324,10 +324,16 @@ The pieces, top to bottom:
   needs both pools. Each scout, lens and the selection run in a container of
   their own that the runner removes when the step is done, at most
   `LEVERET_DISCOVERY_CONCURRENCY` at once (default 9, `bounded-concurrent/v1` by
-  default); then one merge session (`merge` pool) and one probe session per twenty merged
-  entries (`probe` pool), whose verdicts are the published findings (`confirmed`,
-  `suspicious` and `cleanup` are reported). Without a `merge` or `probe` pool, that step
-  runs on the verifier's pool. The merge only deduplicates the lens reports, so a cheaper
+  default); then one probe session per twenty candidates of each lens (`probe` pool),
+  which sees only that lens's candidates and inherits their location, and whose
+  verdicts are the published findings (`confirmed`, `suspicious` and `cleanup` are
+  reported). Findings are combined once, after probing, by code: findings on one line
+  share one inline comment and stay separate findings; code joins exact identities
+  (same location and title); and when other findings share a location, one `merge`
+  session sees only their titles and claims and answers same or different per pair.
+  Only `same` joins two findings, under the most significant, with the union of their
+  lenses; a failed check keeps every finding. Without a `merge` or `probe` pool, that
+  step runs on the verifier's pool. The same/different check is small, so a cheaper
   model serves it; the probe judges the code, and needs a strong one. The verifier then runs only
   when post-walk leads or prior findings need it. Its scheduler
   is a separate host-owned variable: `serial/v1` remains the default and
@@ -341,7 +347,7 @@ The pieces, top to bottom:
   compute, lead/overflow accounting, capabilities, and tool metrics.
 - **The review.** Actionable in-diff findings (critical, major, minor) become inline
   comments, most severe first, each headed by its tier (`🟠 **Major** — title`) and
-  ending with the lenses that reported it (the merge's own list, not model prose) as a collapsed `Found by N lenses` block and a hidden
+  ending with the lenses that reported it (set by code from the findings' sources, not model prose) as a collapsed `Found by N lenses` block and a hidden
   `<!-- leveret:lenses=… -->` marker that later pushes read. The summary comment (`## 🐇 Leveret review`) states the reviewed range and scope,
   counts the actionable findings by tier, out-of-diff ones included, without repeating
   them (it lists the in-diff ones, with evidence, only when GitHub rejects the inline
@@ -368,9 +374,9 @@ The pieces, top to bottom:
   verified fixed, or resolved by a person without a verified fix, which counts as
   rejected) and the replies people wrote under them (`agents/lenses/PREVIOUS.md`). It
   reviews the new change first, then gives a verdict on each; the verifier sees the
-  verdicts when it resolves threads. The merge marks a candidate that repeats an earlier
-  finding, which is then neither probed nor posted, unless it reopens a fixed or rejected
-  one with new evidence.
+  verdicts when it resolves threads. The probe marks a candidate that repeats an earlier
+  finding, which is then not posted, unless it reopens a fixed or rejected one with new
+  evidence.
 - **Replies on findings.** On the next push, the verifier gets every open finding
   with the replies people wrote under it (the thread's newest 100 comments are read;
   bots' comments are left out, each thread keeps its newest 8000 characters of replies,
@@ -449,7 +455,7 @@ review:
         - { harness: claude, model: claude-opus-5-5, effort: high, account: claude-work }
         - { harness: codex, model: gpt-6.2-sol, effort: high, account: codex-main }
     correctness: { strategy: failover, routes: [{ harness: claude, model: claude-opus-5-5, effort: medium }] }
-    # lenses/v1 only: the merge only deduplicates, so a cheaper model; the probe judges code, so leave it on the verifier's strong pool
+    # lenses/v1 only: the merge only answers same or different, so a cheaper model; the probe judges code, so leave it on the verifier's strong pool
     merge: { strategy: failover, routes: [{ harness: claude, model: claude-sonnet-5-5, effort: medium }] }
   cache: true
 accounts:                        # where each secret lives, never the secret itself
