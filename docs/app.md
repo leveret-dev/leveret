@@ -324,17 +324,21 @@ The pieces, top to bottom:
   needs both pools. Each scout, lens and the selection run in a container of
   their own that the runner removes when the step is done, at most
   `LEVERET_DISCOVERY_CONCURRENCY` at once (default 9, `bounded-concurrent/v1` by
-  default); then one probe session per twenty candidates of each lens (`probe` pool),
-  which sees only that lens's candidates and inherits their location, and whose
-  verdicts are the published findings (`confirmed`, `suspicious` and `cleanup` are
-  reported). Findings are combined once, after probing, by code: findings on one line
-  share one inline comment and stay separate findings; code joins exact identities
-  (same location and title); and when other findings share a location, one `merge`
-  session sees only their titles and claims and answers same or different per pair.
-  Only `same` joins two findings, under the most significant, with the union of their
-  lenses; a failed check keeps every finding. Without a `merge` or `probe` pool, that
-  step runs on the verifier's pool. The same/different check is small, so a cheaper
-  model serves it; the probe judges the code, and needs a strong one. The verifier then runs only
+  default); then the filter stages, each on what the one before left. First, one
+  truth probe per twenty candidates of each lens (`probe` pool), which sees only that
+  lens's candidates and inherits their location; only `confirmed` and `cleanup` rows
+  go on. Second, the findings are combined once, by code and then by one `merge`
+  session: code joins exact identities (same location, title and claim), and the
+  `merge` session sees every other finding's location, title and claim and groups
+  those that are one problem, across lenses and lines. A group keeps every member's
+  location and lens; a failed check keeps every finding apart. Findings on one line
+  share one inline comment and stay separate findings. Third, one gate session per
+  ten groups (on the `probe` pool) tests whether each group's scenario is reachable
+  and demonstrates its consequence; only demonstrated groups are published, at the
+  impact the gate rates. The coverage line of each stage counts what it withheld.
+  Without a `merge` or `probe` pool, that step runs on the verifier's pool. The
+  duplicate check reads text only, so a cheaper model serves it; the probe and the
+  gate judge the code, and need a strong one. The verifier then runs only
   when post-walk leads or prior findings need it. Its scheduler
   is a separate host-owned variable: `serial/v1` remains the default and
   `bounded-concurrent/v1` changes only when the same three inputs start. Model
