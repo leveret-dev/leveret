@@ -113,7 +113,7 @@ export async function fetchReviewThreads(
               originalLine
               comments(first: 1) { nodes { databaseId author { __typename login } body } }
               latest: comments(last: 1) { nodes { author { __typename login } body } }
-              replies: comments(last: 20) { nodes { author { __typename login } body } }
+              replies: comments(last: 100) { nodes { author { __typename login } body } }
             }
           }
         }

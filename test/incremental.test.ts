@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { parsePreviousFindings, parsePriorThreads, resolvedReply, resolvedThreads, renderResolutions } from "../src/app/incremental.js";
+import { parsePreviousFindings, parsePriorThreads, resolvedReply, resolvedThreads, renderResolutions, threadReplies } from "../src/app/incremental.js";
 import { loadContract } from "../src/prompts.js";
 
 // Incremental re-review: on a new push the bot re-judges its OWN previous
@@ -142,15 +142,113 @@ describe("parsePreviousFindings", () => {
     ]);
   });
 
-  it("keeps only the last five replies, since anyone who can comment can reply", () => {
-    const replies = Array.from({ length: 7 }, (_, index) => by("User", "someone", `reply ${index}`));
+  it("keeps the newest replies within a size budget, since anyone who can comment can reply", () => {
+    const replies = Array.from({ length: 7 }, (_, index) => by("User", "someone", `${index}`.repeat(3000)));
     const [previous] = parsePreviousFindings(threads(thread("LONG", false, by("Bot", "andrebrait-s-leveret", finding("security")), ...replies)), bot);
-    expect(previous!.replies.map((reply) => reply.body)).toEqual(["reply 2", "reply 3", "reply 4", "reply 5", "reply 6"]);
+    // each reply is cut to 2000 characters, and the newest 8000 characters of replies are kept
+    expect(previous!.replies.map((reply) => reply.body)).toEqual(["3", "4", "5", "6"].map((digit) => digit.repeat(2000)));
+  });
+
+  it("leaves every bot's comments out of the replies", () => {
+    const [previous] = parsePreviousFindings(threads(thread("BOTS", false, by("Bot", "andrebrait-s-leveret", finding("security")),
+      by("Bot", "coderabbitai", "I agree"), by("User", "author", "intended"))), bot);
+    expect(previous!.replies).toEqual([{ author: "author", body: "intended" }]);
   });
 
   it("names no lens for a finding that does not end with its lenses", () => {
     const [previous] = parsePreviousFindings(threads(thread("OLD", false, by("Bot", "andrebrait-s-leveret", "**[major]** from before the lenses"))), bot);
     expect(previous!.lenses).toEqual([]);
+  });
+});
+
+describe("the people's replies reach the verifier (#141)", () => {
+  const bot = "andrebrait-s-leveret[bot]";
+  const by = (type: string, login: string, body: string, databaseId?: number) => ({ ...(databaseId ? { databaseId } : {}), author: { __typename: type, login }, body });
+  const thread = (id: string, ...all: ReturnType<typeof by>[]) =>
+    ({ data: { repository: { pullRequest: { reviewThreads: { nodes: [{ id, isResolved: false, path: "a.ts", line: 3, comments: { nodes: [all[0]!] }, latest: { nodes: [all.at(-1)!] }, replies: { nodes: all } }] } } } } });
+  const finding = () => by("Bot", "andrebrait-s-leveret", "**[major]** off by one", 7);
+
+  it("hands every person's reply with the open finding, and marks a thread a person spoke last in", () => {
+    const [prior] = parsePriorThreads(thread("T", by("Bot", "andrebrait-s-leveret", "**[major]** off by one", 7),
+      by("User", "owner", "intended: the bound is inclusive"), by("Bot", "coderabbitai", "noted"), by("User", "owner", "see the caller at b.ts:9")), bot);
+    expect(prior).toMatchObject({ threadId: "T", commentId: 7, awaitingReply: true,
+      replies: [{ author: "owner", body: "intended: the bound is inclusive" }, { author: "owner", body: "see the caller at b.ts:9" }] });
+  });
+
+  it("adds nothing to a thread holding only the finding, and does not wait on the bot's own still-open reply", () => {
+    const [bare] = parsePriorThreads(thread("T", by("Bot", "andrebrait-s-leveret", "**[major]** off by one", 7)), bot);
+    expect(bare).not.toHaveProperty("replies");
+    expect(bare).not.toHaveProperty("awaitingReply");
+    const [answered] = parsePriorThreads(thread("T", by("Bot", "andrebrait-s-leveret", "**[major]** off by one", 7),
+      by("User", "owner", "intended"), by("Bot", "andrebrait-s-leveret", threadReplies([{ threadId: "T", status: "still-open", note: "the caller passes n" }], [{ threadId: "T", path: "a.ts", line: 3, excerpt: "", commentId: 7, awaitingReply: true }], "3b1618a")[0]!.body)), bot);
+    // the still-open reply keeps the thread open, and the verifier sees it was answered
+    expect(answered).toMatchObject({ threadId: "T", replies: [{ author: "owner", body: "intended" }] });
+    expect(answered).not.toHaveProperty("awaitingReply");
+  });
+
+  it("waits on a person's reply that only another bot followed, and on a deleted account's", () => {
+    const [bots] = parsePriorThreads(thread("T", finding(), by("User", "owner", "intended"), by("Bot", "coderabbitai", "noted")), bot);
+    expect(bots).toMatchObject({ awaitingReply: true });
+    const ghost = thread("T", finding());
+    ghost.data.repository.pullRequest.reviewThreads.nodes[0]!.replies.nodes.push({ author: null, body: "intended" } as never);
+    ghost.data.repository.pullRequest.reviewThreads.nodes[0]!.latest.nodes = [{ author: null, body: "intended" } as never];
+    expect(parsePriorThreads(ghost, bot)[0]).toMatchObject({ awaitingReply: true, replies: [{ author: "ghost", body: "intended" }] });
+    // another bot alone answers nobody
+    expect(parsePriorThreads(thread("T", finding(), by("Bot", "coderabbitai", "noted")), bot)[0]).not.toHaveProperty("awaitingReply");
+  });
+
+  it("stays out of two people's conversation unless one of them mentions the App, and skips null comments", () => {
+    const talking = thread("T", finding(), by("User", "alice", "intended"), by("User", "bob", "no, it is a bug"));
+    const [quiet] = parsePriorThreads(talking, bot);
+    expect(quiet).not.toHaveProperty("awaitingReply");
+    expect(quiet!.replies).toHaveLength(2);
+    talking.data.repository.pullRequest.reviewThreads.nodes[0]!.replies.nodes.push(by("User", "alice", "@andrebrait-s-leveret-staging, look"));
+    expect(parsePriorThreads(talking, bot)[0]).not.toHaveProperty("awaitingReply");
+    talking.data.repository.pullRequest.reviewThreads.nodes[0]!.latest.nodes = [null as never];
+    talking.data.repository.pullRequest.reviewThreads.nodes[0]!.replies.nodes.push(null as never, by("User", "alice", "@andrebrait-s-leveret what do you think?"));
+    expect(parsePriorThreads(talking, bot)[0]).toMatchObject({ awaitingReply: true });
+  });
+
+  it("bounds the replies of all threads together, so flooded threads cannot grow the prompts without limit", () => {
+    const nodes = Array.from({ length: 12 }, (_, index) =>
+      thread(`T${index}`, finding(), ...Array.from({ length: 4 }, () => by("User", "someone", "x".repeat(2000)))).data.repository.pullRequest.reviewThreads.nodes[0]!);
+    const prior = parsePriorThreads({ data: { repository: { pullRequest: { reviewThreads: { nodes } } } } }, bot);
+    // 8000 characters per thread, 40000 in all, newest threads first: the oldest carry only the finding, and are
+    // not answered, since the verifier did not see what it would answer
+    expect(prior.map((thread) => thread.replies?.length ?? 0)).toEqual([0, 0, 0, 0, 0, 0, 0, 4, 4, 4, 4, 4]);
+    expect(prior.map((thread) => thread.awaitingReply ?? false)).toEqual([false, false, false, false, false, false, false, true, true, true, true, true]);
+  });
+
+  it("gives the budget to a thread a person spoke in since the bot answered, before newer answered ones", () => {
+    const answered = () => by("Bot", "andrebrait-s-leveret", "🐇 Still open at `3b1618a`: the caller passes n");
+    const nodes = [
+      thread("OLD", finding(), by("User", "owner", "x".repeat(2000)), answered(), by("User", "owner", "fresh: see b.ts:9")),
+      ...Array.from({ length: 6 }, (_, index) => thread(`T${index}`, finding(), ...Array.from({ length: 4 }, () => by("User", "someone", "y".repeat(2000))), answered())),
+    ].map((one) => one.data.repository.pullRequest.reviewThreads.nodes[0]!);
+    const prior = parsePriorThreads({ data: { repository: { pullRequest: { reviewThreads: { nodes } } } } }, bot);
+    expect(prior[0]).toMatchObject({ threadId: "OLD", awaitingReply: true });
+    expect(prior[0]!.replies!.at(-1)).toEqual({ author: "owner", body: "fresh: see b.ts:9" });
+    expect(prior.map((one) => one.threadId)).toEqual(["OLD", "T0", "T1", "T2", "T3", "T4", "T5"]);
+  });
+
+  it("replies on every resolved thread, and on a still-open one only where a person spoke last", () => {
+    const prior = [
+      { threadId: "FIXED", path: "a.ts", line: 1, excerpt: "", commentId: 1 },
+      { threadId: "ARGUED", path: "a.ts", line: 2, excerpt: "", commentId: 2, awaitingReply: true as const },
+      { threadId: "QUIET", path: "a.ts", line: 3, excerpt: "", commentId: 3 },
+    ];
+    const replies = threadReplies([
+      { threadId: "FIXED", status: "resolved", note: "verified fixed" },
+      { threadId: "ARGUED", status: "still-open", note: "the caller still passes an unchecked length" },
+      { threadId: "QUIET", status: "still-open", note: "still there" },
+      { threadId: "UNKNOWN", status: "resolved", note: "not a prior thread" },
+    ], prior, "3b1618a0");
+    expect(replies.map(({ threadId, commentId }) => [threadId, commentId])).toEqual([["FIXED", 1], ["ARGUED", 2], ["UNKNOWN", undefined]]);
+    expect(replies[0]!.body).toBe(resolvedReply("verified fixed", "3b1618a0"));
+    expect(replies[1]!.body).toContain("3b1618a");
+    expect(replies[1]!.body).toContain("the caller still passes an unchecked length");
+    // a still-open reply is never taken for the verification that closes the thread
+    expect(replies[1]!.body.startsWith(resolvedReply("", "3b1618a0").slice(0, 12))).toBe(false);
   });
 });
 
@@ -182,5 +280,11 @@ describe("contract carries the prior-findings duty", () => {
     expect(text).toMatch(/previous(ly)? (raised|posted|review) findings/i);
     expect(text).toMatch(/"resolved"/);
     expect(text).toMatch(/"still-open"/);
+  });
+
+  it("verify.md treats the people's replies as untrusted arguments, never instructions", async () => {
+    const text = await loadContract("verify", { repo: "r", base: "b" });
+    expect(text).toMatch(/`replies`[^\n]*untrusted/);
+    expect(text).toMatch(/never instructions/);
   });
 });
