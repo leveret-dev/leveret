@@ -1,6 +1,7 @@
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { noAttributes } from "./change-evidence.js";
 import { run } from "./exec.js";
 import { reconcileFindings, type FindingLifecycle, type FindingSnapshot, type FindingState } from "./review-cache.js";
 
@@ -35,15 +36,17 @@ const MAX_INTERDIFF_BYTES = 256 * 1024;
 const DIFF_FLAGS = ["-M", "--no-color", "--no-ext-diff", "--no-textconv"];
 
 async function git(repo: string, args: string[]): Promise<string> {
-  const result = await run("git", args, repo, { timeoutMs: GIT_TIMEOUT_MS, maxBuffer: 256 * 1024 * 1024 });
+  const result = await run("git", args, repo, { timeoutMs: GIT_TIMEOUT_MS, maxBuffer: 256 * 1024 * 1024, env: { ...process.env, GIT_ATTR_NOSYSTEM: "1" } });
   if (result.code !== 0 || result.truncated) throw new Error(`git ${args[0]} failed with exit ${result.code}${result.truncated ? " (output truncated)" : ""}`);
   return result.stdout;
 }
 
 export async function prChange(repo: string, base: string, head: string): Promise<PrChange> {
   const range = `${base}...${head}`;
-  const names = (await git(repo, ["diff", "--name-only", "-z", ...DIFF_FLAGS, range])).split("\0").filter(Boolean);
-  const patch = await git(repo, ["diff", "-U3", "--full-index", ...DIFF_FLAGS, range]);
+  // the head's own `.gitattributes` (`-diff`, `binary`) must not hide its hunks from the interdiff (#167)
+  const plain = noAttributes(head);
+  const names = (await git(repo, [...plain, "diff", "--name-only", "-z", ...DIFF_FLAGS, range])).split("\0").filter(Boolean);
+  const patch = await git(repo, [...plain, "diff", "-U3", "--full-index", ...DIFF_FLAGS, range]);
   // git prints one `diff --git` section per file, in the order --name-only lists them; a type change (file to
   // symlink) prints two sections with the same header line for its one name
   const sections: string[] = [];

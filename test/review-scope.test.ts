@@ -35,6 +35,16 @@ async function scopeOf(base: string, oldHead: string, head: string, cached: bool
   return reviewScope(repo, base, head, await prChange(repo, base, head), { head: oldHead, ...(cached ? { change: old } : {}) }, noFetch);
 }
 
+describe("prChange", () => {
+  it("keeps the hunks of a text file the head marks -diff or binary (#167)", async () => {
+    const base = git("rev-parse", "HEAD");
+    const head = await commit({ ".gitattributes": "a.ts -diff\nb.ts binary\n", "a.ts": lines(40, { 5: "hidden a" }), "b.ts": lines(40, { 7: "hidden b" }) }, "hide");
+    const change = await prChange(repo, base, head);
+    expect(change["a.ts"]).toContain("+hidden a");
+    expect(change["b.ts"]).toContain("+hidden b");
+  });
+});
+
 describe("reviewScope", () => {
   it("reviews the whole change on a first review", async () => {
     const base = git("rev-parse", "HEAD");
