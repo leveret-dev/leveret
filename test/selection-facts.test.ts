@@ -223,13 +223,14 @@ describe("selection facts", () => {
     }
   });
 
-  it("drops binary assets and lets selection see every label and the forced lenses", async () => {
+  it("drops binary assets and lets selection see every label", async () => {
     const result = await facts({ "docs/a.md": "a\n" }, { "docs/a.md": "b\n", "docs/logo.png": "\x89PNG\0\0\0" });
     expect(result.binary).toEqual(["docs/logo.png"]);
     expect(result.forced).toEqual(["claims-vs-code", "project-rules"]);
     expect(selectionFactsText(result)).toContain("## Binary files (not reviewed)");
     const labels = selectionLabelsText(result);
     expect(labels).toContain(`- "docs/a.md": docs`);
-    expect(labels).toContain("`claims-vs-code`, `project-rules`.");
+    // forced lenses are decided before selection runs, so its text does not name them
+    expect(labels).not.toContain("`claims-vs-code`");
   });
 });

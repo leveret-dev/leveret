@@ -21,9 +21,9 @@ const LENS_NAME = /^[a-z][a-z0-9-]*$/;
  */
 export const ENGINE_OUTPUT_TOOLS: readonly string[] = ["leveret_scan"];
 export const ENGINE_LENS = "static-analysis";
-/** Selection's one host fact about the engines, which it cannot run: how many reports the host's own scan made. */
-export const engineReportsText = (pack: { leads: { totalAfterSuppression: number; deduplicated: number } }): string =>
-  `## Engine reports (the host's own scan of the whole change)\n\n${pack.leads.totalAfterSuppression - pack.leads.deduplicated} reports: the inventory of the \`${ENGINE_LENS}\` lens.`;
+/** How many distinct reports the host's own scan of the whole change made: the `ENGINE_LENS` lens runs only with one. */
+export const engineReports = (pack: { leads: { totalAfterSuppression: number; deduplicated: number } }): number =>
+  pack.leads.totalAfterSuppression - pack.leads.deduplicated;
 /** Selection, the pre-walk scouts, the merge and the probe are agents of their own, as is the verifier: no lens may take their names. */
 const RESERVED = new Set(["verifier", "select", "prewalk", "merge", "probe", "previous"]);
 
@@ -328,12 +328,17 @@ export function parseSelection(value: unknown, names: readonly string[], forced:
   });
 }
 
-/** The selection's role: the method and every lens it chooses among. */
-export function selectionRole(set: LensSet): string {
+/** A lens file's "What correct means" paragraph, all selection reads of it (SELECT.md); the whole file when it has none. */
+export function whatCorrectMeans(text: string): string {
+  return /^\*\*What correct means\.\*\*[^]*?(?=\n\s*\n|\n#|$)/m.exec(text)?.[0] ?? text;
+}
+
+/** The selection's role: the method and the lenses the host's rules left to it, each by what it checks. */
+export function selectionRole(set: LensSet, lenses: readonly Lens[]): string {
   return [
     set.select,
-    "Return through `leveret_submit_phase` one item of `lenses` per lens, with its `decision` and, for a skip, the `reason`.",
-    ...set.lenses.map((lens) => `\n# Lens file: ${lens.name}\n\n${lens.text}`),
+    "Return through `leveret_submit_phase` one item of `lenses` per lens below, with its `decision` and, for a skip, the `reason`.",
+    ...lenses.map((lens) => `\n# Lens: ${lens.name}\n\n${whatCorrectMeans(lens.text)}`),
   ].join("\n");
 }
 
