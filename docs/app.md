@@ -330,8 +330,8 @@ The pieces, top to bottom:
   only and join the findings that are one cause, across lenses, nearby lines and call
   sites. Each session sees the groups formed so far, one representative each, and a
   batch of new findings (at most 200,000 characters), never all pairs; where a session
-  fails, code joins a finding to a group with a member at most three lines away in its
-  file. Second, one truth probe per twenty causes (`probe` pool) checks each cause's
+  fails, code joins a finding only to a group whose representative is on the same line
+  of its file. Second, one truth probe per twenty causes (`probe` pool) checks each cause's
   representative, with the other members' claims and evidence beside it; only
   `confirmed` and `cleanup` causes go on, and an author's earlier rejection of a cause
   can mark it `disclosed`. Third, one gate session per ten causes (on the `probe` pool)

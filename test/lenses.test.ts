@@ -277,12 +277,12 @@ describe("probe and combine", () => {
     const doc = found("cleanup", "C9", { file: "docs/api.md", line: 8 });
     expect(leadOf([doc, a, b, c]).map((item) => item.id)).toEqual(["security/C1", "cleanup/C9", "local-logic/C1", "concurrency/C1"]);
     expect(leadOf([c, doc]).map((item) => item.id)).toEqual(["concurrency/C1", "cleanup/C9"]);
-    // when the session fails, code joins only a finding a few lines from a member in its file
+    // when the session fails, code joins by default only a finding on the same line as a group's representative
     expect(ids(nearbyCauses([units[0]!], [units[1]!, units[2]!], 6))).toEqual([["security/C1", "local-logic/C1", "concurrency/C1"], ["cleanup/C1"]]);
-    expect(ids(nearbyCauses([units[0]!], [units[1]!, units[2]!]))).toEqual([["security/C1", "local-logic/C1"], ["concurrency/C1"], ["cleanup/C1"]]);
-    // ...measured from the group's representative, so findings a few lines apart in a run do not chain into one cause
-    const run = [1, 4, 7].map((line) => [found("security", `R${line}`, { line })]);
-    expect(ids(nearbyCauses([], run))).toEqual([["security/R1", "security/R4"], ["security/R7"]]);
+    const run = [1, 1, 4, 7].map((line, index) => [found("security", `R${index}`, { line })]);
+    expect(ids(nearbyCauses([], run))).toEqual([["security/R0", "security/R1"], ["security/R2"], ["security/R3"]]);
+    // ...measured from the representative, so findings a few lines apart in a run never chain into one cause
+    expect(ids(nearbyCauses([], run, 3))).toEqual([["security/R0", "security/R1", "security/R2"], ["security/R3"]]);
   });
 
   it("checks one representative per cause, with the other members' evidence beside it, and gives every member its verdict", () => {
@@ -635,14 +635,38 @@ describe("lens summary", () => {
     expect(repliesText(prior.slice(1))).toBe("");
   });
 
-  it("groups by nearby lines in code when the grouping session fails", async () => {
+  it("checks and publishes each cause at the location most of its members report", async () => {
     const result = await runLenses({
       brief: "b", selectionBrief: "b", tools: [], engineTools: [], scheduler: { id: "serial/v1", concurrency_bound: 1 }, usage: [],
       route: () => ({ harness: "codex", model: "a", effort: "high" }),
       web: () => ({ web: "on", source: "default" }),
       run: async (phase, _agent, extra) => {
         if (phase === "select" || phase.startsWith("prewalk-")) throw new Error("not in this test");
-        if (phase === "lens-security" || phase === "lens-concurrency") return { candidates: [candidate("C1", { title: phase, line: phase === "lens-security" ? 3 : 5 })], report: "r" };
+        if (phase === "lens-security" || phase === "lens-concurrency") return { candidates: [candidate("C1", { title: phase, line: 3 })], report: "r" };
+        if (phase === "lens-cleanup") return { candidates: [candidate("C1", { title: phase, file: "docs/a.md", line: 1 })], report: "r" };
+        if (phase.startsWith("lens-")) return { candidates: [], report: "r" };
+        // the stale description sorts first; the two reports of the code make it one cause
+        if (phase === "merge") return extra.submission!.parse({ groups: [{ findings: [1, 2, 3] }] });
+        if (phase.startsWith("gate-")) return extra.submission!.parse({ rows: gateIds(phase).map((group) => ({ group, verdict: "demonstrated", impact: "High", evidence: "e" })) });
+        expect(extra.prompt).toContain('"file": "src/a.ts"');
+        return extra.submission!.parse({ rows: [{ id: "C1", verdict: "confirmed", evidence: "e" }] });
+      },
+      release: async () => {},
+      changedFiles: ["src/a.ts", "docs/a.md"],
+      hunks: new Map([["src/a.ts", [[1, 40]]], ["docs/a.md", [[1, 40]]]]),
+      prior: "",
+    });
+    expect(result.findings.report.map((item) => item.file)).toEqual(["src/a.ts"]);
+  });
+
+  it("groups by location in code when the grouping session fails", async () => {
+    const result = await runLenses({
+      brief: "b", selectionBrief: "b", tools: [], engineTools: [], scheduler: { id: "serial/v1", concurrency_bound: 1 }, usage: [],
+      route: () => ({ harness: "codex", model: "a", effort: "high" }),
+      web: () => ({ web: "on", source: "default" }),
+      run: async (phase, _agent, extra) => {
+        if (phase === "select" || phase.startsWith("prewalk-")) throw new Error("not in this test");
+        if (phase === "lens-security" || phase === "lens-concurrency") return { candidates: [candidate("C1", { title: phase, line: 3 })], report: "r" };
         if (phase === "lens-cleanup") return { candidates: [candidate("C1", { title: phase, line: 30 })], report: "r" };
         if (phase.startsWith("lens-")) return { candidates: [], report: "r" };
         if (phase === "merge") throw new Error("check crashed");
@@ -654,12 +678,11 @@ describe("lens summary", () => {
       hunks: new Map([["src/a.ts", [[1, 40]]]]),
       prior: "",
     });
-    // lines 3 and 5 are one cause; line 30 is another
-    expect(result.findings.report.map((item) => item.id)).toEqual(["security/C1", "cleanup/C1"]);
-    expect(result.findings.report[0]!.evidence).toContain("Also at: `src/a.ts:5`.");
-    expect(result.coverage.find((row) => row.lens === "merge")!.outcome).toMatch(/^2 causes among 3 findings in 1 sessions, \d+s; codex\/a at high effort; 0 tokens; failed for 3 findings, grouped by nearby lines; withheld 1 as copies of a cause$/);
+    // the two findings on line 3 are one cause; line 30 is another
+    expect(result.findings.report.map((item) => item.id)).toEqual(["concurrency/C1", "cleanup/C1"]);
+    expect(result.coverage.find((row) => row.lens === "merge")!.outcome).toMatch(/^2 causes among 3 findings in 1 sessions, \d+s; codex\/a at high effort; 0 tokens; failed for 3 findings, grouped by location; withheld 1 as copies of a cause$/);
     expect(result.coverage.find((row) => row.lens === "gate")!.outcome).toMatch(/^2 causes in 1 sessions, \d+s; codex\/a at high effort; web on; 0 tokens; withheld 0 not reachable; 0 without a demonstrated consequence, in the summary$/);
-    expect(result.gate).toEqual([{ findings: ["security/C1", "concurrency/C1"], verdict: "demonstrated", impact: "High", evidence: "e" }, { findings: ["cleanup/C1"], verdict: "demonstrated", impact: "High", evidence: "e" }]);
+    expect(result.gate).toEqual([{ findings: ["concurrency/C1", "security/C1"], verdict: "demonstrated", impact: "High", evidence: "e" }, { findings: ["cleanup/C1"], verdict: "demonstrated", impact: "High", evidence: "e" }]);
   });
 });
 

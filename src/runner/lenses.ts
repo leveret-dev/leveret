@@ -330,8 +330,12 @@ export function placeCauses(groups: ReadonlyArray<readonly Found[]>, batch: Read
   return next;
 }
 
-/** The grouping's fallback when its session fails: code joins a unit to a group whose representative is in its file at most `lines` away. */
-export function nearbyCauses(groups: ReadonlyArray<readonly Found[]>, batch: ReadonlyArray<readonly Found[]>, lines = 3): Found[][] {
+/**
+ * The grouping's fallback when its session fails: code joins a unit to a group whose representative is in its file at
+ * most `lines` away. By default only the same line: two problems a few lines apart share one verdict once joined, and
+ * a refuted one would take a true one down with it (MERGE.md: when unsure, keep apart).
+ */
+export function nearbyCauses(groups: ReadonlyArray<readonly Found[]>, batch: ReadonlyArray<readonly Found[]>, lines = 0): Found[][] {
   const next = groups.map((group) => [...group]);
   for (const unit of batch) {
     const { file, line } = unit[0]!.candidate;
@@ -381,7 +385,7 @@ export function truthRows(groups: ReadonlyArray<readonly Found[]>, rows: readonl
     const part = row.id.slice(`C${number}`.length);
     const [rep, ...members] = groups[number - 1]!;
     const { candidate, lens } = rep!;
-    const head: Probed = { id: `${rep!.id}${part}`, lens, candidate, row: { ...row, id: `${candidate.id}${part}` }, file: row.file ?? candidate.file, line: row.line ?? candidate.line, title: row.title ?? candidate.title, reach: row.reach ?? candidate.reach };
+    const [head] = probedRows(lens, [candidate], [{ ...row, id: `${candidate.id}${part}` }]) as [Probed];
     probed.push(head);
     if (keeper.get(number) !== row.id) continue;
     const { verdict, evidence, same_as, reopened } = row;
