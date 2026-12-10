@@ -57,7 +57,7 @@ const isBot = (author: Author | null | undefined, botLogin: string): boolean =>
   author?.__typename === "Bot" && bare(author.login ?? "") === bare(botLogin);
 
 const MAX_REPLY = 2000;
-// anyone who can comment can reply: size budgets bound what reaches the prompts, the newest replies kept
+// only writers' replies arrive (fetchReviewThreads); size budgets still bound what reaches the prompts, the newest kept
 const MAX_THREAD_REPLIES = 8000;
 const MAX_REPLIES = 40000;
 

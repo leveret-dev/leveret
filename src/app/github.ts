@@ -134,15 +134,20 @@ export async function updateComment(
 export async function canWrite(access: GitHubAccess, repo: string, login: string): Promise<boolean> {
   const octokit = await access.octokit();
   const [owner, name] = repo.split("/") as [string, string];
-  // not a collaborator (404) or any other failure: no access
+  // not a collaborator (404): no access; any other failure throws, so a lookup that failed never reads as an answer
   const permission = await octokit.rest.repos.getCollaboratorPermissionLevel({ owner, repo: name, username: login })
-    .then((response) => response.data.permission, () => "none");
+    .then((response) => response.data.permission, (error: { status?: number }) => {
+      if (error.status === 404) return "none";
+      throw error;
+    });
   return permission === "admin" || permission === "write";
 }
 
 type ThreadComment = { author?: { __typename?: string; login?: string } | null } | null;
 interface ThreadNodes {
   data?: { repository?: { pullRequest?: { reviewThreads?: { nodes?: {
+    isResolved?: boolean;
+    resolvedBy?: { login?: string } | null;
     comments?: { nodes?: ThreadComment[] };
     latest?: { nodes?: ThreadComment[] };
     replies?: { nodes?: ThreadComment[] };
@@ -158,12 +163,17 @@ export async function fetchReviewThreads(
 ): Promise<unknown> {
   const threads = await queryReviewThreads(access, repo, pr) as ThreadNodes;
   const nodes = threads.data?.repository?.pullRequest?.reviewThreads?.nodes ?? [];
-  const people = new Set(nodes.flatMap((t) => [...(t.replies?.nodes ?? []), ...(t.latest?.nodes ?? [])])
-    .filter((comment) => comment?.author?.__typename !== "Bot").map((comment) => comment?.author?.login ?? ""));
+  const people = new Set([
+    ...nodes.flatMap((t) => [...(t.replies?.nodes ?? []), ...(t.latest?.nodes ?? [])])
+      .filter((comment) => comment?.author?.__typename !== "Bot").map((comment) => comment?.author?.login ?? ""),
+    ...nodes.map((t) => t.resolvedBy?.login ?? ""),
+  ]);
   const writers = new Set((await Promise.all([...people].map(async (login) =>
     login && await canWrite(access, repo, login) ? [login] : []))).flat());
   const kept = (comment: ThreadComment) => comment?.author?.__typename === "Bot" || writers.has(comment?.author?.login ?? "");
   for (const t of nodes) {
+    // only a writer's "Resolve conversation" rejects a finding
+    if (t.isResolved && !writers.has(t.resolvedBy?.login ?? "")) t.isResolved = false;
     if (t.replies?.nodes) t.replies.nodes = t.replies.nodes.filter(kept);
     // the latest comment decides whether the bot's verification still stands: an outsider's does not reopen it
     if (t.latest?.nodes && t.replies?.nodes) t.latest.nodes = t.latest.nodes.every(kept) ? t.latest.nodes : t.replies.nodes.slice(-1);
@@ -182,6 +192,7 @@ async function queryReviewThreads(access: GitHubAccess, repo: string, pr: number
             nodes {
               id
               isResolved
+              resolvedBy { login }
               path
               line
               originalLine
