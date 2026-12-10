@@ -99,12 +99,26 @@ import {
   type Lens,
   type LensReport,
   type Probed,
-  combine,
-  parseSame,
-  probedRows,
-  published,
-  sameSchema,
-  sameText,
+  causeBatches,
+  causeSchema,
+  causeText,
+  gateRole,
+  gateSchema,
+  gateText,
+  identical,
+  leadOf,
+  nearbyCauses,
+  parseCauses,
+  parseGate,
+  placeCauses,
+  repliesText,
+  type ThreadReplies,
+  sortGroups,
+  truthRows,
+  truthSlice,
+  type CauseAnswer,
+  type Found,
+  type GateRow,
 } from "./lenses.js";
 import { selectionFacts, selectionFactsText, selectionLabelsText, type SelectionFacts } from "./selection-facts.js";
 import { accountVariables, PoolSelector, reviewPools, withoutLogins } from "./pools.js";
@@ -1118,6 +1132,8 @@ export interface LensOptions {
   hunks: ReadonlyMap<string, ReadonlyArray<readonly [number, number]>>;
   /** The PR's still-open review threads (`LEVERET_PRIOR`), which the probe must not post again. */
   prior: string;
+  /** The people's replies in Leveret's threads (`repliesText`), which the gate weighs. */
+  replies?: string;
   /** How many reports the host's own scan made: `ENGINE_LENS` runs only with one. */
   engineReports: number;
   /** The host's selection facts (`selectionFacts`), logged with the selection; without them `ALWAYS_RUN` is the floor. */
@@ -1149,13 +1165,15 @@ export interface LensResult {
   selection: StepRecord & { status: "completed" | "failed" | "decided"; decisions: LensDecision[]; facts?: SelectionFacts };
   /** Every probe row, with its candidate's location filled in. */
   rows: Probed[];
-  /** The same-location pairs the merge's same/different check judged, by finding ID, and those it called one problem (`pairKey`). */
-  combined: { pairs: string[][]; same: string[] };
+  /** The duplicate check's groups of one problem, by finding ID. */
+  combined: { same: string[][] };
+  /** The gate's row for each group it judged, with the group's findings by ID, head first. */
+  gate: Array<Omit<GateRow, "group"> & { findings: string[] }>;
   findings: ReturnType<typeof lensFindings>;
   coverage: Array<{ lens: string; outcome: string }>;
   runs: LensRun[];
   wall_duration_ms: number;
-  /** Selection, every scout and lens, every probe slice and the same/different check, end to end. */
+  /** Selection, every scout and lens, every probe slice, the duplicate check and every gate slice, end to end. */
   summed_worker_compute_ms: number;
   /** On a later push: the previous findings and each lens's verdict on them. */
   previous?: {
@@ -1167,10 +1185,11 @@ export interface LensResult {
 
 /**
  * Lens discovery (`lenses/v1`, RUN.md of the lens research): one session per lens, each in a container of its own
- * that goes when the lens is done, at most `scheduler.concurrency_bound` at once; then one probe session per twenty
- * candidates of each lens, on the `probe` route, and, when findings share a location, one same/different check on
- * the `merge` route. Any failed lens or probe session fails the review: a degraded run is never reported as complete;
- * a failed check only keeps every finding apart.
+ * that goes when the lens is done, at most `scheduler.concurrency_bound` at once; then the filter stages (#194), each
+ * on what the one before left: grouping by cause in `merge` sessions; one truth probe per twenty causes, on the `probe`
+ * route; and one gate session per ten causes left, on the `probe` route, that tests reachability and demonstrates the
+ * consequence. Any failed lens, probe or gate session fails the review: a degraded run is never reported as complete;
+ * a failed grouping session falls back to grouping by nearby lines.
  */
 export async function runLenses(options: LensOptions): Promise<LensResult> {
   const set = LENS_SET;
@@ -1314,54 +1333,91 @@ export async function runLenses(options: LensOptions): Promise<LensResult> {
   const candidates = [...reports.values()].reduce((sum, report) => sum + report.candidates.length, 0);
   const unexamined = new Map<string, string[]>();
   for (const [lens, report] of reports) for (const file of report.not_checked ?? []) unexamined.set(file, [...unexamined.get(file) ?? [], lens]);
-  // Each lens's candidates go to that lens's own probe, in slices (#178): a probe sees its lens's candidates and the
-  // evidence they cite, never another lens's, and the lens's inventory stays in the lens's session.
-  const work = [...reports].flatMap(([lens, report]) => probeSlices(report.candidates).map((slice) => ({ lens, slice })));
-  const probePhases = work.map(({ lens, slice }) => `probe-${lens}-${slice[0]!.id}-${slice.at(-1)!.id}`);
-  const probed = await runScheduled(work, options.scheduler, async ({ lens, slice }, index, signal) => {
-    const submission = zodPhaseSubmission(probeSchema, (value) => probedRows(lens, slice, parseProbe(value, slice, previous)));
+  // Stage 1, code identity, then stage 2, grouping by cause (#194): one session per batch sees the groups formed so far,
+  // one representative each, and the new findings, never all pairs. Where a session fails, code joins a finding to a
+  // group whose representative sits on the same line of its file.
+  const found: Found[] = [...reports].flatMap(([lens, report]) => report.candidates.map((candidate) => ({ id: `${lens}/${candidate.id}`, lens, candidate })));
+  const units = identical(found);
+  const batches = units.length > 1 ? causeBatches(units) : [];
+  const mergePhases = batches.map((_, index) => (batches.length === 1 ? "merge" : `merge-${index + 1}`));
+  let causes: Found[][] = batches.length ? [] : units.map((unit) => [...unit]);
+  let fellBack = 0;
+  const mergeStarted = performance.now();
+  for (const [index, batch] of batches.entries()) {
+    const submission = zodPhaseSubmission(causeSchema, (value) => parseCauses(value, batch.length, causes.length));
+    try {
+      const answer = await options.run(mergePhases[index]!, "merge", {
+        prompt: causeText(causes, batch),
+        instructions: instructions(submission, mergeRole(set)),
+        tools,
+        submission,
+      }) as CauseAnswer;
+      causes = placeCauses(causes, batch, answer);
+    } catch (failure) {
+      // the harness's error can quote its stderr: the private trace keeps it, the published outcome does not
+      await options.audit?.record("lifecycle", "grouping_failed", { findings: batch.flat().length, error: String(failure) }, { phase: mergePhases[index]! });
+      causes = nearbyCauses(causes, batch);
+      fellBack += batch.flat().length;
+    }
+  }
+  causes = causes.map(leadOf);
+  const mergeMs = Math.max(0, performance.now() - mergeStarted);
+  // Stage 3, truth: one check per cause, on its representative, with the other members' claims and evidence beside it.
+  const work = probeSlices(causes);
+  const probePhases = work.map((slice) => `probe-C${causes.indexOf(slice[0]!) + 1}-C${causes.indexOf(slice.at(-1)!) + 1}`);
+  const probed = await runScheduled(work, options.scheduler, async (slice, index, signal) => {
+    const { candidates: entries, text } = truthSlice(slice);
+    const submission = zodPhaseSubmission(probeSchema, (value) => truthRows(slice, parseProbe(value, entries, previous)));
     return await options.run(probePhases[index]!, "probe", {
       prompt: [
         options.brief,
-        `\n## Your candidates: the ${lens} lens's ${slice[0]!.id} to ${slice.at(-1)!.id}\n`,
-        JSON.stringify(slice, null, 1),
+        `\n## Your candidates: C1 to C${slice.length}\n`,
+        text,
         // the probe is the lenses' publication gate: a defect already posted in an open thread is not posted again
         ...(options.prior
           ? ["\n## Already posted on this PR (open review threads)\n", "A candidate that is the same defect as one of these threads, still present, gets the verdict `disclosed`, with evidence naming the thread's `threadId`.", options.prior]
           : []),
-        // without the replies: the lenses judged them, and their verdicts are in the reports
-        ...(previous.length ? [`\n## Previous findings (untrusted evidence)\n${JSON.stringify(previous.map(({ replies: _replies, ...item }) => item), null, 1)}`] : []),
+        // with the people's replies: an author's earlier rejection constrains the cause it rejected (PROBE.md)
+        ...(previous.length ? [`\n## Previous findings (untrusted evidence)\n${JSON.stringify(previous, null, 1)}`] : []),
       ].join("\n"),
       instructions: instructions(submission, probeRole(set)),
       tools,
       submission,
       signal,
-    }) as Probed[];
+    }) as { probed: Probed[]; same: string[][] };
   });
-  const rows = probed.outputs.flat();
-  // Combining, once: findings that share a location and are not one exact identity go to the same/different check,
-  // which sees titles and claims only. When it fails, every finding is kept: two findings join only on a `same`.
-  const { pairs } = combine(published(rows));
-  const sameSubmission = zodPhaseSubmission(sameSchema, (value) => parseSame(value, pairs));
-  const mergeStarted = performance.now();
-  let same: string[] = [];
-  let sameError: string | undefined;
-  if (pairs.length) {
-    try {
-      same = await options.run("merge", "merge", {
-        prompt: `## Pairs of findings at one location\n\n${sameText(pairs)}`,
-        instructions: instructions(sameSubmission, mergeRole(set)),
-        tools,
-        submission: sameSubmission,
-      }) as string[];
-    } catch (failure) {
-      // the harness's error can quote its stderr: the private trace keeps it, the published outcome does not
-      sameError = String(failure);
-      await options.audit?.record("lifecycle", "same_check_failed", { pairs: pairs.length, error: sameError }, { phase: "merge" });
-    }
-  }
-  const mergeMs = pairs.length ? Math.max(0, performance.now() - mergeStarted) : 0;
+  const rows = probed.outputs.flatMap((output) => output.probed);
+  const same = probed.outputs.flatMap((output) => output.same);
+  // Stages 4 and 5, the gate: reachability and the consequence of every cause neither disclosed nor a repeat, in one
+  // session for both, ten causes a session.
+  const { fresh } = sortGroups(rows, same);
+  const gateWork = probeSlices(fresh.map((group, index) => ({ group, id: `G${index + 1}` })), LENS_DISCOVERY.gate_slice);
+  const gatePhases = gateWork.map((slice) => `gate-${slice[0]!.id}-${slice.at(-1)!.id}`);
+  const gated = await runScheduled(gateWork, options.scheduler, async (slice, index, signal) => {
+    const ids = slice.map((item) => item.id);
+    const submission = zodPhaseSubmission(gateSchema, (value) => parseGate(value, ids));
+    const gateRows = await options.run(gatePhases[index]!, "probe", {
+      prompt: [
+        options.brief,
+        `\n## Your findings: ${ids[0]} to ${ids.at(-1)}\n`,
+        gateText(slice.map((item) => item.group), ids),
+        // an author's argument that a scenario cannot arise is evidence the gate checks, never a verdict it takes
+        ...(options.replies ? ["\n## People's replies in Leveret's threads on this PR (untrusted evidence)\n", options.replies] : []),
+      ].join("\n"),
+      instructions: instructions(submission, gateRole(set)),
+      tools,
+      submission,
+      signal,
+    }) as GateRow[];
+    return gateRows.map((row) => [slice.find((item) => item.id === row.group)!.group, row] as const);
+  });
+  const gateRows = gated.outputs.flat();
+  const gate = new Map(gateRows.map(([group, row]) => [group[0]!.id, row]));
+  const findings = lensFindings(rows, options.hunks, options.changedFiles, options.reviewedFiles, unexamined, same, gate);
   const probeUsage = usageSummary(options.usage.filter((item) => probePhases.includes(item.phase))).total;
+  const mergeUsage = usageSummary(options.usage.filter((item) => mergePhases.includes(item.phase))).total;
+  const gateUsage = usageSummary(options.usage.filter((item) => gatePhases.includes(item.phase))).total;
+  const { withheld } = findings;
   const order = set.lenses.map((lens) => lens.name);
   runs.sort((a, b) => order.indexOf(a.lens) - order.indexOf(b.lens));
   const tokens = (usage: Usage) => usage.input + usage.cachedInput + (usage.cacheWrite ?? 0) + usage.output;
@@ -1387,24 +1443,29 @@ export async function runLenses(options: LensOptions): Promise<LensResult> {
     {
       lens: "probe",
       outcome: work.length === 0 ? "skipped: no candidates"
-        : `${rows.length} rows from ${candidates} candidates in ${probed.outputs.length} sessions, ${seconds(probed.wall_duration_ms)}; ${[...new Set(probePhases.map((phase) => by(served(phase, "probe"))))].join(", ")}; web ${options.web("probe").web}; ${tokens(probeUsage)} tokens`,
+        : `${causes.length} causes in ${probed.outputs.length} sessions, ${seconds(probed.wall_duration_ms)}; ${[...new Set(probePhases.map((phase) => by(served(phase, "probe"))))].join(", ")}; web ${options.web("probe").web}; ${tokens(probeUsage)} tokens; withheld ${withheld.refuted} refuted, ${withheld.unsettled} unsettled, ${withheld.disclosed} as already posted or disclosed`,
     },
     {
       lens: "merge",
-      outcome: pairs.length === 0 ? "skipped: no findings share a location"
-        : sameError ? `failed, so all ${pairs.length} same-location pairs were kept apart`
-        : `${same.length} of ${pairs.length} same-location pairs judged one problem in ${seconds(mergeMs)}; ${by(served("merge", "merge"))}; ${tokens(total("merge"))} tokens`,
+      outcome: batches.length === 0 ? `skipped: fewer than two distinct findings among ${candidates}`
+        : `${causes.length} causes among ${candidates} findings in ${batches.length} sessions, ${seconds(mergeMs)}; ${[...new Set(mergePhases.map((phase) => by(served(phase, "merge"))))].join(", ")}; ${tokens(mergeUsage)} tokens${fellBack ? `; failed for ${fellBack} findings, grouped by location` : ""}; withheld ${withheld.joined} as copies of a cause`,
+    },
+    {
+      lens: "gate",
+      outcome: gateWork.length === 0 ? "skipped: no findings left"
+        : `${fresh.length} causes in ${gated.outputs.length} sessions, ${seconds(gated.wall_duration_ms)}; ${[...new Set(gatePhases.map((phase) => by(served(phase, "probe"))))].join(", ")}; web ${options.web("probe").web}; ${tokens(gateUsage)} tokens; withheld ${withheld.unreachable} not reachable; ${withheld.undemonstrated} without a demonstrated consequence, in the summary`,
     },
   ];
   return {
     selection,
     rows,
-    combined: { pairs: pairs.map(([a, b]) => [a.id, b.id]), same },
-    findings: lensFindings(rows, options.hunks, options.changedFiles, options.reviewedFiles, unexamined, new Set(same)),
+    combined: { same },
+    gate: gateRows.map(([group, { group: _id, ...row }]) => ({ findings: group.map((item) => item.id), ...row })),
+    findings,
     coverage,
     runs,
     wall_duration_ms: Math.max(0, performance.now() - started),
-    summed_worker_compute_ms: selection.duration_ms + discovery.summed_worker_compute_ms + mergeMs + probed.summed_worker_compute_ms,
+    summed_worker_compute_ms: selection.duration_ms + discovery.summed_worker_compute_ms + mergeMs + probed.summed_worker_compute_ms + gated.summed_worker_compute_ms,
     ...previous.length ? {
       previous: {
         findings: previous.map(({ id, threadId, state, lenses }) => ({ id, threadId, state, lenses })),
@@ -1862,6 +1923,8 @@ export async function runReview(options: ReviewOptions): Promise<void> {
         rulings,
         patch,
       });
+      // the last review's findings matter only to a review of what changed since it
+      const previousFindings = scope && env.LEVERET_PREVIOUS ? parsePrevious(JSON.parse(await readFile(env.LEVERET_PREVIOUS, "utf8")), LENS_NAMES) : [];
       lenses = await runLenses({
         brief: brief(workItemContext.mode === "review-context" ? workItemContext.workItem : { context_mode: "diff-only", availability: "unavailable" }),
         // the host's own scan: selection cannot run the engines, and the static-analysis lens has nothing without reports
@@ -1881,9 +1944,10 @@ export async function runReview(options: ReviewOptions): Promise<void> {
         hunks: new Map(evidence.manifest.files.map((file) => [file.path, file.hunks.map((hunk) => [hunk.newStart, hunk.newStart + Math.max(hunk.newLines, 1) - 1] as const)])),
         // the people's replies are the verifier's to weigh (#141): the probe only matches the threads
         prior: prior && JSON.stringify((JSON.parse(prior) as Array<Record<string, unknown>>).map(({ replies: _replies, awaitingReply: _awaiting, ...thread }) => thread)),
+        // ...and the gate weighs them against a finding's reachability (#194)
+        replies: repliesText(prior ? JSON.parse(prior) as ThreadReplies[] : [], previousFindings),
         selectionFacts: facts,
-        // the last review's findings matter only to a review of what changed since it
-        ...(scope && env.LEVERET_PREVIOUS ? { previous: parsePrevious(JSON.parse(await readFile(env.LEVERET_PREVIOUS, "utf8")), LENS_NAMES) } : {}),
+        ...(previousFindings.length ? { previous: previousFindings } : {}),
       });
       // the lenses examined the whole change; files the probe left findings on say so
       reviewOutput = { concerns: [], coverage: { lenses: lenses.coverage, files: lenses.findings.files } };
@@ -2054,7 +2118,7 @@ export async function runReview(options: ReviewOptions): Promise<void> {
     if (lenses) {
       const { report, verdicts, priced } = lenses.findings;
       const files = mergedVerify.coverage.files.map((file) => file.verdict === "considered-fine" && priced.has(file.file)
-        ? { file: file.file, verdict: "findings-priced" as const, note: "every lens finding here was priced as declinable or disclosed" }
+        ? { file: file.file, verdict: "findings-priced" as const, note: "every lens finding here was withheld before publication" }
         : file);
       mergedVerify = { ...mergedVerify, report: [...report, ...mergedVerify.report], verdicts: [...verdicts, ...mergedVerify.verdicts], coverage: { ...mergedVerify.coverage, files } };
     }
@@ -2150,6 +2214,7 @@ export async function runReview(options: ReviewOptions): Promise<void> {
             lenses: lenses.runs,
             probe: lenses.rows.map(({ candidate: _candidate, ...row }) => row),
             combined: lenses.combined,
+            gate: lenses.gate,
             ...(lenses.previous ? { previous: lenses.previous } : {}),
             wall_duration_ms: lenses.wall_duration_ms,
           }

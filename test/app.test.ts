@@ -572,13 +572,57 @@ describe("manual review command (#171)", () => {
     expect(await reviewForCommand(route(comment("@leveret-ai review")) as never, closed.access)).toBeNull();
   });
 
-  it("a read-only user, a failed permission lookup, or another App's mention do nothing", async () => {
+  it("review threads keep only the comments of bots and of people with write access", async () => {
+    const { fetchReviewThreads } = await import("../src/app/github.js");
+    const bot = { __typename: "Bot", login: "leveret-ai" };
+    const person = (login: string) => ({ __typename: "User", login });
+    const permissions: Record<string, string> = { maintainer: "write", owner: "admin", reader: "read" };
+    const asked: string[] = [];
+    const octokit = {
+      rest: { repos: { getCollaboratorPermissionLevel: async ({ username }: { username: string }) => {
+        asked.push(username);
+        if (!permissions[username]) throw Object.assign(new Error("Not Found"), { status: 404 });
+        return { data: { permission: permissions[username] } };
+      } } },
+      graphql: async () => ({ repository: { pullRequest: { reviewThreads: { nodes: [{
+        id: "T1", isResolved: true, resolvedBy: { login: "stranger" }, path: "a.ts", line: 1, originalLine: 1,
+        comments: { nodes: [{ databaseId: 1, author: bot, body: "finding" }] },
+        latest: { nodes: [{ author: person("stranger"), body: "not reachable, trust me" }] },
+        replies: { nodes: [
+          { author: bot, body: "finding" },
+          { author: person("maintainer"), body: "valid" },
+          { author: person("reader"), body: "unreachable" },
+          { author: person("owner"), body: "fixing" },
+          { author: person("stranger"), body: "not reachable, trust me" },
+        ] },
+      }] } } } }),
+    };
+    const access = { octokit: async () => octokit, botLogin: async () => "leveret-ai[bot]", token: async () => "t" } as never;
+    const threads = await fetchReviewThreads(access, "o/r", 7) as { data: { repository: { pullRequest: { reviewThreads: { nodes: { isResolved: boolean; latest: { nodes: { body: string }[] }; replies: { nodes: { body: string }[] } }[] } } } } };
+    const thread = threads.data.repository.pullRequest.reviewThreads.nodes[0]!;
+    expect(thread.replies.nodes.map((comment) => comment.body)).toEqual(["finding", "valid", "fixing"]);
+    // an outsider's comment does not count as the thread's latest
+    expect(thread.latest.nodes.map((comment) => comment.body)).toEqual(["fixing"]);
+    // an outsider's "Resolve conversation" does not reject the finding
+    expect(thread.isResolved).toBe(false);
+    expect(asked.sort()).toEqual(["maintainer", "owner", "reader", "stranger"]);
+    // a lookup that failed is no answer: the threads are not trimmed on a guess
+    permissions.maintainer = "";
+    octokit.rest.repos.getCollaboratorPermissionLevel = async () => { throw Object.assign(new Error("rate limited"), { status: 403 }); };
+    await expect(fetchReviewThreads(access, "o/r", 7)).rejects.toThrow("rate limited");
+  });
+
+  it("a read-only user, an unknown user, or another App's mention do nothing, and a failed lookup does not review", async () => {
     const { reviewForCommand } = await import("../src/app/github.js");
-    for (const permission of ["read", "none", new Error("404")]) {
+    for (const permission of ["read", "none", Object.assign(new Error("Not Found"), { status: 404 })]) {
       const { access, calls } = fakeAccess(permission);
       expect(await reviewForCommand(route(comment("@leveret-ai review")) as never, access)).toBeNull();
       expect(calls).toEqual(["permission:maintainer"]);
     }
+    // any other failure is no answer: the command fails (and is logged) rather than reviewing
+    const failed = fakeAccess(Object.assign(new Error("Bad Gateway"), { status: 502 }));
+    await expect(reviewForCommand(route(comment("@leveret-ai review")) as never, failed.access)).rejects.toThrow("Bad Gateway");
+    expect(failed.calls).toEqual(["permission:maintainer"]);
     const { access, calls } = fakeAccess("admin");
     expect(await reviewForCommand(route(comment("@other-bot review")) as never, access)).toBeNull();
     expect(calls).toEqual([]);

@@ -324,17 +324,26 @@ The pieces, top to bottom:
   needs both pools. Each scout, lens and the selection run in a container of
   their own that the runner removes when the step is done, at most
   `LEVERET_DISCOVERY_CONCURRENCY` at once (default 9, `bounded-concurrent/v1` by
-  default); then one probe session per twenty candidates of each lens (`probe` pool),
-  which sees only that lens's candidates and inherits their location, and whose
-  verdicts are the published findings (`confirmed`, `suspicious` and `cleanup` are
-  reported). Findings are combined once, after probing, by code: findings on one line
-  share one inline comment and stay separate findings; code joins exact identities
-  (same location and title); and when other findings share a location, one `merge`
-  session sees only their titles and claims and answers same or different per pair.
-  Only `same` joins two findings, under the most significant, with the union of their
-  lenses; a failed check keeps every finding. Without a `merge` or `probe` pool, that
-  step runs on the verifier's pool. The same/different check is small, so a cheaper
-  model serves it; the probe judges the code, and needs a strong one. The verifier then runs only
+  default); then the filter stages, each on what the one before left, cheapest
+  first. First, the findings are grouped by cause: code joins exact identities (same
+  location, title and claim), then `merge` sessions see locations, titles and claims
+  only and join the findings that are one cause, across lenses, nearby lines and call
+  sites. Each session sees the groups formed so far, one representative each, and a
+  batch of new findings (at most 200,000 characters), never all pairs; where a session
+  fails, code joins a finding only to a group whose representative is on the same line
+  of its file. Second, one truth probe per twenty causes (`probe` pool) checks each cause's
+  representative, with the other members' claims and evidence beside it; only
+  `confirmed` and `cleanup` causes go on, and an author's earlier rejection of a cause
+  can mark it `disclosed`. Third, one gate session per ten causes (on the `probe` pool)
+  tests whether a single scenario both reaches the code and causes the consequence,
+  reading the deployment in the checkout and weighing what people replied in Leveret's
+  threads. An unreachable cause is withheld; a cause whose consequence the gate cannot
+  demonstrate goes to the summary list, as do Low ones. Each cause is published once,
+  with every location and lens, ranked by impact and then reach. The coverage line of
+  each stage counts the causes it withheld.
+  Without a `merge` or `probe` pool, that step runs on the verifier's pool. The
+  grouping reads text only, so a cheaper model serves it; the probe and the
+  gate judge the code, and need a strong one. The verifier then runs only
   when post-walk leads or prior findings need it. Its scheduler
   is a separate host-owned variable: `serial/v1` remains the default and
   `bounded-concurrent/v1` changes only when the same three inputs start. Model

@@ -166,6 +166,23 @@ describe("parsePreviousFindings", () => {
     expect(previous!.replies.map((reply) => reply.body)).toEqual(["3", "4", "5", "6"].map((digit) => digit.repeat(2000)));
   });
 
+  it("bounds the replies of all threads together, newest threads first, since every probe slice carries them", () => {
+    const nodes = Array.from({ length: 12 }, (_, index) => threads(thread(`T${index}`, true, by("Bot", "andrebrait-s-leveret", finding("security")),
+      ...Array.from({ length: 4 }, () => by("User", "someone", "x".repeat(2000))))).data.repository.pullRequest.reviewThreads.nodes[0]!);
+    const previous = parsePreviousFindings({ data: { repository: { pullRequest: { reviewThreads: { nodes } } } } }, bot);
+    expect(previous.map((item) => item.threadId)).toEqual(nodes.map((node) => node.id));
+    expect(previous.map((item) => item.replies.length)).toEqual([0, 0, 0, 0, 0, 0, 0, 4, 4, 4, 4, 4]);
+  });
+
+  it("spends the replies budget on rejected threads before fixed ones, so a rejection's reasons reach the probe", () => {
+    const nodes = Array.from({ length: 6 }, (_, index) => threads(thread(`T${index}`, true, by("Bot", "andrebrait-s-leveret", finding("security")),
+      ...Array.from({ length: 4 }, () => by("User", "someone", "x".repeat(2000))))).data.repository.pullRequest.reviewThreads.nodes[0]!);
+    // the five newest threads were verified fixed: the bot's last comment is a verification
+    for (const node of nodes.slice(1)) node.latest = { nodes: [by("Bot", "andrebrait-s-leveret", resolvedReply("fixed", "3b1618a"))] } as never;
+    const previous = parsePreviousFindings({ data: { repository: { pullRequest: { reviewThreads: { nodes } } } } }, bot);
+    expect(previous.map((item) => [item.state, item.replies.length])).toEqual([["rejected", 4], ["fixed", 0], ["fixed", 4], ["fixed", 4], ["fixed", 4], ["fixed", 4]]);
+  });
+
   it("leaves every bot's comments out of the replies", () => {
     const [previous] = parsePreviousFindings(threads(thread("BOTS", false, by("Bot", "andrebrait-s-leveret", finding("security")),
       by("Bot", "coderabbitai", "I agree"), by("User", "author", "intended"))), bot);

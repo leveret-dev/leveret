@@ -57,7 +57,7 @@ const isBot = (author: Author | null | undefined, botLogin: string): boolean =>
   author?.__typename === "Bot" && bare(author.login ?? "") === bare(botLogin);
 
 const MAX_REPLY = 2000;
-// anyone who can comment can reply: size budgets bound what reaches the prompts, the newest replies kept
+// only writers' replies arrive (fetchReviewThreads); size budgets still bound what reaches the prompts, the newest kept
 const MAX_THREAD_REPLIES = 8000;
 const MAX_REPLIES = 40000;
 
@@ -145,25 +145,32 @@ const MAX_FINDING = 4000;
 /** Every finding the bot posted in a review thread, with its state, the lenses that own it and the people's replies. */
 export function parsePreviousFindings(res: ThreadsResponse, botLogin: string): PreviousFinding[] {
   const nodes = res.data?.repository?.pullRequest?.reviewThreads?.nodes ?? [];
-  const out: PreviousFinding[] = [];
-  for (const t of nodes) {
+  const kept = nodes.flatMap((t) => {
     const first = t.comments?.nodes?.[0];
-    if (!first || !isBot(first.author, botLogin)) continue;
-    const body = first.body ?? "";
+    if (!first || !isBot(first.author, botLogin)) return [];
     const latest = t.latest?.nodes?.[0] ?? undefined;
     const verified = latest !== undefined && isBot(latest.author, botLogin) && isVerification(latest.body ?? "");
-    out.push({
-      threadId: t.id,
-      state: verified ? "fixed" : t.isResolved ? "rejected" : "open",
-      path: t.path ?? "",
-      line: t.line,
-      originalLine: t.originalLine ?? null,
-      finding: body.slice(0, MAX_FINDING),
-      lenses: findingLenses(body),
-      replies: humanReplies((t.replies?.nodes ?? []).filter((comment) => comment !== null)),
-    });
+    return [{ t, body: first.body ?? "", state: verified ? "fixed" as const : t.isResolved ? "rejected" as const : "open" as const }];
+  });
+  // every probe slice carries these replies: one budget for all threads, a rejection's reasons and open talk before a
+  // fixed thread's, the newest first
+  const budgeted = new Map<(typeof kept)[number], Reply[]>();
+  let left = MAX_REPLIES;
+  for (const entry of [...kept].reverse().sort((a, b) => Number(a.state === "fixed") - Number(b.state === "fixed"))) {
+    const replies = humanReplies((entry.t.replies?.nodes ?? []).filter((comment) => comment !== null), Math.min(MAX_THREAD_REPLIES, left));
+    left -= replies.reduce((sum, reply) => sum + reply.body.length, 0);
+    budgeted.set(entry, replies);
   }
-  return out;
+  return kept.map((entry) => ({
+    threadId: entry.t.id,
+    state: entry.state,
+    path: entry.t.path ?? "",
+    line: entry.t.line,
+    originalLine: entry.t.originalLine ?? null,
+    finding: entry.body.slice(0, MAX_FINDING),
+    lenses: findingLenses(entry.body),
+    replies: budgeted.get(entry)!,
+  }));
 }
 
 export interface Resolution {

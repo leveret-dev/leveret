@@ -15,7 +15,7 @@ import type { Finding, ScanResult } from "../findings.js";
 import { ENGINES } from "../engines/registry.js";
 import { engineIdentity, engineVersions } from "../engines/sandbox.js";
 import { projectFacts, type ProjectFacts } from "../project-facts.js";
-import { appAccess, fetchReviewThreads, makeApp, reactToComment, reviewForCommand, reviewForRetry, postComment, postReview, replyInThread, tokenAccess, updateComment, type GitHubAccess } from "./github.js";
+import { appAccess, canWrite, fetchReviewThreads, makeApp, reactToComment, reviewForCommand, reviewForRetry, postComment, postReview, replyInThread, tokenAccess, updateComment, type GitHubAccess } from "./github.js";
 import { ReviewActivity, type ActiveReview, type ReviewOutcome } from "./activity.js";
 import { Settler } from "./settle.js";
 import { OperatorLearnings } from "./learnings.js";
@@ -806,7 +806,18 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
 
 /** Human replies on findings persist raw for the agent-side learn ingestion;
  * extraction of the ruling stays with the agent — this layer never interprets. */
-async function learnFeedJob(job: Extract<Job, { kind: "learn-feed" }>): Promise<void> {
+async function learnFeedJob(job: Extract<Job, { kind: "learn-feed" }>, access?: GitHubAccess): Promise<void> {
+  // learnings come only from people with write access to the repository
+  const writer = access ? await canWrite(access, job.repo, job.author).catch((error: unknown) => {
+    process.stderr.write(`${formatLine("warn", "learning dropped: permission lookup failed", { component: "app", repo: job.repo, pr: job.pr }, { err: error })}\n`);
+    return undefined;
+  }) : undefined;
+  if (writer === false) {
+    process.stdout.write(`${formatLine("info", "learning ignored: no write access", { component: "app", repo: job.repo, pr: job.pr, author: job.author })}\n`);
+  }
+  if (!writer) return;
+  // only a writer's reply is activity: an outsider's replies never hold a review back
+  settler.note(prKey(job));
   await mkdir(DATA_DIR, { recursive: true });
   await appendFile(
     join(DATA_DIR, "learn-feed.jsonl"),
@@ -817,8 +828,8 @@ async function learnFeedJob(job: Extract<Job, { kind: "learn-feed" }>): Promise<
 /** One routed job's work; a review command becomes a review only when its author may ask. */
 async function dispatch(job: Job, access?: GitHubAccess): Promise<void> {
   // a review command counts once it is one: a mention of another App or a reader's request is no activity
-  if (job.kind !== "review-command") settler.note(prKey(job));
-  if (job.kind === "learn-feed") return learnFeedJob(job);
+  if (job.kind === "review") settler.note(prKey(job));
+  if (job.kind === "learn-feed") return learnFeedJob(job, access);
   if (job.kind === "review") return trackReview(job, access);
   if (!access) return;
   const review = await reviewForCommand(job, access).catch((error: unknown) => {
