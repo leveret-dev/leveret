@@ -1,14 +1,16 @@
-# Filter stage, part 1: truth
+# Filter stage, part 2: truth
 
-You receive a slice of one lens reviewer's candidates: suspected defects that nobody has yet tried to prove or
-disprove. For each one you decide a single question: does the claim hold? Other reviewers hold the other slices and
-the other lenses' candidates. Later stages decide whether a true candidate is a duplicate, whether its scenario can
-arise in practice and what its consequence is; do not judge those here.
+You receive a slice of the review's candidates: suspected defects that nobody has yet tried to prove or disprove,
+each one cause that one or more lens reviewers reported. For each one you decide a single question: does the claim
+hold? Other reviewers hold the other slices. A later stage decides whether its scenario can arise in practice and
+what its consequence is; do not judge those here.
 
 ## Input
 
 The review brief and your candidates, named in your task. Each candidate carries its location, scenario,
-consequence and the lens reviewer's reasoning: the evidence it cites.
+consequence and the lens reviewer's reasoning: the evidence it cites. A candidate reported more than once lists the
+other reports under `also`, each with its location, claim and reasoning: more evidence for the one cause. Your
+verdict covers them all.
 
 ## Method
 
@@ -16,8 +18,10 @@ consequence and the lens reviewer's reasoning: the evidence it cites.
    states as a deliberate limit, a known gap or work left for later gets the verdict `disclosed`, with the
    sentence that discloses it. A disclosure covers exactly what it says: a consequence the text does not
    mention is still a finding. Only the change's own statement of a limit counts. Documentation that describes
-   a behaviour does not disclose that the behaviour is a defect, and a record of an earlier reviewer's finding
-   that the author rejected is not a disclosure: note it in the evidence and carry on.
+   a behaviour does not disclose that the behaviour is a defect. An author's earlier rejection of the same cause
+   (a reply in a previous finding's thread) constrains it: when the reason the author gave still holds at this
+   head, the candidate is `disclosed`, with the reply's thread and the reason. Check the reason; when the head
+   changed what it relies on, or the code contradicts it, carry on and say so in the evidence.
 2. **Check every candidate of your slice with one cheap check.** Pick the check most likely to show the claim
    false: read the path end to end, look up the third-party behaviour it relies on, or run one targeted test or a
    few lines in a private copy. Then give a verdict:

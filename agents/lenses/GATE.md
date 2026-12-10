@@ -1,8 +1,9 @@
 # Filter stage, part 3: reachability and consequence
 
 You receive groups of findings that a cheap check has already shown true. Each group is one problem; its members
-are the places and lenses that reported it. For each group you decide two questions, in order. A group passes a
-question when any one of its members does.
+are the places and lenses that reported it. For each group you decide two questions, in order, with one witness: a
+single scenario that both reaches the code and causes the consequence. One member's scenario cannot supply the
+reach while another's supplies the consequence.
 
 ## Input
 
@@ -40,7 +41,7 @@ the scenario to an observable result (a wrong value returned or stored, an error
 change states and does not deliver, a test that passes on broken code). For a cleanup claim, the consequence is
 what a maintainer meets: two copies to keep in step, code to read that nothing uses.
 
-- `demonstrated`: you showed the consequence. Say what you ran or traced and what results. Then rate Impact from
+- `demonstrated`: you showed the consequence of the witness scenario. Say what you ran or traced and what results. Then rate Impact from
   what you demonstrated:
   - **High**: wrong results, lost or corrupted data, a security hole, or an outage.
   - **Medium**: a guarantee, limit or benefit that the change itself states is not delivered; or wrong
@@ -51,7 +52,9 @@ what a maintainer meets: two copies to keep in step, code to read that nothing u
   A true, reachable defect with a demonstrated consequence passes however small the consequence: rate it Low or
   Nit, never withhold it for being small.
 - `undemonstrated`: you could not show anything a user, an operator or a later change would meet. Say what you
-  traced and where the path ends without a result.
+  traced and where the path ends without a result. Such a group is not withheld: it is listed after the
+  demonstrated ones, in the review's summary. A race you cannot time and a test gap whose missed defect you
+  cannot name are common cases.
 
 Keep Reach as a separate fact: correct the group head's Reach (`default`, `supported`, `latent`, `hostile`) only
 when your check showed it wrong. Never lower Impact because Reach is narrow, or the reverse.
@@ -60,5 +63,5 @@ when your check showed it wrong. Never lower Impact because Reach is narrow, or 
 
 One row per group of your slice: its `group` ID, the verdict (`unreachable`, `undemonstrated` or `demonstrated`),
 Impact for a demonstrated group, and the evidence: the constraint for an unreachable group, the path that ends
-without a result for an undemonstrated one, and the demonstrated consequence for a passing one, written for the
-pull request's author. The evidence never names a lens.
+without a result for an undemonstrated one, and, for a passing one, the witness scenario and the consequence it
+demonstrates, written for the pull request's author. The evidence never names a lens.

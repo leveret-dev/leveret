@@ -8,9 +8,8 @@ import { CHANGE_REPO, CONTAINER_HOME } from "./run-dir.js";
 /**
  * The review lenses of the lens research (`docs/research/review-lenses/lenses/v6/`), run as discovery mode
  * `lenses/v1`: a selection session that chooses the lenses (#104 section 1), then per chosen lens a pre-walk scout
- * and the lens's own session, then the filter stages (#194): truth probes over each lens's own candidates, one
- * duplicate check over every lens's survivors, and gate sessions that test reachability and demonstrate the
- * consequence of each remaining finding. The lens
+ * and the lens's own session, then the filter stages (#194), cheapest first: grouping by cause, one truth probe per
+ * cause, and gate sessions that test reachability and demonstrate the consequence of each remaining cause. The lens
  * set is host-owned data that ships with the package: every `*.md` in `agents/lenses/` is one lens, named after its
  * file, except the stage files. Adding a lens is adding its file; nothing in a reviewed checkout or PR text can.
  */
@@ -251,27 +250,136 @@ export function combine(findings: readonly Probed[], same: ReadonlyArray<readonl
   return [...groups.values()];
 }
 
-/** The duplicate check's answer: groups of findings that are one problem, each finding in one group at most. */
-export const sameSchema = z.object({ groups: z.array(z.array(z.number().int().positive()).min(2)) }).strict();
+/** A lens candidate before any check, under an ID unique across lenses (`security/C3`). */
+export interface Found { id: string; lens: string; candidate: Candidate }
 
-/** Groups of numbered `findings`, none twice and none joining two parts of one split candidate; returns them by ID. */
-export function parseSame(value: unknown, findings: readonly Probed[]): string[][] {
-  const { groups } = sameSchema.parse(value);
-  const numbers = groups.flat();
-  const gaps = [
-    ...numbers.filter((number, index) => numbers.indexOf(number) !== index).map((number) => `finding ${number} grouped twice`),
-    ...numbers.filter((number) => number > findings.length).map((number) => `no finding ${number}`),
-    ...groups.flatMap((group) => group.flatMap((a, index) => group.slice(index + 1)
-      .filter((b) => findings[a - 1] && findings[b - 1] && oneCandidate(findings[a - 1]!, findings[b - 1]!))
-      .map((b) => `findings ${a} and ${b} are parts of one candidate, which the probe told apart`))),
-  ];
-  if (gaps.length) throw new Error(`invalid groups: ${gaps.join("; ")}`);
-  return groups.map((group) => group.map((number) => findings[number - 1]!.id));
+const foundAt = (item: Found) => `${item.candidate.file}:${item.candidate.line}`;
+
+/** Stage 1, code identity: candidates with one location, title and claim are one unit, the first standing for it. */
+export function identical(found: readonly Found[]): Found[][] {
+  const units = new Map<string, Found[]>();
+  for (const item of found) {
+    const key = JSON.stringify([foundAt(item), normal(item.candidate.title), item.candidate.scenario.trim()]);
+    units.set(key, [...units.get(key) ?? [], item]);
+  }
+  return [...units.values()];
 }
 
-/** What the duplicate check sees: numbered findings, each by location, title and claim, nothing else. */
-export function sameText(findings: readonly Probed[]): string {
-  return JSON.stringify(findings.map((item, index) => ({ finding: index + 1, location: at(item), title: item.title, claim: isSplit(item) ? item.title : item.candidate.scenario })), null, 1);
+/**
+ * The grouping's sessions: units by file and line, packed in that order into batches whose new findings stay under
+ * half of `budget` characters (a provider refuses a prompt of about a million); the other half is for the groups
+ * already formed, one representative each.
+ */
+// shortcut: the representatives are assumed to fit half the budget (one short entry per cause); split them too if a run ever outgrows it
+export function causeBatches(units: readonly Found[][], budget: number = LENS_DISCOVERY.merge_budget): Found[][][] {
+  const batches: Found[][][] = [];
+  let size = budget;
+  for (const unit of [...units].sort((a, b) => a[0]!.candidate.file.localeCompare(b[0]!.candidate.file) || a[0]!.candidate.line - b[0]!.candidate.line)) {
+    const length = JSON.stringify(claimOf(unit[0]!)).length;
+    if (size + length > budget / 2) {
+      batches.push([]);
+      size = 0;
+    }
+    batches.at(-1)!.push(unit);
+    size += length;
+  }
+  return batches;
+}
+
+/** What the grouping sees of a finding: location, title and claim, nothing else. */
+const claimOf = (item: Found) => ({ location: foundAt(item), title: item.candidate.title, claim: item.candidate.scenario });
+
+/** One grouping session's task: the groups formed so far, each by its representative, and the new findings, numbered. */
+export function causeText(groups: ReadonlyArray<readonly Found[]>, batch: ReadonlyArray<readonly Found[]>): string {
+  return [
+    ...(groups.length ? ["## Groups so far\n", JSON.stringify(groups.map((group, index) => ({ group: `G${index + 1}`, ...claimOf(group[0]!) })), null, 1), ""] : []),
+    "## New findings\n",
+    JSON.stringify(batch.map((unit, index) => ({ finding: index + 1, ...claimOf(unit[0]!) })), null, 1),
+  ].join("\n");
+}
+
+/** The grouping's answer: new findings that join a group so far (`group`), or that form a new group together. */
+export const causeSchema = z.object({
+  groups: z.array(z.object({ group: z.string().regex(/^G[1-9]\d*$/).optional(), findings: z.array(z.number().int().positive()).min(1) }).strict()),
+}).strict();
+export type CauseAnswer = z.infer<typeof causeSchema>["groups"];
+
+/** Every new finding at most once, every group so far at most once, nothing outside the task. */
+export function parseCauses(value: unknown, batch: number, groups: number): CauseAnswer {
+  const answer = causeSchema.parse(value).groups;
+  const numbers = answer.flatMap((item) => item.findings);
+  const joined = answer.flatMap((item) => (item.group ? [item.group] : []));
+  const gaps = [
+    ...numbers.filter((number, index) => numbers.indexOf(number) !== index).map((number) => `finding ${number} placed twice`),
+    ...numbers.filter((number) => number > batch).map((number) => `no finding ${number}`),
+    ...joined.filter((group, index) => joined.indexOf(group) !== index).map((group) => `${group} named twice`),
+    ...joined.filter((group) => Number(group.slice(1)) > groups).map((group) => `no group ${group}`),
+  ];
+  if (gaps.length) throw new Error(`invalid groups: ${gaps.join("; ")}`);
+  return answer;
+}
+
+/** The groups after one batch: joined where the answer says, a new group for each finding it leaves out. */
+export function placeCauses(groups: ReadonlyArray<readonly Found[]>, batch: ReadonlyArray<readonly Found[]>, answer: CauseAnswer): Found[][] {
+  const next = groups.map((group) => [...group]);
+  for (const { group, findings } of answer) {
+    const members = findings.flatMap((number) => batch[number - 1]!);
+    if (group) next[Number(group.slice(1)) - 1]!.push(...members);
+    else next.push(members);
+  }
+  const placed = new Set(answer.flatMap((item) => item.findings));
+  batch.forEach((unit, index) => { if (!placed.has(index + 1)) next.push([...unit]); });
+  return next;
+}
+
+/** The grouping's fallback when its session fails: code joins a unit to a group with a member in its file at most `lines` away. */
+export function nearbyCauses(groups: ReadonlyArray<readonly Found[]>, batch: ReadonlyArray<readonly Found[]>, lines = 3): Found[][] {
+  const next = groups.map((group) => [...group]);
+  for (const unit of batch) {
+    const { file, line } = unit[0]!.candidate;
+    const near = next.find((group) => group.some((item) => item.candidate.file === file && Math.abs(item.candidate.line - line) <= lines));
+    if (near) near.push(...unit);
+    else next.push([...unit]);
+  }
+  return next;
+}
+
+/** The truth stage's slice: each group's representative, renumbered `C1`..., with the other members' claims and evidence. */
+export function truthSlice(groups: ReadonlyArray<readonly Found[]>): { candidates: Candidate[]; text: string } {
+  const candidates = groups.map((group, index) => ({ ...group[0]!.candidate, id: `C${index + 1}` }));
+  const text = JSON.stringify(groups.map((group, index) => ({
+    ...candidates[index]!,
+    ...(group.length > 1 ? { also: group.slice(1).map((item) => ({ location: foundAt(item), title: item.candidate.title, scenario: item.candidate.scenario, reasoning: item.candidate.reasoning })) } : {}),
+  })), null, 1);
+  return { candidates, text };
+}
+
+/**
+ * The truth stage's rows, back on the lenses' findings: the representative takes its row, and every other member the
+ * same verdict and evidence at its own location; `same` lists each group's findings by ID, representative first.
+ * A part of a split representative stands alone, except the first, which keeps the group.
+ */
+export function truthRows(groups: ReadonlyArray<readonly Found[]>, rows: readonly ProbeRow[]): { probed: Probed[]; same: string[][] } {
+  const probed: Probed[] = [];
+  const same: string[][] = [];
+  for (const row of rows) {
+    const number = Number(/^C(\d+)/.exec(row.id)![1]);
+    const part = row.id.slice(`C${number}`.length);
+    const [rep, ...members] = groups[number - 1]!;
+    const { candidate, lens } = rep!;
+    const head: Probed = { id: `${rep!.id}${part}`, lens, candidate, row: { ...row, id: `${candidate.id}${part}` }, file: row.file ?? candidate.file, line: row.line ?? candidate.line, title: row.title ?? candidate.title, reach: row.reach ?? candidate.reach };
+    probed.push(head);
+    if (part !== "" && part !== "a") continue;
+    const { verdict, evidence, same_as, reopened } = row;
+    const others = members.map((item): Probed => ({
+      id: item.id, lens: item.lens, candidate: item.candidate,
+      row: { id: item.candidate.id, verdict, evidence, ...(same_as ? { same_as } : {}), ...(reopened ? { reopened } : {}) },
+      file: item.candidate.file, line: item.candidate.line, title: item.candidate.title, reach: item.candidate.reach,
+    }));
+    probed.push(...others);
+    if (others.length) same.push([head.id, ...others.map((item) => item.id)]);
+  }
+  return { probed, same };
 }
 
 /** The groups combining leaves: repeats of a previous finding and the same problem as a disclosed one are withheld; the rest go to the gate. */
@@ -325,26 +433,6 @@ export function gateText(groups: ReadonlyArray<readonly Probed[]>, ids: readonly
       truth: item.row.evidence,
     })),
   })), null, 1);
-}
-
-/**
- * The duplicate check's sessions: the findings by file and line, packed in that order into batches whose text stays
- * under `budget` characters (a provider refuses a prompt of about a million), so one file's findings stay together
- * unless the file alone outgrows a batch. Findings of two batches are never joined.
- */
-export function mergeBatches(heads: readonly Probed[], budget: number = LENS_DISCOVERY.merge_budget): Probed[][] {
-  const batches: Probed[][] = [];
-  let size = budget;
-  for (const item of [...heads].sort((a, b) => a.file.localeCompare(b.file) || a.line - b.line)) {
-    const length = sameText([item]).length;
-    if (size + length > budget) {
-      batches.push([]);
-      size = 0;
-    }
-    batches.at(-1)!.push(item);
-    size += length;
-  }
-  return batches;
 }
 
 /** A person's replies in one of the bot's threads on this pull request: untrusted text. */
@@ -492,9 +580,9 @@ export function prewalkList(value: unknown): string {
   return list.trimStart().startsWith(PREWALK_NOTICE) ? list : `${PREWALK_NOTICE}\n\n${list}`;
 }
 
-/** The duplicate check's role (MERGE.md): which findings are one problem. */
+/** The grouping's role (MERGE.md): which findings are one cause. */
 export function mergeRole(set: LensSet): string {
-  return `${set.merge}\n\nReturn your groups through \`leveret_submit_phase\` as \`groups\`: one list of finding numbers per group of one problem; leave out every finding that stands alone.`;
+  return `${set.merge}\n\nReturn your groups through \`leveret_submit_phase\` as \`groups\`.`;
 }
 
 export function probeRole(set: LensSet): string {
@@ -509,18 +597,22 @@ type Tier = "critical" | "major" | "minor" | "nit";
 const TIER: Record<z.infer<typeof IMPACTS>, { tier: Tier; severity: "error" | "warning" | "info" }> = {
   High: { tier: "major", severity: "error" },
   Medium: { tier: "minor", severity: "warning" },
-  Low: { tier: "minor", severity: "info" },
+  // a small consequence goes to the summary list, not inline
+  Low: { tier: "nit", severity: "info" },
   Nit: { tier: "nit", severity: "info" },
 };
 const IMPACT_ORDER = ["High", "Medium", "Low", "Nit"];
-const GATE_WORDS: Record<Exclude<GateRow["verdict"], "demonstrated">, string> = { unreachable: "not reachable", undemonstrated: "no demonstrated consequence" };
+/** Within one impact, the wider reach first: every run, then supported setups and hostile input, then a latent path. */
+const REACH_ORDER: ReadonlyArray<Candidate["reach"]> = ["default", "supported", "hostile", "latent"];
 
 /**
- * The published findings: the groups that pass every stage, each published once under its head with every member's
- * location and lens, at the impact the gate demonstrated (a cleanup is a nit). `gate` holds the gate's row for each
- * group `sortGroups` leaves fresh, by its head's ID. Shaped as the verifier's result, so publication is unchanged.
- * `reviewedFiles` are the files the lenses were given; the rest of the change is left for coverage to mark not examined.
- * `withheld` counts what each stage kept from publication: rows for the truth stage and the duplicate check, groups for the gate.
+ * The published findings: the causes that pass every stage, each published once under its representative with every
+ * member's location and lens, at the impact the gate demonstrated (a cleanup is a nit). A cause whose consequence the
+ * gate could not demonstrate is still published, in the summary list, after the demonstrated ones; only an unreachable
+ * one is withheld. `gate` holds the gate's row for each group `sortGroups` leaves fresh, by its head's ID. Shaped as the
+ * verifier's result, so publication is unchanged. `reviewedFiles` are the files the lenses were given; the rest of the
+ * change is left for coverage to mark not examined. `withheld` counts causes, except `joined`, the findings folded
+ * into another's cause.
  */
 export function lensFindings(
   probed: readonly Probed[],
@@ -539,9 +631,13 @@ export function lensFindings(
     if (!row) throw new Error(`no gate verdict for ${group[0]!.id}`);
     return row;
   };
-  const passed = fresh.filter((group) => verdictOf(group).verdict === "demonstrated");
-  const impactOf = (group: readonly Probed[]) => (group[0]!.row.verdict === "cleanup" ? "Nit" : verdictOf(group).impact!);
-  passed.sort((a, b) => IMPACT_ORDER.indexOf(impactOf(a)) - IMPACT_ORDER.indexOf(impactOf(b)));
+  const passed = fresh.filter((group) => verdictOf(group).verdict !== "unreachable");
+  const shown = (group: readonly Probed[]) => verdictOf(group).verdict === "demonstrated";
+  const impactOf = (group: readonly Probed[]) => (group[0]!.row.verdict === "cleanup" || !shown(group) ? "Nit" : verdictOf(group).impact!);
+  const reachOf = (group: readonly Probed[]) => verdictOf(group).reach ?? group[0]!.reach;
+  passed.sort((a, b) => IMPACT_ORDER.indexOf(impactOf(a)) - IMPACT_ORDER.indexOf(impactOf(b))
+    || Number(shown(b)) - Number(shown(a))
+    || REACH_ORDER.indexOf(reachOf(a)) - REACH_ORDER.indexOf(reachOf(b)));
   const report = passed.map((group) => {
     const head = group[0]!;
     const { row, candidate } = head;
@@ -563,9 +659,9 @@ export function lensFindings(
       evidence: [
         row.evidence,
         ...(split ? [] : [`Scenario: ${candidate.scenario}`]),
-        `Consequence: ${verdict.evidence}`,
+        `${shown(group) ? "Consequence" : "Consequence not demonstrated"}: ${verdict.evidence}`,
         ...(elsewhere.length ? [`Also at: ${elsewhere.map((location) => `\`${location}\``).join(", ")}.`] : []),
-        `Reach: ${verdict.reach ?? head.reach}. Lenses: ${lenses.join(", ")}.`,
+        `Reach: ${reachOf(group)}. Lenses: ${lenses.join(", ")}.`,
       ].join("\n\n"),
       evidence_ids: [] as string[],
       lenses,
@@ -583,7 +679,7 @@ export function lensFindings(
     if (repeated.has(item.id)) return { id: item.id, grade: "priced-noise" as const, reason: `repeats previous finding ${repeated.get(item.id)}, still posted` };
     if (joined.has(item.id)) return { id: item.id, grade: "dropped" as const, reason: `the same problem as ${joined.get(item.id)}, published there` };
     const gateRow = gatedHeads.get(item.id);
-    if (gateRow) return { id: item.id, grade: "priced-noise" as const, reason: `${GATE_WORDS[gateRow.verdict as keyof typeof GATE_WORDS]}: ${gateRow.evidence}` };
+    if (gateRow) return { id: item.id, grade: "priced-noise" as const, reason: `not reachable: ${gateRow.evidence}` };
     if (gatedMembers.has(item.id)) return { id: item.id, grade: "priced-noise" as const, reason: `the same problem as ${gatedMembers.get(item.id)}, withheld there` };
     if (TRUE.has(verdict)) return { id: item.id, grade: "actionable" as const };
     return { id: item.id, grade: verdict === "refuted" ? "false-positive" as const : "priced-noise" as const, reason: `${verdict}: ${evidence}` };
@@ -596,17 +692,17 @@ export function lensFindings(
     : { file, verdict: "considered-fine" as const });
   /** Files whose only true findings were withheld after the truth stage: disclosed, repeats of a previous finding (still posted), or held back by the gate. */
   const priced = new Set([...probed.filter(isDisclosed), ...repeats.flat(), ...disclosed.flat(), ...gated.flat()].map((item) => item.file).filter((file) => !withFindings.has(file)));
-  const count = (verdict: ProbeRow["verdict"]) => probed.filter((item) => item.row.verdict === verdict).length;
+  const causes = (verdict: ProbeRow["verdict"]) => combine(probed.filter((item) => item.row.verdict === verdict), same).length;
   const counts = {
-    refuted: count("refuted"),
-    unsettled: count("unsettled"),
-    disclosed: [...repeats, ...disclosed].flat().length,
-    joined: fresh.reduce((sum, group) => sum + group.length - 1, 0),
-    unreachable: gated.filter((group) => verdictOf(group).verdict === "unreachable").length,
-    undemonstrated: gated.filter((group) => verdictOf(group).verdict === "undemonstrated").length,
+    refuted: causes("refuted"),
+    unsettled: causes("unsettled"),
+    disclosed: repeats.length + disclosed.length,
+    joined: combine(probed, same).reduce((sum, group) => sum + group.length - 1, 0),
+    unreachable: gated.length,
+    undemonstrated: passed.filter((group) => !shown(group)).length,
   };
   return { report, verdicts, files, priced, withheld: counts };
 }
 
 /** Each stage's submission schema, for the runner's tool identity as for the stages themselves. */
-export const LENS_STAGE_SCHEMAS = { select: selectionSchema, prewalk: prewalkSchema, lens: lensReportSchema, merge: sameSchema, probe: probeSchema, gate: gateSchema } as const;
+export const LENS_STAGE_SCHEMAS = { select: selectionSchema, prewalk: prewalkSchema, lens: lensReportSchema, merge: causeSchema, probe: probeSchema, gate: gateSchema } as const;
