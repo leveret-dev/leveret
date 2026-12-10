@@ -11,8 +11,24 @@ export interface AppAuth {
   privateKey: string;
 }
 
+type Limited = { method: string; url: string; request: { retryCount: number } };
+type Log = { log: { warn(message: string): void } };
+/** GitHub can create a resource and still answer with a secondary rate limit (seen on large reviews), so only reads
+ * are retried after one; a retried write posts a duplicate. */
+export const throttle = {
+  onRateLimit: (_after: number, options: Limited, octokit?: Log) => {
+    octokit?.log.warn(`Request quota exhausted for request ${options.method} ${options.url}`);
+    return options.request.retryCount === 0;
+  },
+  onSecondaryRateLimit: (_after: number, options: Limited, octokit?: Log) => {
+    octokit?.log.warn(`SecondaryRateLimit detected for request ${options.method} ${options.url}`);
+    return options.method === "GET" && options.request.retryCount === 0;
+  },
+};
+const ThrottledOctokit = Octokit.defaults({ throttle });
+
 export function makeApp(auth: AppAuth): App {
-  return new App({ appId: auth.appId, privateKey: auth.privateKey });
+  return new App({ appId: auth.appId, privateKey: auth.privateKey, Octokit: ThrottledOctokit });
 }
 
 export interface GitHubAccess {
@@ -33,14 +49,18 @@ export function appAccess(app: App, installationId: number): GitHubAccess {
 }
 
 export function tokenAccess(token: string, login = "leveret-ai[bot]"): GitHubAccess {
-  const octokit = new Octokit({ auth: token });
+  const octokit = new ThrottledOctokit({ auth: token });
   return { octokit: async () => octokit, botLogin: async () => login, token: async () => token };
 }
 
+const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
 /** One review submission: walkthrough as the review body, findings as inline
  * comments. Inline anchors can fail (file renamed since head, line outside the
- * diff); GitHub rejects the whole review then, so retry once without inline
- * comments rather than losing the walkthrough. */
+ * diff); GitHub rejects the whole review then (422), so retry once without inline
+ * comments rather than losing the walkthrough. Any other failure may still have
+ * created the review (secondary rate limits do), so wait out the limit, look for
+ * it, and post again only when it is not there. */
 export async function postReview(
   access: GitHubAccess,
   repo: string,
@@ -48,6 +68,7 @@ export async function postReview(
   headSha: string,
   walkthrough: (inlinePosted: boolean) => string,
   inline: InlineComment[],
+  pause: (ms: number) => Promise<void> = sleep,
 ): Promise<{ id?: number; inline: boolean; inlineFailure?: unknown }> {
   const octokit = await access.octokit();
   const [owner, name] = repo.split("/") as [string, string];
@@ -58,15 +79,30 @@ export async function postReview(
     commit_id: headSha,
     event: "COMMENT" as const,
   };
+  const startedAt = Date.now();
   try {
     const response = await octokit.rest.pulls.createReview({
       ...base,
       body: walkthrough(true),
       comments: inline.map((c) => ({ path: c.path, line: c.line, side: "RIGHT" as const, body: c.body })),
+      request: { retries: 0 },
     });
     return { id: response.data.id, inline: true };
   } catch (inlineFailure) {
-    const response = await octokit.rest.pulls.createReview({ ...base, body: walkthrough(false) });
+    const failure = inlineFailure as { status?: number; response?: { headers?: Record<string, string | undefined> } };
+    if (failure.status !== 422) {
+      const retryAfter = Number(failure.response?.headers?.["retry-after"]);
+      await pause(Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter * 1000 : 10_000);
+      const login = await access.botLogin();
+      const reviews = await octokit.paginate(octokit.rest.pulls.listReviews, { owner, repo: name, pull_number: pr, per_page: 100 })
+        .catch(() => { throw inlineFailure; });
+      // the same body from the last minute: an earlier or concurrent review of this head says something else or is older
+      const body = walkthrough(true).trim();
+      const created = reviews.find((r) => r.user?.login === login && r.commit_id === headSha
+        && r.body?.trim() === body && Date.parse(r.submitted_at ?? "") >= startedAt - 60_000);
+      if (created) return { id: created.id, inline: true };
+    }
+    const response = await octokit.rest.pulls.createReview({ ...base, body: walkthrough(false), request: { retries: 0 } });
     return { id: response.data.id, inline: false, inlineFailure };
   }
 }

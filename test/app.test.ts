@@ -4,7 +4,7 @@ import { renderInline, renderWalkthrough } from "../src/app/render.js";
 import { MAX_BODY_BYTES, preBodyReject, readCappedBody, routeEvent, verifySignature } from "../src/app/webhook.js";
 import type { ScanResult } from "../src/findings.js";
 import type { VerifyOutput } from "../src/app/render.js";
-import { appAccess, postReview } from "../src/app/github.js";
+import { appAccess, postReview, throttle } from "../src/app/github.js";
 
 // App layer: GitHub plumbing only. The pure parts — signature check, event
 // routing, report rendering — are what these tests pin; API calls stay thin.
@@ -185,7 +185,7 @@ describe("rendering", () => {
     const bodies: { body: string; inline: number }[] = [];
     const octokit = { rest: { pulls: { createReview: async (req: { body: string; comments?: unknown[] }) => {
       bodies.push({ body: req.body, inline: req.comments?.length ?? 0 });
-      if (req.comments) throw new Error("Unprocessable Entity: line must be part of the diff");
+      if (req.comments) throw Object.assign(new Error("Unprocessable Entity: line must be part of the diff"), { status: 422 });
       return { data: { id: 9 } };
     } } } };
     const access = { octokit: async () => octokit, botLogin: async () => "leveret-ai[bot]", token: async () => "t" } as never;
@@ -196,6 +196,60 @@ describe("rendering", () => {
     expect(bodies[0]!.body).not.toContain("### Actionable findings");
     expect(bodies[1]!.inline).toBe(0);
     expect(bodies[1]!.body).toContain("### Actionable findings (2)");
+  });
+
+  it("returns the review GitHub created despite failing the request, without posting another", async () => {
+    const head = "2".repeat(40);
+    const render = (posted: boolean) => renderWalkthrough(layoutOutput, scanResult, scope, posted);
+    const now = new Date().toISOString();
+    let posts = 0;
+    const waits: number[] = [];
+    const lookups: unknown[] = [];
+    const octokit = { rest: { pulls: { createReview: async () => {
+      posts++;
+      throw Object.assign(new Error("You have exceeded a secondary rate limit"), { status: 403, response: { headers: { "retry-after": "60" } } });
+    }, listReviews: "listReviews" } }, paginate: async (endpoint: unknown, params: unknown) => {
+      lookups.push([endpoint, params]);
+      return [
+        { id: 3, user: { login: "leveret-ai[bot]" }, commit_id: "1".repeat(40), submitted_at: now, body: render(true) },
+        { id: 4, user: { login: "someone" }, commit_id: head, submitted_at: now, body: render(true) },
+        { id: 6, user: { login: "leveret-ai[bot]" }, commit_id: head, submitted_at: "2026-01-01T00:00:00Z", body: render(true) },
+        { id: 7, user: { login: "leveret-ai[bot]" }, commit_id: head, submitted_at: now, body: "another review of this head" },
+        { id: 5, user: { login: "leveret-ai[bot]" }, commit_id: head, submitted_at: now, body: `${render(true)}\n` },
+      ];
+    } };
+    const access = { octokit: async () => octokit, botLogin: async () => "leveret-ai[bot]", token: async () => "t" } as never;
+    expect(await postReview(access, "o/r", 7, head, render, renderInline(layoutOutput), async (ms) => { waits.push(ms); }))
+      .toEqual({ id: 5, inline: true });
+    expect(posts).toBe(1);
+    expect(waits).toEqual([60_000]);
+    expect(lookups).toEqual([["listReviews", { owner: "o", repo: "r", pull_number: 7, per_page: 100 }]]);
+  });
+
+  it("posts the summary when a failed review was not created, and fails rather than post blind when the lookup fails", async () => {
+    const render = (posted: boolean) => renderWalkthrough(layoutOutput, scanResult, scope, posted);
+    const limited = Object.assign(new Error("secondary rate limit"), { status: 403 });
+    const bodies: number[] = [];
+    let listing: () => Promise<unknown[]> = async () => [];
+    const octokit = { rest: { pulls: { createReview: async (req: { comments?: unknown[] }) => {
+      bodies.push(req.comments?.length ?? 0);
+      if (req.comments) throw limited;
+      return { data: { id: 9 } };
+    }, listReviews: {} } }, paginate: async () => listing() };
+    const access = { octokit: async () => octokit, botLogin: async () => "leveret-ai[bot]", token: async () => "t" } as never;
+    const post = () => postReview(access, "o/r", 7, "2".repeat(40), render, renderInline(layoutOutput), async () => {});
+    expect(await post()).toMatchObject({ id: 9, inline: false, inlineFailure: limited });
+    expect(bodies).toEqual([2, 0]);
+    bodies.length = 0;
+    listing = async () => { throw new Error("listing failed"); };
+    await expect(post()).rejects.toBe(limited);
+    expect(bodies).toEqual([2]);
+  });
+
+  it("retries only reads after a secondary rate limit, since GitHub may have performed the write", () => {
+    expect(throttle.onSecondaryRateLimit(60, { method: "GET", request: { retryCount: 0 } })).toBe(true);
+    expect(throttle.onSecondaryRateLimit(60, { method: "POST", request: { retryCount: 0 } })).toBe(false);
+    expect(throttle.onSecondaryRateLimit(60, { method: "GET", request: { retryCount: 1 } })).toBe(false);
   });
 
   it("shows actionable findings, collapses nits, out-of-diff findings, reminders and details, and lists each finding once", () => {
