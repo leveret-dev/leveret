@@ -645,8 +645,11 @@ export function lensFindings(
   const shown = (group: readonly Probed[]) => verdictOf(group).verdict === "demonstrated";
   const impactOf = (group: readonly Probed[]) => (group[0]!.row.verdict === "cleanup" || !shown(group) ? "Nit" : verdictOf(group).impact!);
   const reachOf = (group: readonly Probed[]) => verdictOf(group).reach ?? group[0]!.reach;
+  // a cause that touches no code goes after the code's causes of the same impact: its fix is an edit to prose
+  const docOnly = (group: readonly Probed[]) => group.every((item) => /\.(md|mdx|rst|txt|adoc)$/i.test(item.file));
   passed.sort((a, b) => IMPACT_ORDER.indexOf(impactOf(a)) - IMPACT_ORDER.indexOf(impactOf(b))
     || Number(shown(b)) - Number(shown(a))
+    || Number(docOnly(a)) - Number(docOnly(b))
     || REACH_ORDER.indexOf(reachOf(a)) - REACH_ORDER.indexOf(reachOf(b)));
   const report = passed.map((group) => {
     const head = group[0]!;

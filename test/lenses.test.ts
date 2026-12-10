@@ -387,6 +387,9 @@ describe("probe and combine", () => {
     const latent = probed("security", "C4", { verdict: "confirmed" }, { reach: "latent" });
     const wide = probed("security", "C5", { verdict: "confirmed" }, { reach: "default", line: 4 });
     expect(lensFindings([latent, wide], hunks, ["src/a.ts"], undefined, undefined, [], gateOf([latent, "Medium"], [wide, "Medium"])).report.map((item) => item.id)).toEqual(["security/C5", "security/C4"]);
+    // a cause that lives only in documentation goes after the code's causes of the same impact, whatever its reach
+    const doc = probed("security", "C6", { verdict: "confirmed" }, { reach: "default", file: "docs/app.md", line: 5 });
+    expect(lensFindings([doc, latent], hunks, ["src/a.ts", "docs/app.md"], undefined, undefined, [], gateOf([doc, "Medium"], [latent, "Medium"])).report.map((item) => item.id)).toEqual(["security/C4", "security/C6"]);
     // every group the gate is owed must have its row
     expect(() => lensFindings([elsewhere], hunks, ["src/a.ts"])).toThrow("no gate verdict for local-logic/C1");
     // a file a lens says it did not examine is not called fine either
