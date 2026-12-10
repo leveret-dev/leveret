@@ -4,7 +4,7 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { ALWAYS_RUN, BRIEF_PATCH_MAX_BYTES, briefPatch, briefPatchMayFit, CLAUDE_SECURITY_REVIEW, combine, engineReports, gateText, LENS_NAMES, causeBatches, causeText, identical, nearbyCauses, parseCauses, placeCauses, repliesText, truthRows, truthSlice, type Found, LENS_SET, lensBrief, lensFindings, lensRole, loadLensSet, parseGate, parseLensReport, parsePrevious, parseProbe, parseSelection, PREWALK_NOTICE, prewalkList, probedRows, probeSlices, published, whatCorrectMeans, type Candidate, type LensReport, type GateRow, type PreviousFinding, type Probed, type ProbeRow } from "../src/runner/lenses.js";
+import { ALWAYS_RUN, BRIEF_PATCH_MAX_BYTES, briefPatch, briefPatchMayFit, CLAUDE_SECURITY_REVIEW, combine, engineReports, gateText, LENS_NAMES, causeBatches, causeText, identical, leadOf, nearbyCauses, parseCauses, placeCauses, repliesText, truthRows, truthSlice, type Found, LENS_SET, lensBrief, lensFindings, lensRole, loadLensSet, parseGate, parseLensReport, parsePrevious, parseProbe, parseSelection, PREWALK_NOTICE, prewalkList, probedRows, probeSlices, published, whatCorrectMeans, type Candidate, type LensReport, type GateRow, type PreviousFinding, type Probed, type ProbeRow } from "../src/runner/lenses.js";
 import { renderInline } from "../src/app/render.js";
 import { loadModelRouting } from "../src/runner/experiment.js";
 import { ZERO_USAGE } from "../src/runner/harness.js";
@@ -273,6 +273,10 @@ describe("probe and combine", () => {
     expect(() => parseCauses({ groups: [{ findings: [3] }] }, 2, 1)).toThrow("no finding 3");
     expect(() => parseCauses({ groups: [{ group: "G2", findings: [1] }] }, 2, 1)).toThrow("no group G2");
     expect(() => parseCauses({ groups: [{ group: "G1", findings: [1] }, { group: "G1", findings: [2] }] }, 2, 1)).toThrow("G1 named twice");
+    // a group is led by the location most of its members report, not by whichever was placed first
+    const doc = found("cleanup", "C9", { file: "docs/api.md", line: 8 });
+    expect(leadOf([doc, a, b, c]).map((item) => item.id)).toEqual(["security/C1", "cleanup/C9", "local-logic/C1", "concurrency/C1"]);
+    expect(leadOf([c, doc]).map((item) => item.id)).toEqual(["concurrency/C1", "cleanup/C9"]);
     // when the session fails, code joins only a finding a few lines from a member in its file
     expect(ids(nearbyCauses([units[0]!], [units[1]!, units[2]!], 6))).toEqual([["security/C1", "local-logic/C1", "concurrency/C1"], ["cleanup/C1"]]);
     expect(ids(nearbyCauses([units[0]!], [units[1]!, units[2]!]))).toEqual([["security/C1", "local-logic/C1"], ["concurrency/C1"], ["cleanup/C1"]]);

@@ -106,6 +106,7 @@ import {
   gateSchema,
   gateText,
   identical,
+  leadOf,
   nearbyCauses,
   parseCauses,
   parseGate,
@@ -1359,6 +1360,7 @@ export async function runLenses(options: LensOptions): Promise<LensResult> {
       fellBack += batch.length;
     }
   }
+  causes = causes.map(leadOf);
   const mergeMs = Math.max(0, performance.now() - mergeStarted);
   // Stage 3, truth: one check per cause, on its representative, with the other members' claims and evidence beside it.
   const work = probeSlices(causes);

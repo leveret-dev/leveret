@@ -344,6 +344,16 @@ export function nearbyCauses(groups: ReadonlyArray<readonly Found[]>, batch: Rea
   return next;
 }
 
+/**
+ * A group led by its representative: a member at the location most members report, so a cause joined with its
+ * symptoms or its stale description is checked and published at the cause, not at whichever member was placed first.
+ */
+export function leadOf(group: readonly Found[]): Found[] {
+  const reports = (item: Found) => group.filter((other) => foundAt(other) === foundAt(item)).length;
+  const lead = group.reduce((best, item) => (reports(item) > reports(best) ? item : best), group[0]!);
+  return [lead, ...group.filter((item) => item !== lead)];
+}
+
 /** The truth stage's slice: each group's representative, renumbered `C1`..., with the other members' claims and evidence. */
 export function truthSlice(groups: ReadonlyArray<readonly Found[]>): { candidates: Candidate[]; text: string } {
   const candidates = groups.map((group, index) => ({ ...group[0]!.candidate, id: `C${index + 1}` }));
