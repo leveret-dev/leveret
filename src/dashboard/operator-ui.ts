@@ -586,6 +586,8 @@ export function operatorPage(nonce: string): string {
     link.href = href;
     link.target = "_blank";
     link.rel = "noopener noreferrer";
+    // keeps keyboard focus on the link across a refresh
+    link.dataset.focus = href;
     if (title) link.title = title;
     return link;
   }
@@ -748,8 +750,9 @@ export function operatorPage(nonce: string): string {
   async function refresh() {
     const generation = ++refreshGeneration;
     let rows;
-    // a request that never settles would stop the polling loop without an error
-    try { rows = await (await api("/api/activity", { signal: AbortSignal.timeout(10000) })).json(); }
+    // a request that never settles would stop the polling loop without an error; longer than an instance's own 10 s
+    // timeout, so one silent instance cannot hide the others' rows
+    try { rows = await (await api("/api/activity", { signal: AbortSignal.timeout(20000) })).json(); }
     catch (error) {
       if (generation !== refreshGeneration) return false;
       throw error;
