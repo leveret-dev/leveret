@@ -20,7 +20,7 @@ describe("settling before a review", () => {
   it("starts a review only after the pull request has been quiet for the whole period", async () => {
     const { settler, advance } = clock();
     let ran: boolean | undefined;
-    void settler.wait("o/r#1", "manual", 100).then((go) => { ran = go; });
+    void settler.wait("o/r#1", true, 100).then((go) => { ran = go; });
     await advance(60);
     settler.note("o/r#1");
     await advance(60);
@@ -30,18 +30,18 @@ describe("settling before a review", () => {
     expect(ran).toBe(true);
   });
 
-  it("lets only the newest request of a kind run, and leaves the other kind alone", async () => {
+  it("lets only the newest request run, and a request someone asked for over an automatic one", async () => {
     const { settler, advance } = clock();
     const results: string[] = [];
-    void settler.wait("o/r#1", "auto", 100).then((go) => results.push(`push1:${go}`));
+    void settler.wait("o/r#1", false, 100).then((go) => results.push(`push1:${go}`));
     await advance(10);
-    void settler.wait("o/r#1", "manual", 100).then((go) => results.push(`command:${go}`));
+    void settler.wait("o/r#1", true, 100).then((go) => results.push(`command:${go}`));
     await advance(10);
-    void settler.wait("o/r#1", "auto", 100).then((go) => results.push(`push2:${go}`));
+    void settler.wait("o/r#1", false, 100).then((go) => results.push(`push2:${go}`));
     await advance(100);
-    expect(results.sort()).toEqual(["command:true", "push1:false", "push2:true"]);
+    expect(results.sort()).toEqual(["command:true", "push1:false", "push2:false"]);
     let again: boolean | undefined;
-    void settler.wait("o/r#1", "auto", 100).then((go) => { again = go; });
+    void settler.wait("o/r#1", false, 100).then((go) => { again = go; });
     await advance(100);
     expect(again).toBe(true);
   });
@@ -49,7 +49,7 @@ describe("settling before a review", () => {
   it("stops waiting when the review is cancelled", async () => {
     const settler = new Settler();
     const controller = new AbortController();
-    const waiting = settler.wait("o/r#1", "auto", 60_000, controller.signal);
+    const waiting = settler.wait("o/r#1", false, 60_000, controller.signal);
     controller.abort();
     await expect(waiting).rejects.toThrow();
   });

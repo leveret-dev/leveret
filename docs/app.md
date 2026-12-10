@@ -389,8 +389,9 @@ The pieces, top to bottom:
 - **Waiting for a quiet pull request.** A review starts only once its pull request has
   had no push, review request or reply on a finding for `review.settle` (2 minutes by
   default). A `@leveret-ai review` comment gets its 👀 reaction at once; the review
-  then waits like any other. Of the requests that waited together, only the newest of
-  each kind (automatic, or asked for) runs, on the head the pull request settled on.
+  then waits like any other. Of the requests that waited together, only the newest runs,
+  and one someone asked for wins over an automatic one; it follows the head the pull
+  request settled on. An operator retry starts at once.
 - **The learn feed.** Human replies on findings are captured raw to
   `learn-feed.jsonl` in the data dir; an agent session later ingests rulings into
   the repo's review memory via the `learn` tool.
