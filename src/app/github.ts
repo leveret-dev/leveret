@@ -11,8 +11,17 @@ export interface AppAuth {
   privateKey: string;
 }
 
+/** GitHub can create a resource and still answer with a secondary rate limit (seen on large reviews), so only reads
+ * are retried after one; a retried write posts a duplicate. */
+export const throttle = {
+  onRateLimit: (_after: number, options: { request: { retryCount: number } }) => options.request.retryCount === 0,
+  onSecondaryRateLimit: (_after: number, options: { method: string; request: { retryCount: number } }) =>
+    options.method === "GET" && options.request.retryCount === 0,
+};
+const ThrottledOctokit = Octokit.defaults({ throttle });
+
 export function makeApp(auth: AppAuth): App {
-  return new App({ appId: auth.appId, privateKey: auth.privateKey });
+  return new App({ appId: auth.appId, privateKey: auth.privateKey, Octokit: ThrottledOctokit });
 }
 
 export interface GitHubAccess {
@@ -33,14 +42,15 @@ export function appAccess(app: App, installationId: number): GitHubAccess {
 }
 
 export function tokenAccess(token: string, login = "leveret-ai[bot]"): GitHubAccess {
-  const octokit = new Octokit({ auth: token });
+  const octokit = new ThrottledOctokit({ auth: token });
   return { octokit: async () => octokit, botLogin: async () => login, token: async () => token };
 }
 
 /** One review submission: walkthrough as the review body, findings as inline
  * comments. Inline anchors can fail (file renamed since head, line outside the
  * diff); GitHub rejects the whole review then, so retry once without inline
- * comments rather than losing the walkthrough. */
+ * comments rather than losing the walkthrough. A failed request may still have
+ * created the review (secondary rate limits do), so look for it first. */
 export async function postReview(
   access: GitHubAccess,
   repo: string,
@@ -66,6 +76,12 @@ export async function postReview(
     });
     return { id: response.data.id, inline: true };
   } catch (inlineFailure) {
+    const body = walkthrough(true).trim();
+    const login = await access.botLogin();
+    const reviews = await octokit.paginate(octokit.rest.pulls.listReviews, { owner, repo: name, pull_number: pr, per_page: 100 })
+      .catch(() => []);
+    const created = reviews.find((r) => r.user?.login === login && r.commit_id === headSha && r.body?.trim() === body);
+    if (created) return { id: created.id, inline: true };
     const response = await octokit.rest.pulls.createReview({ ...base, body: walkthrough(false) });
     return { id: response.data.id, inline: false, inlineFailure };
   }
