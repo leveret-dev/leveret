@@ -211,10 +211,11 @@ describe("rendering", () => {
     }, listReviews: "listReviews" } }, paginate: async (endpoint: unknown, params: unknown) => {
       lookups.push([endpoint, params]);
       return [
-        { id: 3, user: { login: "leveret-ai[bot]" }, commit_id: "1".repeat(40), submitted_at: now },
-        { id: 4, user: { login: "someone" }, commit_id: head, submitted_at: now },
-        { id: 6, user: { login: "leveret-ai[bot]" }, commit_id: head, submitted_at: "2026-01-01T00:00:00Z" },
-        { id: 5, user: { login: "leveret-ai[bot]" }, commit_id: head, submitted_at: now },
+        { id: 3, user: { login: "leveret-ai[bot]" }, commit_id: "1".repeat(40), submitted_at: now, body: render(true) },
+        { id: 4, user: { login: "someone" }, commit_id: head, submitted_at: now, body: render(true) },
+        { id: 6, user: { login: "leveret-ai[bot]" }, commit_id: head, submitted_at: "2026-01-01T00:00:00Z", body: render(true) },
+        { id: 7, user: { login: "leveret-ai[bot]" }, commit_id: head, submitted_at: now, body: "another review of this head" },
+        { id: 5, user: { login: "leveret-ai[bot]" }, commit_id: head, submitted_at: now, body: `${render(true)}\n` },
       ];
     } };
     const access = { octokit: async () => octokit, botLogin: async () => "leveret-ai[bot]", token: async () => "t" } as never;

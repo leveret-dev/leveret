@@ -96,9 +96,10 @@ export async function postReview(
       const login = await access.botLogin();
       const reviews = await octokit.paginate(octokit.rest.pulls.listReviews, { owner, repo: name, pull_number: pr, per_page: 100 })
         .catch(() => { throw inlineFailure; });
-      // a review takes minutes, so the bot's review on this head from the last minute is this one
+      // the same body from the last minute: an earlier or concurrent review of this head says something else or is older
+      const body = walkthrough(true).trim();
       const created = reviews.find((r) => r.user?.login === login && r.commit_id === headSha
-        && Date.parse(r.submitted_at ?? "") >= startedAt - 60_000);
+        && r.body?.trim() === body && Date.parse(r.submitted_at ?? "") >= startedAt - 60_000);
       if (created) return { id: created.id, inline: true };
     }
     const response = await octokit.rest.pulls.createReview({ ...base, body: walkthrough(false), request: { retries: 0 } });
