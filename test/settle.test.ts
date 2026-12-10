@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { Settler } from "../src/app/settle.js";
+import { reviewForRetry } from "../src/app/github.js";
+import { reviewJobFor } from "../src/app/webhook.js";
 
 function clock() {
   let now = 0;
@@ -52,5 +54,12 @@ describe("settling before a review", () => {
     const waiting = settler.wait("o/r#1", false, 60_000, controller.signal);
     controller.abort();
     await expect(waiting).rejects.toThrow();
+  });
+
+  it("moves a settled request to the current head, keeping only who asked and how", async () => {
+    const pr = (sha: string) => ({ number: 7, state: "open", title: "t", body: "", head: { sha }, base: { ref: "main", sha: "b".repeat(40), repo: { full_name: "o/r", clone_url: "https://github.com/o/r.git" } } });
+    const asked = { ...reviewJobFor(pr("a".repeat(40)) as never, "review-command", "issue_comment", "d1", 1), commentId: 5, requestedBy: "writer" };
+    const access = { octokit: async () => ({ rest: { pulls: { get: async () => ({ data: pr("c".repeat(40)) }) } } }) } as never;
+    expect(await reviewForRetry(asked, access, asked)).toMatchObject({ headSha: "c".repeat(40), action: "review-command", commentId: 5, requestedBy: "writer", deliveryId: "d1" });
   });
 });
