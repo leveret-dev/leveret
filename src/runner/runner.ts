@@ -1355,7 +1355,7 @@ export async function runLenses(options: LensOptions): Promise<LensResult> {
       causes = placeCauses(causes, batch, answer);
     } catch (failure) {
       // the harness's error can quote its stderr: the private trace keeps it, the published outcome does not
-      await options.audit?.record("lifecycle", "grouping_failed", { findings: batch.length, error: String(failure) }, { phase: mergePhases[index]! });
+      await options.audit?.record("lifecycle", "grouping_failed", { findings: batch.flat().length, error: String(failure) }, { phase: mergePhases[index]! });
       causes = nearbyCauses(causes, batch);
       fellBack += batch.flat().length;
     }

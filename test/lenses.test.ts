@@ -308,6 +308,9 @@ describe("probe and combine", () => {
     const mixed = truthRows([group], parseProbe({ rows: [{ id: "C1a", verdict: "refuted", title: "part a", evidence: "no" }, { id: "C1b", verdict: "confirmed", title: "part b", evidence: "yes" }] }, candidates.slice(0, 1)));
     expect(mixed.probed.map((item) => [item.id, item.row.verdict])).toEqual([["concurrency/C4a", "refuted"], ["concurrency/C4b", "confirmed"], ["architecture/C2", "confirmed"]]);
     expect(mixed.same).toEqual([["concurrency/C4b", "architecture/C2"]]);
+    // ...a defect before a cleanup
+    const cleanup = truthRows([group], parseProbe({ rows: [{ id: "C1a", verdict: "cleanup", title: "part a", evidence: "e" }, { id: "C1b", verdict: "confirmed", title: "part b", evidence: "e" }] }, candidates.slice(0, 1)));
+    expect(cleanup.same).toEqual([["concurrency/C4b", "architecture/C2"]]);
     // ...and are never lost when the parts skip the letter a
     const skipped = truthRows([group], parseProbe({ rows: [{ id: "C1b", verdict: "refuted", title: "part b", evidence: "no" }, { id: "C1c", verdict: "refuted", title: "part c", evidence: "no" }] }, candidates.slice(0, 1)));
     expect(skipped.same).toEqual([["concurrency/C4b", "architecture/C2"]]);

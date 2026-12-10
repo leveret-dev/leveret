@@ -340,7 +340,7 @@ export function nearbyCauses(groups: ReadonlyArray<readonly Found[]>, batch: Rea
   for (const unit of batch) {
     const { file, line } = unit[0]!.candidate;
     // the representative only, so a run of findings a few lines apart never chains into one cause
-    const near = next.find(([lead]) => lead!.candidate.file === file && Math.abs(lead!.candidate.line - line) <= lines);
+    const near = next.find((group) => { const [lead] = leadOf(group); return lead!.candidate.file === file && Math.abs(lead!.candidate.line - line) <= lines; });
     if (near) near.push(...unit);
     else next.push([...unit]);
   }
@@ -372,13 +372,17 @@ export function truthSlice(groups: ReadonlyArray<readonly Found[]>): { candidate
  * same verdict and evidence at its own location; `same` lists each group's findings by ID, representative first.
  * When the representative splits, the members join its first true part (else its first part); the other parts stand alone.
  */
+/** Which part of a split representative keeps its members: a defect before a cleanup, a true part before the rest. */
+const KEEP_ORDER: ReadonlyArray<ProbeRow["verdict"]> = ["confirmed", "cleanup", "disclosed", "unsettled", "refuted"];
+
 export function truthRows(groups: ReadonlyArray<readonly Found[]>, rows: readonly ProbeRow[]): { probed: Probed[]; same: string[][] } {
   const probed: Probed[] = [];
   const same: string[][] = [];
   const keeper = new Map<number, string>();
   for (const row of rows) {
     const number = Number(/^C(\d+)/.exec(row.id)![1]);
-    if (!keeper.has(number) || (TRUE.has(row.verdict) && !rows.some((other) => other.id === keeper.get(number) && TRUE.has(other.verdict)))) keeper.set(number, row.id);
+    const rank = (id: string | undefined) => KEEP_ORDER.indexOf(rows.find((other) => other.id === id)?.verdict ?? "refuted");
+    if (!keeper.has(number) || rank(row.id) < rank(keeper.get(number))) keeper.set(number, row.id);
   }
   for (const row of rows) {
     const number = Number(/^C(\d+)/.exec(row.id)![1]);
