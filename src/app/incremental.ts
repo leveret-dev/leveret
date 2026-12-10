@@ -146,13 +146,17 @@ const MAX_FINDING = 4000;
 export function parsePreviousFindings(res: ThreadsResponse, botLogin: string): PreviousFinding[] {
   const nodes = res.data?.repository?.pullRequest?.reviewThreads?.nodes ?? [];
   const out: PreviousFinding[] = [];
-  for (const t of nodes) {
+  // every probe slice carries these replies: one budget for all threads, the newest first
+  let left = MAX_REPLIES;
+  for (const t of [...nodes].reverse()) {
     const first = t.comments?.nodes?.[0];
     if (!first || !isBot(first.author, botLogin)) continue;
     const body = first.body ?? "";
     const latest = t.latest?.nodes?.[0] ?? undefined;
     const verified = latest !== undefined && isBot(latest.author, botLogin) && isVerification(latest.body ?? "");
-    out.push({
+    const replies = humanReplies((t.replies?.nodes ?? []).filter((comment) => comment !== null), Math.min(MAX_THREAD_REPLIES, left));
+    left -= replies.reduce((sum, reply) => sum + reply.body.length, 0);
+    out.unshift({
       threadId: t.id,
       state: verified ? "fixed" : t.isResolved ? "rejected" : "open",
       path: t.path ?? "",
@@ -160,7 +164,7 @@ export function parsePreviousFindings(res: ThreadsResponse, botLogin: string): P
       originalLine: t.originalLine ?? null,
       finding: body.slice(0, MAX_FINDING),
       lenses: findingLenses(body),
-      replies: humanReplies((t.replies?.nodes ?? []).filter((comment) => comment !== null)),
+      replies,
     });
   }
   return out;

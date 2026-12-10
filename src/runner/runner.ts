@@ -1357,7 +1357,7 @@ export async function runLenses(options: LensOptions): Promise<LensResult> {
       // the harness's error can quote its stderr: the private trace keeps it, the published outcome does not
       await options.audit?.record("lifecycle", "same_check_failed", { findings: batch.length, error: String(failure) }, { phase: mergePhases[index]! });
       causes = nearbyCauses(causes, batch);
-      fellBack += batch.length;
+      fellBack += batch.flat().length;
     }
   }
   causes = causes.map(leadOf);
@@ -1447,7 +1447,7 @@ export async function runLenses(options: LensOptions): Promise<LensResult> {
     },
     {
       lens: "merge",
-      outcome: batches.length === 0 ? "skipped: fewer than two findings"
+      outcome: batches.length === 0 ? `skipped: fewer than two distinct findings among ${candidates}`
         : `${causes.length} causes among ${candidates} findings in ${batches.length} sessions, ${seconds(mergeMs)}; ${by(served(mergePhases[0]!, "merge"))}; ${tokens(mergeUsage)} tokens${fellBack ? `; failed for ${fellBack} findings, grouped by nearby lines` : ""}; withheld ${withheld.joined} as copies of a cause`,
     },
     {

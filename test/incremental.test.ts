@@ -166,6 +166,14 @@ describe("parsePreviousFindings", () => {
     expect(previous!.replies.map((reply) => reply.body)).toEqual(["3", "4", "5", "6"].map((digit) => digit.repeat(2000)));
   });
 
+  it("bounds the replies of all threads together, newest threads first, since every probe slice carries them", () => {
+    const nodes = Array.from({ length: 12 }, (_, index) => threads(thread(`T${index}`, true, by("Bot", "andrebrait-s-leveret", finding("security")),
+      ...Array.from({ length: 4 }, () => by("User", "someone", "x".repeat(2000))))).data.repository.pullRequest.reviewThreads.nodes[0]!);
+    const previous = parsePreviousFindings({ data: { repository: { pullRequest: { reviewThreads: { nodes } } } } }, bot);
+    expect(previous.map((item) => item.threadId)).toEqual(nodes.map((node) => node.id));
+    expect(previous.map((item) => item.replies.length)).toEqual([0, 0, 0, 0, 0, 0, 0, 4, 4, 4, 4, 4]);
+  });
+
   it("leaves every bot's comments out of the replies", () => {
     const [previous] = parsePreviousFindings(threads(thread("BOTS", false, by("Bot", "andrebrait-s-leveret", finding("security")),
       by("Bot", "coderabbitai", "I agree"), by("User", "author", "intended"))), bot);

@@ -280,6 +280,9 @@ describe("probe and combine", () => {
     // when the session fails, code joins only a finding a few lines from a member in its file
     expect(ids(nearbyCauses([units[0]!], [units[1]!, units[2]!], 6))).toEqual([["security/C1", "local-logic/C1", "concurrency/C1"], ["cleanup/C1"]]);
     expect(ids(nearbyCauses([units[0]!], [units[1]!, units[2]!]))).toEqual([["security/C1", "local-logic/C1"], ["concurrency/C1"], ["cleanup/C1"]]);
+    // ...measured from the group's representative, so findings a few lines apart in a run do not chain into one cause
+    const run = [1, 4, 7].map((line) => [found("security", `R${line}`, { line })]);
+    expect(ids(nearbyCauses([], run))).toEqual([["security/R1", "security/R4"], ["security/R7"]]);
   });
 
   it("checks one representative per cause, with the other members' evidence beside it, and gives every member its verdict", () => {
@@ -301,6 +304,13 @@ describe("probe and combine", () => {
     const split = truthRows([group], parseProbe({ rows: [{ id: "C1a", verdict: "confirmed", title: "part a", evidence: "e" }, { id: "C1b", verdict: "confirmed", title: "part b", evidence: "e" }] }, candidates.slice(0, 1)));
     expect(split.probed.map((item) => item.id)).toEqual(["concurrency/C4a", "architecture/C2", "concurrency/C4b"]);
     expect(split.same).toEqual([["concurrency/C4a", "architecture/C2"]]);
+    // the members join the first part shown true, not a refuted first part
+    const mixed = truthRows([group], parseProbe({ rows: [{ id: "C1a", verdict: "refuted", title: "part a", evidence: "no" }, { id: "C1b", verdict: "confirmed", title: "part b", evidence: "yes" }] }, candidates.slice(0, 1)));
+    expect(mixed.probed.map((item) => [item.id, item.row.verdict])).toEqual([["concurrency/C4a", "refuted"], ["concurrency/C4b", "confirmed"], ["architecture/C2", "confirmed"]]);
+    expect(mixed.same).toEqual([["concurrency/C4b", "architecture/C2"]]);
+    // ...and are never lost when the parts skip the letter a
+    const skipped = truthRows([group], parseProbe({ rows: [{ id: "C1b", verdict: "refuted", title: "part b", evidence: "no" }, { id: "C1c", verdict: "refuted", title: "part c", evidence: "no" }] }, candidates.slice(0, 1)));
+    expect(skipped.same).toEqual([["concurrency/C4b", "architecture/C2"]]);
   });
 
   it("gives the gate every group of its slice once, with each member's claim and truth evidence", () => {
@@ -390,6 +400,14 @@ describe("probe and combine", () => {
     // a cause that lives only in documentation goes after the code's causes of the same impact, whatever its reach
     const doc = probed("security", "C6", { verdict: "confirmed" }, { reach: "default", file: "docs/app.md", line: 5 });
     expect(lensFindings([doc, latent], hunks, ["src/a.ts", "docs/app.md"], undefined, undefined, [], gateOf([doc, "Medium"], [latent, "Medium"])).report.map((item) => item.id)).toEqual(["security/C4", "security/C6"]);
+    // a file holding only another member of a published cause has findings too
+    const there = probed("local-logic", "C7", { verdict: "confirmed" }, { file: "src/b.ts", line: 2 });
+    const head = probed("security", "C7", { verdict: "confirmed" });
+    expect(lensFindings([head, there], hunks, ["src/a.ts", "src/b.ts"], undefined, undefined, [[head.id, there.id]], gateOf([head, "Medium"])).files)
+      .toEqual([{ file: "src/a.ts", verdict: "findings" }, { file: "src/b.ts", verdict: "findings" }]);
+    // a file whose only finding the truth check left unsettled says something was withheld there
+    const open = probed("security", "C8", { verdict: "unsettled" }, { file: "src/b.ts", line: 2 });
+    expect(lensFindings([open], hunks, ["src/b.ts"]).priced).toEqual(new Set(["src/b.ts"]));
     // every group the gate is owed must have its row
     expect(() => lensFindings([elsewhere], hunks, ["src/a.ts"])).toThrow("no gate verdict for local-logic/C1");
     // a file a lens says it did not examine is not called fine either

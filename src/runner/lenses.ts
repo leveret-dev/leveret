@@ -226,8 +226,6 @@ const normal = (value: string) => value.trim().toLowerCase().replace(/\s+/g, " "
 /** One location, title and claim; a part of a split is its own. */
 // the claim must match exactly (case and inner spacing can carry meaning); anything less goes to the duplicate check
 const identity = (item: Probed) => JSON.stringify([at(item), normal(item.title), isSplit(item) ? item.id : item.candidate.scenario.trim()]);
-/** The parts of one split candidate: the probe already told them apart. */
-const oneCandidate = (a: Probed, b: Probed) => a.lens === b.lens && a.candidate.id === b.candidate.id;
 
 /**
  * Combining, once, after the truth stage, without losing a finding. Code joins exact identities (one location, title
@@ -332,12 +330,13 @@ export function placeCauses(groups: ReadonlyArray<readonly Found[]>, batch: Read
   return next;
 }
 
-/** The grouping's fallback when its session fails: code joins a unit to a group with a member in its file at most `lines` away. */
+/** The grouping's fallback when its session fails: code joins a unit to a group whose representative is in its file at most `lines` away. */
 export function nearbyCauses(groups: ReadonlyArray<readonly Found[]>, batch: ReadonlyArray<readonly Found[]>, lines = 3): Found[][] {
   const next = groups.map((group) => [...group]);
   for (const unit of batch) {
     const { file, line } = unit[0]!.candidate;
-    const near = next.find((group) => group.some((item) => item.candidate.file === file && Math.abs(item.candidate.line - line) <= lines));
+    // the representative only, so a run of findings a few lines apart never chains into one cause
+    const near = next.find(([lead]) => lead!.candidate.file === file && Math.abs(lead!.candidate.line - line) <= lines);
     if (near) near.push(...unit);
     else next.push([...unit]);
   }
@@ -367,11 +366,16 @@ export function truthSlice(groups: ReadonlyArray<readonly Found[]>): { candidate
 /**
  * The truth stage's rows, back on the lenses' findings: the representative takes its row, and every other member the
  * same verdict and evidence at its own location; `same` lists each group's findings by ID, representative first.
- * A part of a split representative stands alone, except the first, which keeps the group.
+ * When the representative splits, the members join its first true part (else its first part); the other parts stand alone.
  */
 export function truthRows(groups: ReadonlyArray<readonly Found[]>, rows: readonly ProbeRow[]): { probed: Probed[]; same: string[][] } {
   const probed: Probed[] = [];
   const same: string[][] = [];
+  const keeper = new Map<number, string>();
+  for (const row of rows) {
+    const number = Number(/^C(\d+)/.exec(row.id)![1]);
+    if (!keeper.has(number) || (TRUE.has(row.verdict) && !rows.some((other) => other.id === keeper.get(number) && TRUE.has(other.verdict)))) keeper.set(number, row.id);
+  }
   for (const row of rows) {
     const number = Number(/^C(\d+)/.exec(row.id)![1]);
     const part = row.id.slice(`C${number}`.length);
@@ -379,7 +383,7 @@ export function truthRows(groups: ReadonlyArray<readonly Found[]>, rows: readonl
     const { candidate, lens } = rep!;
     const head: Probed = { id: `${rep!.id}${part}`, lens, candidate, row: { ...row, id: `${candidate.id}${part}` }, file: row.file ?? candidate.file, line: row.line ?? candidate.line, title: row.title ?? candidate.title, reach: row.reach ?? candidate.reach };
     probed.push(head);
-    if (part !== "" && part !== "a") continue;
+    if (keeper.get(number) !== row.id) continue;
     const { verdict, evidence, same_as, reopened } = row;
     const others = members.map((item): Probed => ({
       id: item.id, lens: item.lens, candidate: item.candidate,
@@ -646,7 +650,7 @@ export function lensFindings(
   const impactOf = (group: readonly Probed[]) => (group[0]!.row.verdict === "cleanup" || !shown(group) ? "Nit" : verdictOf(group).impact!);
   const reachOf = (group: readonly Probed[]) => verdictOf(group).reach ?? group[0]!.reach;
   // a cause that touches no code goes after the code's causes of the same impact: its fix is an edit to prose
-  const docOnly = (group: readonly Probed[]) => group.every((item) => /\.(md|mdx|rst|txt|adoc)$/i.test(item.file));
+  const docOnly = (group: readonly Probed[]) => group.every((item) => /\.(md|mdx|rst|adoc)$/i.test(item.file));
   passed.sort((a, b) => IMPACT_ORDER.indexOf(impactOf(a)) - IMPACT_ORDER.indexOf(impactOf(b))
     || Number(shown(b)) - Number(shown(a))
     || Number(docOnly(a)) - Number(docOnly(b))
@@ -697,14 +701,14 @@ export function lensFindings(
     if (TRUE.has(verdict)) return { id: item.id, grade: "actionable" as const };
     return { id: item.id, grade: verdict === "refuted" ? "false-positive" as const : "priced-noise" as const, reason: `${verdict}: ${evidence}` };
   });
-  const withFindings = new Set(report.map((item) => item.file));
+  const withFindings = new Set(passed.flat().map((item) => item.file));
   const files = [...new Set([...reviewedFiles, ...withFindings])].map((file) => withFindings.has(file)
     ? { file, verdict: "findings" as const }
     : unexamined.has(file)
     ? { file, verdict: "not-examined" as const, note: `not examined by the ${unexamined.get(file)!.join(", ")} lens` }
     : { file, verdict: "considered-fine" as const });
-  /** Files whose only true findings were withheld after the truth stage: disclosed, repeats of a previous finding (still posted), or held back by the gate. */
-  const priced = new Set([...probed.filter(isDisclosed), ...repeats.flat(), ...disclosed.flat(), ...gated.flat()].map((item) => item.file).filter((file) => !withFindings.has(file)));
+  /** Files whose only findings were withheld after the truth stage: unsettled, disclosed, repeats of a previous finding (still posted), or held back by the gate. */
+  const priced = new Set([...probed.filter((item) => isDisclosed(item) || item.row.verdict === "unsettled"), ...repeats.flat(), ...disclosed.flat(), ...gated.flat()].map((item) => item.file).filter((file) => !withFindings.has(file)));
   const causes = (verdict: ProbeRow["verdict"]) => combine(probed.filter((item) => item.row.verdict === verdict), same).length;
   const counts = {
     refuted: causes("refuted"),

@@ -42,7 +42,7 @@ verdict covers them all.
 
 ## Return
 
-Write to the path named in your task one row per candidate of your slice: id, verdict, and the evidence (what you
+Return one row per candidate of your slice: id, verdict, and the evidence (what you
 ran or read, and what it showed). The evidence never names the reporting lens: Leveret lists it itself. A row takes
 the candidate's `file:line`, title and Reach; give them only to correct them, or for each part of a split candidate.
 
