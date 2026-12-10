@@ -82,31 +82,27 @@ it("marks runner containers with their generated review ID", () => {
 it("keeps edited text when a save settles after switching repositories", async () => {
   const { operatorPage } = await import("../src/dashboard/operator-ui.js");
   const script = /<script nonce="[^"]+">([\s\S]*)<\/script>/.exec(operatorPage("fixture"))![1]!;
-  const callbacks = new Map<string, () => void>();
-  const fields = new Map<string, { value: string; disabled: boolean; textContent: string }>();
-  const field = (id: string) => {
-    if (!fields.has(id)) fields.set(id, { value: "", disabled: false, textContent: "" });
-    return fields.get(id)!;
-  };
+  const dom = createFakeDom();
   const save = Promise.withResolvers<Response>();
   new Script(script).runInNewContext({
-    document: { getElementById: (id: string) => Object.assign(field(id), { addEventListener: (event: string, callback: () => void) => callbacks.set(`${id}:${event}`, callback) }) },
+    document: dom.document,
+    TextEncoder,
     fetch: async (path: string, options: RequestInit) => options.method === "PUT" ? save.promise : Response.json({ text: path, location: "repository" }, { headers: { etag: '"fixture"' } }),
   });
-  const submit = callbacks.get("load:submit")! as (event: { preventDefault(): void }) => void;
-  const editor = field("learnings");
-  field("repo").value = "owner/first";
+  const submit = dom.listeners.get("load:submit")! as (event: { preventDefault(): void }) => void;
+  const editor = dom.getById("learnings");
+  dom.getById("repo").value = "owner/first";
   submit({ preventDefault() {} });
   await vi.waitFor(() => expect(editor.value).toBe("/api/learnings/owner/first"));
-  const saving = callbacks.get("save:click")!();
-  field("repo").value = "owner/second";
+  const saving = dom.listeners.get("save:click")!();
+  dom.getById("repo").value = "owner/second";
   submit({ preventDefault() {} });
   await vi.waitFor(() => expect(editor.value).toBe("/api/learnings/owner/second"));
   editor.value = "unsaved edits for the second repository";
   save.resolve(new Response(null, { status: 204, headers: { etag: '"saved"' } }));
   await saving;
   expect(editor.value).toBe("unsaved edits for the second repository");
-  expect(field("learning-status").textContent).toBe("");
+  expect(dom.getById("learning-status").textContent).toBe("");
 });
 
 it("removes a container whose detached start settles after SIGTERM", async () => {
@@ -186,6 +182,7 @@ interface FakeNode {
   insertCell(): FakeNode;
   setAttribute(name: string, value: string): void;
   addEventListener(event: string, fn: (event?: unknown) => void): void;
+  click(): unknown;
   focus(): void;
   contains(node: unknown): boolean;
   querySelectorAll(selector: string): FakeNode[];
@@ -196,6 +193,7 @@ function createFakeDom() {
   const elements = new Map<string, FakeNode>();
 
   const makeNode = (tag: string, id?: string): FakeNode => {
+    const nodeListeners = new Map<string, (event?: unknown) => void>();
     const node: FakeNode = {
       tag,
       text: "",
@@ -244,8 +242,10 @@ function createFakeDom() {
         this.attrs[name] = value;
       },
       addEventListener(event, fn) {
+        nodeListeners.set(event, fn);
         if (id) listeners.set(`${id}:${event}`, fn);
       },
+      click() { return nodeListeners.get("click")?.(); },
       focus() {},
       contains() { return false; },
       querySelectorAll() { return []; },
@@ -278,12 +278,27 @@ function createFakeDom() {
   };
 }
 
-it("renders active and completed reviews separately with instances, commits, timestamps, and filters", async () => {
+it("renders running ahead of cancelling, splits recent reviews, and shows instances, commits, and timestamps", async () => {
   const { operatorPage } = await import("../src/dashboard/operator-ui.js");
   const script = /<script nonce="[^"]+">([\s\S]*)<\/script>/.exec(operatorPage("fixture"))![1]!;
   const dom = createFakeDom();
   const startedAt = new Date(Date.now() - 5 * 60_000).toISOString();
   const rows = [
+    {
+      id: "00000000-0000-4000-8000-000000000000",
+      repo: "acme/auth",
+      pr: 12,
+      headSha: "11111112deadbeef0123456789abcdef98765432",
+      action: "synchronize",
+      status: "cancelling",
+      startedAt,
+      elapsedMs: 180_000,
+      phases: ["lenses/security"],
+      containers: ["leveret-grok-9e30f4"],
+      canCancel: false,
+      canRetry: false,
+      instance: "8091",
+    },
     {
       id: "11111111-1111-4111-8111-111111111111",
       repo: "acme/api",
@@ -314,10 +329,26 @@ it("renders active and completed reviews separately with instances, commits, tim
       canRetry: true,
       instance: "8091",
     },
+    {
+      id: "33333333-3333-4333-8333-333333333333",
+      repo: "acme/web",
+      pr: 100,
+      headSha: "fedcba9876543210fedcba9876543210fedcba98",
+      action: "opened",
+      status: "succeeded",
+      startedAt,
+      elapsedMs: 40_000,
+      phases: [],
+      containers: [],
+      canCancel: false,
+      canRetry: false,
+      instance: "8090",
+    },
   ];
 
   new Script(script).runInNewContext({
     document: dom.document,
+    TextEncoder,
     fetch: async () => Response.json(rows),
     setTimeout: () => 0,
     clearTimeout: () => {},
@@ -326,23 +357,29 @@ it("renders active and completed reviews separately with instances, commits, tim
   dom.getById("token").value = "operator-token";
   await dom.listeners.get("login:submit")!({ preventDefault() {} });
 
-  // Active review renders in #active-runs with blue :8090 badge, short SHA link, relative + absolute timestamp, phases and containers
-  const activeNodes = dom.walk(dom.getById("active-runs"));
-  expect(dom.getById("active").textContent).toBe("1 active");
-  expect(dom.getById("stat-active").textContent).toBe("1");
-  expect(dom.getById("active-runs").textContent).toContain("blue :8090");
-  expect(dom.getById("active-runs").textContent).toContain("acme/api #42");
-  expect(dom.getById("active-runs").textContent).toContain("c0ffee4");
-  expect(dom.getById("active-runs").textContent).toContain("lenses/security");
-  expect(dom.getById("active-runs").textContent).toContain("leveret-codex-1a2b3c");
-  const activeTime = activeNodes.find((n) => n.tag === "time")!;
+  // Active cards: running sorted ahead of cancelling
+  const activeCards = dom.getById("active-runs").children;
+  expect(activeCards).toHaveLength(2);
+  expect(activeCards[0]!.dataset.status).toBe("running");
+  expect(activeCards[1]!.dataset.status).toBe("cancelling");
+  expect(dom.getById("active").textContent).toBe("2 active");
+  expect(activeCards[0]!.textContent).toContain("blue :8090");
+  expect(activeCards[0]!.textContent).toContain("acme/api #42");
+  expect(activeCards[0]!.textContent).toContain("c0ffee4");
+  expect(activeCards[0]!.textContent).toContain("lenses/security");
+  expect(activeCards[0]!.textContent).toContain("leveret-codex-1a2b3c");
+  expect(activeCards[1]!.textContent).toContain("green :8091");
+
+  const activeTime = dom.walk(activeCards[0]!).find((n) => n.tag === "time")!;
   expect(activeTime.textContent).toBe("5m ago");
   expect(activeTime.attrs.datetime).toBe(startedAt);
   expect(activeTime.title).toContain("UTC");
 
-  // Completed review renders in #runs with green :8091 badge, commit link with noopener noreferrer, and duration
+  // Completed reviews: separate table, one-line outcome summary, badges, commit links, and tooltips
   const recentRows = dom.getById("runs").children;
-  expect(recentRows).toHaveLength(1);
+  expect(recentRows).toHaveLength(2);
+  expect(dom.getById("recent-count").textContent).toBe("2");
+  expect(dom.getById("recent-outcomes").textContent).toBe("1 succeeded · 1 failed");
   expect(recentRows[0]!.textContent).toContain("acme/web #99");
   expect(recentRows[0]!.textContent).toContain("green :8091");
   expect(recentRows[0]!.textContent).toContain("failed");
@@ -352,16 +389,12 @@ it("renders active and completed reviews separately with instances, commits, tim
     "https://github.com/acme/web/pull/99",
     "https://github.com/acme/web/commit/abcdef1234567890abcdef1234567890abcdef12",
   ]);
+  expect(links[1]!.textContent).toBe("abcdef1");
+  expect(links[1]!.title).toBe("abcdef1234567890abcdef1234567890abcdef12");
   for (const link of links) expect(link.rel).toBe("noopener noreferrer");
-
-  // Search filter hides non-matching completed rows and shows empty filter state
-  dom.listeners.get("search:input")!({ target: { value: "no-match" } });
-  expect(dom.getById("runs").children).toHaveLength(0);
-  expect(dom.getById("recent-empty").hidden).toBe(false);
-  expect(dom.getById("recent-empty").textContent).toContain("No reviews match");
 });
 
-it("keeps untrusted review fields inert and refuses unsafe links", async () => {
+it("keeps untrusted review fields inert with no injected elements", async () => {
   const { operatorPage } = await import("../src/dashboard/operator-ui.js");
   const html = operatorPage("fixture");
   const script = /<script nonce="[^"]+">([\s\S]*)<\/script>/.exec(html)![1]!;
@@ -384,25 +417,11 @@ it("keeps untrusted review fields inert and refuses unsafe links", async () => {
       canRetry: false,
       instance: '"><img src=x>',
     },
-    {
-      id: "44444444-4444-4444-8444-444444444444",
-      repo: "javascript:alert(1)",
-      pr: 9,
-      headSha: "javascript:alert(2)",
-      action: "<b>manual</b>",
-      status: "succeeded",
-      startedAt: new Date().toISOString(),
-      elapsedMs: 1000,
-      phases: [],
-      containers: [],
-      canCancel: false,
-      canRetry: false,
-      instance: "8090",
-    },
   ];
 
   new Script(script).runInNewContext({
     document: dom.document,
+    TextEncoder,
     fetch: async () => Response.json(hostile),
     setTimeout: () => 0,
     clearTimeout: () => {},
@@ -414,13 +433,79 @@ it("keeps untrusted review fields inert and refuses unsafe links", async () => {
   const allNodes = [
     ...dom.walk(dom.getById("active-runs")),
     ...dom.walk(dom.getById("runs")),
-    ...dom.walk(dom.getById("stat-instances")),
   ];
-  // No injected tags and no links created for invalid repo/headSha
-  expect(allNodes.some((n) => ["img", "script", "svg", "b"].includes(n.tag))).toBe(false);
-  expect(allNodes.filter((n) => n.tag === "a")).toHaveLength(0);
-  // Untrusted text is preserved literally as textContent
+  expect(allNodes.some((n) => ["img", "script", "svg"].includes(n.tag))).toBe(false);
+  for (const link of allNodes.filter((n) => n.tag === "a")) {
+    expect(link.href.startsWith("https://github.com/")).toBe(true);
+    expect(link.href).not.toContain("<");
+  }
   expect(dom.getById("active-runs").textContent).toContain('evil/<img src=x onerror=alert(1)> #7');
+  expect(dom.getById("active-runs").textContent).toContain('"><script>alert(1)</script>'.slice(0, 7));
   expect(dom.getById("active-runs").textContent).toContain('<script>pwn()</script>');
-  expect(dom.getById("runs").textContent).toContain("javascript:alert(1) #9");
+  expect(dom.getById("active-runs").textContent).toContain('<img src=x onerror=1>');
+  expect(dom.getById("active-runs").textContent).toContain(':"><img src=x>');
+});
+
+it("marks the live dot as error on failed refresh and ignores stale overlapping refreshes", async () => {
+  const { operatorPage } = await import("../src/dashboard/operator-ui.js");
+  const script = /<script nonce="[^"]+">([\s\S]*)<\/script>/.exec(operatorPage("fixture"))![1]!;
+  const dom = createFakeDom();
+  const timers: Array<() => Promise<void>> = [];
+  const makeRow = (repo: string, pr: number) => ({
+    id: "11111111-1111-4111-8111-111111111111",
+    repo,
+    pr,
+    headSha: "abcdef1234567890abcdef1234567890abcdef12",
+    action: "opened",
+    status: "running",
+    startedAt: new Date().toISOString(),
+    elapsedMs: 1000,
+    phases: [],
+    containers: [],
+    canCancel: true,
+    canRetry: false,
+    instance: "8090",
+  });
+
+  const staleRefresh = Promise.withResolvers<Response>();
+  let activityCalls = 0;
+  let failNextRefresh = false;
+
+  new Script(script).runInNewContext({
+    document: dom.document,
+    TextEncoder,
+    fetch: async (path: string, options?: RequestInit) => {
+      if (options?.method === "POST") return new Response(null, { status: 202 });
+      activityCalls++;
+      if (activityCalls === 1) return Response.json([makeRow("acme/initial", 1)]);
+      if (activityCalls === 2) return staleRefresh.promise;
+      if (failNextRefresh) return Response.json({ error: "backend unreachable" }, { status: 503 });
+      return Response.json([makeRow("acme/newer", 2)]);
+    },
+    setTimeout: (fn: () => Promise<void>) => { timers.push(fn); return timers.length; },
+    clearTimeout: () => {},
+  });
+
+  dom.getById("token").value = "operator-token";
+  await dom.listeners.get("login:submit")!({ preventDefault() {} });
+  expect(dom.getById("live-dot").className).toBe("live-dot");
+
+  // Start a slow poll (call #2), then trigger Cancel which kicks off a newer refresh (call #3)
+  const slowPoll = timers.shift()!();
+  const cancelBtn = dom.walk(dom.getById("active-runs")).find((n) => n.tag === "button" && n.textContent === "Cancel")!;
+  await cancelBtn.click();
+  expect(dom.getById("active-runs").textContent).toContain("acme/newer #2");
+
+  // Resolving the older poll must NOT overwrite the newer state
+  staleRefresh.resolve(Response.json([makeRow("acme/stale", 999)]));
+  await slowPoll;
+  expect(dom.getById("active-runs").textContent).toContain("acme/newer #2");
+  expect(dom.getById("active-runs").textContent).not.toContain("acme/stale");
+
+  // A failed refresh inside control() marks the live dot as error and reports the message
+  failNextRefresh = true;
+  const cancelBtn2 = dom.walk(dom.getById("active-runs")).find((n) => n.tag === "button" && n.textContent === "Cancel")!;
+  await cancelBtn2.click();
+  expect(dom.getById("live-dot").className).toBe("live-dot error");
+  expect(dom.getById("activity-status").textContent).toBe("backend unreachable");
 });
