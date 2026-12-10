@@ -163,3 +163,264 @@ it("keeps accepting container starts when the App handles SIGHUP as a reload", a
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+interface FakeNode {
+  tag: string;
+  text: string;
+  children: FakeNode[];
+  attrs: Record<string, string>;
+  dataset: Record<string, string>;
+  className: string;
+  value: string;
+  disabled: boolean;
+  hidden: boolean;
+  href: string;
+  target: string;
+  rel: string;
+  title: string;
+  type: string;
+  textContent: string;
+  append(...items: Array<FakeNode | string>): void;
+  replaceChildren(...items: Array<FakeNode | string>): void;
+  insertRow(): FakeNode;
+  insertCell(): FakeNode;
+  setAttribute(name: string, value: string): void;
+  addEventListener(event: string, fn: (event?: unknown) => void): void;
+  focus(): void;
+  contains(node: unknown): boolean;
+  querySelectorAll(selector: string): FakeNode[];
+}
+
+function createFakeDom() {
+  const listeners = new Map<string, (event?: unknown) => void>();
+  const elements = new Map<string, FakeNode>();
+
+  const makeNode = (tag: string, id?: string): FakeNode => {
+    const node: FakeNode = {
+      tag,
+      text: "",
+      children: [],
+      attrs: {},
+      dataset: {},
+      className: "",
+      value: "",
+      disabled: false,
+      hidden: false,
+      href: "",
+      target: "",
+      rel: "",
+      title: "",
+      type: "",
+      get textContent(): string {
+        if (this.children.length) return this.children.map((c) => c.textContent).join("");
+        return this.text;
+      },
+      set textContent(v: string) {
+        this.children = [];
+        this.text = String(v);
+      },
+      append(...items) {
+        for (const item of items) {
+          this.children.push(typeof item === "string" ? makeNode("#text") : item);
+          if (typeof item === "string") this.children[this.children.length - 1]!.text = item;
+        }
+      },
+      replaceChildren(...items) {
+        this.children = [];
+        this.text = "";
+        this.append(...items);
+      },
+      insertRow() {
+        const tr = makeNode("tr");
+        this.children.push(tr);
+        return tr;
+      },
+      insertCell() {
+        const td = makeNode("td");
+        this.children.push(td);
+        return td;
+      },
+      setAttribute(name, value) {
+        this.attrs[name] = value;
+      },
+      addEventListener(event, fn) {
+        if (id) listeners.set(`${id}:${event}`, fn);
+      },
+      focus() {},
+      contains() { return false; },
+      querySelectorAll() { return []; },
+    };
+    return node;
+  };
+
+  const getById = (id: string): FakeNode => {
+    if (!elements.has(id)) elements.set(id, makeNode("div", id));
+    return elements.get(id)!;
+  };
+
+  const walk = (node: FakeNode, out: FakeNode[] = []): FakeNode[] => {
+    out.push(node);
+    for (const child of node.children) walk(child, out);
+    return out;
+  };
+
+  return {
+    listeners,
+    getById,
+    walk,
+    document: {
+      documentElement: makeNode("html"),
+      activeElement: null,
+      getElementById: getById,
+      createElement: (tag: string) => makeNode(tag),
+      createTextNode: (text: string) => { const n = makeNode("#text"); n.text = String(text); return n; },
+    },
+  };
+}
+
+it("renders active and completed reviews separately with instances, commits, timestamps, and filters", async () => {
+  const { operatorPage } = await import("../src/dashboard/operator-ui.js");
+  const script = /<script nonce="[^"]+">([\s\S]*)<\/script>/.exec(operatorPage("fixture"))![1]!;
+  const dom = createFakeDom();
+  const startedAt = new Date(Date.now() - 5 * 60_000).toISOString();
+  const rows = [
+    {
+      id: "11111111-1111-4111-8111-111111111111",
+      repo: "acme/api",
+      pr: 42,
+      headSha: "c0ffee42deadbeef0123456789abcdef98765432",
+      action: "synchronize",
+      status: "running",
+      startedAt,
+      elapsedMs: 125_000,
+      phases: ["lenses/security", "verifier"],
+      containers: ["leveret-codex-1a2b3c"],
+      canCancel: true,
+      canRetry: false,
+      instance: "8090",
+    },
+    {
+      id: "22222222-2222-4222-8222-222222222222",
+      repo: "acme/web",
+      pr: 99,
+      headSha: "abcdef1234567890abcdef1234567890abcdef12",
+      action: "opened",
+      status: "failed",
+      startedAt,
+      elapsedMs: 95_000,
+      phases: [],
+      containers: [],
+      canCancel: false,
+      canRetry: true,
+      instance: "8091",
+    },
+  ];
+
+  new Script(script).runInNewContext({
+    document: dom.document,
+    fetch: async () => Response.json(rows),
+    setTimeout: () => 0,
+    clearTimeout: () => {},
+  });
+
+  dom.getById("token").value = "operator-token";
+  await dom.listeners.get("login:submit")!({ preventDefault() {} });
+
+  // Active review renders in #active-runs with blue :8090 badge, short SHA link, relative + absolute timestamp, phases and containers
+  const activeNodes = dom.walk(dom.getById("active-runs"));
+  expect(dom.getById("active").textContent).toBe("1 active");
+  expect(dom.getById("stat-active").textContent).toBe("1");
+  expect(dom.getById("active-runs").textContent).toContain("blue :8090");
+  expect(dom.getById("active-runs").textContent).toContain("acme/api #42");
+  expect(dom.getById("active-runs").textContent).toContain("c0ffee4");
+  expect(dom.getById("active-runs").textContent).toContain("lenses/security");
+  expect(dom.getById("active-runs").textContent).toContain("leveret-codex-1a2b3c");
+  const activeTime = activeNodes.find((n) => n.tag === "time")!;
+  expect(activeTime.textContent).toBe("5m ago");
+  expect(activeTime.attrs.datetime).toBe(startedAt);
+  expect(activeTime.title).toContain("UTC");
+
+  // Completed review renders in #runs with green :8091 badge, commit link with noopener noreferrer, and duration
+  const recentRows = dom.getById("runs").children;
+  expect(recentRows).toHaveLength(1);
+  expect(recentRows[0]!.textContent).toContain("acme/web #99");
+  expect(recentRows[0]!.textContent).toContain("green :8091");
+  expect(recentRows[0]!.textContent).toContain("failed");
+  expect(recentRows[0]!.textContent).toContain("1m 35s");
+  const links = dom.walk(recentRows[0]!).filter((n) => n.tag === "a");
+  expect(links.map((l) => l.href)).toEqual([
+    "https://github.com/acme/web/pull/99",
+    "https://github.com/acme/web/commit/abcdef1234567890abcdef1234567890abcdef12",
+  ]);
+  for (const link of links) expect(link.rel).toBe("noopener noreferrer");
+
+  // Search filter hides non-matching completed rows and shows empty filter state
+  dom.listeners.get("search:input")!({ target: { value: "no-match" } });
+  expect(dom.getById("runs").children).toHaveLength(0);
+  expect(dom.getById("recent-empty").hidden).toBe(false);
+  expect(dom.getById("recent-empty").textContent).toContain("No reviews match");
+});
+
+it("keeps untrusted review fields inert and refuses unsafe links", async () => {
+  const { operatorPage } = await import("../src/dashboard/operator-ui.js");
+  const html = operatorPage("fixture");
+  const script = /<script nonce="[^"]+">([\s\S]*)<\/script>/.exec(html)![1]!;
+  expect(script).not.toContain("innerHTML");
+
+  const dom = createFakeDom();
+  const hostile = [
+    {
+      id: "33333333-3333-4333-8333-333333333333",
+      repo: 'evil/<img src=x onerror=alert(1)>',
+      pr: 7,
+      headSha: '"><script>alert(1)</script>',
+      action: '<svg onload=alert(1)>',
+      status: "running",
+      startedAt: new Date().toISOString(),
+      elapsedMs: 5000,
+      phases: ['<script>pwn()</script>'],
+      containers: ['<img src=x onerror=1>'],
+      canCancel: true,
+      canRetry: false,
+      instance: '"><img src=x>',
+    },
+    {
+      id: "44444444-4444-4444-8444-444444444444",
+      repo: "javascript:alert(1)",
+      pr: 9,
+      headSha: "javascript:alert(2)",
+      action: "<b>manual</b>",
+      status: "succeeded",
+      startedAt: new Date().toISOString(),
+      elapsedMs: 1000,
+      phases: [],
+      containers: [],
+      canCancel: false,
+      canRetry: false,
+      instance: "8090",
+    },
+  ];
+
+  new Script(script).runInNewContext({
+    document: dom.document,
+    fetch: async () => Response.json(hostile),
+    setTimeout: () => 0,
+    clearTimeout: () => {},
+  });
+
+  dom.getById("token").value = "operator-token";
+  await dom.listeners.get("login:submit")!({ preventDefault() {} });
+
+  const allNodes = [
+    ...dom.walk(dom.getById("active-runs")),
+    ...dom.walk(dom.getById("runs")),
+    ...dom.walk(dom.getById("stat-instances")),
+  ];
+  // No injected tags and no links created for invalid repo/headSha
+  expect(allNodes.some((n) => ["img", "script", "svg", "b"].includes(n.tag))).toBe(false);
+  expect(allNodes.filter((n) => n.tag === "a")).toHaveLength(0);
+  // Untrusted text is preserved literally as textContent
+  expect(dom.getById("active-runs").textContent).toContain('evil/<img src=x onerror=alert(1)> #7');
+  expect(dom.getById("active-runs").textContent).toContain('<script>pwn()</script>');
+  expect(dom.getById("runs").textContent).toContain("javascript:alert(1) #9");
+});
