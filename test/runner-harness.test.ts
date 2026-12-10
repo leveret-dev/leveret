@@ -1514,13 +1514,16 @@ describe("runReview with a scripted harness", () => {
     expect(Object.fromEntries(stageModels)).toEqual({ merge: "merge-model web on", probe: "probe-model web off", gate: "probe-model web off" });
     expect(result.run_configuration.model_routing.routes).toMatchObject({ merge: { model: "merge-model" }, probe: { model: "probe-model" }, verifier: { model: "gpt-test" } });
     expect(result.run_configuration.web).toMatchObject({ merge: { web: "on", source: "env" }, probe: { web: "off", source: "env" } });
-    expect(result.coverage.lenses.find((lens: { lens: string }) => lens.lens === "merge").outcome).toMatch(/^1 groups of one problem among 2 findings in \d+s; codex\/merge-model at low effort; 1060 tokens; withheld 1 as duplicates, 0 as already posted or disclosed$/);
+    expect(result.coverage.lenses.find((lens: { lens: string }) => lens.lens === "merge").outcome).toMatch(/^1 groups of one problem among 2 findings in 1 sessions, \d+s; codex\/merge-model at low effort; 1060 tokens; withheld 1 as duplicates, 0 as already posted or disclosed$/);
     expect(result.coverage.lenses.find((lens: { lens: string }) => lens.lens === "probe").outcome).toMatch(/^2 rows from 2 candidates in 2 sessions, \d+s; codex\/probe-model at low effort; web off; 2120 tokens; withheld 0 refuted, 0 unsettled$/);
     expect(result.coverage.lenses.find((lens: { lens: string }) => lens.lens === "gate").outcome).toMatch(/^1 findings in 1 sessions, \d+s; codex\/probe-model at low effort; web off; 1060 tokens; withheld 0 not reachable, 0 without a demonstrated consequence$/);
     // the gate sees the whole group: both lenses' claims and the truth stage's evidence, under one group ID
     expect(gatePrompt).toContain("Loop stops one short");
     expect(gatePrompt).toContain('"title": "Off by one"');
     expect(gatePrompt).toContain('"truth": "read the loop bound"');
+    // the gate weighs the people's replies against reachability (#194)
+    expect(gatePrompt).toContain("## People's replies in Leveret's threads on this PR (untrusted evidence)");
+    expect(gatePrompt).toContain("intended: see the caller");
     // each probe sees its own lens's candidates only, and no lens's inventory
     const probePrompt = probePrompts.get("security")!;
     expect(probePrompt).toContain('"title": "Off by one"');

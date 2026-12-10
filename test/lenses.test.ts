@@ -4,7 +4,7 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { ALWAYS_RUN, BRIEF_PATCH_MAX_BYTES, briefPatch, briefPatchMayFit, CLAUDE_SECURITY_REVIEW, combine, engineReports, gateText, LENS_NAMES, LENS_SET, lensBrief, lensFindings, lensRole, loadLensSet, parseGate, parseLensReport, parsePrevious, parseProbe, parseSame, parseSelection, PREWALK_NOTICE, prewalkList, probedRows, probeSlices, published, sameText, whatCorrectMeans, type Candidate, type LensReport, type GateRow, type PreviousFinding, type Probed, type ProbeRow } from "../src/runner/lenses.js";
+import { ALWAYS_RUN, BRIEF_PATCH_MAX_BYTES, briefPatch, briefPatchMayFit, CLAUDE_SECURITY_REVIEW, combine, engineReports, gateText, LENS_NAMES, mergeBatches, repliesText, LENS_SET, lensBrief, lensFindings, lensRole, loadLensSet, parseGate, parseLensReport, parsePrevious, parseProbe, parseSame, parseSelection, PREWALK_NOTICE, prewalkList, probedRows, probeSlices, published, sameText, whatCorrectMeans, type Candidate, type LensReport, type GateRow, type PreviousFinding, type Probed, type ProbeRow } from "../src/runner/lenses.js";
 import { renderInline } from "../src/app/render.js";
 import { loadModelRouting } from "../src/runner/experiment.js";
 import { ZERO_USAGE } from "../src/runner/harness.js";
@@ -542,6 +542,31 @@ describe("lens summary", () => {
     expect(outcome("gate")).toBe("skipped: no findings left");
   });
 
+  it("packs the duplicate check into batches under its budget, one file's findings together", () => {
+    const item = (file: string, line: number) => probedRows("cleanup", [candidate("C1", { file, line })], [{ id: "C1", verdict: "confirmed", evidence: "e" }])[0]!;
+    const heads = [item("b.ts", 9), item("a.ts", 5), item("b.ts", 1), item("a.ts", 2)];
+    const one = sameText([heads[0]!]).length;
+    // two findings fit a batch: the four go by file and line, two by two
+    const batches = mergeBatches(heads, one * 2 + 1);
+    expect(batches.map((batch) => batch.map((entry) => `${entry.file}:${entry.line}`))).toEqual([["a.ts:2", "a.ts:5"], ["b.ts:1", "b.ts:9"]]);
+    expect(batches.every((batch) => sameText(batch).length < one * 2 + 1)).toBe(true);
+    // the default budget holds them all in one session
+    expect(mergeBatches(heads)).toHaveLength(1);
+    // a finding larger than the budget still gets a batch of its own
+    expect(mergeBatches(heads, 1)).toHaveLength(4);
+  });
+
+  it("gives the gate every answered thread, and only those, with the finding it answers", () => {
+    const replies = [{ author: "owner", body: "one Core per box" }];
+    const prior = [{ threadId: "T1", path: "a.go", line: 3, excerpt: "race", replies }, { threadId: "T2", path: "a.go", line: 4, excerpt: "nit", replies: [] }, { threadId: "T3", path: "a.go", line: 5, excerpt: "x" }];
+    const previous: PreviousFinding[] = [{ id: "P1", threadId: "T4", state: "rejected", path: "b.go", line: 1, originalLine: 1, finding: "reset", lenses: ["concurrency"], replies }];
+    expect(JSON.parse(repliesText(prior, previous))).toEqual([
+      { threadId: "T1", path: "a.go", line: 3, finding: "race", replies },
+      { threadId: "T4", path: "b.go", line: 1, finding: "reset", state: "rejected", replies },
+    ]);
+    expect(repliesText(prior.slice(1))).toBe("");
+  });
+
   it("keeps every finding when the same/different check fails", async () => {
     const result = await runLenses({
       brief: "b", selectionBrief: "b", tools: [], engineTools: [], scheduler: { id: "serial/v1", concurrency_bound: 1 }, usage: [],
@@ -561,7 +586,7 @@ describe("lens summary", () => {
       prior: "",
     });
     expect(result.findings.report.map((item) => item.id)).toEqual(["concurrency/C1", "security/C1"]);
-    expect(result.coverage.find((row) => row.lens === "merge")!.outcome).toBe("failed, so all 2 findings were kept apart; withheld 0 as duplicates, 0 as already posted or disclosed");
+    expect(result.coverage.find((row) => row.lens === "merge")!.outcome).toMatch(/^0 groups of one problem among 2 findings in 1 sessions, \d+s; codex\/a at high effort; 0 tokens; failed for 2 findings, kept apart; withheld 0 as duplicates, 0 as already posted or disclosed$/);
     expect(result.coverage.find((row) => row.lens === "gate")!.outcome).toMatch(/^2 findings in 1 sessions, \d+s; codex\/a at high effort; web on; 0 tokens; withheld 0 not reachable, 0 without a demonstrated consequence$/);
     expect(result.gate).toEqual([{ findings: ["concurrency/C1"], verdict: "demonstrated", impact: "High", evidence: "e" }, { findings: ["security/C1"], verdict: "demonstrated", impact: "High", evidence: "e" }]);
   });

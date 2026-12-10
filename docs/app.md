@@ -330,12 +330,15 @@ The pieces, top to bottom:
   go on. Second, the findings are combined once, by code and then by one `merge`
   session: code joins exact identities (same location, title and claim), and the
   `merge` session sees every other finding's location, title and claim and groups
-  those that are one problem, across lenses and lines. A group keeps every member's
-  location and lens; a failed check keeps every finding apart. Findings on one line
-  share one inline comment and stay separate findings. Third, one gate session per
-  ten groups (on the `probe` pool) tests whether each group's scenario is reachable
-  and demonstrates its consequence; only demonstrated groups are published, at the
-  impact the gate rates. The coverage line of each stage counts what it withheld.
+  those that are one problem, across lenses and lines. The findings go by file and
+  line in batches of at most 400,000 characters, one session each, so a provider
+  never refuses the prompt; findings of two batches are never joined. A group keeps
+  every member's location and lens; a failed batch keeps its findings apart.
+  Findings on one line share one inline comment and stay separate findings. Third,
+  one gate session per ten groups (on the `probe` pool) tests whether each group's
+  scenario is reachable, reading the deployment in the checkout and weighing what
+  people replied in Leveret's threads, and demonstrates its consequence; only
+  demonstrated groups are published, at the impact the gate rates. The coverage line of each stage counts what it withheld.
   Without a `merge` or `probe` pool, that step runs on the verifier's pool. The
   duplicate check reads text only, so a cheaper model serves it; the probe and the
   gate judge the code, and need a strong one. The verifier then runs only

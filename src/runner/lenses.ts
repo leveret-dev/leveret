@@ -29,7 +29,7 @@ export const engineReports = (pack: { leads: { totalAfterSuppression: number; de
 /** Selection, the pre-walk scouts, the merge and the probe are agents of their own, as is the verifier: no lens may take their names. */
 const RESERVED = new Set(["verifier", "select", "prewalk", "merge", "probe", "gate", "previous"]);
 
-export const LENS_DISCOVERY = { id: "lenses/v1", version: 1, method: "v6", probe_slice: 20, gate_slice: 10 } as const;
+export const LENS_DISCOVERY = { id: "lenses/v1", version: 1, method: "v6", probe_slice: 20, gate_slice: 10, merge_budget: 400_000 } as const;
 
 export interface Lens { name: string; text: string; sha256: string }
 export interface LensSet {
@@ -325,6 +325,37 @@ export function gateText(groups: ReadonlyArray<readonly Probed[]>, ids: readonly
       truth: item.row.evidence,
     })),
   })), null, 1);
+}
+
+/**
+ * The duplicate check's sessions: the findings by file and line, packed in that order into batches whose text stays
+ * under `budget` characters (a provider refuses a prompt of about a million), so one file's findings stay together
+ * unless the file alone outgrows a batch. Findings of two batches are never joined.
+ */
+export function mergeBatches(heads: readonly Probed[], budget: number = LENS_DISCOVERY.merge_budget): Probed[][] {
+  const batches: Probed[][] = [];
+  let size = budget;
+  for (const item of [...heads].sort((a, b) => a.file.localeCompare(b.file) || a.line - b.line)) {
+    const length = sameText([item]).length;
+    if (size + length > budget) {
+      batches.push([]);
+      size = 0;
+    }
+    batches.at(-1)!.push(item);
+    size += length;
+  }
+  return batches;
+}
+
+/** A person's replies in one of the bot's threads on this pull request: untrusted text. */
+export interface ThreadReplies { threadId: string; path: string; line: number | null; excerpt?: string; replies?: ReadonlyArray<{ author: string; body: string }> }
+
+/** What the gate gets of the people's replies (#194): each thread someone answered, with the finding it answers. */
+export function repliesText(prior: readonly ThreadReplies[], previous: readonly PreviousFinding[] = []): string {
+  const threads = new Map<string, unknown>();
+  for (const { threadId, path, line, excerpt, replies } of prior) if (replies?.length) threads.set(threadId, { threadId, path, line, finding: excerpt, replies });
+  for (const { threadId, path, line, finding, state, replies } of previous) if (replies.length) threads.set(threadId, { threadId, path, line, finding, state, replies });
+  return threads.size ? JSON.stringify([...threads.values()], null, 1) : "";
 }
 
 export function probeSlices<T>(entries: readonly T[], size: number = LENS_DISCOVERY.probe_slice): T[][] {
