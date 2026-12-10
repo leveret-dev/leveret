@@ -38,7 +38,8 @@ verdict covers them all.
    the verdict `cleanup` when your check shows the claim true: the search that finds no user, the two copies
    side by side, the need nothing states. When the claim is false, `refuted`.
 4. If a candidate turns out to hold two findings that need different fixes, split it (`C7a`, `C7b`) and give each
-   its own verdict.
+   its own verdict. The other members of the cause (`also`) join the first part you find true, or the first part when
+   none is.
 
 ## Return
 

@@ -1448,7 +1448,7 @@ export async function runLenses(options: LensOptions): Promise<LensResult> {
     {
       lens: "merge",
       outcome: batches.length === 0 ? `skipped: fewer than two distinct findings among ${candidates}`
-        : `${causes.length} causes among ${candidates} findings in ${batches.length} sessions, ${seconds(mergeMs)}; ${by(served(mergePhases[0]!, "merge"))}; ${tokens(mergeUsage)} tokens${fellBack ? `; failed for ${fellBack} findings, grouped by location` : ""}; withheld ${withheld.joined} as copies of a cause`,
+        : `${causes.length} causes among ${candidates} findings in ${batches.length} sessions, ${seconds(mergeMs)}; ${[...new Set(mergePhases.map((phase) => by(served(phase, "merge"))))].join(", ")}; ${tokens(mergeUsage)} tokens${fellBack ? `; failed for ${fellBack} findings, grouped by location` : ""}; withheld ${withheld.joined} as copies of a cause`,
     },
     {
       lens: "gate",
