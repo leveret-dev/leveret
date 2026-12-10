@@ -60,6 +60,8 @@ const configSchema = z.object({
   }).strict().optional(),
   review: z.object({
     auto: z.boolean().optional(),
+    /** How long a pull request must be quiet (no push, review request or reply) before a review starts. */
+    settle: duration.optional(),
     harness: z.enum(HARNESS_IDS).optional(),
     model: z.string().min(1).optional(),
     effort: effort.optional(),
@@ -127,6 +129,7 @@ function overlay(config: ServerConfig): Record<string, string | undefined> {
     LEVERET_CONTAINER_MEMORY: runner?.containerMemory,
     LEVERET_CONTAINER_CPUS: runner?.containerCpus?.toString(),
     LEVERET_REQUIRE_INDEXES: flag(runner?.requireIndexes),
+    LEVERET_SETTLE_MS: review?.settle === undefined ? undefined : String(parseDuration(review.settle)),
     LEVERET_MAX_EFFORT: review?.maxEffort,
     LEVERET_DISCOVERY_MODE: review?.discovery?.mode,
     LEVERET_DISCOVERY_SCHEDULER: review?.discovery?.scheduler,
