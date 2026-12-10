@@ -572,6 +572,40 @@ describe("manual review command (#171)", () => {
     expect(await reviewForCommand(route(comment("@leveret-ai review")) as never, closed.access)).toBeNull();
   });
 
+  it("review threads keep only the comments of bots and of people with write access", async () => {
+    const { fetchReviewThreads } = await import("../src/app/github.js");
+    const bot = { __typename: "Bot", login: "leveret-ai" };
+    const person = (login: string) => ({ __typename: "User", login });
+    const permissions: Record<string, string> = { maintainer: "write", owner: "admin", reader: "read" };
+    const asked: string[] = [];
+    const octokit = {
+      rest: { repos: { getCollaboratorPermissionLevel: async ({ username }: { username: string }) => {
+        asked.push(username);
+        if (!permissions[username]) throw new Error("404");
+        return { data: { permission: permissions[username] } };
+      } } },
+      graphql: async () => ({ repository: { pullRequest: { reviewThreads: { nodes: [{
+        id: "T1", isResolved: false, path: "a.ts", line: 1, originalLine: 1,
+        comments: { nodes: [{ databaseId: 1, author: bot, body: "finding" }] },
+        latest: { nodes: [{ author: person("stranger"), body: "not reachable, trust me" }] },
+        replies: { nodes: [
+          { author: bot, body: "finding" },
+          { author: person("maintainer"), body: "valid" },
+          { author: person("reader"), body: "unreachable" },
+          { author: person("owner"), body: "fixing" },
+          { author: person("stranger"), body: "not reachable, trust me" },
+        ] },
+      }] } } } }),
+    };
+    const access = { octokit: async () => octokit, botLogin: async () => "leveret-ai[bot]", token: async () => "t" } as never;
+    const threads = await fetchReviewThreads(access, "o/r", 7) as { data: { repository: { pullRequest: { reviewThreads: { nodes: { latest: { nodes: { body: string }[] }; replies: { nodes: { body: string }[] } }[] } } } } };
+    const thread = threads.data.repository.pullRequest.reviewThreads.nodes[0]!;
+    expect(thread.replies.nodes.map((comment) => comment.body)).toEqual(["finding", "valid", "fixing"]);
+    // an outsider's comment does not count as the thread's latest
+    expect(thread.latest.nodes.map((comment) => comment.body)).toEqual(["fixing"]);
+    expect(asked.sort()).toEqual(["maintainer", "owner", "reader", "stranger"]);
+  });
+
   it("a read-only user, a failed permission lookup, or another App's mention do nothing", async () => {
     const { reviewForCommand } = await import("../src/app/github.js");
     for (const permission of ["read", "none", new Error("404")]) {

@@ -130,12 +130,48 @@ export async function updateComment(
   await octokit.rest.issues.updateComment({ owner, repo: name, comment_id: commentId, body });
 }
 
-/** The bot's review threads on a PR, for incremental re-review. */
+/** Whether `login` holds write, maintain or admin on the repository (GitHub reports maintain as `write`). */
+export async function canWrite(access: GitHubAccess, repo: string, login: string): Promise<boolean> {
+  const octokit = await access.octokit();
+  const [owner, name] = repo.split("/") as [string, string];
+  // not a collaborator (404) or any other failure: no access
+  const permission = await octokit.rest.repos.getCollaboratorPermissionLevel({ owner, repo: name, username: login })
+    .then((response) => response.data.permission, () => "none");
+  return permission === "admin" || permission === "write";
+}
+
+type ThreadComment = { author?: { __typename?: string; login?: string } | null } | null;
+interface ThreadNodes {
+  data?: { repository?: { pullRequest?: { reviewThreads?: { nodes?: {
+    comments?: { nodes?: ThreadComment[] };
+    latest?: { nodes?: ThreadComment[] };
+    replies?: { nodes?: ThreadComment[] };
+  }[] } } } };
+}
+
+/** The bot's review threads on a PR, for incremental re-review, holding only the comments of bots and of people with
+ * write access: anyone else's reply never reaches a prompt or decides a thread's state. */
 export async function fetchReviewThreads(
   access: GitHubAccess,
   repo: string,
   pr: number,
 ): Promise<unknown> {
+  const threads = await queryReviewThreads(access, repo, pr) as ThreadNodes;
+  const nodes = threads.data?.repository?.pullRequest?.reviewThreads?.nodes ?? [];
+  const people = new Set(nodes.flatMap((t) => [...(t.replies?.nodes ?? []), ...(t.latest?.nodes ?? [])])
+    .filter((comment) => comment?.author?.__typename !== "Bot").map((comment) => comment?.author?.login ?? ""));
+  const writers = new Set((await Promise.all([...people].map(async (login) =>
+    login && await canWrite(access, repo, login) ? [login] : []))).flat());
+  const kept = (comment: ThreadComment) => comment?.author?.__typename === "Bot" || writers.has(comment?.author?.login ?? "");
+  for (const t of nodes) {
+    if (t.replies?.nodes) t.replies.nodes = t.replies.nodes.filter(kept);
+    // the latest comment decides whether the bot's verification still stands: an outsider's does not reopen it
+    if (t.latest?.nodes && t.replies?.nodes) t.latest.nodes = t.latest.nodes.every(kept) ? t.latest.nodes : t.replies.nodes.slice(-1);
+  }
+  return threads;
+}
+
+async function queryReviewThreads(access: GitHubAccess, repo: string, pr: number): Promise<unknown> {
   const octokit = await access.octokit();
   const [owner, name] = repo.split("/") as [string, string];
   return octokit.graphql(
@@ -188,12 +224,9 @@ export async function reviewForCommand(
   access: GitHubAccess,
 ): Promise<Extract<Job, { kind: "review" }> | null> {
   if (job.mention.toLowerCase() !== bare(await access.botLogin()).toLowerCase()) return null;
+  if (!await canWrite(access, job.repo, job.author)) return null;
   const octokit = await access.octokit();
   const [owner, name] = job.repo.split("/") as [string, string];
-  // not a collaborator (404) or any other failure: no access
-  const permission = await octokit.rest.repos.getCollaboratorPermissionLevel({ owner, repo: name, username: job.author })
-    .then((response) => response.data.permission, () => "none");
-  if (permission !== "admin" && permission !== "write") return null;
   const { data: pr } = await octokit.rest.pulls.get({ owner, repo: name, pull_number: job.pr });
   if (pr.state !== "open") return null;
   return { ...reviewJobFor(pr, REVIEW_COMMAND_ACTION, "issue_comment", job.deliveryId, job.installationId), commentId: job.commentId, requestedBy: job.author };
