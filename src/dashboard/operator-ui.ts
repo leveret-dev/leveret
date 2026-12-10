@@ -513,7 +513,7 @@ export function operatorPage(nonce: string): string {
 <script nonce="${nonce}">
   const byId = (id) => document.getElementById(id);
 
-  let token = "", loadedRepo = "", etag = "", activityError = "";
+  let token = "", loadedRepo = "", etag = "", activityError = "", savedText = "";
   let editorGeneration = 0;
   let refreshGeneration = 0;
   let refreshTimer;
@@ -620,6 +620,8 @@ export function operatorPage(nonce: string): string {
   }
 
   function openLearningsFor(repo) {
+    if (!mayDiscard()) return;
+    resetEditor();
     const input = byId("repo");
     input.value = String(repo ?? "");
     input.focus();
@@ -742,15 +744,17 @@ export function operatorPage(nonce: string): string {
     }
   }
 
+  // true once this refresh rendered; false when a newer one superseded it
   async function refresh() {
     const generation = ++refreshGeneration;
     let rows;
-    try { rows = await (await api("/api/activity")).json(); }
+    // a request that never settles would stop the polling loop without an error
+    try { rows = await (await api("/api/activity", { signal: AbortSignal.timeout(10000) })).json(); }
     catch (error) {
-      if (generation !== refreshGeneration) return;
+      if (generation !== refreshGeneration) return false;
       throw error;
     }
-    if (generation !== refreshGeneration) return;
+    if (generation !== refreshGeneration) return false;
     const root = byId("dashboard");
     const activeEl = document.activeElement;
     const focus = root.contains(activeEl) ? activeEl.dataset.focus : "";
@@ -759,6 +763,7 @@ export function operatorPage(nonce: string): string {
     if (focus) [...root.querySelectorAll("[data-focus]")].find((item) => item.dataset.focus === focus)?.focus();
     byId("activity-status").textContent = activityError;
     updateSyncMeta(true);
+    return true;
   }
 
   async function follow() {
@@ -770,15 +775,20 @@ export function operatorPage(nonce: string): string {
     refreshTimer = setTimeout(follow, 3000);
   }
 
+  // unsaved edits are discarded only when the operator agrees
+  const mayDiscard = () => byId("learnings").disabled || byId("learnings").value === savedText || confirm("Discard unsaved learnings?");
+
   function resetEditor() {
     editorGeneration++;
     loadedRepo = "";
     etag = "";
+    savedText = "";
     byId("learnings").disabled = byId("save").disabled = true;
     byId("learnings").value = "";
   }
 
   async function loadLearnings() {
+    if (!mayDiscard()) return;
     resetEditor();
     const generation = editorGeneration;
     const repo = byId("repo").value.trim();
@@ -788,7 +798,7 @@ export function operatorPage(nonce: string): string {
       if (generation !== editorGeneration) return;
       loadedRepo = repo;
       etag = response.headers.get("etag");
-      byId("learnings").value = view.text;
+      byId("learnings").value = savedText = view.text;
       byId("learnings").disabled = byId("save").disabled = false;
       byId("learning-source").textContent = view.location === "operator" ? "Operator learnings (JSONL)" : "Repository learnings (JSONL)";
       const status = byId("learning-status");
@@ -807,7 +817,8 @@ export function operatorPage(nonce: string): string {
     event.preventDefault();
     token = byId("token").value;
     try {
-      await refresh();
+      // a newer sign-in superseded this one and reports its own outcome
+      if (!await refresh()) return;
       byId("token").value = "";
       byId("sign-in").hidden = true;
       byId("dashboard").hidden = byId("metrics").hidden = byId("sync-meta").hidden = false;
@@ -817,7 +828,10 @@ export function operatorPage(nonce: string): string {
   });
 
   byId("load").addEventListener("submit", (event) => { event.preventDefault(); void loadLearnings(); });
-  byId("repo").addEventListener("input", resetEditor);
+  byId("repo").addEventListener("input", () => {
+    if (mayDiscard()) resetEditor();
+    else byId("repo").value = loadedRepo;
+  });
 
   byId("save").addEventListener("click", async () => {
     const generation = editorGeneration;
@@ -827,6 +841,7 @@ export function operatorPage(nonce: string): string {
       const response = await api("/api/learnings/" + repoPath(loadedRepo), { method: "PUT", headers: { "if-match": etag }, body: text });
       if (generation !== editorGeneration) return;
       etag = response.headers.get("etag");
+      savedText = text;
       byId("learning-source").textContent = "Operator learnings (JSONL)";
       const status = byId("learning-status");
       status.textContent = byId("learnings").value === text ? "Saved for future reviews." : "Saved. Newer edits are still unsaved.";
@@ -853,7 +868,10 @@ export function operatorPage(nonce: string): string {
       output.textContent = await (await api("/metrics")).text();
       output.hidden = false;
       byId("metrics").setAttribute("aria-expanded", "true");
-    } catch (error) { byId("activity-status").textContent = error.message; }
+    } catch (error) {
+      output.textContent = error.message;
+      output.hidden = false;
+    }
   });
 </script>
 </body>

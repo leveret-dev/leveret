@@ -86,7 +86,6 @@ it("keeps edited text when a save settles after switching repositories", async (
   const save = Promise.withResolvers<Response>();
   new Script(script).runInNewContext({
     document: dom.document,
-    TextEncoder,
     fetch: async (path: string, options: RequestInit) => options.method === "PUT" ? save.promise : Response.json({ text: path, location: "repository" }, { headers: { etag: '"fixture"' } }),
   });
   const submit = dom.listeners.get("load:submit")! as (event: { preventDefault(): void }) => void;
@@ -348,7 +347,7 @@ it("renders running ahead of cancelling, splits recent reviews, and shows instan
 
   new Script(script).runInNewContext({
     document: dom.document,
-    TextEncoder,
+    AbortSignal,
     fetch: async () => Response.json(rows),
     setTimeout: () => 0,
     clearTimeout: () => {},
@@ -421,7 +420,7 @@ it("keeps untrusted review fields inert with no injected elements", async () => 
 
   new Script(script).runInNewContext({
     document: dom.document,
-    TextEncoder,
+    AbortSignal,
     fetch: async () => Response.json(hostile),
     setTimeout: () => 0,
     clearTimeout: () => {},
@@ -444,6 +443,65 @@ it("keeps untrusted review fields inert with no injected elements", async () => 
   expect(dom.getById("active-runs").textContent).toContain('<script>pwn()</script>');
   expect(dom.getById("active-runs").textContent).toContain('<img src=x onerror=1>');
   expect(dom.getById("active-runs").textContent).toContain(':"><img src=x>');
+});
+
+it("asks before discarding unsaved learnings, and keeps them when the operator declines", async () => {
+  const { operatorPage } = await import("../src/dashboard/operator-ui.js");
+  const script = /<script nonce="[^"]+">([\s\S]*)<\/script>/.exec(operatorPage("fixture"))![1]!;
+  const dom = createFakeDom();
+  let answer = false;
+  const asked: string[] = [];
+  new Script(script).runInNewContext({
+    document: dom.document,
+    confirm: (message: string) => { asked.push(message); return answer; },
+    fetch: async (path: string) => Response.json({ text: path, location: "repository" }, { headers: { etag: '"fixture"' } }),
+  });
+  const editor = dom.getById("learnings");
+  const repo = dom.getById("repo");
+  repo.value = "owner/first";
+  dom.listeners.get("load:submit")!({ preventDefault() {} });
+  await vi.waitFor(() => expect(editor.value).toBe("/api/learnings/owner/first"));
+  // an unchanged editor is replaced without asking
+  repo.value = "owner/firs";
+  dom.listeners.get("repo:input")!();
+  expect(asked).toEqual([]);
+  repo.value = "owner/first";
+  dom.listeners.get("load:submit")!({ preventDefault() {} });
+  await vi.waitFor(() => expect(editor.value).toBe("/api/learnings/owner/first"));
+  editor.value = "edited";
+  repo.value = "owner/other";
+  dom.listeners.get("repo:input")!();
+  expect(asked).toHaveLength(1);
+  expect(editor.value).toBe("edited");
+  expect(repo.value).toBe("owner/first");
+  answer = true;
+  repo.value = "owner/other";
+  dom.listeners.get("repo:input")!();
+  expect(editor.value).toBe("");
+});
+
+it("does not sign in on a superseded attempt whose own request failed", async () => {
+  const { operatorPage } = await import("../src/dashboard/operator-ui.js");
+  const script = /<script nonce="[^"]+">([\s\S]*)<\/script>/.exec(operatorPage("fixture"))![1]!;
+  const dom = createFakeDom();
+  const first = Promise.withResolvers<Response>();
+  let calls = 0;
+  new Script(script).runInNewContext({
+    document: dom.document,
+    AbortSignal,
+    fetch: async () => ++calls === 1 ? first.promise : Response.json({ error: "bad token" }, { status: 401 }),
+    setTimeout: () => 0,
+    clearTimeout: () => {},
+  });
+  const submit = dom.listeners.get("login:submit")! as (event: { preventDefault(): void }) => Promise<void>;
+  dom.getById("token").value = "wrong";
+  const slow = submit({ preventDefault() {} });
+  dom.getById("token").value = "also wrong";
+  await submit({ preventDefault() {} });
+  first.resolve(Response.json({ error: "bad token" }, { status: 401 }));
+  await slow;
+  expect(dom.getById("sign-in").hidden).toBe(false);
+  expect(dom.getById("login-status").textContent).toBe("bad token");
 });
 
 it("marks the live dot as error on failed refresh and ignores stale overlapping refreshes", async () => {
@@ -473,7 +531,7 @@ it("marks the live dot as error on failed refresh and ignores stale overlapping 
 
   new Script(script).runInNewContext({
     document: dom.document,
-    TextEncoder,
+    AbortSignal,
     fetch: async (path: string, options?: RequestInit) => {
       if (options?.method === "POST") return new Response(null, { status: 202 });
       activityCalls++;
