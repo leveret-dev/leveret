@@ -386,6 +386,12 @@ The pieces, top to bottom:
   keeps open with the reason, but only when a person commented after the bot last did.
   Once two people have replied, it answers only a comment that mentions the App.
   Threads stay open; one whose latest comment is the verification counts as resolved.
+- **Waiting for a quiet pull request.** A review starts only once its pull request has
+  had no push, review request or reply on a finding for `review.settle` (2 minutes by
+  default). A `@leveret-ai review` comment gets its 👀 reaction at once; the review
+  then waits like any other. Of the requests that waited together, only the newest runs,
+  and one someone asked for wins over an automatic one; it follows the head the pull
+  request settled on. An operator retry starts at once.
 - **The learn feed.** Human replies on findings are captured raw to
   `learn-feed.jsonl` in the data dir; an agent session later ingests rulings into
   the repo's review memory via the `learn` tool.
@@ -439,6 +445,8 @@ runner:
   requireIndexes: true
 review:
   auto: true                     # allow automatic reviews where the repository also allows them
+  settle: 2m                     # quiet time (no push, review request or reply) before a review starts
+                                 # (LEVERET_SETTLE_MS; 0 starts at once)
   harness: codex
   model: gpt-6.2-sol
   effort: medium

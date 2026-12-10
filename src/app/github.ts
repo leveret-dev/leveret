@@ -199,14 +199,21 @@ export async function reviewForCommand(
   return { ...reviewJobFor(pr, REVIEW_COMMAND_ACTION, "issue_comment", job.deliveryId, job.installationId), commentId: job.commentId, requestedBy: job.author };
 }
 
-/** An authenticated instance operator retries the current head of the same PR. */
-export async function reviewForRetry(job: Extract<Job, { kind: "review" }>, access: GitHubAccess): Promise<Extract<Job, { kind: "review" }> | null> {
+/** An authenticated instance operator retries the current head of the same PR; with `as`, the same request moves
+ * to the current head. */
+export async function reviewForRetry(
+  job: Extract<Job, { kind: "review" }>,
+  access: GitHubAccess,
+  as?: Pick<Extract<Job, { kind: "review" }>, "action" | "event" | "deliveryId" | "commentId" | "requestedBy">,
+): Promise<Extract<Job, { kind: "review" }> | null> {
   const [owner, repo] = job.repo.split("/") as [string, string];
   try {
     const client = await access.octokit();
     const { data: pr } = await client.rest.pulls.get({ owner, repo, pull_number: job.pr });
     if (pr.state !== "open" || pr.number !== job.pr || pr.base.repo.full_name.toLowerCase() !== job.repo.toLowerCase()) return null;
-    return reviewJobFor(pr, REVIEW_RETRY_ACTION, "operator", undefined, job.installationId);
+    if (!as) return reviewJobFor(pr, REVIEW_RETRY_ACTION, "operator", undefined, job.installationId);
+    const { action, event, deliveryId, commentId, requestedBy } = as;
+    return { ...reviewJobFor(pr, action, event, deliveryId, job.installationId), ...(commentId ? { commentId } : {}), ...(requestedBy ? { requestedBy } : {}) };
   } catch (error) {
     const status = (error as { status?: number }).status;
     if (status === 401 || status === 404 || status === 410) return null;

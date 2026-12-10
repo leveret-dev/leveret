@@ -17,6 +17,7 @@ import { engineIdentity, engineVersions } from "../engines/sandbox.js";
 import { projectFacts, type ProjectFacts } from "../project-facts.js";
 import { appAccess, fetchReviewThreads, makeApp, reactToComment, reviewForCommand, reviewForRetry, postComment, postReview, replyInThread, tokenAccess, updateComment, type GitHubAccess } from "./github.js";
 import { ReviewActivity, type ActiveReview, type ReviewOutcome } from "./activity.js";
+import { Settler } from "./settle.js";
 import { OperatorLearnings } from "./learnings.js";
 import { listenForInstance } from "./instance-api.js";
 import { CONFIG_VARIABLES, configReloader, routingOverlay, runnerArgv, type LoadedConfig } from "./config.js";
@@ -249,10 +250,6 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
         }
         return;
       }
-      if (access && job.commentId) {
-        await reactToComment(access, job.repo, job.commentId).catch((error: unknown) => log.warn("review command reaction failed", { err: error }));
-      }
-
       // the friendly heads-up, EDITED to the outcome when the job ends — a PR should
       // never show a silent bot or an eternal "working on it"
       if (access) {
@@ -819,6 +816,8 @@ async function learnFeedJob(job: Extract<Job, { kind: "learn-feed" }>): Promise<
 
 /** One routed job's work; a review command becomes a review only when its author may ask. */
 async function dispatch(job: Job, access?: GitHubAccess): Promise<void> {
+  // a review command counts once it is one: a mention of another App or a reader's request is no activity
+  if (job.kind !== "review-command") settler.note(prKey(job));
   if (job.kind === "learn-feed") return learnFeedJob(job);
   if (job.kind === "review") return trackReview(job, access);
   if (!access) return;
@@ -826,9 +825,16 @@ async function dispatch(job: Job, access?: GitHubAccess): Promise<void> {
     process.stderr.write(`${formatLine("warn", "review command failed", { component: "app", repo: job.repo, pr: job.pr }, { err: error })}\n`);
     return null;
   });
-  if (review) await trackReview(review, access);
-  // no comment body: a mention of another App, a user without write access, or a closed pull request
-  else process.stdout.write(`${formatLine("info", "review command ignored", { component: "app", repo: job.repo, pr: job.pr, author: job.author, mention: job.mention })}\n`);
+  if (!review) {
+    // no comment body: a mention of another App, a user without write access, or a closed pull request
+    process.stdout.write(`${formatLine("info", "review command ignored", { component: "app", repo: job.repo, pr: job.pr, author: job.author, mention: job.mention })}\n`);
+    return;
+  }
+  settler.note(prKey(job));
+  // seen at once, reviewed once the pull request settles
+  await reactToComment(access, job.repo, job.commentId).catch((error: unknown) =>
+    process.stderr.write(`${formatLine("warn", "review command reaction failed", { component: "app", repo: job.repo, pr: job.pr }, { err: error })}\n`));
+  await trackReview(review, access);
 }
 
 async function trackReview(job: Extract<Job, { kind: "review" }>, access?: GitHubAccess): Promise<void> {
@@ -841,8 +847,34 @@ async function trackReview(job: Extract<Job, { kind: "review" }>, access?: GitHu
     return true;
   } : undefined);
   let outcome: ReviewOutcome = "failed";
-  try { outcome = await reviewJob(job, access, active); }
-  finally { active.finish(active.signal.aborted ? "cancelled" : outcome); }
+  try {
+    const settled = await settle(job, access, active.signal);
+    outcome = settled ? await reviewJob(settled, access, active) : "skipped";
+  } finally { active.finish(active.signal.aborted ? "cancelled" : outcome); }
+}
+
+const settler = new Settler();
+const prKey = ({ repo, pr }: { repo: string; pr: number }): string => `${repo.toLowerCase()}#${pr}`;
+
+/** Waits until the pull request has been quiet for `review.settle`, then returns the review to run, or null when
+ * another request reviews the pull request instead or it has closed. An operator retry and a review the server will
+ * skip anyway start at once. */
+async function settle(job: Extract<Job, { kind: "review" }>, access: GitHubAccess | undefined, signal: AbortSignal): Promise<Extract<Job, { kind: "review" }> | null> {
+  const asked = isManualReview(job.action);
+  if (job.action === REVIEW_RETRY_ACTION || (!asked && !(await configuration.reload()).autoReview)) return job;
+  const configured = Number(liveEnv().LEVERET_SETTLE_MS);
+  const quietMs = Number.isFinite(configured) && configured >= 0 && liveEnv().LEVERET_SETTLE_MS !== undefined ? configured : 2 * 60_000;
+  if (!await settler.wait(prKey(job), asked, quietMs, signal)) return null;
+  if (!access || quietMs === 0) return job;
+  try {
+    const current = await reviewForRetry(job, access, job);
+    if (!current || current.headSha === job.headSha) return current && job;
+    // a newer push has its own automatic request (perhaps on another instance); a request someone asked for follows the head
+    return asked ? current : null;
+  } catch (error) {
+    process.stderr.write(`${formatLine("warn", "could not read the settled pull request; reviewing the requested head", { component: "app", repo: job.repo, pr: job.pr }, { err: error })}\n`);
+    return job;
+  }
 }
 
 /** where GitHub delivers webhooks: tunnel/smee channel, or the request host */
