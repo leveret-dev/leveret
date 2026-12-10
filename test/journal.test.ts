@@ -34,8 +34,8 @@ describe("jobQueue", () => {
     await queue.accept(job(1), "tok");
     const [name] = await entries();
     expect(JSON.parse(await readFile(join(dir, name!), "utf8"))).toMatchObject({ job: job(1), token: "tok" });
-    await new Promise((resolve) => setImmediate(resolve));
-    expect(seen).toEqual([[name]]);
+    // the job lists the journal itself, which may take more than one turn of the event loop
+    await vi.waitFor(() => expect(seen).toEqual([[name]]));
     gate.resolve();
     await queue.drain();
     expect(await entries()).toEqual([]);
