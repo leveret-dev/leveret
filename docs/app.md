@@ -603,18 +603,20 @@ asks the instance that owns the review; the instance finds the containers from i
 The pipeline is a list of stages, in order: prepare, static analysis, then the runner's stages
 for its discovery mode (lens selection, lenses, code identity, grouping by cause, truth check,
 reachability gate, verifier; or review and verifier), then posting. Each stage has a state
-(pending, running, done, failed, or skipped), times, tokens, counts in and out, and a short note
-written by the host. Its steps are the model sessions and host decisions within it: one per lens,
+(pending, running, done, failed, or skipped), times, tokens, counts in and out, and a short note.
+Its steps are the model sessions and host decisions within it: one per lens,
 each with the reason selection gave when it skipped that lens, its scout, each grouping, truth
 and gate session. Each step has the same fields plus the containers that served it. The runner
 writes these steps to its progress file. They hold names, states, times, counts and notes only,
-never a prompt or model output.
+never a prompt. The host writes every note except a skipped lens's reason when a selection
+session decided it: that reason is model output, cut to 300 characters.
 
 Each container has its role (harness, egress proxy, engine, code intelligence, or project
 command), harness, image, state, exit code, health, and start and finish times. The App reads
 only those fields, with one `docker inspect` call. It never reads a container's environment,
-mounts, or the harness's login. A container the runtime no longer knows is `removed`; when the
-runtime does not answer, its state is `unknown`.
+mounts, or the harness's login. A container the runtime no longer knows is `removed`, and keeps
+the times its review first and last saw it running; when the runtime does not answer, its state
+is `unknown`.
 
 Each container also carries the end of its output: the last 300 lines, at most 256 KiB.
 
@@ -626,7 +628,8 @@ Each container also carries the end of its output: the last 300 lines, at most 2
 
 Each harness process's output is copied, in whole lines, to
 `operator-output/<container>.<harness>.log` in the review's private runner directory (mode
-0600). Past 4 MiB, a file moves to `<file>.1`, so two files bound it. The prompt is never
+0600). Each line starts with the phase its process ran for and a tab, since parallel sessions
+can share a container, so each transcript entry names its step. Past 4 MiB, a file moves to `<file>.1`, so two files bound it. The prompt is never
 copied. When the review ends, the App keeps its last progress and the end of each container's
 output before the runner directory goes. The output of the 10 newest finished reviews is kept.
 

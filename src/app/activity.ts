@@ -1,9 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
 import { z } from "zod";
-import { MAX_STEPS, OPERATOR_OUTPUT_DIR, STAGES, type Stage, type StageReport } from "../runner/operator-progress.js";
-import { pipeline } from "./review-details.js";
+import { MAX_STEPS, operatorOutputDir, stageReported, STAGES, type ContainerLifetime, type Stage, type StageReport } from "../runner/operator-progress.js";
+import { NAME, pipeline } from "./review-details.js";
 
 const outcomes = ["succeeded", "failed", "cancelled", "skipped"] as const;
 export type ReviewOutcome = typeof outcomes[number];
@@ -29,7 +28,8 @@ export interface ActiveReview {
   finish(outcome: ReviewOutcome): void;
 }
 
-const containerName = z.string().regex(/^leveret-[a-z0-9-]{1,100}$/);
+const containerName = z.string().regex(NAME);
+const phaseId = z.string().regex(/^[A-Za-z0-9/._-]{1,160}$/);
 const state = z.enum(["pending", "running", "done", "failed", "skipped"]);
 const count = z.number().int().min(0).max(1e12);
 const counts = z.object({ in: count.optional(), out: count.optional() }).strict();
@@ -37,7 +37,7 @@ const time = z.string().datetime();
 const note = z.string().max(300);
 const stageReport = z.object({ state: state.optional(), counts: counts.optional(), note: note.optional(), startedAt: time.optional(), finishedAt: time.optional() }).strict();
 const step = z.object({
-  id: z.string().regex(/^[A-Za-z0-9/._-]{1,160}$/),
+  id: phaseId,
   stage: z.enum(STAGES),
   label: z.string().max(160),
   state,
@@ -53,9 +53,9 @@ const step = z.object({
 
 // what the runner publishes (src/runner/operator-progress.ts): names, states, times and counts, never content
 const progressSchema = z.object({
-  phases: z.array(z.string().regex(/^[A-Za-z0-9/._-]{1,160}$/)).max(MAX_STEPS),
+  phases: z.array(phaseId).max(MAX_STEPS),
   containers: z.array(containerName).max(100),
-  seen: z.array(containerName).max(MAX_STEPS).default([]),
+  seen: z.array(z.object({ name: containerName, startedAt: time.optional(), finishedAt: time.optional() }).strict()).max(MAX_STEPS).default([]),
   plan: z.array(z.enum(STAGES)).max(STAGES.length).default([]),
   stages: z.partialRecord(z.enum(STAGES), stageReport).default({}),
   steps: z.array(step).max(MAX_STEPS).default([]),
@@ -76,14 +76,14 @@ interface ReviewRecord {
   progressFile?: string;
   containers: Set<string>;
   /** Every container the review started, removed ones included, for its details view. */
-  seen: Set<string>;
+  seen: Map<string, ContainerLifetime>;
   publishing: boolean;
   /** The stages the App runs itself. */
   appStages: Partial<Record<Stage, StageReport>>;
   /** The runner's last progress, kept by `settle` once its folder is about to go. */
   final?: Progress;
   /** Its containers as `settle` last saw them, output included. */
-  snapshot?: unknown[];
+  snapshot?: DescribedContainer[];
   result?: { outcome: ReviewOutcome; elapsedMs: number };
 }
 
@@ -100,7 +100,8 @@ async function progress(path?: string): Promise<Progress> {
 const prKey = ({ repo, pr }: ReviewIdentity): string => `${repo.toLowerCase()}#${pr}`;
 
 /** Describes a review's containers for its details view (src/app/review-details.ts `describeContainers`). */
-export type DescribeContainers = (names: string[], outputDir?: string) => Promise<unknown[]>;
+export type DescribeContainers = (names: string[], outputDir?: string) => Promise<DescribedContainer[]>;
+type DescribedContainer = { name: string; output?: unknown; startedAt?: string; finishedAt?: string };
 
 export class ReviewActivity {
   constructor(private readonly describe: DescribeContainers = async (names) => names.map((name) => ({ name }))) {}
@@ -115,28 +116,30 @@ export class ReviewActivity {
     const abort = new AbortController();
     const record: ReviewRecord = {
       id, review: { repo, pr, headSha, action }, startedAt: new Date().toISOString(), start: performance.now(),
-      abort, retry, containers: new Set(), seen: new Set(), publishing: false, appStages: {},
+      abort, retry, containers: new Set(), seen: new Map(), publishing: false, appStages: {},
     };
     this.records.set(id, record);
     return {
       id,
       signal: abort.signal,
       trackProgress: (path) => { record.progressFile = path; },
-      trackContainer: (name) => { record.containers.add(name); record.seen.add(name); return () => { record.containers.delete(name); }; },
-      beginPublication: () => { abort.signal.throwIfAborted(); record.publishing = true; },
-      stage: (stage, report) => {
-        const current = record.appStages[stage] ?? {};
-        const at = new Date().toISOString();
-        const time = report.state === "running" ? { startedAt: at } : report.state && report.state !== "pending" ? { finishedAt: at } : {};
-        record.appStages[stage] = { ...current, ...time, ...report };
+      trackContainer: (name) => {
+        record.containers.add(name);
+        record.seen.set(name, { startedAt: new Date().toISOString() });
+        return () => {
+          record.containers.delete(name);
+          record.seen.get(name)!.finishedAt = new Date().toISOString();
+        };
       },
+      beginPublication: () => { abort.signal.throwIfAborted(); record.publishing = true; },
+      stage: (stage, report) => { record.appStages[stage] = stageReported(record.appStages[stage], report); },
       settle: async () => {
         if (!record.progressFile || record.final) return;
         record.final = await this.current(record);
-        record.snapshot = await this.describe([...record.seen], join(dirname(record.progressFile), OPERATOR_OUTPUT_DIR));
+        record.snapshot = await this.containers(record, operatorOutputDir(record.progressFile));
         // only the newest finished reviews keep their output
         const kept = [...this.records.values()].filter((item) => item.snapshot && item !== record);
-        for (const old of kept.slice(0, Math.max(0, kept.length - (KEPT_OUTPUTS - 1)))) old.snapshot = (old.snapshot as Array<Record<string, unknown>>).map(({ output: _output, ...rest }) => rest);
+        for (const old of kept.slice(0, 1 - KEPT_OUTPUTS)) old.snapshot = old.snapshot!.map(({ output: _output, ...rest }) => rest);
       },
       finish: (outcome) => {
         if (record.result) return;
@@ -168,12 +171,18 @@ export class ReviewActivity {
   private async current(record: ReviewRecord): Promise<Progress> {
     if (record.final) return record.final;
     const current = await progress(record.result ? undefined : record.progressFile);
-    for (const name of [...current.seen, ...current.containers]) record.seen.add(name);
+    for (const { name, ...lifetime } of current.seen) record.seen.set(name, { ...record.seen.get(name), ...lifetime });
+    for (const name of current.containers) if (!record.seen.has(name)) record.seen.set(name, {});
     return current;
   }
 
-  private async view(record: ReviewRecord) {
-    const current = record.result ? emptyProgress : await this.current(record);
+  /** The review's containers as the runtime describes them; a removed one keeps the times its review saw it. */
+  private async containers(record: ReviewRecord, outputDir?: string): Promise<DescribedContainer[]> {
+    return (await this.describe([...record.seen.keys()], outputDir)).map((item) => ({ ...record.seen.get(item.name), ...item }));
+  }
+
+  private async view(record: ReviewRecord, read?: Progress) {
+    const current = record.result ? emptyProgress : read ?? await this.current(record);
     return {
       id: record.id,
       ...record.review,
@@ -198,17 +207,13 @@ export class ReviewActivity {
   async details(id: string) {
     const record = this.records.get(id);
     if (!record) return undefined;
-    const view = await this.view(record);
     const current = await this.current(record);
+    const view = await this.view(record, current);
     const stages = pipeline({ plan: current.plan, stages: { ...current.stages, ...record.appStages }, steps: current.steps, finished: Boolean(record.result) });
-    if (record.result) {
-      const containers = record.snapshot
-        ? (record.snapshot as Array<Record<string, unknown>>).map((item) => ({ ...item, state: "removed" }))
-        : await this.describe([...record.seen]);
-      return { ...view, stages, containers };
-    }
-    const outputDir = record.progressFile ? join(dirname(record.progressFile), OPERATOR_OUTPUT_DIR) : undefined;
-    return { ...view, stages, containers: await this.describe([...record.seen], outputDir) };
+    const containers = record.result && record.snapshot
+      ? record.snapshot.map((item) => ({ ...item, state: "removed" }))
+      : await this.containers(record, record.result || !record.progressFile ? undefined : operatorOutputDir(record.progressFile));
+    return { ...view, stages, containers };
   }
 
   cancel(id: string): ControlResult {

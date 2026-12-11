@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { appendFileSync, mkdirSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { PassThrough, pipeline } from "node:stream";
@@ -16,6 +17,15 @@ export const STAGE_PLANS: Record<string, Stage[]> = {
   single: ["review", "verify"],
   legs: ["discovery", "verify"],
 };
+
+/** A stage's report with `report` applied: running stamps its start, an end its finish, and counts add up. */
+export function stageReported(current: StageReport = {}, report: StageReport): StageReport {
+  const time = report.state === "running" ? { startedAt: now() } : report.state && report.state !== "pending" ? { finishedAt: now() } : {};
+  return { ...current, ...time, ...report, ...(current.counts || report.counts ? { counts: { ...current.counts, ...report.counts } } : {}) };
+}
+
+/** When a container was first and last seen running, as the runner sampled it. */
+export interface ContainerLifetime { startedAt?: string; finishedAt?: string }
 
 /** Counts into and out of a stage or step: findings, causes, lenses. */
 export interface Counts { in?: number; out?: number }
@@ -67,12 +77,15 @@ export function phaseStep(phase: string): Pick<Step, "stage" | "label" | "parent
 /**
  * Publishes the review's progress in the App's private work directory: running phases and live containers (the
  * dashboard's list), every container started, and the pipeline's stages and steps (the details view). Only names,
- * states, times, counts and host-written notes: never a prompt or model output.
+ * states, times, counts and notes: never a prompt. The host writes the notes, except a lens's skip reason when a
+ * selection session gave it (bounded model output, rendered as text).
  */
 export function operatorProgress(path: string | undefined) {
   let tokensOf: (phase: string) => Tokens | undefined = () => undefined;
   const phases = new Map<string, number>();
-  const seen = new Set<string>();
+  // every container the review started, with when it was first and last seen live: the runtime forgets a removed one
+  const seen = new Map<string, ContainerLifetime>();
+  const see = (name: string): void => { if (!seen.has(name) && seen.size < MAX_STEPS) seen.set(name, { startedAt: now() }); };
   const steps = new Map<string, Step>();
   const stages: Partial<Record<Stage, StageReport>> = {};
   let plan: Stage[] = [];
@@ -80,9 +93,11 @@ export function operatorProgress(path: string | undefined) {
     if (!path) return;
     try {
       const containers = liveContainerNames();
-      for (const name of containers) seen.add(name);
+      const live = new Set(containers);
+      for (const name of containers) see(name);
+      for (const [name, lifetime] of seen) if (!lifetime.finishedAt && !live.has(name)) lifetime.finishedAt = now();
       const tmp = `${path}.tmp`;
-      writeFileSync(tmp, JSON.stringify({ phases: [...phases.keys()], containers, seen: [...seen], plan, stages, steps: [...steps.values()] }), { mode: 0o600 });
+      writeFileSync(tmp, JSON.stringify({ phases: [...phases.keys()], containers, seen: [...seen].map(([name, lifetime]) => ({ name, ...lifetime })), plan, stages, steps: [...steps.values()] }), { mode: 0o600 });
       renameSync(tmp, path);
     } catch {
       // Operator visibility never determines whether a review can run.
@@ -113,9 +128,7 @@ export function operatorProgress(path: string | undefined) {
     /** Reports on a whole stage: its counts, a note, or a state its steps cannot show (skipped, or done with no session). */
     stage(stage: Stage, report: StageReport): void {
       if (!path) return;
-      const current = stages[stage] ?? {};
-      const time = report.state === "running" ? { startedAt: now() } : report.state && report.state !== "pending" ? { finishedAt: now() } : {};
-      stages[stage] = { ...current, ...time, ...report, ...(current.counts || report.counts ? { counts: { ...current.counts, ...report.counts } } : {}) };
+      stages[stage] = stageReported(stages[stage], report);
       flush();
     },
     /** Adds or changes a step the host runs or decides itself (a lens selection skipped, its counts). */
@@ -124,7 +137,7 @@ export function operatorProgress(path: string | undefined) {
     container(phase: string, name: string): void {
       const current = steps.get(phase);
       if (current && !current.containers?.includes(name)) current.containers = [...current.containers ?? [], name];
-      seen.add(name);
+      see(name);
     },
     async phase<T>(name: string, work: () => Promise<T>): Promise<T> {
       if (!path) return work();
@@ -134,7 +147,7 @@ export function operatorProgress(path: string | undefined) {
       const started = performance.now();
       let state: StepState = "failed";
       try {
-        const result = await work();
+        const result = await operatorPhase.run(name, work);
         state = "done";
         return result;
       } finally {
@@ -155,16 +168,22 @@ export type OperatorProgress = ReturnType<typeof operatorProgress>;
 /** The folder beside the progress file that holds each harness container's output: `<container>.<harness>.log`. */
 export const OPERATOR_OUTPUT_DIR = "operator-output";
 
+/** The output folder beside a progress file. */
+export const operatorOutputDir = (progress: string): string => join(dirname(progress), OPERATOR_OUTPUT_DIR);
+
 /** Where a harness container's output goes for the operator dashboard; unset when the App asked for no progress. */
 export const operatorOutputPath = (progress: string | undefined, container: string, harness: string): string | undefined =>
-  progress ? join(dirname(progress), OPERATOR_OUTPUT_DIR, `${container}.${harness}.log`) : undefined;
+  progress ? join(operatorOutputDir(progress), `${container}.${harness}.log`) : undefined;
+
+/** The phase a harness process was started for: its output lines carry it, as several phases can share one container. */
+export const operatorPhase = new AsyncLocalStorage<string>();
 
 /** A line longer than this is not kept: the dashboard reads only the end of the file. */
 const MAX_LINE_CHARS = 1 << 20;
 
 /**
- * Copies the whole lines each process writes to stdout and stderr into `path`, for the operator dashboard; stdin (the
- * prompt) is never copied. The file moves to `<path>.1` past `rotateBytes`, so two files bound it on disk. The streams
+ * Copies the whole lines each process writes to stdout and stderr into `path`, each as `<phase>\t<line>` (the phase it
+ * was started for, see `operatorPhase`), for the operator dashboard; stdin (the prompt) is never copied. The file moves to `<path>.1` past `rotateBytes`, so two files bound it on disk. The streams
  * the harness reads are copies that buffer until it reads them, as the process's own pipes did.
  */
 export function observedLauncher(launcher: ProcessLauncher, path: string | undefined, rotateBytes = 4 << 20): ProcessLauncher {
@@ -181,6 +200,7 @@ export function observedLauncher(launcher: ProcessLauncher, path: string | undef
   return {
     spawn(command, args, options) {
       const child = launcher.spawn(command, args, options);
+      const phase = operatorPhase.getStore() ?? "";
       for (const key of ["stdout", "stderr"] as const) {
         const source = child[key];
         const decoder = new StringDecoder("utf8");
@@ -196,7 +216,7 @@ export function observedLauncher(launcher: ProcessLauncher, path: string | undef
             skipping = true;
             partial = "";
           }
-          if (lines.length) write(`${lines.join("\n")}\n`);
+          if (lines.length) write(lines.map((line) => `${phase}\t${line}\n`).join(""));
         };
         source.on("data", (chunk: Buffer) => take(decoder.write(chunk)));
         source.on("end", () => take(`${decoder.end()}${partial && !skipping ? "\n" : ""}`));

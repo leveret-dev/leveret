@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import { constants } from "node:fs";
 import { open, readdir } from "node:fs/promises";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -25,7 +26,8 @@ const BRIEF_CHARS = 160;
 const RUNTIME_TIMEOUT_MS = 4_000;
 
 export type EntryKind = "assistant" | "thinking" | "tool" | "result" | "subagent" | "status" | "text";
-export interface Entry { kind: EntryKind; text: string; error?: boolean; subagent?: boolean }
+/** `step` names the pipeline step (a phase) whose session wrote the entry: parallel sessions can share a container. */
+export interface Entry { kind: EntryKind; text: string; error?: boolean; subagent?: boolean; step?: string }
 export interface Transcript {
   format: "claude" | "codex" | "grok" | "antigravity" | "text";
   entries: Entry[];
@@ -89,14 +91,15 @@ const STAGE_LABELS: Record<Stage, string> = {
 const TERMINAL = new Set<StepState>(["done", "failed", "skipped"]);
 const ms = (iso?: string): number | undefined => (iso ? Date.parse(iso) : undefined);
 
-/** A stage's state from its steps: running while any runs or some wait after others ended. */
+/**
+ * A stage's state from its steps: running while any runs or some wait after others ended, failed only once all ended
+ * (a stage tolerates some failures, such as a lens's scout).
+ */
 function derived(steps: readonly Step[]): StepState {
-  if (!steps.length) return "pending";
   if (steps.some((step) => step.state === "running")) return "running";
+  if (!steps.every((step) => TERMINAL.has(step.state))) return steps.some((step) => TERMINAL.has(step.state)) ? "running" : "pending";
   if (steps.some((step) => step.state === "failed")) return "failed";
-  if (steps.every((step) => step.state === "skipped")) return "skipped";
-  if (steps.every((step) => TERMINAL.has(step.state))) return "done";
-  return steps.some((step) => TERMINAL.has(step.state)) ? "running" : "pending";
+  return steps.every((step) => step.state === "skipped") ? "skipped" : "done";
 }
 
 /** Once a review ended, what still runs did not finish and what still waits was never reached. */
@@ -108,20 +111,17 @@ function ended<T extends { state: StepState; note?: string }>(item: T): T {
 
 /**
  * The review's pipeline: the App's stages around the runner's plan, each with its steps, state, times, tokens and
- * counts. A stage's own report wins over what its steps say, except that steps still to come keep it running.
+ * counts. A stage's own report wins over what its steps say.
  */
 export function pipeline(input: { plan: readonly Stage[]; stages: Partial<Record<Stage, StageReport>>; steps: readonly Step[]; finished: boolean }): StageView[] {
   const named = new Set<Stage>(["prepare", "analysis", ...input.plan, "publish"]);
   for (const step of input.steps) named.add(step.stage);
   for (const stage of Object.keys(input.stages) as Stage[]) named.add(stage);
-  const order = [...named].sort((a, b) => (input.plan.includes(a) && input.plan.includes(b) ? input.plan.indexOf(a) - input.plan.indexOf(b) : STAGES.indexOf(a) - STAGES.indexOf(b)));
+  const order = [...named].sort((a, b) => STAGES.indexOf(a) - STAGES.indexOf(b));
   return order.map((id) => {
     const report = input.stages[id] ?? {};
     const steps = input.steps.filter((step) => step.stage === id).map((step) => (input.finished ? ended(step) : step));
-    const fromSteps = derived(steps);
-    let state = report.state ?? fromSteps;
-    if (report.state === "running" && fromSteps === "failed") state = "failed";
-    if (!report.state && fromSteps === "pending" && steps.length === 0) state = "pending";
+    const state = report.state ?? (steps.length ? derived(steps) : "pending");
     const starts = steps.map((step) => ms(step.startedAt)).filter((value): value is number => value !== undefined);
     const ends = steps.map((step) => ms(step.finishedAt)).filter((value): value is number => value !== undefined);
     const startedAt = report.startedAt ?? (starts.length ? new Date(Math.min(...starts)).toISOString() : undefined);
@@ -176,13 +176,14 @@ class Builder {
   readonly entries: Entry[] = [];
   started = 0;
   finished = 0;
+  step = "";
   add(kind: EntryKind, text: string, extra: Omit<Entry, "kind" | "text"> = {}): void {
-    if (text) this.entries.push({ kind, text: cut(text), ...extra });
+    if (text) this.entries.push({ kind, text: cut(text), ...extra, ...(this.step ? { step: this.step } : {}) });
   }
   /** Streamed chunks (ACP) join the entry before them. */
   append(kind: EntryKind, text: string): void {
     const last = this.entries.at(-1);
-    if (last?.kind === kind) last.text = cut(last.text + text);
+    if (last?.kind === kind && (last.step ?? "") === this.step) last.text = cut(last.text + text);
     else this.add(kind, text);
   }
 }
@@ -305,11 +306,15 @@ const PARSERS: Record<Exclude<Transcript["format"], "text">, Parser> = { claude:
  * subagent starts and ends. A line that is not one of the harness's events (its stderr, a JSON log line) stays text.
  * The answer is bounded: at most `TAIL_LINES` entries and `TAIL_BYTES` of JSON, the oldest going first.
  */
-export function transcript(harness: string | undefined, lines: readonly string[]): Transcript {
+/** `tagged` lines are the runner's copy, `<phase>\t<line>`; the runtime's logs are not. */
+export function transcript(harness: string | undefined, lines: readonly string[], tagged = false): Transcript {
   const out = new Builder();
   const parse = harness && harness in PARSERS ? PARSERS[harness as keyof typeof PARSERS] : undefined;
   const subagents = new Set<string>();
-  for (const line of lines) {
+  for (const raw of lines) {
+    const tab = tagged ? raw.indexOf("\t") : -1;
+    out.step = tab < 0 ? "" : raw.slice(0, Math.min(tab, BRIEF_CHARS));
+    const line = tab < 0 ? raw : raw.slice(tab + 1);
     if (!line.trim()) continue;
     let event: unknown;
     try { event = parse && line.startsWith("{") ? JSON.parse(line) : undefined; } catch { /* plain text */ }
@@ -333,11 +338,14 @@ export async function readTail(path: string): Promise<string[] | undefined> {
   let cutLine = false;
   for (const file of [path, `${path}.1`]) {
     if (left <= 0) break;
-    const handle = await open(file, "r").catch(() => undefined);
+    // never a link, FIFO or device: only the runner writes there, but a read must not follow or block
+    const handle = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK).catch(() => undefined);
     if (!handle) continue;
     let whole = true;
     try {
-      const { size, ino } = await handle.stat();
+      const stats = await handle.stat();
+      if (!stats.isFile()) continue;
+      const { size, ino } = stats;
       // a rotation between the two opens shows the same file under both names
       if (inodes.has(ino)) break;
       inodes.add(ino);
@@ -365,7 +373,8 @@ export async function readTail(path: string): Promise<string[] | undefined> {
 }
 
 const run = promisify(execFile);
-const NAME = /^leveret-[a-z0-9-]{1,100}$/;
+/** A review container's name, as Leveret gives them. */
+export const NAME = /^leveret-[a-z0-9-]{1,100}$/;
 
 function role(name: string): ContainerDetail["role"] {
   if (name.endsWith("-egress")) return "egress proxy";
@@ -454,7 +463,7 @@ export async function describeContainers(runtime: ContainerRuntime | undefined, 
       role: role(name),
       ...(output ? { harness: output.harness } : {}),
       ...state,
-      ...(lines?.length ? { output: transcript(output?.harness, lines) } : {}),
+      ...(lines?.length ? { output: transcript(output?.harness, lines, output !== undefined) } : {}),
     };
   }));
 }

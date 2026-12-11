@@ -6,6 +6,9 @@ import type { Activity } from "./operator.js";
 
 export interface Reply { instance: string; body: string }
 
+/** A socket nothing listens on: its instance is gone. */
+const gone = (error: unknown): boolean => ["ECONNREFUSED", "ENOENT"].includes((error as NodeJS.ErrnoException).code ?? "");
+
 function call(socketPath: string, method: string, path: string): Promise<string> {
   return new Promise((resolve, reject) => {
     const req = request({ socketPath, method, path, timeout: 10_000 }, (res) => {
@@ -95,7 +98,7 @@ export class Instances implements Activity {
         if (result !== "missing") return result;
       } catch (error) {
         // a refused or vanished socket is a gone instance's; any other failure may hide the owner
-        if (!["ECONNREFUSED", "ENOENT"].includes((error as NodeJS.ErrnoException).code ?? "")) unreachable = true;
+        if (!gone(error)) unreachable = true;
       }
     }
     return unreachable ? "unavailable" : "missing";
@@ -109,7 +112,7 @@ export class Instances implements Activity {
         return { ...JSON.parse(await call(join(this.dir, name), "GET", `/api/reviews/${id}`)) as object, instance: name.slice(0, -".sock".length) };
       } catch (error) {
         // as in `control`: a gone instance's socket hides no review, any other failure may
-        if ((error as { status?: number }).status !== 404 && !["ECONNREFUSED", "ENOENT"].includes((error as NodeJS.ErrnoException).code ?? "")) failure = error;
+        if ((error as { status?: number }).status !== 404 && !gone(error)) failure = error;
       }
     }
     if (failure) throw failure;

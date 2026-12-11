@@ -245,6 +245,7 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
         active?.beginPublication();
         outcome = "skipped";
         log.info("review skipped by the repository's configuration", { reason: skip.reason });
+        active?.stage("prepare", { state: "done", note: "review skipped by the repository's configuration" });
         if (access && skip.notice !== "none") {
           try {
             const mention = `@${bare(await access.botLogin())}`;
@@ -298,6 +299,7 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
         active?.beginPublication();
         outcome = "skipped";
         log.info("review skipped: no change since the last reviewed head", { from: scope.from });
+        active?.stage("prepare", { state: "done", note: "review skipped: no change since the last reviewed head" });
         if (access) {
           try {
             if (ackId) await updateComment(access, job.repo, ackId, unchangedMessage(scope));

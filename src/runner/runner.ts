@@ -20,7 +20,7 @@ import { loadProfile } from "../profile.js";
 import { scan } from "../scan.js";
 import { ENGINES } from "../engines/registry.js";
 import { buildPhaseInstructions, PHASE_INSTRUCTIONS_VERSION } from "./phase-instructions.js";
-import { observedLauncher, operatorOutputPath, operatorProgress, STAGE_PLANS, type OperatorProgress } from "./operator-progress.js";
+import { observedLauncher, operatorOutputPath, operatorProgress, phaseStep, STAGE_PLANS, type OperatorProgress } from "./operator-progress.js";
 import { MECHANISM_CHECKLISTS, MECHANISM_CHECKLIST_SET_SHA256, selectMechanismChecklists, type ChecklistLeg } from "./mechanism-checklists.js";
 import {
   buildLeveretTools,
@@ -1282,7 +1282,7 @@ export async function runLenses(options: LensOptions): Promise<LensResult> {
   const decisions = chosen ?? withDecided(names.map((lens) => ({ lens, run: true, reason: "selection failed: every undecided lens runs" })));
   const progress = options.progress;
   progress?.stage("select", {
-    state: undecided.length === 0 ? "done" : chosen ? "done" : "failed",
+    state: undecided.length === 0 || chosen ? "done" : "failed",
     counts: { in: names.length, out: decisions.filter((decision) => decision.run).length },
     note: undecided.length === 0 ? "decided by the host's rules; no session ran" : chosen ? `${undecided.length} lenses chosen by a session` : "selection failed: every undecided lens runs",
   });
@@ -1999,6 +1999,8 @@ export async function runReview(options: ReviewOptions): Promise<void> {
       reviewOutput = { concerns: [], coverage: { lenses: lenses.coverage, files: lenses.findings.files } };
     } else {
       const inDiffFiles = scope ? new Set(evidence.manifest.files.map((file) => file.path)) : undefined;
+      // every leg runs: the ones a serial scheduler has not reached yet show as pending
+      for (const { id } of SPECIALIZED_LEG_DEFINITIONS) progress.step(`discovery-${id}`, phaseStep(`discovery-${id}`));
       specialized = await runSpecializedDiscovery(
         // the legs are assigned only the files in scope; the whole change stays readable through the tools
         scopedManifest,
@@ -2061,6 +2063,7 @@ export async function runReview(options: ReviewOptions): Promise<void> {
       }
     }
     const discoveryDurationMs = Math.max(0, performance.now() - discoveryStartedAt);
+    if (!lensMode) progress.stage(runtime.discoveryMode === "single" ? "review" : "discovery", { counts: { out: reviewOutput.concerns.length } });
     const postWalkLeads = buildPostWalkLeadStream(evidencePack, guidance, {
       walkCompleted: true,
       ...(scopedFiles ? { files: scopedFiles } : {}),
@@ -2151,8 +2154,9 @@ export async function runReview(options: ReviewOptions): Promise<void> {
     // The lenses' findings come from their probe; the verifier still triages the post-walk leads and the prior findings, when there are any.
     const verifyIn = leadExpectations.length + priorThreadIds.length;
     if (lensMode && verifyIn === 0) progress.stage("verify", { state: "skipped", note: "no post-walk leads or prior findings to verify" });
-    else if (lensMode) progress.stage("verify", { counts: { in: verifyIn } });
-    let verify = lensMode && leadExpectations.length === 0 && priorThreadIds.length === 0
+    else progress.stage("verify", { counts: { in: verifyIn + (lensMode ? 0 : reviewOutput.concerns.length) } });
+    const verifySkipped = lensMode && verifyIn === 0;
+    let verify = verifySkipped
       ? { report: [], verdicts: [], coverage: { lenses: [], files: [] } }
       : await phaseRun("verify", "verifier", {
           prompt: verifyPrompt,
@@ -2164,6 +2168,8 @@ export async function runReview(options: ReviewOptions): Promise<void> {
       mergeVerificationCoverage(reviewOutput, verify, leadExpectations),
       changedFiles,
     );
+    // the verifier's own findings: the lenses' join them below
+    if (!verifySkipped) progress.stage("verify", { counts: { out: mergedVerify.report.length } });
     if (lenses) {
       const { report, verdicts, priced } = lenses.findings;
       const files = mergedVerify.coverage.files.map((file) => file.verdict === "considered-fine" && priced.has(file.file)
@@ -2172,7 +2178,6 @@ export async function runReview(options: ReviewOptions): Promise<void> {
       mergedVerify = { ...mergedVerify, report: [...report, ...mergedVerify.report], verdicts: [...verdicts, ...mergedVerify.verdicts], coverage: { ...mergedVerify.coverage, files } };
     }
     verify = mergedVerify;
-    progress.stage("verify", { counts: { out: mergedVerify.report.length } });
     const postWalkAccounting: PostWalkLeadAccounting = accountPostWalkLeads(postWalkLeads, mergedVerify);
     await audit?.record("result", "post_walk_verifier_dispositions", {
       verdicts: mergedVerify.verdicts.filter((verdict) => leadExpectations.some((lead) => lead.id === verdict.id)),

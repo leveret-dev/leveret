@@ -1,11 +1,11 @@
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { link, mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { describeContainers, inspectContainers, pipeline, readTail, shortArgs, TAIL_BYTES, TAIL_LINES, transcript, type ReviewDetails } from "../src/app/review-details.js";
 import { localLauncher } from "../src/runner/harness.js";
-import { observedLauncher, operatorOutputPath, operatorProgress, STAGES, type Step } from "../src/runner/operator-progress.js";
+import { MAX_STEPS, observedLauncher, operatorOutputPath, operatorPhase, operatorProgress, STAGES, type Step } from "../src/runner/operator-progress.js";
 
 let dir: string;
 beforeEach(async () => { dir = await mkdtemp(join(tmpdir(), "leveret-details-")); });
@@ -21,7 +21,8 @@ describe("observedLauncher", () => {
   it("copies whole stdout and stderr lines to the output file while the harness still reads all of stdout", async () => {
     const path = operatorOutputPath(join(dir, "operator-progress.json"), "leveret-0123456789ab", "claude")!;
     expect(path).toBe(join(dir, "operator-output", "leveret-0123456789ab.claude.log"));
-    const child = observedLauncher(localLauncher, path).spawn("sh", ["-c", 'cat >/dev/null; printf \'{"a":1}\\n\'; printf "warn\\n" >&2; printf "last"'], { cwd: dir, env: { PATH: process.env.PATH! } });
+    // the phase that starts the process tags its lines: parallel sessions can share a container
+    const child = operatorPhase.run("probe-1", () => observedLauncher(localLauncher, path).spawn("sh", ["-c", 'cat >/dev/null; printf \'{"a":1}\\n\'; printf "warn\\n" >&2; printf "last"'], { cwd: dir, env: { PATH: process.env.PATH! } }));
     child.stdin.end("the prompt");
     // the harness starts reading late: nothing it would have read is lost
     await sleep(200);
@@ -29,7 +30,7 @@ describe("observedLauncher", () => {
     expect(stdout).toBe('{"a":1}\nlast');
     expect(stderr).toBe("warn\n");
     const copied = (await readFile(path, "utf8")).split("\n").sort();
-    expect(copied).toEqual(["", "last", "warn", '{"a":1}']);
+    expect(copied).toEqual(["", "probe-1\tlast", "probe-1\twarn", 'probe-1\t{"a":1}']);
     expect(copied.join("")).not.toContain("the prompt");
     expect((await stat(path)).mode & 0o777).toBe(0o600);
   });
@@ -42,6 +43,13 @@ describe("observedLauncher", () => {
     expect(sizes[1]).toBeGreaterThan(64);
     // what one chunk brought in, at most, past the limit: 10 lines of 30 bytes
     expect(sizes[0]! + sizes[1]!).toBeLessThan(400);
+  });
+
+  it("leaves out a line too long to keep, and keeps the lines around it", async () => {
+    const path = join(dir, "leveret-0123456789ab.claude.log");
+    const child = observedLauncher(localLauncher, path).spawn("sh", ["-c", 'echo before; head -c 1500000 /dev/zero | tr "\\0" x; echo; echo after'], { cwd: dir, env: { PATH: process.env.PATH! } });
+    expect((await drain(child.stdout)).length).toBe(1_500_000 + "before\n\nafter\n".length);
+    expect((await readFile(path, "utf8")).split("\n")).toEqual(["\tbefore", "\t[an output line longer than 1048576 characters was left out]", "\tafter", ""]);
   });
 
   it("leaves the launcher alone without a progress file", () => {
@@ -187,6 +195,20 @@ describe("transcript", () => {
     expect(codex.entries).toEqual([{ kind: "result", text: "spawn_agent failed", error: true }]);
   });
 
+  it("names the step of each entry the runner's copy tags, and leaves a runtime log's tabs alone", () => {
+    const tagged = transcript("claude", [
+      `probe-C1\t${JSON.stringify({ type: "assistant", message: { content: [{ type: "text", text: "first" }] } })}`,
+      `gate-C2\t${JSON.stringify({ type: "assistant", message: { content: [{ type: "text", text: "second" }] } })}`,
+      "\tstderr without a phase",
+    ], true);
+    expect(tagged.entries).toEqual([
+      { kind: "assistant", text: "first", step: "probe-C1" },
+      { kind: "assistant", text: "second", step: "gate-C2" },
+      { kind: "text", text: "stderr without a phase" },
+    ]);
+    expect(transcript(undefined, ["GET\texample.com"]).entries).toEqual([{ kind: "text", text: "GET\texample.com" }]);
+  });
+
   it("shortens tool arguments to their telling field", () => {
     expect(shortArgs({ command: "ls\n  -la" })).toBe("ls -la");
     expect(shortArgs('{"query":"q"}')).toBe("q");
@@ -215,6 +237,21 @@ describe("readTail", () => {
     expect(tail.length).toBeLessThanOrEqual(16);
     expect(tail.at(-1)!.startsWith("47:")).toBe(true);
     expect(tail.every((line) => /^\d+:y+$/.test(line) && line.length > 64 << 10)).toBe(true);
+  });
+});
+
+describe("readTail's guards", () => {
+  it("follows no link", async () => {
+    await writeFile(join(dir, "secret"), "not output\n");
+    await symlink(join(dir, "secret"), join(dir, "linked.log"));
+    expect(await readTail(join(dir, "linked.log"))).toBeUndefined();
+  });
+
+  it("reads a file once when a rotation shows it under both names", async () => {
+    const path = join(dir, "same.log");
+    await writeFile(path, "only once\n");
+    await link(path, `${path}.1`);
+    expect(await readTail(path)).toEqual(["only once"]);
   });
 });
 
@@ -252,6 +289,14 @@ describe("inspectContainers", () => {
 });
 
 describe("operatorProgress steps", () => {
+  it("names at most as many containers as the App reads", async () => {
+    const path = join(dir, "operator-progress.json");
+    const progress = operatorProgress(path);
+    for (let index = 0; index <= MAX_STEPS; index++) progress.container("verify", `leveret-${String(index).padStart(12, "0")}`);
+    progress.close();
+    expect((JSON.parse(await readFile(path, "utf8")) as { seen: unknown[] }).seen).toHaveLength(MAX_STEPS);
+  });
+
   it("records each phase as a step with its stage, state, time, tokens and container, and the stages the runner reports", async () => {
     const path = join(dir, "operator-progress.json");
     const progress = operatorProgress(path);
@@ -262,9 +307,10 @@ describe("operatorProgress steps", () => {
     progress.stage("select", { state: "skipped", note: "decided by the host", counts: { in: 9 } });
     progress.stage("select", { counts: { out: 2 } });
     progress.close();
-    const written = JSON.parse(await readFile(path, "utf8")) as { plan: string[]; seen: string[]; stages: Record<string, unknown>; steps: Step[] };
+    const written = JSON.parse(await readFile(path, "utf8")) as { plan: string[]; seen: unknown[]; stages: Record<string, unknown>; steps: Step[] };
     expect(written.plan).toEqual(["select", "lenses", "verify"]);
-    expect(written.seen).toEqual(["leveret-0123456789ab"]);
+    // gone from the runtime by now: its last sighting closes its lifetime
+    expect(written.seen).toEqual([{ name: "leveret-0123456789ab", startedAt: expect.any(String), finishedAt: expect.any(String) }]);
     expect(written.stages.select).toMatchObject({ state: "skipped", note: "decided by the host", counts: { in: 9, out: 2 }, finishedAt: expect.any(String) });
     expect(written.steps).toEqual([
       { id: "lens-security", stage: "lenses", label: "security", state: "done", startedAt: expect.any(String), finishedAt: expect.any(String), durationMs: expect.any(Number), tokens: { input: 10, cachedInput: 5, output: 2 }, containers: ["leveret-0123456789ab"] },
@@ -295,6 +341,14 @@ describe("pipeline", () => {
     const lenses = view.find((stage) => stage.id === "lenses")!;
     expect(lenses).toMatchObject({ label: "Lenses", startedAt: "2026-12-11T08:00:00.000Z", tokens: { input: 11, cachedInput: 22, output: 33 } });
     expect(view.find((stage) => stage.id === "select")).toMatchObject({ label: "Lens selection", counts: { in: 9, out: 2 } });
+  });
+
+  it("keeps a stage running past a failed step while others still wait, and fails it once all ended", () => {
+    const stage = (steps: Step[]) => pipeline({ plan: ["lenses"], stages: {}, steps, finished: false }).find((item) => item.id === "lenses")!.state;
+    // a lens's scout may fail and its lens still run
+    expect(stage([step("prewalk-a", "lenses", "failed"), step("lens-a", "lenses", "pending")])).toBe("running");
+    expect(stage([step("prewalk-a", "lenses", "failed"), step("lens-a", "lenses", "done")])).toBe("failed");
+    expect(stage([step("lens-a", "lenses", "skipped"), step("lens-b", "lenses", "skipped")])).toBe("skipped");
   });
 
   it("marks what still ran as not finished and what still waited as not reached once the review ended", () => {
