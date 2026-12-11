@@ -88,7 +88,7 @@ export function modelPrice(model: string, table: PriceTable): ModelPrice | undef
 
 /**
  * One model's tokens at its price. For a model with `longContext` prices, a peak context within the threshold (or, with
- * none reported, a context window within it) uses the standard prices. Otherwise the cost is the range between the two
+ * none reported, a context window within it, or all its prompt tokens together within it) uses the standard prices. Otherwise the cost is the range between the two
  * tiers: a peak context above the threshold shows only that some calls paid the long-context prices.
  */
 export function modelCost(tokens: ModelTokens, table: PriceTable): { cost: Cost; tier: Tier } | undefined {
@@ -97,7 +97,10 @@ export function modelCost(tokens: ModelTokens, table: PriceTable): { cost: Cost;
   const standard = at(prices, tokens);
   const { longContext } = prices;
   if (!longContext) return { cost: { min: standard, max: standard }, tier: "standard" };
-  const reach = tokens.peakContext ?? (tokens.contextWindow !== undefined && tokens.contextWindow <= longContext.above ? tokens.contextWindow : undefined);
+  // no call's prompt is larger than all the session's prompt tokens together
+  const whole = tokens.input + tokens.cacheRead + tokens.cacheWrite;
+  const reach = tokens.peakContext ?? (tokens.contextWindow !== undefined && tokens.contextWindow <= longContext.above ? tokens.contextWindow : undefined)
+    ?? (whole <= longContext.above ? whole : undefined);
   if (reach !== undefined && reach <= longContext.above) return { cost: { min: standard, max: standard }, tier: "standard" };
   // each call paid one tier or the other: per token kind, the cheaper rate bounds it from below, the dearer from above
   const bound = (pick: (a: number, b: number) => number): number => at({

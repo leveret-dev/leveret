@@ -2576,7 +2576,7 @@ it("renders usage totals, costs, unpriced models, compactions, not-reported fiel
 
   const n = (v: number) => v.toLocaleString();
   const header = dom.getById("details-header-meta").textContent;
-  expect(header).toContain("Estimated cost: $4.17–$4.72");
+  expect(header).toContain("Estimated cost: $4.17–$4.48");
   expect(header).toContain("Unpriced: gpt-5.5-codex");
   expect(header).toContain("Sessions: 14");
   expect(header).toContain(`Uncached input: ${n(492200)}`);

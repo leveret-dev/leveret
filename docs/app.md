@@ -688,8 +688,8 @@ is never sent anywhere. A model is looked up by its name, then by its name witho
 date or bracketed suffix.
 
 - **Context tier.** For a model with `longContext` prices, a peak context at or below `above`
-  (or, when no peak context is reported, a context window at or below `above`) uses the
-  standard prices. Otherwise the estimate is a range: its low end prices each kind of token at
+  (or, when no peak context is reported, a context window at or below `above`, or all the
+  session's prompt tokens together at or below `above`) uses the standard prices. Otherwise the estimate is a range: its low end prices each kind of token at
   the lower of its two prices, its high end at the higher. A peak context above `above` shows
   that some calls crossed the threshold, not which.
 - **Cache writes.** A cache write is priced at the provider's longer-lived write price where it

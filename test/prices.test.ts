@@ -36,6 +36,11 @@ describe("modelCost", () => {
     expect(modelCost({ model: "odd", input: 1_000_000, cacheRead: 0, cacheWrite: 0, output: 0, peakContext: 101 }, odd)).toEqual({ cost: { min: 2, max: 4 }, tier: "long" });
   });
 
+  it("prices a session whose prompt tokens together stay within the threshold at the standard prices", () => {
+    expect(modelCost({ model: "tiered", input: 50_000, cacheRead: 40_000, cacheWrite: 10_000, output: 1_000_000 }, table)).toEqual({ cost: { min: 5.074, max: 5.074 }, tier: "standard" });
+    expect(modelCost({ model: "tiered", input: 50_000, cacheRead: 40_000, cacheWrite: 10_001, output: 0 }, table)?.tier).toBe("not reported");
+  });
+
   it("leaves a model the table does not name unpriced", () => {
     expect(modelCost({ model: "harness default (claude)", ...tokens }, table)).toBeUndefined();
   });
