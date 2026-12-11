@@ -592,7 +592,7 @@ describe("the data contract's fixtures", () => {
   it.each(["review-details.json", "review-details-finished.json"])("%s holds what the App answers", async (name) => {
     const fixture = JSON.parse(await readFile(join(import.meta.dirname, "fixtures", name), "utf8")) as ReviewDetails;
     const states = ["pending", "running", "done", "failed", "skipped"];
-    expect(Object.keys(fixture).sort()).toEqual(["action", "canCancel", "canRetry", "containers", "elapsedMs", "headSha", "id", "instance", "phases", "pr", "repo", "stages", "startedAt", "status"]);
+    expect(Object.keys(fixture).sort()).toEqual(["action", "canCancel", "canRetry", "containers", "elapsedMs", "headSha", "id", "instance", "phases", "pr", "quota", "repo", "stages", "startedAt", "status", "totals"]);
     for (const stage of fixture.stages) {
       expect(STAGES).toContain(stage.id);
       expect(states).toContain(stage.state);
@@ -606,6 +606,9 @@ describe("the data contract's fixtures", () => {
     const plan = fixture.stages.map((stage) => stage.id).filter((id) => !["prepare", "analysis", "publish"].includes(id));
     const rebuilt = pipeline({ plan, stages: Object.fromEntries(fixture.stages.map(({ id, state, counts, note, startedAt, finishedAt }) => [id, { state, ...(counts ? { counts } : {}), ...(note ? { note } : {}), ...(startedAt ? { startedAt } : {}), ...(finishedAt ? { finishedAt } : {}) }])), steps: fixture.stages.flatMap((stage) => stage.steps), finished: fixture.status !== "running" && fixture.status !== "cancelling" });
     expect(rebuilt.map(({ id, state }) => [id, state])).toEqual(fixture.stages.map(({ id, state }) => [id, state]));
+    // and its usage is what the shipped prices make of its sessions
+    expect(rebuilt.map(({ id, totals }) => [id, totals])).toEqual(fixture.stages.map(({ id, totals }) => [id, totals]));
+    expect(reviewUsage(rebuilt)).toEqual({ totals: fixture.totals, quota: fixture.quota });
     for (const container of fixture.containers) {
       for (const entry of container.output?.entries ?? []) {
         expect(["assistant", "thinking", "tool", "result", "subagent", "status", "text"]).toContain(entry.kind);
