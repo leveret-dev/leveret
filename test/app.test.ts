@@ -1,6 +1,6 @@
 import { createHmac } from "node:crypto";
 import { describe, expect, it } from "vitest";
-import { renderInline, renderWalkthrough } from "../src/app/render.js";
+import { doneMessage, renderInline, renderWalkthrough, type ReportItem } from "../src/app/render.js";
 import { MAX_BODY_BYTES, preBodyReject, readCappedBody, routeEvent, verifySignature } from "../src/app/webhook.js";
 import type { ScanResult } from "../src/findings.js";
 import type { VerifyOutput } from "../src/app/render.js";
@@ -384,6 +384,36 @@ describe("rendering", () => {
       { path: "a.ts", line: 3, body: "🔴 **Critical** — big thing\n\ne1\n\n**Suggested fix:** do X\n\n<details>\n<summary>Found by 2 lenses</summary>\n\n- `security`\n- `local-logic`\n\n</details>\n\n<!-- leveret:lenses=security,local-logic -->" },
       { path: "b.ts", line: 5, body: "🟡 **Minor** — minor thing\n\ne2" },
     ]);
+  });
+});
+
+describe("placement by origin and kind (#200)", () => {
+  const item = (id: string, fields: Partial<ReportItem>): ReportItem => ({ id, file: "a.ts", line: 3, title: `title ${id}`, tier: "major", severity: "error", scope: "in-diff", evidence: `evidence ${id}`, ...fields });
+  const report = [
+    item("new", { introduced: "change", kind: "defect" }),
+    item("old", { introduced: "pre-existing", kind: "defect" }),
+    item("test", { introduced: "change", kind: "test-gap", tier: "minor" }),
+    item("doc", { introduced: "change", kind: "docs" }),
+    item("oldtest", { introduced: "pre-existing", kind: "test-gap" }),
+    item("legacy", { line: 9 }),
+  ];
+  const v: VerifyOutput = { report, verdicts: [], coverage: { lenses: [], files: [] } };
+
+  it("posts inline only a defect the change introduced, or a finding without the fields", () => {
+    expect(renderInline(v).map((comment) => comment.body.split("\n")[0])).toEqual(["🟠 **Major** — title new", "🟠 **Major** — title legacy"]);
+  });
+
+  it("lists the rest in the summary under their own headings, each once, counted apart from the actionable ones", () => {
+    const md = renderWalkthrough(v, scanResult);
+    expect(md).toContain("**2 actionable findings**: 🟠 **Major** (2)");
+    expect(md).toContain("<summary>Pre-existing defects (1)</summary>\n\n- 🟠 **Major** — `a.ts:3`: title old\n\n  evidence old\n");
+    expect(md).toContain("<summary>Test gaps (2)</summary>\n\n- 🟠 **Major** — `a.ts:3`: title oldtest\n\n  evidence oldtest\n- 🟡 **Minor** — `a.ts:3`: title test\n");
+    expect(md).toContain("<summary>Documentation (1)</summary>\n\n- 🟠 **Major** — `a.ts:3`: title doc\n");
+    for (const id of ["new", "old", "test", "doc", "oldtest", "legacy"]) expect(md.split(`title ${id}\n`).length - 1).toBe(["new", "legacy"].includes(id) ? 0 : 1);
+    expect(doneMessage(v)).toBe("🐇 **Review complete** — 2 major (plus 1 pre-existing defect, 2 test gaps, 1 documentation finding in the summary).");
+    const none = { ...v, report: report.filter((r) => r.introduced === "pre-existing") };
+    expect(renderWalkthrough(none, scanResult)).toContain("✅ **No actionable findings introduced by this change.**");
+    expect(doneMessage(none)).toBe("🐇 **Review complete** — no actionable findings (1 pre-existing defect, 1 test gap in the summary).");
   });
 });
 

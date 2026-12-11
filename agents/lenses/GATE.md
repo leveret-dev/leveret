@@ -67,9 +67,29 @@ what a maintainer meets: two copies to keep in step, code to read that nothing u
 Keep Reach as a separate fact: correct the group head's Reach (`default`, `supported`, `latent`, `hostile`) only
 when your check showed it wrong. Never lower Impact because Reach is narrow, or the reverse.
 
+Rate Impact from the witness alone. How many places or reviewers reported a group is not evidence of its impact.
+
+## 3. Origin and kind
+
+For a reachable group, record where the problem comes from and what it is. These decide only where the review
+places the group; they never withhold it.
+
+- `introduced`:
+  - `change`: the change's diff introduces the problem or newly exposes it. A new call path, input or caller that
+    reaches old bad code counts as `change`, and so does a change that removes the guard that kept old code safe.
+  - `pre-existing`: the base branch already has the same problem on a path the change does not alter. Code the change
+    only moves, reformats or renames without changing what it does is still `pre-existing`.
+- `origin`: the evidence for `introduced`. For `change`, cite the diff hunk (its file and head lines) that introduces
+  or exposes it. For `pre-existing`, cite the base-branch file and line that already has it (`git show base:<path>`).
+  Look; never guess from the code's age or style.
+- `kind`:
+  - `defect`: wrong behaviour of the shipped code, or a cleanup claim.
+  - `test-gap`: the code behaves correctly, and a test is missing, too weak or wrong to catch a regression.
+  - `docs`: the only fix is to documentation, comments or other prose.
+
 ## Return
 
 One row per group of your slice: its `group` ID, the verdict (`unreachable`, `undemonstrated` or `demonstrated`),
-Impact for a demonstrated group, and the evidence: the constraint for an unreachable group, the path that ends
+Impact for a demonstrated group, `introduced`, `origin` and `kind` for a reachable group, and the evidence: the constraint for an unreachable group, the path that ends
 without a result for an undemonstrated one, and, for a passing one, the witness scenario and the consequence it
 demonstrates, written for the pull request's author. The evidence never names a lens.

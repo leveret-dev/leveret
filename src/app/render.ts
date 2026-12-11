@@ -21,6 +21,9 @@ export interface ReportItem {
   evidence: string;
   /** The lenses that reported it, set by the lenses/v1 merge; older reports carry them only in the evidence. */
   lenses?: string[];
+  /** Set by the lenses/v1 gate (#200): only a defect the change introduced is posted inline; the rest go to the summary. */
+  introduced?: "change" | "pre-existing";
+  kind?: "defect" | "test-gap" | "docs";
   suggested_fix?: string;
   extra_real?: boolean | null;
   beyond_diff?: boolean | null;
@@ -79,8 +82,25 @@ const VERDICT_WORDS: Record<string, string> = { findings: "Findings", "considere
 const words = (slug: string) => slug.replace(/-/g, " ");
 /** Continuation lines of a list item, indented under it. */
 const indent = (text: string, by: number) => text.split("\n").map((line) => (line ? `${" ".repeat(by)}${line}` : "")).join("\n");
-/** Posted inline: actionable and on the diff. Everything else lives in the summary. */
-const inline = (r: ReportItem) => r.scope !== "out-of-diff" && r.tier !== "nit";
+/** The summary section a finding the change did not introduce, or that is not a defect, goes to (#200); none for the rest. */
+type Section = "pre-existing" | "test-gap" | "docs";
+const SECTIONS: ReadonlyArray<readonly [Section, string, string]> = [
+  ["pre-existing", "Pre-existing defects", "pre-existing defect"],
+  ["test-gap", "Test gaps", "test gap"],
+  ["docs", "Documentation", "documentation finding"],
+];
+const sectionOf = (r: ReportItem): Section | undefined =>
+  r.kind === "test-gap" || r.kind === "docs" ? r.kind : r.introduced === "pre-existing" ? "pre-existing" : undefined;
+/** Posted inline: an actionable defect the change introduced, on the diff. Everything else lives in the summary. */
+const inline = (r: ReportItem) => !sectionOf(r) && r.scope !== "out-of-diff" && r.tier !== "nit";
+/** A list item with its evidence and fix as paragraphs of their own. */
+const summaryItem = (r: ReportItem) => [
+  // blank lines keep headline, evidence and fix separate paragraphs of the list item
+  headline(r),
+  "",
+  indent(visibleEvidence(r.evidence), 2),
+  ...(r.suggested_fix ? ["", indent(`**Suggested fix:** ${r.suggested_fix}`, 2)] : []),
+];
 const headline = (r: ReportItem) => `- ${LABEL[r.tier]} — \`${r.file}:${r.line}\`: ${r.title}`;
 const details = (summary: string, body: string[]) => ["<details>", `<summary>${summary}</summary>`, "", ...body, "", "</details>", ""];
 
@@ -100,12 +120,14 @@ export function renderWalkthrough(
   scope?: ReviewScope,
   inlinePosted = true,
 ): string {
-  const all = [...v.report].sort(byTier);
+  const sorted = [...v.report].sort(byTier);
   // each finding appears in one section only
+  const all = sorted.filter((r) => !sectionOf(r));
   const outOfDiff = all.filter((r) => r.scope === "out-of-diff");
   const nits = all.filter((r) => r.scope !== "out-of-diff" && r.tier === "nit");
   const actionable = all.filter(inline);
   const outsideActionable = outOfDiff.filter((r) => r.tier !== "nit").length;
+  const sectioned = SECTIONS.map(([section, heading]) => [heading, sorted.filter((r) => sectionOf(r) === section)] as const).filter(([, items]) => items.length > 0);
   const s: string[] = ["## 🐇 Leveret review", ""];
   if (scope) s.push(scopeLine(scope), "");
 
@@ -125,7 +147,7 @@ export function renderWalkthrough(
       .map(([tier, n]) => `${LABEL[tier]} (${n})`);
     const outside = outsideActionable > 0 ? ` (${outsideActionable} out of diff)` : "";
     s.push(`**${plural(counted.length, "actionable finding")}**${outside}: ${counts.join(" · ")}`, "");
-  } else s.push("✅ **No actionable findings.**", "");
+  } else s.push(sectioned.length ? "✅ **No actionable findings introduced by this change.**" : "✅ **No actionable findings.**", "");
 
   const ledger = renderResolutions(v.resolutions ?? []);
   if (ledger) s.push(ledger, "");
@@ -140,15 +162,8 @@ export function renderWalkthrough(
       ]),
     ]));
   }
-  if (nits.length > 0) {
-    s.push(...details(`Nits (${nits.length})`, nits.flatMap((r) => [
-      // blank lines keep headline, evidence and fix separate paragraphs of the list item
-      headline(r),
-      "",
-      indent(visibleEvidence(r.evidence), 2),
-      ...(r.suggested_fix ? ["", indent(`**Suggested fix:** ${r.suggested_fix}`, 2)] : []),
-    ])));
-  }
+  for (const [heading, items] of sectioned) s.push(...details(`${heading} (${items.length})`, items.flatMap(summaryItem)));
+  if (nits.length > 0) s.push(...details(`Nits (${nits.length})`, nits.flatMap(summaryItem)));
   if (scan.reminders.length > 0) {
     s.push(...details(`Pre-existing reminders (${scan.reminders.length})`, [
       ...scan.reminders.map((f: Finding) => `- \`${f.file}:${f.line}\` (\`${f.engine}/${f.rule}\`) — ${f.message}`),
@@ -259,14 +274,17 @@ export function ackMessage(headSha: string, model: string): string {
 
 export function doneMessage(v: VerifyOutput): string {
   const counts = new Map<Tier, number>();
-  for (const r of v.report) counts.set(r.tier, (counts.get(r.tier) ?? 0) + 1);
-  const nits = counts.get("nit") ?? 0;
+  for (const r of v.report) if (!sectionOf(r)) counts.set(r.tier, (counts.get(r.tier) ?? 0) + 1);
   const tiers = (["critical", "major", "minor"] as Tier[])
     .filter((t) => counts.has(t))
     .map((t) => `${counts.get(t)} ${t}`)
     .join(", ");
-  if (!tiers) return `🐇 **Review complete** — no actionable findings${nits ? ` (${plural(nits, "nit")} in the summary)` : ""}.`;
-  return `🐇 **Review complete** — ${tiers}${nits ? ` (plus ${plural(nits, "nit")} in the summary)` : ""}.`;
+  const rest = [
+    ...(counts.get("nit") ? [plural(counts.get("nit")!, "nit")] : []),
+    ...SECTIONS.map(([section, , word]) => [v.report.filter((r) => sectionOf(r) === section).length, word] as const).filter(([n]) => n > 0).map(([n, word]) => plural(n, word)),
+  ].join(", ");
+  if (!tiers) return `🐇 **Review complete** — no actionable findings${rest ? ` (${rest} in the summary)` : ""}.`;
+  return `🐇 **Review complete** — ${tiers}${rest ? ` (plus ${rest} in the summary)` : ""}.`;
 }
 
 /** `mention` is the App's `@login`, when known, for the retry command. */

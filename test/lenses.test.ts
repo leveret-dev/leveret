@@ -325,8 +325,15 @@ describe("probe and combine", () => {
       { location: "src/a.ts:9", title: "title cleanup/C1", cleanup: true, reach: "default", scenario: "scenario cleanup/C1", consequence: "consequence cleanup/C1", reasoning: "r", truth: "evidence cleanup/C1" },
     ] }]);
     expect(JSON.stringify(text)).not.toContain("security\"");
-    const row = (group: string, verdict = "unreachable") => ({ group, verdict, evidence: "e" });
+    // a member repeating a location adds no entry: the count of lenses is not evidence of impact (#200)
+    const c = probed("local-logic", "C2", { verdict: "confirmed" });
+    expect(JSON.parse(gateText([[a, c, b]], ["G1"]))[0].findings.map((item: { title: string }) => item.title)).toEqual(["title security/C1", "title cleanup/C1"]);
+    const row = (group: string, verdict = "unreachable") => ({ group, verdict, evidence: "e", ...(verdict === "unreachable" ? {} : { introduced: "change", kind: "defect", origin: "o" }) });
     expect(parseGate({ rows: [row("G1"), row("G2", "undemonstrated")] }, ["G1", "G2"])).toHaveLength(2);
+    // a reachable group needs where it came from, with the evidence, and what it is
+    for (const field of ["introduced", "kind", "origin"]) {
+      expect(() => parseGate({ rows: [{ ...row("G1", "undemonstrated"), [field]: undefined }] }, ["G1"])).toThrow(field);
+    }
     expect(() => parseGate({ rows: [row("G1", "demonstrated")] }, ["G1"])).toThrow("impact");
     expect(() => parseGate({ rows: [row("G1")] }, ["G1", "G2"])).toThrow("no row for G2");
     expect(() => parseGate({ rows: [row("G1"), row("G1")] }, ["G1"])).toThrow("duplicate row G1");
@@ -423,6 +430,22 @@ describe("probe and combine", () => {
     expect(repeated.report).toEqual([]);
     expect(repeated.verdicts).toEqual([{ id: "security/C1", grade: "priced-noise", reason: "repeats previous finding P1, still posted" }]);
     expect(repeated.withheld.disclosed).toBe(1);
+  });
+
+  it("carries the gate's origin and kind to the report, and cites the base line of a pre-existing defect", () => {
+    const hunks = new Map([["src/a.ts", [[1, 9]] as const]]);
+    const fresh = probed("security", "C1", { verdict: "confirmed" });
+    const old = probed("security", "C2", { verdict: "confirmed" }, { line: 5 });
+    const gate = new Map([
+      [fresh.id, { group: "G1", verdict: "demonstrated" as const, impact: "High" as const, evidence: "shown", introduced: "change" as const, kind: "defect" as const, origin: "src/a.ts:3 adds the call" }],
+      [old.id, { group: "G2", verdict: "demonstrated" as const, impact: "High" as const, evidence: "shown", introduced: "pre-existing" as const, kind: "test-gap" as const, origin: "base:src/a.ts:5" }],
+    ]);
+    const { report } = lensFindings([fresh, old], hunks, ["src/a.ts"], undefined, undefined, [], gate);
+    expect(report.map((item) => [item.id, item.introduced, item.kind])).toEqual([["security/C1", "change", "defect"], ["security/C2", "pre-existing", "test-gap"]]);
+    expect(report[0]!.evidence).not.toContain("Before this change");
+    expect(report[1]!.evidence).toContain("Consequence: shown\n\nBefore this change: base:src/a.ts:5\n\n");
+    // placement is the renderer's: nothing is withheld for its origin
+    expect(renderInline({ report, verdicts: [], coverage: { lenses: [], files: [] } }).map((comment) => comment.line)).toEqual([3]);
   });
 
   it("publishes a group of one problem once, under its first finding, with every location and source's lens", () => {
@@ -650,7 +673,7 @@ describe("lens summary", () => {
         if (phase.startsWith("lens-")) return { candidates: [], report: "r" };
         // the stale description sorts first; the two reports of the code make it one cause
         if (phase === "merge") return extra.submission!.parse({ groups: [{ findings: [1, 2, 3] }] });
-        if (phase.startsWith("gate-")) return extra.submission!.parse({ rows: gateIds(phase).map((group) => ({ group, verdict: "demonstrated", impact: "High", evidence: "e" })) });
+        if (phase.startsWith("gate-")) return extra.submission!.parse({ rows: gateIds(phase).map((group) => ({ group, verdict: "demonstrated", impact: "High", evidence: "e", introduced: "change", kind: "defect", origin: "o" })) });
         expect(extra.prompt).toContain('"file": "src/a.ts"');
         return extra.submission!.parse({ rows: [{ id: "C1", verdict: "confirmed", evidence: "e" }] });
       },
@@ -673,7 +696,7 @@ describe("lens summary", () => {
         if (phase === "lens-cleanup") return { candidates: [candidate("C1", { title: phase, line: 30 })], report: "r" };
         if (phase.startsWith("lens-")) return { candidates: [], report: "r" };
         if (phase === "merge") throw new Error("check crashed");
-        if (phase.startsWith("gate-")) return extra.submission!.parse({ rows: gateIds(phase).map((group) => ({ group, verdict: "demonstrated", impact: "High", evidence: "e" })) });
+        if (phase.startsWith("gate-")) return extra.submission!.parse({ rows: gateIds(phase).map((group) => ({ group, verdict: "demonstrated", impact: "High", evidence: "e", introduced: "change", kind: "defect", origin: "o" })) });
         return extra.submission!.parse({ rows: [{ id: "C1", verdict: "confirmed", evidence: "e" }, { id: "C2", verdict: "confirmed", evidence: "e" }] });
       },
       release: async () => {},
@@ -685,7 +708,7 @@ describe("lens summary", () => {
     expect(result.findings.report.map((item) => item.id)).toEqual(["concurrency/C1", "cleanup/C1"]);
     expect(result.coverage.find((row) => row.lens === "merge")!.outcome).toMatch(/^2 causes among 3 findings in 1 sessions, \d+s; codex\/a at high effort; 0 tokens; failed for 3 findings, grouped by location; withheld 1 as copies of a cause$/);
     expect(result.coverage.find((row) => row.lens === "gate")!.outcome).toMatch(/^2 causes in 1 sessions, \d+s; codex\/a at high effort; web on; 0 tokens; withheld 0 not reachable; 0 without a demonstrated consequence, in the summary$/);
-    expect(result.gate).toEqual([{ findings: ["concurrency/C1", "security/C1"], verdict: "demonstrated", impact: "High", evidence: "e" }, { findings: ["cleanup/C1"], verdict: "demonstrated", impact: "High", evidence: "e" }]);
+    expect(result.gate).toEqual([{ findings: ["concurrency/C1", "security/C1"], verdict: "demonstrated", impact: "High", evidence: "e", introduced: "change", kind: "defect", origin: "o" }, { findings: ["cleanup/C1"], verdict: "demonstrated", impact: "High", evidence: "e", introduced: "change", kind: "defect", origin: "o" }]);
   });
 });
 
@@ -743,7 +766,7 @@ describe("re-review of a later push", () => {
           return extra.submission!.parse({ candidates: [candidate("C1"), candidate("C2", { line: 4 })], report: "r", previous: [{ id: "P1", verdict: "not fixed", evidence: "still <=" }] });
         }
         if (phase.startsWith("lens-")) return extra.submission!.parse({ candidates: [], report: "r" });
-        if (phase.startsWith("gate-")) return extra.submission!.parse({ rows: gateIds(phase).map((group) => ({ group, verdict: "demonstrated", impact: "High", evidence: "e" })) });
+        if (phase.startsWith("gate-")) return extra.submission!.parse({ rows: gateIds(phase).map((group) => ({ group, verdict: "demonstrated", impact: "High", evidence: "e", introduced: "change", kind: "defect", origin: "o" })) });
         if (phase === "merge") return extra.submission!.parse({ groups: [] });
         probedPhases.push(phase);
         return extra.submission!.parse({ rows: [

@@ -423,8 +423,17 @@ const gateRowSchema = z.object({
   evidence: text,
   /** Only where the gate corrects the group head's. */
   reach: reach.optional(),
+  /** GATE.md "3. Origin and kind": whether the change's diff introduces or newly exposes the defect, or the base already had it. */
+  introduced: z.enum(["change", "pre-existing"]).optional(),
+  kind: z.enum(["defect", "test-gap", "docs"]).optional(),
+  /** The diff hunk or the base-branch line that shows `introduced`. */
+  origin: text.optional(),
 }).strict().superRefine((row, ctx) => {
   if (row.verdict === "demonstrated" && !row.impact) ctx.addIssue({ code: "custom", path: ["impact"], message: "demonstrated rows need an impact" });
+  // an unreachable group is withheld, so where it came from decides nothing
+  if (row.verdict !== "unreachable") {
+    for (const field of ["introduced", "kind", "origin"] as const) if (!row[field]) ctx.addIssue({ code: "custom", path: [field], message: `${row.verdict} rows need ${field}` });
+  }
 });
 export const gateSchema = z.object({ rows: z.array(gateRowSchema) }).strict();
 export type GateRow = z.infer<typeof gateRowSchema>;
@@ -442,11 +451,15 @@ export function parseGate(value: unknown, groups: readonly string[]): GateRow[] 
   return rows;
 }
 
-/** What a gate session gets of its groups: every member's location, claim, the lens's reasoning and the truth stage's evidence. */
+/**
+ * What a gate session gets of its groups: per location, the first member's claim, the lens's reasoning and the truth
+ * stage's evidence. Members repeating a location are left out: how many lenses saw a cause is not evidence of its
+ * impact, and twelve copies of one claim pushed the gate's ratings up (#200).
+ */
 export function gateText(groups: ReadonlyArray<readonly Probed[]>, ids: readonly string[]): string {
   return JSON.stringify(groups.map((group, index) => ({
     group: ids[index],
-    findings: group.map((item) => ({
+    findings: group.filter((item, position) => group.findIndex((other) => at(other) === at(item)) === position).map((item) => ({
       location: at(item),
       title: item.title,
       ...(item.row.verdict === "cleanup" ? { cleanup: true } : {}),
@@ -685,11 +698,14 @@ export function lensFindings(
         row.evidence,
         ...(split ? [] : [`Scenario: ${candidate.scenario}`]),
         `${shown(group) ? "Consequence" : "Consequence not demonstrated"}: ${verdict.evidence}`,
+        ...(verdict.introduced === "pre-existing" ? [`Before this change: ${verdict.origin}`] : []),
         ...(elsewhere.length ? [`Also at: ${elsewhere.map((location) => `\`${location}\``).join(", ")}.`] : []),
         `Reach: ${reachOf(group)}. Lenses: ${lenses.join(", ")}.`,
       ].join("\n\n"),
       evidence_ids: [] as string[],
       lenses,
+      // where the review places it (render.ts): only a defect the change introduced goes inline
+      ...(verdict.introduced ? { introduced: verdict.introduced, kind: verdict.kind } : {}),
     };
   });
   const joined = new Map(passed.flatMap((group) => group.slice(1).map((item) => [item.id, group[0]!.id] as const)));
