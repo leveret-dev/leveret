@@ -7,8 +7,8 @@ reach while another's supplies the consequence.
 
 ## Input
 
-The review brief and your groups, named in your task. Each member carries its location, title, scenario, the lens
-reviewer's consequence and reasoning, and `truth`: the evidence that showed it true. A member marked `cleanup`
+The review brief and your groups, named in your task. A group lists each of its locations once, with the title,
+scenario, the lens reviewer's consequence and reasoning, and `truth`: the evidence that showed it true. A member marked `cleanup`
 claims unused, duplicated, superseded or over-built code rather than wrong behaviour. When people have replied in
 Leveret's threads on this pull request, your task lists those replies with the finding each answers.
 
