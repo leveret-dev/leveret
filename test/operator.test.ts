@@ -2495,6 +2495,10 @@ it("renders usage totals, costs, unpriced models, compactions, not-reported fiel
     cost: { min: 0.0042, max: 0.0042 },
     tier: "standard",
   });
+  // A second merge session whose harness reported no counts
+  const merge = finished.stages.flatMap((stage: { steps: Array<{ id: string; usage: unknown[]; totals: { sessions: number; unreported: number } }> }) => stage.steps).find((step: { id: string }) => step.id === "merge");
+  merge.usage.push({ harness: "codex", models: [{ model: "gpt-6.2-sol", input: 0, cacheRead: 0, cacheWrite: 0, output: 0 }], unreported: true });
+  merge.totals = { ...merge.totals, sessions: merge.totals.sessions + 1, unreported: 1 };
   const script = /<script nonce="[^"]+">([\s\S]*)<\/script>/.exec(operatorPage("fixture"))![1]!;
   const dom = createFakeDom();
 
@@ -2579,12 +2583,12 @@ it("renders usage totals, costs, unpriced models, compactions, not-reported fiel
 
   // Step inspector: lens-contracts (compaction count + token size at compaction)
   dom.walk(graph).find((el) => el.tag === "button" && el.dataset.nodeId === "step:lens-contracts")!.click();
-  expect(factValue("Compactions")).toEqual([`1 (${n(612400)})`]);
+  expect(factValue("Compactions")).toEqual([`1 (at ${n(612400)} tokens)`]);
 
   // Step inspector: lens-tests (absent compactions, weeklyQuota, contextWindow, peakContext, reasoning -> "not reported"; range cost)
   testsNode.click();
   expect(factValue("Compactions")).toEqual(["not reported"]);
-  expect(factValue("Weekly quota")).toEqual(["not reported"]);
+  expect(factValue("Weekly quota")).toEqual([]);
   expect(factValue("Context window")).toEqual(["not reported"]);
   expect(factValue("Peak context")).toEqual(["not reported"]);
   expect(factValue("Context tier")).toEqual(["not reported"]);
@@ -2595,7 +2599,9 @@ it("renders usage totals, costs, unpriced models, compactions, not-reported fiel
 
   // Step inspector: merge (unpriced model)
   mergeNode.click();
-  expect(factValue("Estimated cost")).toEqual(["unpriced"]);
-  expect(factValue("Context tier")).toEqual(["not reported"]);
-  expect(factValue("Context window")).toEqual(["not reported"]);
+  expect(factValue("Estimated cost")).toEqual(["unpriced", "unpriced", "not reported"]);
+  expect(factValue("Usage not reported")).toEqual(["1 session"]);
+  expect(factValue("Context tier")).toEqual(["unpriced", "not reported"]);
+  expect(factValue("Context window")).toEqual(["not reported", "not reported"]);
+  expect(factValue("Uncached input")).toContain("not reported");
 });

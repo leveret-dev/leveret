@@ -171,7 +171,7 @@ function priced(step: Step, prices: PriceTable): StepView {
   if (!step.usage?.length) return step as StepView;
   const usage = step.usage.map((session) => ({
     ...session,
-    models: session.models.map((tokens): ModelTokensView => ({ ...tokens, ...modelCost(tokens, prices) })),
+    models: session.unreported ? session.models : session.models.map((tokens): ModelTokensView => ({ ...tokens, ...modelCost(tokens, prices) })),
   }));
   return { ...step, usage, totals: step.usage.reduce((sum, session) => addSession(sum, session, prices), emptyTotals()) };
 }

@@ -46,13 +46,13 @@ const item = z.object({
 }).strict();
 const details = z.array(z.object({ title: z.string().max(160), items: z.array(item).max(MAX_ITEMS) }).strict()).max(MAX_DETAILS);
 const route = z.object({ harness: z.string().max(40), model: z.string().max(160).optional(), effort: z.string().max(20).optional(), effectiveEffort: z.string().max(20).optional() }).strict();
-const share = z.number().min(0).max(100);
+const share = z.number().min(0).max(1);
 const modelTokens = z.object({
   model: z.string().max(160), input: count, cacheRead: count, cacheWrite: count, output: count, reasoning: count.optional(),
   contextWindow: count.optional(), peakContext: count.optional(),
 }).strict();
 const sessionUsage = z.object({
-  harness: z.string().max(40), account: z.string().max(160).optional(), models: z.array(modelTokens).max(MAX_MODELS),
+  harness: z.string().max(40), account: z.string().max(160).optional(), models: z.array(modelTokens).max(MAX_MODELS), unreported: z.literal(true).optional(),
   compactions: z.array(count).max(MAX_COMPACTIONS).optional(), weeklyQuota: z.object({ start: share, end: share }).strict().optional(),
 }).strict();
 const stageReport = z.object({ state: state.optional(), counts: counts.optional(), note: note.optional(), startedAt: time.optional(), finishedAt: time.optional(), details: details.optional() }).strict();

@@ -659,43 +659,50 @@ the dashboard renders notes as text.
 
 #### Usage and cost
 
-Each session step carries its usage, one entry per session and, within it, per model: uncached
-input, cache read, cache write and output tokens (reasoning, when the harness reports it, is part
-of output), the context window it ran with and the largest prompt one model call sent. A session
-also carries the context size before each compaction and, for an account with a weekly quota,
-the share of that quota used when the session first and last reported it. What each harness
-reports:
+Each session step records its usage per session and, within each session, per model: uncached
+input, cache read, cache write and output tokens (output includes reasoning when the harness
+reports it). Where the harness reports them, each model entry also records the context window
+and the peak context: the largest prompt (uncached input, cache read and cache write) a single
+model call sent. Each session also records the context size before each compaction and, for an
+account with a weekly quota, the quota share when the session first and last reported it. What
+each harness reports:
 
-| Harness | Context window | Largest prompt | Compactions | Weekly quota |
+| Harness | Context window | Peak context | Compactions | Weekly quota |
 | --- | --- | --- | --- | --- |
 | Claude Code | yes | yes | yes | subscription logins |
 | Codex | no | no | no | no |
 | Grok Build | no | no | no | no |
 | Antigravity | when it sends ACP `usage_update` | when it sends ACP `usage_update` | no | no |
 
-A value a harness does not report shows as not reported, never as zero.
+A value a harness does not report shows as not reported, never as zero. A session whose harness
+ended without reporting its token counts shows them as not reported, and totals count it apart.
 
-The App prices each model's tokens from the price table: the shipped one in `src/app/prices.ts`,
-read from each provider's official pricing page on the date in `PRICES_AS_OF`, with the
-configuration file's `prices` over it, one entry per model. An entry gives USD per million tokens
-for input, cache read, cache write and output, and optionally `longContext`: the prices a model
-call pays when its prompt (input, cache read and cache write) is above `above` tokens. Prices
-are read from the configuration file only, never fetched, and usage is never sent anywhere.
+The App prices each model's tokens from the shipped price table in `src/app/prices.ts` (read
+from each provider's official pricing page on the date in `PRICES_AS_OF`), overridden per model
+by `prices` in the configuration file. Each entry gives USD per million tokens for uncached
+input (`input`), cache read, cache write and output, plus an optional `longContext` block for
+calls whose prompt (uncached input, cache read and cache write) exceeds `above` tokens. Prices
+come only from the shipped table and the configuration file: they are never fetched, and usage
+is never sent anywhere. A model is looked up by its name, then by its name without a trailing
+date or bracketed suffix.
 
-- **Context tier.** A session whose largest prompt passed the threshold is priced at the
-  long-context prices for all its tokens, which can overstate the cost when only some calls passed
-  it. When no largest prompt is reported, a context window within the threshold prices it at the
-  standard prices; otherwise the estimate is the range between the two tiers.
-- **Unpriced models.** A model the table does not name, such as `harness default (...)`, shows
-  its tokens and no cost; the totals name it.
+- **Context tier.** For a model with `longContext` prices, a peak context at or below `above`,
+  or with no peak context reported a context window at or below `above`, uses the standard
+  prices. Otherwise the estimate is the range from the standard to the long-context prices: a
+  peak context above `above` shows that some calls crossed the threshold, not which.
+- **Unpriced models.** A model missing from the price table, such as `harness default (...)`,
+  shows its tokens and `unpriced` instead of a cost; step, stage and review totals list the
+  unpriced model names.
 - **Totals.** Each step, each stage and the whole review carry the sum of their sessions'
   tokens and cost.
-- **Weekly quota.** For each account whose sessions report one, the review shows the share from
-  the lowest first report to the highest last report. Other use of the same account in that time
-  counts too.
+- **Weekly quota.** For each account whose sessions report one, the review shows the change in
+  percentage points (`pp`) from the lowest starting share to the highest ending share, for
+  example `1.2 pp (62.1% → 63.3%)`. A session whose share drops has entered a new quota week,
+  and counts from its first reading in that week. Other use of the same account during the
+  review counts too.
 
-The App prices usage when the dashboard asks, at the table as it stands then, so a finished
-review's estimate follows a later change to the table.
+The App calculates costs when the dashboard loads a review, using the price table it has
+loaded, so a reloaded change to `prices` also updates the estimates of finished reviews.
 
 A stage can also carry details: lists of what it did, item by item, each with a state
 (chosen, skipped, done, failed, posted, updated, withheld or kept), a note, a duration and

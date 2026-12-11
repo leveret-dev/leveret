@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { posix } from "node:path";
 import { createInterface } from "node:readline";
 import { HARNESS_SETTINGS_DIR } from "./harness-env.js";
-import { addUsage, appendTail, exitMessage, graceKill, isRateLimitError, localLauncher, toml, ZERO_USAGE, type Harness, type HarnessEvent, type HarnessOpenOptions, type HarnessSession, type ProcessLauncher, type Usage } from "./harness.js";
+import { addUsage, appendTail, exitMessage, graceKill, isRateLimitError, localLauncher, toml, UNREPORTED_USAGE, type Harness, type HarnessEvent, type HarnessOpenOptions, type HarnessSession, type ProcessLauncher, type Usage } from "./harness.js";
 
 /** The name of Leveret's MCP server in Grok's config; its tools are `leveret__<tool>`. */
 const MCP_SERVER = "leveret";
@@ -197,8 +197,7 @@ export class GrokHarness implements Harness {
         running.delete(kill);
       }
 
-      if (usage && model) usage.model = model;
-      const turnUsage = usage ?? { ...ZERO_USAGE, ...(model ? { model } : {}) };
+      const turnUsage: Usage = { ...usage ?? UNREPORTED_USAGE, ...(model ? { reportedModel: model } : {}) };
       const providerError = errors.join("\n");
       const rateLimited = providerError ? isRateLimitError(providerError) : isRateLimitError(stderr);
       if (stopped && !rateLimited) {
@@ -208,7 +207,7 @@ export class GrokHarness implements Harness {
       if (exit.error) errors.push(exit.error.message);
       else if (exit.code !== 0) errors.push(exitMessage("grok", exit.code, exit.signal));
       if (errors.length === 0 && usage) {
-        yield { type: "terminal", status: "completed", usage };
+        yield { type: "terminal", status: "completed", usage: turnUsage };
         return;
       }
       // A run that fails, is cancelled or is stopped by a hook writes no result line.
@@ -233,7 +232,10 @@ export class GrokHarness implements Harness {
           return;
         }
         for await (const event of run(options.reminder.prompt, ["--resume", session], signal)) {
-          yield event.type === "terminal" ? { ...event, usage: { ...first.usage, ...event.usage, ...addUsage(first.usage, event.usage) } } : event;
+          yield event.type === "terminal" ? { ...event, usage: {
+            ...first.usage, ...event.usage, ...addUsage(first.usage, event.usage),
+            ...(first.usage.unreported || event.usage.unreported ? { unreported: true } : {}),
+          } } : event;
         }
       },
       async close() {

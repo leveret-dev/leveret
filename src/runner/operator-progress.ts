@@ -44,7 +44,8 @@ export interface ModelTokens { model: string; input: number; cacheRead: number; 
  * share of its account's weekly quota (0 to 1) as it first and last reported it; each unset when the harness does not
  * report it.
  */
-export interface SessionUsage { harness: string; account?: string; models: ModelTokens[]; compactions?: number[]; weeklyQuota?: { start: number; end: number } }
+/** One session's usage; `unreported` when its harness reported no counts, which then read zero. */
+export interface SessionUsage { harness: string; account?: string; models: ModelTokens[]; unreported?: true; compactions?: number[]; weeklyQuota?: { start: number; end: number } }
 /** At most this many sessions a step's usage lists, models a session and compactions a session. */
 export const MAX_USAGE_SESSIONS = 100;
 export const MAX_MODELS = 10;

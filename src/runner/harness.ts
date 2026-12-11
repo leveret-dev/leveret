@@ -15,8 +15,10 @@ export interface ModelUsage extends Counts { model: string; contextWindow?: numb
  * does not report it.
  */
 export interface Usage extends Counts {
-  /** The model that served the turn, as the harness names it. */
-  model?: string;
+  /** The model that served the turn, as the harness names it: the ledger's `model` stays the route's. */
+  reportedModel?: string;
+  /** The harness ended the turn without reporting its counts, which then read zero. */
+  unreported?: true;
   /** The counts per model, when the harness splits them (Claude Code's subagents and internal calls). */
   models?: ModelUsage[];
   contextWindow?: number;
@@ -29,6 +31,8 @@ export interface Usage extends Counts {
 }
 
 export const ZERO_USAGE: Readonly<Usage> = { input: 0, cachedInput: 0, cacheWrite: 0, output: 0, reasoning: 0 };
+/** A turn's usage when its harness reported none. */
+export const UNREPORTED_USAGE: Readonly<Usage> = { ...ZERO_USAGE, unreported: true };
 
 /** Sums two usages' counts, counting an absent cache-write or reasoning count as zero. */
 export function addUsage(a: Counts, b: Counts): Counts {

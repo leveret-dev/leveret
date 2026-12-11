@@ -99,8 +99,7 @@ interface Seen { peaks: Map<string, number>; compactions: number[]; quota?: { st
  */
 export function claudeResultUsage(result: ResultMessage, seen: Seen = { peaks: new Map(), compactions: [] }): Usage {
   const entries = Object.entries(result.modelUsage ?? {});
-  const facts = { compactions: seen.compactions, ...(seen.quota ? { weeklyQuota: seen.quota } : {}) };
-  if (entries.length === 0) return { ...apiUsage(result.usage ?? {}), ...facts };
+  if (entries.length === 0) return { ...apiUsage(result.usage ?? {}), ...facts(seen) };
   const models: ModelCounts[] = entries.map(([model, m]) => ({
     model,
     input: m.inputTokens,
@@ -108,12 +107,24 @@ export function claudeResultUsage(result: ResultMessage, seen: Seen = { peaks: n
     cacheWrite: m.cacheCreationInputTokens,
     output: m.outputTokens,
     ...(m.thinkingTokens !== undefined ? { reasoning: m.thinkingTokens } : {}),
-    ...(m.contextWindow ? { contextWindow: m.contextWindow } : {}),
+    ...(Number.isSafeInteger(m.contextWindow) && m.contextWindow! > 0 ? { contextWindow: m.contextWindow } : {}),
     ...(seen.peaks.has(model) ? { peakContext: seen.peaks.get(model) } : {}),
   }));
-  const sum = models.reduce<Counts>((total, { input, cachedInput, cacheWrite, output, reasoning }) =>
-    addUsage(total, { input, cachedInput, cacheWrite, output, ...(reasoning !== undefined ? { reasoning } : {}) }), { ...ZERO });
-  return { ...sum, models, ...facts };
+  return { ...models.reduce<Counts>(addUsage, { ...ZERO }), models, ...facts(seen) };
+}
+
+const facts = (seen: Seen) => ({ compactions: seen.compactions, ...(seen.quota ? { weeklyQuota: seen.quota } : {}) });
+
+/** With no result, the API calls seen so far, per model with each one's largest prompt. */
+function callsUsage(calls: Iterable<{ model?: string; counts: Counts }>, seen: Seen): Usage {
+  const byModel = new Map<string, Counts>();
+  let sum: Counts = { ...ZERO };
+  for (const { model, counts } of calls) {
+    sum = addUsage(sum, counts);
+    if (model) byModel.set(model, addUsage(byModel.get(model) ?? { ...ZERO }, counts));
+  }
+  const models: ModelCounts[] = [...byModel].map(([model, counts]) => ({ model, ...counts, ...(seen.peaks.has(model) ? { peakContext: seen.peaks.get(model) } : {}) }));
+  return { ...sum, ...(models.length ? { models } : {}), ...facts(seen) };
 }
 
 function resultEvent(result: ResultMessage, aborted: boolean, seen: Seen, rateLimitRejected?: string): HarnessEvent {
@@ -169,7 +180,7 @@ export class ClaudeHarness implements Harness {
 
         const toolNames = new Map<string, string>();
         // Per API call, keyed by message id: streamed assistant messages repeat it once per content block.
-        const callUsage = new Map<string, Counts>();
+        const callUsage = new Map<string, { model?: string; counts: Counts }>();
         const seen: Seen = { peaks: new Map(), compactions: [] };
         let result: ResultMessage | undefined;
         let rateLimitRejected: string | undefined;
@@ -183,7 +194,7 @@ export class ClaudeHarness implements Harness {
             if (message.type === "assistant") {
               if (message.message?.usage) {
                 const call = apiUsage(message.message.usage);
-                callUsage.set(message.message.id, call);
+                callUsage.set(message.message.id, { model: message.message.model, counts: call });
                 const model = message.message.model;
                 const prompt = call.input + call.cachedInput + (call.cacheWrite ?? 0);
                 if (model && prompt > (seen.peaks.get(model) ?? 0)) seen.peaks.set(model, prompt);
@@ -205,14 +216,17 @@ export class ClaudeHarness implements Harness {
               }
             } else if (message.type === "rate_limit_event") {
               const utilization = message.rate_limit_info?.unifiedWindows?.seven_day?.utilization;
-              if (typeof utilization === "number" && Number.isFinite(utilization)) seen.quota = { start: seen.quota?.start ?? utilization, end: utilization };
+              // A drop is a new quota week: the share counts from its first reading.
+              if (typeof utilization === "number" && utilization >= 0 && utilization <= 1) {
+                seen.quota = { start: seen.quota && utilization >= seen.quota.end ? seen.quota.start : utilization, end: utilization };
+              }
               if (message.rate_limit_info?.status === "rejected") {
                 const kind = message.rate_limit_info.rateLimitType;
                 rateLimitRejected ??= `Claude API rate limit rejected${kind ? ` (${kind})` : ""}`;
               }
             } else if (message.type === "system" && message.subtype === "compact_boundary") {
               const tokens = message.compact_metadata?.pre_tokens;
-              if (typeof tokens === "number" && seen.compactions.length < 100) seen.compactions.push(tokens);
+              if (Number.isSafeInteger(tokens) && Number(tokens) >= 0 && seen.compactions.length < 100) seen.compactions.push(Number(tokens));
             } else if (message.type === "result") {
               result = message;
             }
@@ -232,7 +246,7 @@ export class ClaudeHarness implements Harness {
           return;
         }
         // No result arrives on abort or crash, so usage falls back to the API calls seen so far.
-        const usage: Usage = { ...[...callUsage.values()].reduce(addUsage, { ...ZERO }), compactions: seen.compactions, ...(seen.quota ? { weeklyQuota: seen.quota } : {}) };
+        const usage = callsUsage(callUsage.values(), seen);
         const stderrRateLimited = isRateLimitError(stderr);
         if (rateLimitRejected || stderrRateLimited) {
           const failure = exit.error?.message ?? (exit.code !== 0 ? exitMessage("claude", exit.code, exit.signal) : undefined);

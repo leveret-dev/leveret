@@ -59,8 +59,8 @@ export const DEFAULT_PRICES: PriceTable = {
   "grok-4.5": price(2, 0.3, 2, 6, long(199_999, 4, 0.6, 4, 12)),
   "grok-4.3": price(1.25, 0.2, 1.25, 2.5, long(199_999, 2.5, 0.4, 2.5, 5)),
   // https://ai.google.dev/gemini-api/docs/pricing (now https://aistudio.google.com/docs/pricing), standard tier. Gemini
-  // charges no cache write until 2027-01-12, so a write is priced as input; output includes thinking. The Flash prices
-  // rise on 2027-01-01.
+  // has no separate cache-write price until 2027-01-12, so a write is priced as input; output includes thinking. The
+  // Flash prices rise on 2027-01-01.
   "gemini-4-neon": price(3, 0.15, 3, 15),
   "gemini-4-carbon": price(4, 0.2, 4, 20),
   "gemini-4-hydrogen": price(1.5, 0.075, 1.5, 7.5),
@@ -76,30 +76,38 @@ export type Tier = "standard" | "long" | "not reported";
 const at = (prices: Prices, t: ModelTokens): number =>
   (t.input * prices.input + t.cacheRead * prices.cacheRead + t.cacheWrite * prices.cacheWrite + t.output * prices.output) / 1e6;
 
+/** A model's price: under its own name, else without a date or bracketed suffix (`claude-haiku-4-5-20251001`, `x[1m]`). */
+export function modelPrice(model: string, table: PriceTable): ModelPrice | undefined {
+  for (const name of [model, model.replace(/\[[^\]]*\]$/, "").replace(/-\d{8}$/, "")]) {
+    if (Object.hasOwn(table, name)) return table[name];
+  }
+  return undefined;
+}
+
 /**
- * One model's tokens at its price. The long-context prices apply when its largest prompt was above the threshold; with
- * no largest prompt reported, a window within the threshold rules them out, and otherwise the cost is the range
- * between the two tiers. Every call is priced at the tier of the largest: an estimate above the true cost when only
- * some calls passed the threshold.
+ * One model's tokens at its price. A largest prompt within the threshold, or with none reported a window within it,
+ * means the standard prices. Otherwise the cost is the range between the two tiers: a largest prompt above it says
+ * only that some calls paid the long-context prices.
  */
 export function modelCost(tokens: ModelTokens, table: PriceTable): { cost: Cost; tier: Tier } | undefined {
-  const prices = table[tokens.model];
+  const prices = modelPrice(tokens.model, table);
   if (!prices) return undefined;
   const standard = at(prices, tokens);
   const { longContext } = prices;
   if (!longContext) return { cost: { min: standard, max: standard }, tier: "standard" };
   const reach = tokens.peakContext ?? (tokens.contextWindow !== undefined && tokens.contextWindow <= longContext.above ? tokens.contextWindow : undefined);
   if (reach === undefined) return { cost: { min: standard, max: at(longContext, tokens) }, tier: "not reported" };
-  if (reach > longContext.above) {
-    const cost = at(longContext, tokens);
-    return { cost: { min: cost, max: cost }, tier: "long" };
-  }
+  if (reach > longContext.above) return { cost: { min: standard, max: at(longContext, tokens) }, tier: "long" };
   return { cost: { min: standard, max: standard }, tier: "standard" };
 }
 
-/** Tokens and their estimated cost, summed over sessions; the models without a price are named, their tokens counted. */
+/**
+ * Tokens and their estimated cost, summed over sessions; the models without a price are named, their tokens counted,
+ * and the sessions whose harness reported no counts are counted apart.
+ */
 export interface UsageTotals {
   sessions: number;
+  unreported: number;
   input: number;
   cacheRead: number;
   cacheWrite: number;
@@ -109,11 +117,15 @@ export interface UsageTotals {
   unpriced: string[];
 }
 
-export const emptyTotals = (): UsageTotals => ({ sessions: 0, input: 0, cacheRead: 0, cacheWrite: 0, output: 0, reasoning: 0, cost: { min: 0, max: 0 }, unpriced: [] });
+export const emptyTotals = (): UsageTotals => ({ sessions: 0, unreported: 0, input: 0, cacheRead: 0, cacheWrite: 0, output: 0, reasoning: 0, cost: { min: 0, max: 0 }, unpriced: [] });
 
 /** Adds one session's tokens and cost to `totals`. */
 export function addSession(totals: UsageTotals, session: SessionUsage, table: PriceTable): UsageTotals {
   totals.sessions++;
+  if (session.unreported) {
+    totals.unreported++;
+    return totals;
+  }
   for (const tokens of session.models) {
     totals.input += tokens.input;
     totals.cacheRead += tokens.cacheRead;
@@ -134,6 +146,7 @@ export function addSession(totals: UsageTotals, session: SessionUsage, table: Pr
 /** Sums totals already made. */
 export function addTotals(totals: UsageTotals, more: UsageTotals): UsageTotals {
   totals.sessions += more.sessions;
+  totals.unreported += more.unreported;
   totals.input += more.input;
   totals.cacheRead += more.cacheRead;
   totals.cacheWrite += more.cacheWrite;

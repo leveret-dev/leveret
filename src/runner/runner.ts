@@ -142,7 +142,7 @@ import {
   type DiscoveryMode,
   type SpecializedDiscoveryResult,
 } from "./discovery-legs.js";
-import { addUsage, HARNESS_IDS, ZERO_USAGE, type Counts, type Harness, type HarnessEvent, type ProcessLauncher, type Usage } from "./harness.js";
+import { addUsage, HARNESS_IDS, UNREPORTED_USAGE, ZERO_USAGE, type Counts, type Harness, type HarnessEvent, type ProcessLauncher, type Usage } from "./harness.js";
 import { DEFAULT_HARNESS, EFFORT_LEVELS, type Effort, harnessEffort, modelLabel, HARNESS_LOGIN_VARS, HARNESS_PROVIDER_HOSTS, HARNESS_SETTINGS_DIR, harnessEnv, harnessTelemetry } from "./harness-env.js";
 import { ClaudeHarness } from "./harness-claude.js";
 import { CodexHarness, refreshCodexLogin } from "./harness-codex.js";
@@ -338,7 +338,8 @@ export function sessionUsage(item: PhaseUsage): SessionUsage {
     ...(item.account ? { account: item.account } : {}),
     models: item.models?.length
       ? item.models.map((entry) => ({ model: entry.model, ...tokens(entry), ...reported(entry) }))
-      : [{ model: item.model, ...tokens(item), ...reported(item) }],
+      : [{ model: item.reportedModel ?? item.model, ...tokens(item), ...reported(item) }],
+    ...(item.unreported ? { unreported: true } : {}),
     ...(item.compactions ? { compactions: item.compactions } : {}),
     ...(item.weeklyQuota ? { weeklyQuota: item.weeklyQuota } : {}),
   };
@@ -1114,7 +1115,7 @@ export async function runPhase(options: RunPhaseOptions): Promise<unknown> {
       await drainTerminal();
       await session?.close().catch(() => {});
       await mcp.close();
-      const usage: Usage = terminal?.usage ?? { ...ZERO_USAGE };
+      const usage: Usage = terminal?.usage ?? { ...UNREPORTED_USAGE };
       const status = terminal?.status ?? "missing";
       options.usage.push({ phase: options.phase, attempt, harness: route.harness, model, effort: route.effort, effectiveEffort, status, ...served, ...usage });
       await options.audit?.record("provider", "response_metadata", {
@@ -2463,7 +2464,8 @@ export async function runReview(options: ReviewOptions): Promise<void> {
       tools: toolMetricsSummary(metrics),
       tool_calls: metrics,
       harness_tools: harnessTools,
-      usage: { ...usageSummary(usage), attempts: usage },
+      // The run output keeps each attempt's counts; what else its harness reported goes to the operator dashboard only.
+      usage: { ...usageSummary(usage), attempts: usage.map(({ reportedModel, unreported, models, contextWindow, peakContext, compactions, weeklyQuota, ...attempt }) => attempt) },
       cache: cacheRun,
       timings: {
         preparation_ms: preparationDurationMs,

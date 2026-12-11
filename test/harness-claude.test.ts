@@ -184,6 +184,26 @@ ${emit(
     } });
   });
 
+  it("splits the calls of a turn without a result per model, each with its largest prompt, and restarts the quota share at a new week", async () => {
+    const call = (id: string, model: string, input: number, output: number) =>
+      ({ type: "assistant", message: { id, model, role: "assistant", content: [], usage: { input_tokens: input, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, output_tokens: output } } });
+    const quota = (utilization: number) => ({ type: "rate_limit_event", rate_limit_info: { status: "allowed", unifiedWindows: { seven_day: { utilization } } } });
+    const fake = fakeClaude(`${emit(
+      quota(0.99), call("m1", "claude-opus-5-5", 10, 30), quota(0.01), call("m2", "claude-haiku-5-5", 1000000, 1000000), quota(0.02),
+      { type: "system", subtype: "compact_boundary", compact_metadata: { pre_tokens: 1.5 } },
+    )}\nprocess.exitCode = 1;`);
+    const events = await collect((await new ClaudeHarness(fake.command).open(open)).runTurn("x", new AbortController().signal));
+    expect(events.at(-1)).toMatchObject({ type: "terminal", status: "failed", usage: {
+      input: 1000010, cachedInput: 0, cacheWrite: 0, output: 1000030,
+      models: [
+        { model: "claude-opus-5-5", input: 10, cachedInput: 0, cacheWrite: 0, output: 30, peakContext: 10 },
+        { model: "claude-haiku-5-5", input: 1000000, cachedInput: 0, cacheWrite: 0, output: 1000000, peakContext: 1000000 },
+      ],
+      compactions: [],
+      weeklyQuota: { start: 0.01, end: 0.02 },
+    } });
+  });
+
   it("falls back to the result's usage when modelUsage is empty, and reports error results as failed", async () => {
     const fake = fakeClaude(`${emit({
       type: "result", subtype: "error_max_turns", is_error: true, errors: ["too many turns"],

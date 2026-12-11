@@ -12,9 +12,15 @@ describe("modelCost", () => {
     expect(modelCost({ model: "flat", ...tokens }, table)).toEqual({ cost: { min: 32.2, max: 32.2 }, tier: "standard" });
   });
 
-  it("uses the long-context prices only when the largest prompt passed the threshold", () => {
+  it("prices a largest prompt within the threshold at the standard prices, and one above it as the range up to the long-context prices", () => {
     expect(modelCost({ model: "tiered", ...tokens, peakContext: 100_000 }, table)).toEqual({ cost: { min: 8.1, max: 8.1 }, tier: "standard" });
-    expect(modelCost({ model: "tiered", ...tokens, peakContext: 100_001 }, table)).toEqual({ cost: { min: 16.2, max: 16.2 }, tier: "long" });
+    expect(modelCost({ model: "tiered", ...tokens, peakContext: 100_001 }, table)).toEqual({ cost: { min: 8.1, max: 16.2 }, tier: "long" });
+  });
+
+  it("finds a dated or suffixed model name under its plain name, and never an inherited property", () => {
+    expect(modelCost({ model: "flat-20251001", ...tokens }, table)?.cost).toEqual({ min: 32.2, max: 32.2 });
+    expect(modelCost({ model: "flat[1m]", ...tokens }, table)?.cost).toEqual({ min: 32.2, max: 32.2 });
+    for (const model of ["constructor", "toString", "__proto__"]) expect(modelCost({ model, ...tokens }, table)).toBeUndefined();
   });
 
   it("rules the long tier out by a window within the threshold, and otherwise gives both tiers' range", () => {
@@ -41,8 +47,9 @@ describe("addSession", () => {
     const totals = emptyTotals();
     addSession(totals, { harness: "claude", models: [{ model: "flat", input: 10, cacheRead: 20, cacheWrite: 30, output: 40, reasoning: 5 }, { model: "mystery", input: 1, cacheRead: 0, cacheWrite: 0, output: 1 }] }, table);
     addSession(totals, { harness: "codex", models: [{ model: "mystery", input: 1, cacheRead: 0, cacheWrite: 0, output: 1 }] }, table);
+    addSession(totals, { harness: "codex", models: [{ model: "flat", input: 0, cacheRead: 0, cacheWrite: 0, output: 0 }], unreported: true }, table);
     expect(totals).toEqual({
-      sessions: 2, input: 12, cacheRead: 20, cacheWrite: 30, output: 42, reasoning: 5,
+      sessions: 3, unreported: 1, input: 12, cacheRead: 20, cacheWrite: 30, output: 42, reasoning: 5,
       cost: { min: (10 * 4 + 20 * 0.2 + 30 * 8 + 40 * 20) / 1e6, max: (10 * 4 + 20 * 0.2 + 30 * 8 + 40 * 20) / 1e6 },
       unpriced: ["mystery"],
     });
@@ -52,8 +59,8 @@ describe("addSession", () => {
 describe("quotaUse", () => {
   it("spans each account's lowest first share to its highest last share, and skips sessions that report none", () => {
     expect(quotaUse([
-      { harness: "claude", account: "max", models: [], weeklyQuota: { start: 0.72, end: 0.73 } },
       { harness: "claude", account: "max", models: [], weeklyQuota: { start: 0.73, end: 0.75 } },
+      { harness: "claude", account: "max", models: [], weeklyQuota: { start: 0.72, end: 0.73 } },
       { harness: "claude", models: [], weeklyQuota: { start: 0.1, end: 0.1 } },
       { harness: "codex", models: [] },
     ])).toEqual([{ account: "max", start: 0.72, end: 0.75 }, { account: "claude", start: 0.1, end: 0.1 }]);

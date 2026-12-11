@@ -163,7 +163,7 @@ process.exitCode = 1;
     for (const msg of ["HTTP 429 Too Many Requests: rate limit exceeded", "rate_limit_exceeded", "insufficient_quota"]) {
       const fake = fakeCodex(`out({ type: "turn.failed", error: { message: ${JSON.stringify(msg)} } });`);
       const events = await collect((await new CodexHarness(fake.command).open(open)).runTurn("x", new AbortController().signal));
-      expect(events, msg).toEqual([{ type: "terminal", status: "failed", error: msg, rateLimited: true, usage: { input: 0, cachedInput: 0, cacheWrite: 0, output: 0, reasoning: 0 } }]);
+      expect(events, msg).toEqual([{ type: "terminal", status: "failed", error: msg, rateLimited: true, usage: { input: 0, cachedInput: 0, cacheWrite: 0, output: 0, reasoning: 0, unreported: true } }]);
     }
     const unrelated = fakeCodex(`out({ type: "turn.failed", error: { message: "invalid API key" } }); process.stderr.write("Reading /work/test/rate-limit.test.ts\\n");`);
     const [terminal] = await collect((await new CodexHarness(unrelated.command).open(open)).runTurn("x", new AbortController().signal));
@@ -187,7 +187,7 @@ setInterval(() => {}, 1000);`);
   it("reports a clean exit without turn.completed as failed", async () => {
     const fake = fakeCodex("");
     const events = await collect((await new CodexHarness(fake.command).open(open)).runTurn("x", new AbortController().signal));
-    expect(events).toEqual([{ type: "terminal", status: "failed", error: "Codex ended without turn.completed", usage: { input: 0, cachedInput: 0, cacheWrite: 0, output: 0, reasoning: 0 } }]);
+    expect(events).toEqual([{ type: "terminal", status: "failed", error: "Codex ended without turn.completed", usage: { input: 0, cachedInput: 0, cacheWrite: 0, output: 0, reasoning: 0, unreported: true } }]);
   });
 
   it("reports a missing binary as failed", async () => {
@@ -212,7 +212,7 @@ setInterval(() => {}, 1000);
     }
     expect(events).toEqual([
       { type: "tool", name: "command_execution", status: "started" },
-      { type: "terminal", status: "interrupted", usage: { input: 0, cachedInput: 0, cacheWrite: 0, output: 0, reasoning: 0 } },
+      { type: "terminal", status: "interrupted", usage: { input: 0, cachedInput: 0, cacheWrite: 0, output: 0, reasoning: 0, unreported: true } },
     ]);
     expect(isAlive(fake.record().pid)).toBe(false);
   });

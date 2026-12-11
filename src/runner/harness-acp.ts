@@ -2,7 +2,7 @@ import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import { realpathSync } from "node:fs";
 import { posix } from "node:path";
 import { createInterface } from "node:readline";
-import { appendTail, exitMessage, graceKill, isRateLimitError, localLauncher, ZERO_USAGE, type Harness, type HarnessEvent, type HarnessOpenOptions, type HarnessSession, type ProcessLauncher, type Usage } from "./harness.js";
+import { appendTail, exitMessage, graceKill, isRateLimitError, localLauncher, UNREPORTED_USAGE, type Harness, type HarnessEvent, type HarnessOpenOptions, type HarnessSession, type ProcessLauncher, type Usage } from "./harness.js";
 
 /** The name Leveret's MCP server gets in `session/new`; tool calls on it are pre-approved. */
 export const ACP_MCP_SERVER = "leveret";
@@ -222,8 +222,8 @@ export class AcpHarness implements Harness {
           break;
         }
         case "usage_update": {
-          if (typeof update.size === "number" && update.size > 0) current.contextWindow = update.size;
-          if (typeof update.used === "number" && update.used > (current.peakContext ?? 0)) current.peakContext = update.used;
+          if (Number.isSafeInteger(update.size) && Number(update.size) > 0) current.contextWindow = Number(update.size);
+          if (Number.isSafeInteger(update.used) && Number(update.used) > (current.peakContext ?? 0)) current.peakContext = Number(update.used);
           break;
         }
         case "tool_call":
@@ -331,7 +331,7 @@ export class AcpHarness implements Harness {
       }
       flushText(current);
       const usage: Usage = {
-        ...responseUsage ?? ZERO_USAGE,
+        ...responseUsage ?? UNREPORTED_USAGE,
         ...(current.contextWindow ? { contextWindow: current.contextWindow } : {}),
         ...(current.peakContext ? { peakContext: current.peakContext } : {}),
       };
