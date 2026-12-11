@@ -19,6 +19,8 @@ export interface ActiveReview {
   trackProgress(path: string): void;
   trackContainer(name: string): () => void;
   beginPublication(): void;
+  /** Why the review is skipped: the reason a later `finish("skipped")` records. */
+  skipBecause(reason: string): void;
   finish(outcome: ReviewOutcome): void;
 }
 
@@ -40,7 +42,7 @@ interface ReviewRecord {
   progressFile?: string;
   containers: Set<string>;
   publishing: boolean;
-  result?: { outcome: ReviewOutcome; elapsedMs: number };
+  result?: { outcome: ReviewOutcome; elapsedMs: number; reason?: string };
 }
 
 async function progress(path?: string): Promise<Progress> {
@@ -69,16 +71,18 @@ export class ReviewActivity {
       abort, retry, containers: new Set(), publishing: false,
     };
     this.records.set(id, record);
+    let skipReason: string | undefined;
     return {
       id,
       signal: abort.signal,
+      skipBecause: (reason) => { skipReason = reason; },
       trackProgress: (path) => { record.progressFile = path; },
       trackContainer: (name) => { record.containers.add(name); return () => { record.containers.delete(name); }; },
       beginPublication: () => { abort.signal.throwIfAborted(); record.publishing = true; },
       finish: (outcome) => {
         if (record.result) return;
         const elapsedMs = performance.now() - record.start;
-        record.result = { outcome, elapsedMs };
+        record.result = { outcome, elapsedMs, ...(outcome === "skipped" && skipReason ? { reason: skipReason } : {}) };
         this.totals[outcome]++;
         this.durationMs += elapsedMs;
         this.records.delete(id);
@@ -108,12 +112,13 @@ export class ReviewActivity {
         id: record.id,
         ...record.review,
         status: record.result?.outcome ?? (record.abort.signal.aborted ? "cancelling" : "running"),
+        ...(record.result?.reason ? { reason: record.result.reason } : {}),
         startedAt: record.startedAt,
         elapsedMs: Math.round(record.result?.elapsedMs ?? performance.now() - record.start),
         phases: current.phases,
         containers: [...record.containers, ...current.containers],
         canCancel: this.canCancel(record),
-        canRetry: Boolean(record.result && record.retry && !this.prBusy(record.review)),
+        canRetry: Boolean(record.result && record.result.outcome !== "skipped" && record.retry && !this.prBusy(record.review)),
       };
     }));
   }
@@ -131,7 +136,7 @@ export class ReviewActivity {
     if (!record) return "missing";
     const key = prKey(record.review);
     if (!record.result || this.prBusy(record.review)) return "conflict";
-    if (!record.retry) return "unavailable";
+    if (!record.retry || record.result.outcome === "skipped") return "unavailable";
     this.retrying.add(key);
     try {
       if (await record.retry()) return "accepted";

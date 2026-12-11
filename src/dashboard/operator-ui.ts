@@ -308,6 +308,7 @@ export function operatorPage(nonce: string): string {
   textarea, pre { font-family: var(--mono); }
   .num { font-variant-numeric: tabular-nums; white-space: nowrap; }
   .quiet { color: var(--text-muted); }
+  .outcome-reason { font-size: .8rem; margin-top: .25rem; max-width: 22rem; }
 
   .active-list { display: flex; flex-direction: column; gap: .75rem; }
   .run-card {
@@ -735,7 +736,10 @@ export function operatorPage(nonce: string): string {
       cell(row, "", makePrElement(run), "cell-pr");
       cell(row, "Commit", makeShaElement(run));
       cell(row, "Instance", makeInstanceBadge(run.instance));
-      cell(row, "Outcome", makeStatusBadge(run.status));
+      const outcome = makeEl("div", "", "");
+      outcome.append(makeStatusBadge(run.status));
+      if (run.reason) outcome.append(makeEl("div", "quiet outcome-reason", String(run.reason).replaceAll("\\u0060", "")));
+      cell(row, "Outcome", outcome);
       cell(row, "Trigger", makeEl("span", "trigger-tag", String(run.action ?? "—")));
       cell(row, "Duration", formatDuration(run.elapsedMs), "num");
       cell(row, "Started", makeTimeElement(run.startedAt));
