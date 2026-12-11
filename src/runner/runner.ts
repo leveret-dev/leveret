@@ -1020,7 +1020,7 @@ export async function runPhase(options: RunPhaseOptions): Promise<unknown> {
         home: runtime.run.harness.home,
         model: route.model,
         effort: effectiveEffort,
-        ...(contextWindow ? { contextWindow } : {}),
+        contextWindow,
         mcp: {
           ...runtime.mcpCommand,
           env: { LEVERET_MCP_SOCKET: posix.join(harnessMcpDir, socket), LEVERET_MCP_TOKEN: mcp.token },
@@ -1352,7 +1352,7 @@ export async function runLenses(options: LensOptions): Promise<LensResult> {
         instructions: instructions(lensSubmission, lensRole(set, lens), lensTools),
         tools: lensTools,
         submission: lensSubmission,
-        ...(options.evidenceBytes === undefined ? {} : { evidenceBytes: options.evidenceBytes }),
+        evidenceBytes: options.evidenceBytes,
         signal,
         attemptCounter: attempts,
       }, key) as LensReport;

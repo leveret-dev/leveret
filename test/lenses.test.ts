@@ -665,7 +665,6 @@ describe("lens summary", () => {
     expect(result.coverage.find((row) => row.lens === "security")!.outcome).toMatch(/^0 candidates in \d+s; codex\/gpt-6\.2-sol at medium effort with a 272K window; web on; 0 tokens; /);
   });
 
-
   it("checks causes in slices of twenty across lenses, and names every route the slices ran on, with their tokens", async () => {
     const usage: PhaseUsage[] = [];
     const candidates = Array.from({ length: 21 }, (_, index) => candidate(`C${index + 1}`, { file: "src/app.js", title: `Off by one ${index + 1}` }));
