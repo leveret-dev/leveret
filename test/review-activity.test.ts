@@ -1,11 +1,11 @@
-import { mkdir, mkdtemp, readdir, readFile, rename, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rename, rm, stat, symlink, truncate, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { ReviewActivity } from "../src/app/activity.js";
 import { describeContainers } from "../src/app/review-details.js";
 import { OUTPUT_FILE_BYTES, ReviewHistory } from "../src/app/review-history.js";
-import { operatorOutputDir } from "../src/runner/operator-progress.js";
+import { operatorOutputDir, sessionFile } from "../src/runner/operator-progress.js";
 
 const pr = { repo: "owner/repo", pr: 7, headSha: "a".repeat(40), action: "opened" };
 
@@ -293,6 +293,19 @@ describe("review history", () => {
       expect(kept.startsWith("\t[10 earlier bytes of this output were not kept]\n")).toBe(true);
       expect(kept.length).toBe(OUTPUT_FILE_BYTES + "\t[10 earlier bytes of this output were not kept]\n".length);
       expect(await readdir(history.output(recent.id))).toEqual(["leveret-0123456789ab.claude.log"]);
+
+      // output files that take the whole budget leave the sessions' records whole; one past a file's bound is not cut
+      const busy = join(dir, "busy");
+      await mkdir(busy);
+      // sparse: their size, without their bytes
+      const sized = async (name: string, size: number) => { await writeFile(join(busy, name), ""); await truncate(join(busy, name), size); };
+      for (let index = 0; index < 17; index++) await sized(`leveret-${String(index).padStart(12, "0")}.codex.log`, OUTPUT_FILE_BYTES);
+      await writeFile(join(busy, sessionFile("lens-a", 1)), "{}");
+      await sized(sessionFile("lens-a", 2), OUTPUT_FILE_BYTES + 1);
+      await history.keepOutput(old.id, busy);
+      const copied = await readdir(history.output(old.id));
+      expect(copied).toContain(sessionFile("lens-a", 1));
+      expect(copied).not.toContain(sessionFile("lens-a", 2));
     } finally {
       await rm(dir, { recursive: true, force: true });
     }

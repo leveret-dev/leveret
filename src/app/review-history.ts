@@ -59,7 +59,9 @@ export class ReviewHistory {
     const to = this.output(id);
     await mkdir(to, { recursive: true, mode: 0o700 });
     let budget = OUTPUT_REVIEW_BYTES;
-    for (const name of (await readdir(from).catch(() => [] as string[])).filter((file) => /^[a-z0-9-]+\.[a-z]+\.log(?:\.1)?$/.test(file) || SESSION_FILE.test(file)).sort()) {
+    const names = (await readdir(from).catch(() => [] as string[])).sort();
+    // the sessions' records first: they are small, and the output files could take the whole budget
+    for (const name of [...names.filter((file) => SESSION_FILE.test(file)), ...names.filter((file) => /^[a-z0-9-]+\.[a-z]+\.log(?:\.1)?$/.test(file))]) {
       const source = join(from, name);
       // only the runner's own files: never a link out of its folder
       const info = await lstat(source).catch(() => undefined);
