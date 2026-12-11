@@ -687,16 +687,16 @@ come only from the shipped table and the configuration file: they are never fetc
 is never sent anywhere. A model is looked up by its name, then by its name without a trailing
 date or bracketed suffix.
 
-- **Context tier.** For a model with `longContext` prices, a peak context at or below `above`
-  (or, when no peak context is reported, a context window at or below `above`, or all the
-  session's prompt tokens together at or below `above`) uses the standard prices. Otherwise
+- **Context tier.** For a model with `longContext` prices, a session uses the standard prices
+  when its peak context is at or below `above`. When no peak context is reported, it uses them
+  when its context window or all its prompt tokens together are at or below `above`. Otherwise
   the estimate is a range: its low end prices each kind of token at the lower of its two
   prices, its high end at the higher. A peak context above `above` shows
   that some calls crossed the threshold, not which.
 - **Cache writes.** A cache write is priced at the provider's longer-lived write price where it
   lists two: Claude's 1-hour price and OpenAI's 30-minute price. Claude Code writes the 1-hour
-  cache on a subscription within its plan and the 5-minute cache with an API key, so an API-key
-  session's cache writes are estimated high.
+  cache on a subscription within its plan and the 5-minute cache with an API key. An API-key
+  session's cache writes are therefore estimated high.
 - **Unpriced models.** A model missing from the price table, such as `harness default (...)`,
   shows its tokens and `unpriced` instead of a cost; step, stage and review totals list the
   unpriced model names.
