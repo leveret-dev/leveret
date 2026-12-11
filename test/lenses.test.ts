@@ -530,7 +530,8 @@ describe("lens selection with the host's facts", () => {
       route: () => ({ harness: "codex", model: "a", effort: "low" }),
       web: () => ({ web: "on", source: "default" }),
       run: (phase, _agent, extra) => progress.phase(phase, async () => {
-        if (phase === "select") return extra.submission!.parse({ lenses: LENS_NAMES.map((lens) => ({ lens, decision: "skip", reason: "docs only" })) });
+        // every lens skipped but ui-behaviour, which selection leaves out
+        if (phase === "select") return extra.submission!.parse({ lenses: LENS_NAMES.filter((lens) => lens !== "ui-behaviour").map((lens) => ({ lens, decision: "skip", reason: "docs only" })) });
         if (phase.startsWith("prewalk-")) throw new Error("no scout");
         return { candidates: [], report: "r" };
       }),
@@ -543,8 +544,8 @@ describe("lens selection with the host's facts", () => {
     });
     progress.close();
     const written = JSON.parse(readFileSync(path, "utf8")) as { stages: Record<string, { state?: string; counts?: object; note?: string }>; steps: Array<{ id: string; stage: string; state: string; note?: string; parent?: string; counts?: object }> };
-    expect(written.stages.select).toMatchObject({ state: "done", counts: { in: LENS_NAMES.length, out: 1 } });
-    expect(written.stages.lenses).toMatchObject({ state: "done", counts: { in: 1, out: 0 } });
+    expect(written.stages.select).toMatchObject({ state: "done", counts: { in: LENS_NAMES.length, out: 2 } });
+    expect(written.stages.lenses).toMatchObject({ state: "done", counts: { in: 2, out: 0 } });
     expect(written.stages.identity).toMatchObject({ state: "done", counts: { in: 0, out: 0 } });
     for (const stage of ["grouping", "truth", "gate"]) expect(written.stages[stage]?.state).toBe("skipped");
     const step = (id: string) => written.steps.find((item) => item.id === id);
@@ -559,6 +560,8 @@ describe("lens selection with the host's facts", () => {
     expect(lenses.items.find((item) => item.name === "claims-vs-code")).toMatchObject({ state: "chosen", note: expect.stringMatching(/^host rule: /) });
     expect(lenses.items.find((item) => item.name === "static-analysis")).toEqual({ name: "static-analysis", state: "skipped", note: "host rule: the engines made no reports" });
     expect(lenses.items.find((item) => item.name === "cleanup")).toEqual({ name: "cleanup", state: "skipped", note: "selection session: docs only" });
+    // a lens selection left out runs by the host's default, not the session's choice
+    expect(lenses.items.find((item) => item.name === "ui-behaviour")).toEqual({ name: "ui-behaviour", state: "chosen", note: "host default: not mentioned by selection" });
   });
 
   it("decides static-analysis by the engines' report count, whatever the session says and when it fails", async () => {
@@ -812,7 +815,7 @@ describe("fix suggestions (#206)", () => {
     expect(STAGE_PLANS.lenses!.at(-1)).toBe("suggest");
     expect(written.stages.suggest).toMatchObject({ state: "done", counts: { in: 2, out: 1 }, note: "1 range outside the finding's lines" });
     expect(written.steps.find((step) => step.id === "suggest-1")).toMatchObject({ stage: "suggest", label: "fixes 1" });
-    expect(written.stages.suggest).toMatchObject({ details: [{ title: "Fixes", items: [{ name: "security/C1", state: "kept" }, { name: "range outside the finding's lines", state: "skipped", counts: { out: 1 } }] }] });
+    expect(written.stages.suggest).toMatchObject({ details: [{ title: "Fixes", items: [{ name: "security/C1", state: "kept" }, { name: "cleanup/C1", state: "skipped", note: "range outside the finding's lines" }] }] });
     // each filter stage says what it did to which finding
     expect(written.stages.grouping).toMatchObject({ details: [{ title: "Causes", items: [{ name: "G1 security/C1", counts: { in: 1 } }, { name: "G2 cleanup/C1", counts: { in: 1 } }] }] });
     expect(written.stages.truth).toMatchObject({ details: [{ title: "Verdicts", items: [{ name: "confirmed", counts: { out: 2 } }] }, { title: "Findings", items: [{ name: "security/C1", state: "kept", note: "confirmed: src/a.ts:3" }, { name: "cleanup/C1", state: "kept" }] }] });
@@ -842,7 +845,7 @@ describe("fix suggestions (#206)", () => {
     const failing = operatorProgress(path);
     await review(() => { throw new Error("session crashed"); }, async () => head, false, "src/a.ts", failing);
     failing.close();
-    expect(JSON.parse(readFileSync(path, "utf8")).stages.suggest).toMatchObject({ state: "failed", note: "1 of 1 sessions failed" });
+    expect(JSON.parse(readFileSync(path, "utf8")).stages.suggest).toMatchObject({ state: "failed", note: "1 of 1 sessions failed", details: [{ title: "Fixes", items: [{ state: "failed", note: "its session failed" }, { state: "failed", note: "its session failed" }] }] });
     const idle = operatorProgress(path);
     await review(() => { throw new Error("not asked"); }, undefined, false, "src/a.ts", idle);
     idle.close();

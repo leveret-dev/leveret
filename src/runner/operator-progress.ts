@@ -84,7 +84,11 @@ export const MAX_ITEMS = 300;
 /** Within what the App reads (src/app/activity.ts): a field past its bound would void the whole progress. */
 export const boundDetails = (details: readonly Detail[]): Detail[] => details.slice(0, MAX_DETAILS).map(({ title, items }) => ({
   title: title.slice(0, 160),
-  items: items.slice(0, MAX_ITEMS).map((item) => ({ ...item, name: item.name.slice(0, 300), ...(item.note === undefined ? {} : { note: item.note.slice(0, 300) }) })),
+  items: [
+    ...items.slice(0, items.length > MAX_ITEMS ? MAX_ITEMS - 1 : MAX_ITEMS).map((item) => ({ ...item, name: item.name.slice(0, 300), ...(item.note === undefined ? {} : { note: item.note.slice(0, 300) }) })),
+    // a cut list says so: its rows are not the whole
+    ...(items.length > MAX_ITEMS ? [{ name: `${items.length - MAX_ITEMS + 1} more not shown` }] : []),
+  ],
 }));
 
 /** One task of the pipeline: a model session (a phase) or a step the host runs itself. Never prompt or model text. */
@@ -278,8 +282,9 @@ export function operatorProgress(path: string | undefined) {
      * file beside the harness output. Best effort, as all of this is.
      */
     session(record: SessionRecord): void {
-      if (!path) return;
-      const key = `${record.step}\0${record.container}\0${record.startedAt}`;
+      // a step past MAX_STEPS has no view to open its records from
+      if (!path || !steps.has(record.step)) return;
+      const key = `${record.step}\0${record.container}\0${record.startedAt}\0${record.attempt}`;
       let number = numbered.get(key);
       if (number === undefined) {
         number = (sessionsOf.get(record.step) ?? 0) + 1;
@@ -288,11 +293,9 @@ export function operatorProgress(path: string | undefined) {
         numbered.set(key, number);
       }
       const route = boundRoute(record.route);
-      const current = steps.get(record.step);
-      if (current) {
-        current.route = route;
-        current.sessions = Math.max(current.sessions ?? 0, number);
-      }
+      const current = steps.get(record.step)!;
+      current.route = route;
+      current.sessions = Math.max(current.sessions ?? 0, number);
       see(record.container);
       const lifetime = seen.get(record.container);
       if (lifetime) lifetime.route = route;

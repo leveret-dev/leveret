@@ -190,7 +190,12 @@ type Json = Record<string, unknown>;
 const record = (value: unknown): Json => (value && typeof value === "object" && !Array.isArray(value) ? value as Json : {});
 const str = (value: unknown): string => (typeof value === "string" ? value : "");
 const blocks = (value: unknown): Json[] => (Array.isArray(value) ? value : []).map(record);
-const cut = (text: string, max = ENTRY_CHARS): string => (text.length > max ? `${text.slice(0, max - 1)}…` : text);
+/** At most `max` characters, the last an ellipsis when cut; never half a surrogate pair. */
+const cut = (text: string, max: number): string => {
+  if (text.length <= max) return text;
+  const end = /[\uD800-\uDBFF]/.test(text[max - 2] ?? "") ? max - 2 : max - 1;
+  return `${text.slice(0, end)}…`;
+};
 /** On one line, at most `BRIEF_CHARS`. */
 const brief = (text: string): string => cut(text.replace(/\s+/g, " ").trim(), BRIEF_CHARS);
 
@@ -212,9 +217,8 @@ const contentText = (content: unknown): string => (typeof content === "string" ?
 /** A tool call's whole arguments. */
 const json = (input: unknown): string => (typeof input === "string" ? input : JSON.stringify(input ?? {}));
 
-/** A tool result in a line: its size and first line. */
-function summarize(content: unknown): string {
-  const text = contentText(content);
+/** A tool result's whole text in a line: its size and first line. */
+function summarize(text: string): string {
   const lines = text.split("\n").filter((line) => line.trim());
   if (!lines.length) return "(empty)";
   return `${lines.length} line${lines.length === 1 ? "" : "s"}: ${brief(lines[0]!)}`;
@@ -235,6 +239,8 @@ class Builder {
   readonly origins = new Map<Entry, string>();
   /** Each entry's whole length, when it is longer than shown. */
   private readonly lengths = new Map<Entry, number>();
+  /** Each step's last entry: parallel sessions' lines interleave in one file. */
+  private readonly lastOf = new Map<string, Entry>();
   started = 0;
   finished = 0;
   step = "";
@@ -249,14 +255,18 @@ class Builder {
     const shown = this.full ? whole : text;
     const entry: Entry = { kind, text: cut(shown, this.max()), ...extra, ...(this.step ? { step: this.step } : {}) };
     this.entries.push(entry);
-    if (this.at) this.origins.set(entry, `${this.at}.${this.part++}`);
-    // a shortened form gets a ref when its whole says more than one short line could
-    if (!this.full && (text.length > ENTRY_CHARS || (whole !== text && (whole.length > BRIEF_CHARS || whole.trim().includes("\n"))))) this.lengths.set(entry, whole.length);
+    this.lastOf.set(this.step, entry);
+    // a ref's place has at most four digits (`ENTRY_REF`)
+    if (this.at && this.part < 10_000) this.origins.set(entry, `${this.at}.${this.part}`);
+    this.part++;
+    // a shortened form gets a ref when its whole says more than one short line could, or a result's label hides it
+    const hidden = whole !== text && (whole.length > BRIEF_CHARS || whole.trim().includes("\n") || (kind === "result" && !text.includes(brief(whole))));
+    if (!this.full && (text.length > ENTRY_CHARS || hidden)) this.lengths.set(entry, whole.length);
   }
-  /** Streamed chunks (ACP) join the entry before them. */
+  /** Streamed chunks (ACP) join their step's entry before them. */
   append(kind: EntryKind, text: string): void {
-    const last = this.entries.at(-1);
-    if (last?.kind === kind && (last.step ?? "") === this.step) {
+    const last = this.lastOf.get(this.step);
+    if (last?.kind === kind) {
       const length = (this.lengths.get(last) ?? last.text.length) + text.length;
       last.text = cut(last.text + text, this.max());
       if (!this.full && length > ENTRY_CHARS) this.lengths.set(last, length);
@@ -295,8 +305,12 @@ const claudeLine: Parser = (out, event, subagents) => {
       const error = block.is_error === true ? { error: true } : {};
       if (subagents.delete(str(block.tool_use_id))) {
         out.finished++;
-        out.add("subagent", `finished${error.error ? " with an error" : ""}`, { ...subagent, ...error });
-      } else out.add("result", summarize(block.content), { ...subagent, ...error }, contentText(block.content));
+        const label = `finished${error.error ? " with an error" : ""}`;
+        out.add("subagent", label, { ...subagent, ...error }, contentText(block.content) || label);
+      } else {
+        const whole = contentText(block.content);
+        out.add("result", summarize(whole), { ...subagent, ...error }, whole);
+      }
     }
   } else if (event.type === "result") {
     const failed = event.is_error === true || event.subtype !== "success";
@@ -321,11 +335,17 @@ const codexLine: Parser = (out, event) => {
   else if (item.type === "reasoning") { if (done) out.add("thinking", str(item.text)); }
   else if (item.type === "command_execution") {
     if (!done) out.add("tool", `shell(${brief(str(item.command))})`, {}, `shell(${str(item.command)})`);
-    else out.add("result", `exit ${String(item.exit_code ?? "?")} · ${summarize(item.aggregated_output)}`, item.status === "failed" ? { error: true } : {}, contentText(item.aggregated_output));
+    else {
+      const whole = contentText(item.aggregated_output);
+      out.add("result", `exit ${String(item.exit_code ?? "?")} · ${summarize(whole)}`, item.status === "failed" ? { error: true } : {}, whole);
+    }
   } else if (item.type === "mcp_tool_call") {
     if (!done) out.add("tool", `${str(item.server)}.${str(item.tool)}(${shortArgs(item.arguments)})`, {}, `${str(item.server)}.${str(item.tool)}(${json(item.arguments)})`);
     else if (item.error) out.add("result", `error: ${brief(str(record(item.error).message) || JSON.stringify(item.error))}`, { error: true }, `error: ${str(record(item.error).message) || JSON.stringify(item.error)}`);
-    else out.add("result", summarize(record(item.result).content), {}, contentText(record(item.result).content));
+    else {
+      const whole = contentText(record(item.result).content);
+      out.add("result", summarize(whole), {}, whole);
+    }
   } else if (item.type === "web_search") { if (!done) out.add("tool", `web_search(${brief(str(item.query))})`, {}, `web_search(${str(item.query)})`); }
   else if (item.type === "file_change") { if (done) out.add("tool", `file_change(${blocks(item.changes).map((change) => str(change.path)).join(", ")})`); }
   else if (item.type === "collab_tool_call") {
@@ -464,13 +484,14 @@ export async function readTail(path: string): Promise<TailLine[] | undefined> {
       const start = size - length;
       whole = start === 0;
       // one byte more than kept: whether the read begins at a line's start
-      const buffer = Buffer.alloc(whole ? length : length + 1);
-      await handle.read(buffer, 0, buffer.length, whole ? 0 : start - 1);
+      const allocated = Buffer.alloc(whole ? length : length + 1);
+      // a short read keeps only what it read
+      const buffer = allocated.subarray(0, (await handle.read(allocated, 0, allocated.length, whole ? 0 : start - 1)).bytesRead);
       parts.unshift({ start, buffer: whole ? buffer : buffer.subarray(1) });
       cutLine = !whole && buffer[0] !== 0x0a;
       left -= length;
     } finally {
-      await handle.close();
+      await handle.close().catch(() => {});
     }
     if (!whole) break;
   }
@@ -508,7 +529,7 @@ async function linesFrom(file: string, start: number, max: number, aligned: bool
     if ((lines.length > 1 || !aligned) && start + read - before < stats.size && buffer[read - 1] !== 0x0a) lines.pop();
     return lines;
   } finally {
-    await handle.close();
+    await handle.close().catch(() => {});
   }
 }
 
@@ -521,6 +542,7 @@ export async function fullEntry(path: string, harness: string | undefined, ref: 
   const match = ENTRY_REF.exec(ref);
   if (!match) return undefined;
   const [, offset, hash] = match as unknown as [string, string, string];
+  const texts: Array<string | undefined> = [];
   for (const file of [path, `${path}.1`]) {
     const found = await linesFrom(file, Number(offset), FULL_READ_BYTES, true);
     const first = found?.[0] && tailLine(found[0]);
@@ -530,10 +552,11 @@ export async function fullEntry(path: string, harness: string | undefined, ref: 
     const after = file === path ? [] : await linesFrom(path, 0, FULL_READ_BYTES - used, false) ?? [];
     const out = new Builder(true);
     parseLines(harness, [first, ...found.slice(1).map(tailLine), ...after.map(tailLine)], true, out);
-    for (const [entry, origin] of out.origins) if (origin === ref) return entry.text;
-    return undefined;
+    texts.push([...out.origins].find(([, origin]) => origin === ref)?.[0].text);
   }
-  return undefined;
+  // both files can start a line alike at one offset: an ACP message's chunks after it can differ, and no ref tells
+  // the two apart
+  return texts.length === 2 && texts[0] !== texts[1] ? undefined : texts[0];
 }
 
 /**
@@ -650,7 +673,7 @@ export async function stepSessions(outputDir: string, step: string): Promise<Ses
     } catch {
       // one being written, or damaged: the others still show
     } finally {
-      await handle.close();
+      await handle.close().catch(() => {});
     }
   }
   return sessions.length ? sessions.sort((a, b) => a.attempt - b.attempt) : undefined;
@@ -687,7 +710,7 @@ const ENGINE_STATE: Record<EngineReport["status"], Step["state"]> = { findings: 
  * chose. An engine's detail can quote its own error output, so the dashboard renders it as text.
  */
 export function analysisView(scan: ScanResult, cached: boolean, cards: readonly string[]): { steps: Array<Pick<Step, "id" | "stage" | "label" | "state" | "durationMs" | "counts" | "note">>; details: Detail[] } {
-  const files = (report: EngineReport): string => (report.selectedFiles?.length ? `${report.selectedFiles.length} file${report.selectedFiles.length === 1 ? "" : "s"}` : "");
+  const files = (report: EngineReport): string => (report.selectedFiles?.length ? `${report.selectedFiles.length} file${report.selectedFiles.length === 1 ? "" : "s"} selected` : "");
   const note = (report: EngineReport): string => [cached ? "cached" : "", report.status, files(report), report.detail ?? ""].filter(Boolean).join(" · ").slice(0, 300);
   /** Findings in, as the engine reported them; out, those the filters kept. */
   const counts = (report: EngineReport): Counts => ({ ...(report.found !== undefined ? { in: report.found } : {}), ...(report.kept !== undefined ? { out: report.kept } : {}) });

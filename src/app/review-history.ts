@@ -70,19 +70,23 @@ export class ReviewHistory {
       if (SESSION_FILE.test(name) && info.size > Math.min(OUTPUT_FILE_BYTES, budget)) continue;
       const keep = Math.min(info.size, OUTPUT_FILE_BYTES, budget);
       budget -= keep;
-      if (keep === info.size) {
-        // a copy keeps its source's mode: this one holds reviewed-checkout content
-        await copyFile(source, join(to, name));
-        await chmod(join(to, name), 0o600);
-      } else {
-        const handle = await open(source, "r");
-        try {
-          const buffer = Buffer.alloc(keep);
-          await handle.read(buffer, 0, keep, info.size - keep);
-          await writeFile(join(to, name), Buffer.concat([Buffer.from(`\t[${info.size - keep} earlier bytes of this output were not kept]\n`), buffer]), { mode: 0o600 });
-        } finally {
-          await handle.close();
+      try {
+        if (keep === info.size) {
+          // a copy keeps its source's mode: this one holds reviewed-checkout content
+          await copyFile(source, join(to, name));
+          await chmod(join(to, name), 0o600);
+        } else {
+          const handle = await open(source, "r");
+          try {
+            const buffer = Buffer.alloc(keep);
+            await handle.read(buffer, 0, keep, info.size - keep);
+            await writeFile(join(to, name), Buffer.concat([Buffer.from(`\t[${info.size - keep} earlier bytes of this output were not kept]\n`), buffer]), { mode: 0o600 });
+          } finally {
+            await handle.close().catch(() => {});
+          }
         }
+      } catch {
+        // one file that fails to copy leaves the others to copy
       }
     }
   }

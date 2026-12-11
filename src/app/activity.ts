@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { z } from "zod";
 import { ITEM_STATES, MAX_COMPACTIONS, MAX_DETAILS, MAX_ITEMS, MAX_MODELS, MAX_SESSIONS, MAX_STEPS, MAX_USAGE_SESSIONS, operatorOutputDir, stageReported, STAGES, type ContainerLifetime, type SessionRecord, type Stage, type StageReport, type Step } from "../runner/operator-progress.js";
-import { containerEntry, linkContainers, NAME, pipeline, reviewUsage, stepSessions } from "./review-details.js";
+import { containerEntry, linkContainers, NAME, pipeline, reviewUsage, stepSessions, type Transcript } from "./review-details.js";
 import { DEFAULT_PRICES, type PriceTable } from "./prices.js";
 import type { ReviewHistory } from "./review-history.js";
 
@@ -110,6 +110,8 @@ interface ReviewRecord {
   final?: Progress;
   /** Its containers as `settle` last saw them, output included. */
   snapshot?: DescribedContainer[];
+  /** Set once `settle` copied its output to the history: the runner's folder may go from then on. */
+  kept?: boolean;
   result?: { outcome: ReviewOutcome; elapsedMs: number; reason?: string; finishedAt: string };
   /** Read back from the review history: the instance that ran it. */
   restored?: string;
@@ -133,6 +135,7 @@ type DescribedContainer = { name: string; output?: unknown; startedAt?: string; 
 type StoredDetails = { final?: Progress; appStages?: Partial<Record<Stage, StageReport>>; appSteps?: Step[]; snapshot?: DescribedContainer[] };
 
 const DAY_MS = 24 * 60 * 60 * 1000;
+const withoutRefs = (output: Transcript): Transcript => ({ ...output, entries: output.entries.map(({ ref: _ref, ...entry }) => entry) });
 
 export class ReviewActivity {
   constructor(
@@ -213,8 +216,9 @@ export class ReviewActivity {
       settle: async () => {
         if (!record.progressFile || record.final) return;
         record.final = await this.current(record);
-        record.snapshot = await this.containers(record, operatorOutputDir(record.progressFile));
-        await this.history?.keepOutput(record.id, operatorOutputDir(record.progressFile)).catch(() => {});
+        // the copy first: a transcript that fails to read loses its snapshot, not the history's copy
+        await this.history?.keepOutput(record.id, operatorOutputDir(record.progressFile)).then(() => { record.kept = true; }, () => {});
+        record.snapshot = await this.containers(record, operatorOutputDir(record.progressFile)).catch(() => undefined);
         // only the newest finished reviews keep their output
         const kept = [...this.records.values()].filter((item) => item.snapshot && item !== record);
         for (const old of kept.slice(0, 1 - KEPT_OUTPUTS)) old.snapshot = old.snapshot!.map(({ output: _output, ...rest }) => rest);
@@ -314,16 +318,21 @@ export class ReviewActivity {
       containers = stored.snapshot.map((item) => ({ ...item, state: "removed", ...(outputs.get(item.name) ? { output: outputs.get(item.name) } : {}) }));
     } else {
       containers = record.result && record.snapshot
-        ? record.snapshot.map((item) => ({ ...item, state: "removed" }))
+        // without a history no file is left to read a whole entry from
+        ? record.snapshot.map((item) => ({ ...item, state: "removed", ...(item.output && !this.history ? { output: withoutRefs(item.output as Transcript) } : {}) }))
         : await this.containers(record, record.result || !record.progressFile ? undefined : operatorOutputDir(record.progressFile));
     }
     return { ...view, stages, ...reviewUsage(stages), containers: linkContainers(containers, stages) };
   }
 
-  /** Where a review's output files are: the runner's folder while it runs, the history's copy once it ended. */
+  /**
+   * Where a review's output files are: the runner's folder while it runs, the history's copy once settled; nowhere
+   * once the review is older than the history keeps.
+   */
   private outputDir(record: ReviewRecord): string | undefined {
-    if (!record.result) return record.progressFile ? operatorOutputDir(record.progressFile) : undefined;
-    return this.history?.output(record.id);
+    if (!record.result && !record.kept) return record.progressFile ? operatorOutputDir(record.progressFile) : undefined;
+    if (!this.history || (record.result && Date.parse(record.result.finishedAt) < Date.now() - this.history.retentionMs())) return undefined;
+    return this.history.output(record.id);
   }
 
   /** The whole text of one transcript entry (`Entry.ref`), read again from the review's output on demand. */

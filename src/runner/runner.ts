@@ -116,6 +116,7 @@ import {
   sortGroups,
   suggestRole,
   truthRows,
+  SELECTION_DEFAULTS,
   truthSlice,
   type CauseAnswer,
   type Found,
@@ -727,7 +728,11 @@ export class HarnessPool {
       const mcpCommand = CONTAINER_MCP_COMMAND;
       // Grok takes its MCP servers from its user config only; it is pinned read-only so a turn's shell cannot tamper with it for later phases.
       if (id === "grok") {
-        await writeFile(join(run.dir, "pinned", HARNESS_SETTINGS_DIR.grok, "config.toml"), grokConfig(mcpCommand), { mode: 0o644 });
+        const text = grokConfig(mcpCommand);
+        await writeFile(join(run.dir, "pinned", HARNESS_SETTINGS_DIR.grok, "config.toml"), text, { mode: 0o644 });
+        // the sessions' records show the file as placed
+        const placed = run.files.find((file) => file.path === `~/${HARNESS_SETTINGS_DIR.grok}/config.toml`);
+        if (placed) placed.text = text;
       }
       container = await (options.startContainer ?? startContainer)({ runtime: options.runtime, harness: id, run, web, limits: options.limits, cli: options.clis?.[id] });
       // a login might expire during the review: refresh it now, once, and only when it can be written back
@@ -964,7 +969,6 @@ export async function runPhase(options: RunPhaseOptions): Promise<unknown> {
       files: runtime.run.files,
       schema: options.submission.parameters,
     };
-    options.onSession?.(inputs);
     /** The submission as the session sent it, before Leveret's parse fills or reshapes it. */
     let sent: unknown;
     let submitted = false;
@@ -1036,6 +1040,8 @@ export async function runPhase(options: RunPhaseOptions): Promise<unknown> {
       if (options.signal?.aborted) throw options.signal.reason ?? new Error("phase was aborted");
       const remainingMs = phaseDeadline - Date.now();
       if (remainingMs <= 0) throw new PhaseDeadlineError(options.deadlineMs);
+      // recorded once the harness is asked to open: an attempt stopped before has no session
+      options.onSession?.(inputs);
       const signal = AbortSignal.any([turn.signal, deadline.signal, ...(options.signal ? [options.signal] : [])]);
       // The deadline bounds the harness's start as well as its turn.
       const opening = runtime.harness.open({
@@ -1336,7 +1342,7 @@ export async function runLenses(options: LensOptions): Promise<LensResult> {
         name: decision.lens,
         state: decision.run ? "chosen" as const : "skipped" as const,
         // a failed selection's reason says so already
-        note: decided.has(decision.lens) ? `host rule: ${decision.reason}` : chosen ? `selection session: ${decision.reason}` : decision.reason,
+        note: decided.has(decision.lens) ? `host rule: ${decision.reason}` : chosen ? `${SELECTION_DEFAULTS.has(decision.reason) ? "host default" : "selection session"}: ${decision.reason}` : decision.reason,
       })),
     }],
   });
@@ -1560,13 +1566,17 @@ export async function runLenses(options: LensOptions): Promise<LensResult> {
   });
   const suggestions: Record<string, Suggestion> = {};
   const declined = new Map<string, number>();
+  /** Each finding the host declined a fix for, and why. */
+  const declinedFor: Array<{ id: string; why: string }> = [];
   for (const [index, rows] of suggested.outputs.entries()) {
     for (const row of rows ?? []) {
       const target = suggestWork[index]!.find((item) => item.id === row.id)!;
       // a check that cannot run (no room for its file, say) costs the suggestion
       const checked = await checkSuggestion(target, row, contents.get(target.file), options.hunks).catch(() => ({ rejected: "check failed" }));
-      if ("rejected" in checked) declined.set(checked.rejected, (declined.get(checked.rejected) ?? 0) + 1);
-      else suggestions[target.id] = checked;
+      if ("rejected" in checked) {
+        declined.set(checked.rejected, (declined.get(checked.rejected) ?? 0) + 1);
+        declinedFor.push({ id: target.id, why: checked.rejected });
+      } else suggestions[target.id] = checked;
     }
   }
   const failedSuggest = suggested.outputs.filter((rows) => !rows).length;
@@ -1582,8 +1592,8 @@ export async function runLenses(options: LensOptions): Promise<LensResult> {
         title: "Fixes",
         items: [
           ...Object.keys(suggestions).map((id) => ({ name: id, state: "kept" as const })),
-          ...[...declined].map(([why, n]) => ({ name: why, state: "skipped" as const, counts: { out: n } })),
-          ...(failedSuggest ? [{ name: "failed sessions", state: "failed" as const, counts: { out: failedSuggest } }] : []),
+          ...declinedFor.map(({ id, why }) => ({ name: id, state: "skipped" as const, note: why })),
+          ...suggested.outputs.flatMap((rows, index) => (rows ? [] : suggestWork[index]!.map((item) => ({ name: item.id, state: "failed" as const, note: "its session failed" })))),
         ],
       }],
     });
