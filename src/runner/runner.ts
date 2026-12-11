@@ -1471,6 +1471,7 @@ export async function runLenses(options: LensOptions): Promise<LensResult> {
   runs.sort((a, b) => order.indexOf(a.lens) - order.indexOf(b.lens));
   const tokens = (usage: Usage) => usage.input + usage.cachedInput + (usage.cacheWrite ?? 0) + usage.output;
   const seconds = (ms: number) => `${Math.round(ms / 1000)}s`;
+  const count = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
   const by = (route: StepRecord["route"]) => `${route.harness}/${route.model ?? "harness default"} at ${route.effectiveEffort ?? route.effort} effort`;
   const coverage = [
     {
@@ -1508,8 +1509,8 @@ export async function runLenses(options: LensOptions): Promise<LensResult> {
       lens: "suggest",
       outcome: !options.readHead ? "skipped: no head to read"
         : suggestWork.length === 0 ? "skipped: no inline finding alone on its line with its file readable"
-        : `${Object.keys(suggestions).length} of ${targets.length} inline findings got a suggestion in ${suggested.outputs.length} sessions, ${seconds(suggested.wall_duration_ms)}; ${tokens(suggestUsage)} tokens`
-          + `${[...declined].map(([reason, count]) => `; ${count} ${reason}`).join("")}${failedSuggest ? `; ${failedSuggest} sessions failed` : ""}`,
+        : `${Object.keys(suggestions).length} of ${count(targets.length, "inline finding")} got a suggestion in ${count(suggested.outputs.length, "session")}, ${seconds(suggested.wall_duration_ms)}; ${tokens(suggestUsage)} tokens`
+          + `${[...declined].map(([reason, n]) => `; ${reason}: ${n}`).join("")}${failedSuggest ? `; ${count(failedSuggest, "session")} failed` : ""}`,
     },
   ];
   return {

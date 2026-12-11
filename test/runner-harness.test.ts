@@ -1570,7 +1570,7 @@ describe("runReview with a scripted harness", () => {
     expect(result.report[0].evidence).toContain("Consequence: a list of three totals 1, not 3");
     // the fix applies to the head's line 3 and reaches the report
     expect(result.report[0].suggestion).toEqual({ start_line: 3, line: 3, code: "  for (let i = 0; i < items.length; i++) sum += items[i];" });
-    expect(result.coverage.lenses.find((lens: { lens: string }) => lens.lens === "suggest").outcome).toMatch(/^1 of 1 inline findings got a suggestion in 1 sessions, \d+s; \d+ tokens$/);
+    expect(result.coverage.lenses.find((lens: { lens: string }) => lens.lens === "suggest").outcome).toMatch(/^1 of 1 inline finding got a suggestion in 1 session, \d+s; \d+ tokens$/);
     expect(result.verdicts).toContainEqual({ id: "local-logic/C1", grade: "actionable" });
     const discovery = result.run_configuration.discovery;
     expect(discovery).toMatchObject({ mode: "lenses/v1", scheduler: { id: "bounded-concurrent/v1", concurrency_bound: 4 }, probe: [{ id: "local-logic/C1", row: { verdict: "confirmed" } }, { id: "security/C1", row: { verdict: "confirmed", evidence: "read the loop bound" } }], combined: { same: [["local-logic/C1", "security/C1"]] }, gate: [{ findings: ["local-logic/C1", "security/C1"], verdict: "demonstrated", impact: "High" }] });

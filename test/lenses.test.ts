@@ -753,14 +753,14 @@ describe("fix suggestions (#206)", () => {
     expect(prompts).toHaveLength(1);
     expect(prompts[0]).toContain("3: const v3 = 3;");
     expect(result.suggestions).toEqual({ "security/C1": { start_line: 3, line: 3, code: "const v3 = 4;" } });
-    expect(result.coverage.find((row) => row.lens === "suggest")!.outcome).toMatch(/^1 of 2 inline findings got a suggestion in 1 sessions, \d+s; 0 tokens; 1 range outside the finding's lines$/);
+    expect(result.coverage.find((row) => row.lens === "suggest")!.outcome).toMatch(/^1 of 2 inline findings got a suggestion in 1 session, \d+s; 0 tokens; range outside the finding's lines: 1$/);
   });
 
   it("costs a failed session its suggestions, never the review", async () => {
     const result = await review(() => { throw new Error("session crashed"); }, async () => head);
     expect(result.findings.report).toHaveLength(2);
     expect(result.suggestions).toEqual({});
-    expect(result.coverage.find((row) => row.lens === "suggest")!.outcome).toMatch(/; 1 sessions failed$/);
+    expect(result.coverage.find((row) => row.lens === "suggest")!.outcome).toMatch(/; 1 session failed$/);
   });
 
   it("offers none without the head's files", async () => {
@@ -784,7 +784,7 @@ describe("fix suggestions (#206)", () => {
         { id: "cleanup/C1", none: "n" },
       ] }), async () => "x = 1\n".repeat(40), false, "a.py");
       expect(result.suggestions).toEqual({});
-      expect(result.coverage.find((row) => row.lens === "suggest")!.outcome).toMatch(/; 1 check failed; 1 no fix$/);
+      expect(result.coverage.find((row) => row.lens === "suggest")!.outcome).toMatch(/; check failed: 1; no fix: 1$/);
     } finally {
       if (tmp === undefined) delete process.env.TMPDIR;
       else process.env.TMPDIR = tmp;
