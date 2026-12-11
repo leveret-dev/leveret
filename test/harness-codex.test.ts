@@ -80,7 +80,8 @@ describe("CodexHarness", () => {
 
   it("sets the session's context window only when one was chosen", async () => {
     const { codexArgs } = await import("../src/runner/harness-codex.js");
-    expect(codexArgs({ ...open, contextWindow: 272_000 }).join(" ")).toContain("-c model_context_window=272000");
+    const args = codexArgs({ ...open, contextWindow: 272_000 });
+    expect(args.slice(args.indexOf("model_context_window=272000") - 1, args.indexOf("model_context_window=272000") + 1)).toEqual(["-c", "model_context_window=272000"]);
     expect(codexArgs(open).join(" ")).not.toContain("model_context_window");
   });
 

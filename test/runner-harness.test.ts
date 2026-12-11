@@ -313,10 +313,16 @@ describe("runPhase through a harness", () => {
     };
     const runtime = await scriptedRuntime(harness);
     const sol = { pool: onePool({ harness: "codex", model: "gpt-6.2-sol", effort: "medium" }), selector: new PoolSelector(), open: async () => ({ runtime, env: runtime.env }) };
-    const options = phaseOptions(runtime, { pool: sol, evidenceBytes: 4_000 });
+    const data = scratch("leveret-runner-audit-");
+    const audit = (await createAuditRun(auditConfig(data, { LEVERET_TRACE_ROOT: join(data, "traces"), LEVERET_TRACE_SINKS: "private" }), "run-window"))!;
+    const options = phaseOptions(runtime, { pool: sol, evidenceBytes: 4_000, audit });
     await expect(runPhase(options)).resolves.toEqual({ ids: ["R1", "R2"] });
     expect(windows).toEqual([272_000, 500_000, 872_000]);
     expect(options.usage.map((item) => [item.attempt, item.contextWindow, item.status])).toEqual([[1, 272_000, "failed"], [2, 500_000, "failed"], [3, 872_000, "completed"]]);
+    const { runDir } = await audit.finalize("complete");
+    const records = readFileSync(join(runDir!, "app.ndjson"), "utf8").trim().split("\n").map((line) => JSON.parse(line));
+    expect(records.filter((record) => record.event === "request_metadata").map((record) => record.payload.context_window)).toEqual([272_000, 500_000, 872_000]);
+    expect(records.filter((record) => record.event === "context_window_raised").map((record) => record.payload.context_window)).toEqual([272_000, 500_000]);
 
     // a session sized past the small window starts on the larger one; an unsized session is left to the harness
     windows.length = 0;

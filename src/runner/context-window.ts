@@ -1,3 +1,4 @@
+import type { ChangeSide } from "../change-evidence.js";
 import type { Harness } from "./harness.js";
 
 type HarnessId = Harness["id"];
@@ -21,14 +22,14 @@ const WINDOWS: Partial<Record<HarnessId, Record<string, readonly number[]>>> = {
 const COMPACT_AT = 0.9;
 
 /** What a session reads beyond its prompt and its scoped files: the harness's system prompt, tool schemas and other tool output. */
-export const TOOL_MARGIN_TOKENS = 64_000;
+const TOOL_MARGIN_TOKENS = 64_000;
 
 /** Tokens a text of `bytes` takes: three bytes a token, since source code packs more tokens per byte than prose. */
 const tokens = (bytes: number): number => Math.ceil(bytes / 3);
 
 /** A session's estimated context: its turn prompt and standing instructions, the scoped files it reads, and the tool margin. */
-export function contextNeed(o: { promptBytes: number; evidenceBytes?: number }): number {
-  return tokens(o.promptBytes) + tokens(o.evidenceBytes ?? 0) + TOOL_MARGIN_TOKENS;
+export function contextNeed(o: { promptBytes: number; evidenceBytes: number }): number {
+  return tokens(o.promptBytes) + tokens(o.evidenceBytes) + TOOL_MARGIN_TOKENS;
 }
 
 /**
@@ -39,10 +40,11 @@ export function fitWindow(harness: HarnessId, model: string | undefined, need: n
   const models = WINDOWS[harness];
   const windows = (model && models && Object.hasOwn(models, model) ? models[model] : undefined)?.filter((window) => window > above);
   if (!windows?.length) return undefined;
-  return windows.find((window) => need <= window * COMPACT_AT) ?? windows.at(-1);
+  // Codex compacts once the context reaches the limit, so a need at the limit does not fit.
+  return windows.find((window) => need < window * COMPACT_AT) ?? windows.at(-1);
 }
 
-type Side = { exists: boolean; bytes: number | null; type: string };
+type Side = Pick<ChangeSide, "exists" | "bytes" | "type">;
 
 /**
  * The bytes a lens reads of its target files, whole: the head's file, or the base's for a deleted one. A binary,
