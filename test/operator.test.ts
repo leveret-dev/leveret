@@ -163,6 +163,9 @@ it("keeps the operator signed in with a lasting session cookie that holds no tok
     expect(aheadRenewal.status).toBe(200);
     // and its renewal stays past the recorded sign-out too
     expect((await fetch(`${ahead.url}/api/activity`, { headers: { cookie: aheadRenewal.headers.get("set-cookie")!.split(";")[0]! } })).status).toBe(200);
+    // and signing out there still ends that session
+    expect((await fetch(`${ahead.url}/api/session`, { method: "DELETE", headers: { cookie: signedIn, [SESSION_HEADER]: "1" } })).status).toBe(204);
+    expect((await fetch(`${ahead.url}/api/activity`, { headers: { cookie: signedIn } })).status).toBe(401);
     ahead.server.close();
 
     // while a sign-out is still being recorded, no request renews a session past it

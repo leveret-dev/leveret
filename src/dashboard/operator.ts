@@ -106,7 +106,7 @@ export function operatorHandler(options: OperatorOptions): RequestListener {
     if (path === "/api/session" && req.method === "DELETE") {
       // signing out ends every session issued until now, in every browser; an unauthenticated request only clears its own cookie
       if (canOperate) {
-        const at = Math.max(endedAt(), Date.now());
+        const at = Math.max(endedAt() + 1, Date.now());
         pendingSignOut = at;
         // recorded before it lasts: a sign-out that fails to persist ends nothing once it fails, and says so
         try {
