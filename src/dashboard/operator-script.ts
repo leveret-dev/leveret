@@ -820,7 +820,7 @@ export function operatorScript(): string {
     } catch (error) {
       if (generation !== detailsGeneration || openReviewId !== reviewId) return;
       const message = error.status === 404
-        ? "Full output is no longer available (the review finished or the log rotated). Reload the review to refresh."
+        ? "Full entry is no longer available (the output rotated out or was cut). Reload the review to refresh."
         : (error.message || "Failed to load full entry.");
       entryCache.set(key, { status: "error", error: message });
     }
@@ -1937,7 +1937,7 @@ export function operatorScript(): string {
       return [nameCell, stateCell, makeEl("span", "num", candText), makeEl("span", "num", durText)];
     });
 
-    sec.append(makeStructuredTable(["Lens", "State", "Cand.", "Dur."], rows));
+    sec.append(makeStructuredTable(["Lens", "State", "Candidates", "Duration"], rows));
     return sec;
   }
 
@@ -2123,7 +2123,7 @@ export function operatorScript(): string {
       const tText = formatTokensFull(stage.tokens);
       if (tText) addFact(tbody, "Tokens", tText);
       const steps = Array.isArray(stage.steps) ? stage.steps : [];
-      if (steps.length) addFact(tbody, "Tasks", String(steps.length));
+      if (steps.length) addFact(tbody, "Steps", String(steps.length));
       if (tbody.children.length) {
         factsTable.append(tbody);
         body.append(factsTable);
