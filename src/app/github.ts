@@ -84,7 +84,7 @@ export async function postReview(
     const response = await octokit.rest.pulls.createReview({
       ...base,
       body: walkthrough(true),
-      comments: inline.map((c) => ({ path: c.path, line: c.line, side: "RIGHT" as const, body: c.body })),
+      comments: inline.map((c) => ({ path: c.path, line: c.line, side: "RIGHT" as const, ...(c.start_line ? { start_line: c.start_line, start_side: "RIGHT" as const } : {}), body: c.body })),
       request: { retries: 0 },
     });
     return { id: response.data.id, inline: true };

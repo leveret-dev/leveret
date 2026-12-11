@@ -1452,6 +1452,12 @@ describe("runReview with a scripted harness", () => {
         gatePrompt = turn.prompt;
         const reply = await turn.call("leveret_submit_phase", { rows: [{ group: "G1", verdict: "demonstrated", impact: "High", evidence: "a list of three totals 1, not 3", introduced: "change", kind: "defect", origin: "src/sum.ts:3 adds the loop" }] });
         if (reply.isError) throw new Error(reply.text);
+      } else if (turn.prompt.includes("\n## Your findings\n")) {
+        stages.push("suggest");
+        // the session sees the head's own lines, numbered, and writes only the replacement
+        expect(turn.prompt).toContain("3:   for (let i = 0; i < items.length - 1; i++) sum += items[i];");
+        const reply = await turn.call("leveret_submit_phase", { rows: [{ id: "local-logic/C1", start_line: 3, end_line: 3, replacement: "  for (let i = 0; i < items.length; i++) sum += items[i];" }] });
+        if (reply.isError) throw new Error(reply.text);
       } else if (turn.prompt.includes("## New findings\n")) {
         stages.push("merge");
         stageModels.set("merge", `${turn.options.model} web ${turn.options.web ?? "on"}`);
@@ -1509,8 +1515,8 @@ describe("runReview with a scripted harness", () => {
     expect([...toolLists.keys()]).toEqual(expect.arrayContaining(["select", "prewalk-security", "merge", "probe"]));
     expect([...lensTurns.keys()].sort()).toEqual([...selected].sort());
     expect(peak).toBe(4);
-    // grouping by cause first, then one truth check for the cause, then the gate
-    expect(stages).toEqual(["merge", "probe", "gate", "verify"]);
+    // grouping by cause first, then one truth check for the cause, then the gate, and a fix for what posts inline
+    expect(stages).toEqual(["merge", "probe", "gate", "suggest", "verify"]);
     // the merge and the probe ran on their own routes; the probe took the verifier's web setting, the merge its own; the gate runs as the probe
     expect(Object.fromEntries(stageModels)).toEqual({ merge: "merge-model web on", probe: "probe-model web off", gate: "probe-model web off" });
     expect(result.run_configuration.model_routing.routes).toMatchObject({ merge: { model: "merge-model" }, probe: { model: "probe-model" }, verifier: { model: "gpt-test" } });
@@ -1562,6 +1568,9 @@ describe("runReview with a scripted harness", () => {
     // judged one problem: published once, with both lenses
     expect(result.report).toEqual([expect.objectContaining({ id: "local-logic/C1", file: "src/app.js", tier: "major", scope: "in-diff", lenses: ["local-logic", "security"] })]);
     expect(result.report[0].evidence).toContain("Consequence: a list of three totals 1, not 3");
+    // the fix applies to the head's line 3 and reaches the report
+    expect(result.report[0].suggestion).toEqual({ start_line: 3, line: 3, code: "  for (let i = 0; i < items.length; i++) sum += items[i];" });
+    expect(result.coverage.lenses.find((lens: { lens: string }) => lens.lens === "suggest").outcome).toMatch(/^1 of 1 inline findings got a suggestion in 1 sessions, \d+s; \d+ tokens$/);
     expect(result.verdicts).toContainEqual({ id: "local-logic/C1", grade: "actionable" });
     const discovery = result.run_configuration.discovery;
     expect(discovery).toMatchObject({ mode: "lenses/v1", scheduler: { id: "bounded-concurrent/v1", concurrency_bound: 4 }, probe: [{ id: "local-logic/C1", row: { verdict: "confirmed" } }, { id: "security/C1", row: { verdict: "confirmed", evidence: "read the loop bound" } }], combined: { same: [["local-logic/C1", "security/C1"]] }, gate: [{ findings: ["local-logic/C1", "security/C1"], verdict: "demonstrated", impact: "High" }] });

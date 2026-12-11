@@ -2,6 +2,7 @@ import { LENSES_SENTENCE, lensMarker, renderResolutions } from "./incremental.js
 import type { Finding, ScanResult } from "../findings.js";
 import type { PostWalkLeadAccounting } from "../runner/post-walk-leads.js";
 import type { GateRow } from "../runner/lenses.js";
+import { suggestionBlock, type Suggestion } from "../runner/suggest.js";
 import { majorChange, type ReviewScope } from "../review-scope.js";
 
 // Rendering the verify output + scan result into the published review: tier-grouped
@@ -26,6 +27,8 @@ export interface ReportItem {
   introduced?: GateRow["introduced"];
   kind?: GateRow["kind"];
   suggested_fix?: string;
+  /** A committable fix (#206): the comment covers its lines and offers it as a suggestion block. */
+  suggestion?: Suggestion;
   extra_real?: boolean | null;
   beyond_diff?: boolean | null;
 }
@@ -94,6 +97,7 @@ const sectionOf = (r: ReportItem): Section | undefined =>
   r.kind === "test-gap" || r.kind === "docs" ? r.kind : r.introduced === "pre-existing" ? "pre-existing" : undefined;
 /** Posted inline: an actionable defect the change introduced, on the diff. Everything else lives in the summary. */
 const inline = (r: ReportItem) => !sectionOf(r) && r.scope !== "out-of-diff" && r.tier !== "nit";
+export const postsInline: (r: ReportItem) => boolean = inline;
 /** A list item with its evidence and fix as paragraphs of their own; one outside the diff says why it relates. */
 const summaryItem = (r: ReportItem) => [
   // blank lines keep headline, evidence and fix separate paragraphs of the list item
@@ -223,7 +227,9 @@ export function renderWalkthrough(
 
 export interface InlineComment {
   path: string;
+  /** The comment's last line, and its first when it spans several (a suggestion's range). */
   line: number;
+  start_line?: number;
   body: string;
 }
 
@@ -238,9 +244,12 @@ export function renderInline(v: VerifyOutput): InlineComment[] {
   }
   return [...lines.values()].map((group) => {
     const lenses = [...new Set(group.flatMap((r) => lensesOf(r) ?? []))];
+    // one suggestion a comment: a block replaces the comment's lines, so only a finding alone on its line offers one
+    const suggestion = group.length === 1 ? group[0]!.suggestion : undefined;
     return {
       path: group[0]!.file,
-      line: group[0]!.line,
+      line: suggestion?.line ?? group[0]!.line,
+      ...(suggestion && suggestion.start_line < suggestion.line ? { start_line: suggestion.start_line } : {}),
       body: [
         // several findings open with their headlines: a later push reads a thread's start, and each must be in it
         ...(group.length > 1 ? [`**${group.length} findings on this line:**`, ...group.map((r) => `- ${LABEL[r.tier]} — ${r.title}`), "", "---", ""] : []),
@@ -251,6 +260,7 @@ export function renderInline(v: VerifyOutput): InlineComment[] {
             "",
             visibleEvidence(r.evidence),
             ...(r.suggested_fix ? ["", `**Suggested fix:** ${r.suggested_fix}`] : []),
+            ...(suggestion ? ["", suggestionBlock(suggestion)] : []),
             ...(own ? ["", ...lensList(own)] : []),
           ].join("\n");
         }).join("\n\n---\n\n"),

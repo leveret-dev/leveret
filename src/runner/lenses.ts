@@ -14,7 +14,7 @@ import { CHANGE_REPO, CONTAINER_HOME } from "./run-dir.js";
  * file, except the stage files. Adding a lens is adding its file; nothing in a reviewed checkout or PR text can.
  */
 export const LENS_DIR = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "agents", "lenses");
-const STAGE_FILES = { common: "COMMON.md", select: "SELECT.md", prewalk: "PREWALK.md", merge: "MERGE.md", probe: "PROBE.md", gate: "GATE.md", previous: "PREVIOUS.md" } as const;
+const STAGE_FILES = { common: "COMMON.md", select: "SELECT.md", prewalk: "PREWALK.md", merge: "MERGE.md", probe: "PROBE.md", gate: "GATE.md", suggest: "SUGGEST.md", previous: "PREVIOUS.md" } as const;
 const LENS_NAME = /^[a-z][a-z0-9-]*$/;
 /**
  * The tools that return the engines' output, and the one lens whose session gets them: no other lens leans on what
@@ -26,7 +26,7 @@ export const ENGINE_LENS = "static-analysis";
 export const engineReports = (pack: { leads: { totalAfterSuppression: number; deduplicated: number } }): number =>
   pack.leads.totalAfterSuppression - pack.leads.deduplicated;
 /** Selection, the pre-walk scouts, the merge and the probe are agents of their own, as is the verifier: no lens may take their names. */
-const RESERVED = new Set(["verifier", "select", "prewalk", "merge", "probe", "gate", "previous"]);
+const RESERVED = new Set(["verifier", "select", "prewalk", "merge", "probe", "gate", "suggest", "previous"]);
 
 export const LENS_DISCOVERY = { id: "lenses/v1", version: 1, method: "v6", probe_slice: 20, gate_slice: 10, merge_budget: 400_000 } as const;
 
@@ -38,6 +38,8 @@ export interface LensSet {
   merge: string;
   probe: string;
   gate: string;
+  /** The last step's brief: a committable fix for an inline finding (#206). */
+  suggest: string;
   /** The brief on previous findings a lens gets on a later push (#104 section 2). */
   previous: string;
   lenses: Lens[];
@@ -58,8 +60,8 @@ export function loadLensSet(dir = LENS_DIR): LensSet {
     return { name, text, sha256: sha256(text) };
   });
   if (lenses.length === 0) throw new Error(`no lens files in ${dir}`);
-  const [common, select, prewalk, merge, probe, gate, previous] = stages.map(read) as [string, string, string, string, string, string, string];
-  return { common, select, prewalk, merge, probe, gate, previous, lenses, sha256: sha256(JSON.stringify(files.map((file) => [file, read(file)]))) };
+  const [common, select, prewalk, merge, probe, gate, suggest, previous] = stages.map(read) as [string, string, string, string, string, string, string, string];
+  return { common, select, prewalk, merge, probe, gate, suggest, previous, lenses, sha256: sha256(JSON.stringify(files.map((file) => [file, read(file)]))) };
 }
 
 /** Read once: the lens names are agent names for routing and web access, which the config file checks too. */
@@ -619,6 +621,10 @@ export function mergeRole(set: LensSet): string {
 
 export function probeRole(set: LensSet): string {
   return `${set.probe}\n\nReturn your rows through \`leveret_submit_phase\` as \`rows\`, one per candidate of your slice (or per part of a split candidate).`;
+}
+
+export function suggestRole(set: LensSet): string {
+  return `${set.suggest}\n\nReturn your rows through \`leveret_submit_phase\` as \`rows\`, one per finding of your task.`;
 }
 
 export function gateRole(set: LensSet): string {

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { missingHostCommands } from "../exec.js";
+import { missingHostCommands, run, safeChildEnvironment } from "../exec.js";
 import { createHash, randomUUID } from "node:crypto";
 import { constants, existsSync, writeFileSync } from "node:fs";
 import { access, chmod, chown, mkdir, mkdtemp, open, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
@@ -114,6 +114,7 @@ import {
   repliesText,
   type ThreadReplies,
   sortGroups,
+  suggestRole,
   truthRows,
   truthSlice,
   type CauseAnswer,
@@ -121,6 +122,8 @@ import {
   type GateRow,
 } from "./lenses.js";
 import { selectionFacts, selectionFactsText, selectionLabelsText, type SelectionFacts } from "./selection-facts.js";
+import { checkSuggestion, parseSuggest, suggestSchema, suggestText, type Suggestion, type SuggestRow } from "./suggest.js";
+import { postsInline } from "../app/render.js";
 import { accountVariables, PoolSelector, reviewPools, withoutLogins } from "./pools.js";
 import { narrowWeb, operatorWeb, type Web, type WebPolicy } from "./web.js";
 import {
@@ -1140,6 +1143,8 @@ export interface LensOptions {
   selectionFacts?: SelectionFacts;
   /** On a later push, the last review's findings (`LEVERET_PREVIOUS`, #104 section 2). */
   previous?: readonly PreviousFinding[];
+  /** A file's text at the reviewed head, for fix suggestions (#206); without it, none are offered. */
+  readHead?(path: string): Promise<string | undefined>;
 }
 
 /** One step's record: the route (and pool member) that served it, its web policy, and how long and how much it took. */
@@ -1170,6 +1175,8 @@ export interface LensResult {
   /** The gate's row for each group it judged, with the group's findings by ID, head first. */
   gate: Array<Omit<GateRow, "group"> & { findings: string[] }>;
   findings: ReturnType<typeof lensFindings>;
+  /** The committable fixes for inline findings, by finding ID (#206). */
+  suggestions: Record<string, Suggestion>;
   coverage: Array<{ lens: string; outcome: string }>;
   runs: LensRun[];
   wall_duration_ms: number;
@@ -1418,6 +1425,46 @@ export async function runLenses(options: LensOptions): Promise<LensResult> {
   const mergeUsage = usageSummary(options.usage.filter((item) => mergePhases.includes(item.phase))).total;
   const gateUsage = usageSummary(options.usage.filter((item) => gatePhases.includes(item.phase))).total;
   const { withheld } = findings;
+  // The last step (#206): a committable fix for what posts inline, alone on its line (a line's comment holds one
+  // suggestion). A failed session costs its suggestions, never the review.
+  const targets = options.readHead
+    ? findings.report.filter(postsInline).filter((item, _, inline) => inline.filter((other) => other.file === item.file && other.line === item.line).length === 1)
+    : [];
+  const contents = new Map<string, string>();
+  for (const file of new Set(targets.map((item) => item.file))) {
+    const content = await options.readHead!(file);
+    if (content !== undefined) contents.set(file, content);
+  }
+  const suggestWork = probeSlices(targets, LENS_DISCOVERY.gate_slice);
+  const suggestPhases = suggestWork.map((_, index) => `suggest-${index + 1}`);
+  const suggested = await runScheduled(suggestWork, options.scheduler, async (slice, index, signal) => {
+    const ids = slice.map((item) => item.id);
+    const submission = zodPhaseSubmission(suggestSchema, (value) => parseSuggest(value, ids));
+    try {
+      return await options.run(suggestPhases[index]!, "probe", {
+        prompt: [options.brief, `\n## Your findings\n`, suggestText(slice, options.hunks, contents)].join("\n"),
+        instructions: instructions(submission, suggestRole(set)),
+        tools,
+        submission,
+        signal,
+      }) as SuggestRow[];
+    } catch (failure) {
+      await options.audit?.record("lifecycle", "suggest_failed", { findings: ids.length, error: String(failure) }, { phase: suggestPhases[index]! });
+      return undefined;
+    }
+  });
+  const suggestions: Record<string, Suggestion> = {};
+  const declined = new Map<string, number>();
+  for (const [index, rows] of suggested.outputs.entries()) {
+    for (const row of rows ?? []) {
+      const target = suggestWork[index]!.find((item) => item.id === row.id)!;
+      const checked = await checkSuggestion(target, row, contents.get(target.file), options.hunks);
+      if ("rejected" in checked) declined.set(checked.rejected, (declined.get(checked.rejected) ?? 0) + 1);
+      else suggestions[target.id] = checked;
+    }
+  }
+  const failedSuggest = suggested.outputs.filter((rows) => !rows).length;
+  const suggestUsage = usageSummary(options.usage.filter((item) => suggestPhases.includes(item.phase))).total;
   const order = set.lenses.map((lens) => lens.name);
   runs.sort((a, b) => order.indexOf(a.lens) - order.indexOf(b.lens));
   const tokens = (usage: Usage) => usage.input + usage.cachedInput + (usage.cacheWrite ?? 0) + usage.output;
@@ -1455,6 +1502,12 @@ export async function runLenses(options: LensOptions): Promise<LensResult> {
       outcome: gateWork.length === 0 ? "skipped: no findings left"
         : `${fresh.length} causes in ${gated.outputs.length} sessions, ${seconds(gated.wall_duration_ms)}; ${[...new Set(gatePhases.map((phase) => by(served(phase, "probe"))))].join(", ")}; web ${options.web("probe").web}; ${tokens(gateUsage)} tokens; withheld ${withheld.unreachable} not reachable; ${withheld.undemonstrated} without a demonstrated consequence, in the summary`,
     },
+    {
+      lens: "suggest",
+      outcome: suggestWork.length === 0 ? "skipped: no inline finding alone on its line"
+        : `${Object.keys(suggestions).length} of ${targets.length} inline findings got a suggestion in ${suggested.outputs.length} sessions, ${seconds(suggested.wall_duration_ms)}; ${tokens(suggestUsage)} tokens`
+          + `${[...declined].map(([reason, count]) => `; ${count} ${reason}`).join("")}${failedSuggest ? `; ${failedSuggest} sessions failed` : ""}`,
+    },
   ];
   return {
     selection,
@@ -1462,10 +1515,11 @@ export async function runLenses(options: LensOptions): Promise<LensResult> {
     combined: { same },
     gate: gateRows.map(([group, { group: _id, ...row }]) => ({ findings: group.map((item) => item.id), ...row })),
     findings,
+    suggestions,
     coverage,
     runs,
     wall_duration_ms: Math.max(0, performance.now() - started),
-    summed_worker_compute_ms: selection.duration_ms + discovery.summed_worker_compute_ms + mergeMs + probed.summed_worker_compute_ms + gated.summed_worker_compute_ms,
+    summed_worker_compute_ms: selection.duration_ms + discovery.summed_worker_compute_ms + mergeMs + probed.summed_worker_compute_ms + gated.summed_worker_compute_ms + suggested.summed_worker_compute_ms,
     ...previous.length ? {
       previous: {
         findings: previous.map(({ id, threadId, state, lenses }) => ({ id, threadId, state, lenses })),
@@ -1948,6 +2002,11 @@ export async function runReview(options: ReviewOptions): Promise<void> {
         replies: repliesText(prior ? JSON.parse(prior) as ThreadReplies[] : [], previousFindings),
         selectionFacts: facts,
         ...(previousFindings.length ? { previous: previousFindings } : {}),
+        // the head commit's own blob, not the working tree, so a suggestion applies to exactly what was reviewed
+        readHead: async (path) => {
+          const shown = await run("git", ["-C", repo, "show", `${evidence.manifest.head}:${path}`], repo, { env: safeChildEnvironment(), timeoutMs: 30_000 });
+          return shown.code === 0 ? shown.stdout : undefined;
+        },
       });
       // the lenses examined the whole change; files the probe left findings on say so
       reviewOutput = { concerns: [], coverage: { lenses: lenses.coverage, files: lenses.findings.files } };
@@ -2116,7 +2175,8 @@ export async function runReview(options: ReviewOptions): Promise<void> {
       changedFiles,
     );
     if (lenses) {
-      const { report, verdicts, priced } = lenses.findings;
+      const { verdicts, priced } = lenses.findings;
+      const report = lenses.findings.report.map((item) => (lenses!.suggestions[item.id] ? { ...item, suggestion: lenses!.suggestions[item.id] } : item));
       const files = mergedVerify.coverage.files.map((file) => file.verdict === "considered-fine" && priced.has(file.file)
         ? { file: file.file, verdict: "findings-priced" as const, note: "every lens finding here was withheld before publication" }
         : file);

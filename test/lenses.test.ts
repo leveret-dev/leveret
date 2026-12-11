@@ -14,7 +14,7 @@ import type { AuditWriter } from "../src/audit.js";
 
 function lensDir(files: Record<string, string>): string {
   const dir = mkdtempSync(join(tmpdir(), "leveret-lenses-"));
-  for (const [name, text] of Object.entries({ "COMMON.md": "common", "SELECT.md": "select", "PREWALK.md": "prewalk", "MERGE.md": "merge", "PROBE.md": "probe", "GATE.md": "gate", "PREVIOUS.md": "previous", ...files })) writeFileSync(join(dir, name), text);
+  for (const [name, text] of Object.entries({ "COMMON.md": "common", "SELECT.md": "select", "PREWALK.md": "prewalk", "MERGE.md": "merge", "PROBE.md": "probe", "GATE.md": "gate", "PREVIOUS.md": "previous", "SUGGEST.md": "suggest", ...files })) writeFileSync(join(dir, name), text);
   return dir;
 }
 
@@ -708,6 +708,59 @@ describe("lens summary", () => {
     expect(result.coverage.find((row) => row.lens === "merge")!.outcome).toMatch(/^2 causes among 3 findings in 1 sessions, \d+s; codex\/a at high effort; 0 tokens; failed for 3 findings, grouped by location; withheld 1 as copies of a cause$/);
     expect(result.coverage.find((row) => row.lens === "gate")!.outcome).toMatch(/^2 causes in 1 sessions, \d+s; codex\/a at high effort; web on; 0 tokens; withheld 0 not reachable; 0 without a demonstrated consequence, in the summary$/);
     expect(result.gate).toEqual([{ findings: ["concurrency/C1", "security/C1"], verdict: "demonstrated", impact: "High", evidence: "e", introduced: "change", kind: "defect", origin: "o" }, { findings: ["cleanup/C1"], verdict: "demonstrated", impact: "High", evidence: "e", introduced: "change", kind: "defect", origin: "o" }]);
+  });
+});
+
+describe("fix suggestions (#206)", () => {
+  const review = (suggest: (prompt: string, parse: (value: unknown) => unknown) => unknown, readHead?: (path: string) => Promise<string | undefined>) => runLenses({
+    brief: "b", selectionBrief: "b", tools: [], engineTools: [], scheduler: { id: "serial/v1", concurrency_bound: 1 }, usage: [],
+    route: () => ({ harness: "codex", model: "a", effort: "high" }),
+    web: () => ({ web: "on", source: "default" }),
+    run: async (phase, _agent, extra) => {
+      if (phase === "select" || phase.startsWith("prewalk-")) throw new Error("not in this test");
+      if (phase === "lens-security") return { candidates: [candidate("C1", { line: 3 })], report: "r" };
+      if (phase === "lens-cleanup") return { candidates: [candidate("C1", { line: 30 })], report: "r" };
+      if (phase.startsWith("lens-")) return { candidates: [], report: "r" };
+      if (phase === "merge") throw new Error("check crashed");
+      if (phase.startsWith("gate-")) return extra.submission!.parse({ rows: gateIds(phase).map((group) => ({ group, verdict: "demonstrated", impact: "High", evidence: "e", introduced: "change", kind: "defect", origin: "o" })) });
+      if (phase.startsWith("suggest-")) return suggest(extra.prompt, (value) => extra.submission!.parse(value));
+      return extra.submission!.parse({ rows: [{ id: "C1", verdict: "confirmed", evidence: "e" }, { id: "C2", verdict: "confirmed", evidence: "e" }] });
+    },
+    release: async () => {},
+    changedFiles: ["src/a.ts"],
+    hunks: new Map([["src/a.ts", [[1, 40]]]]),
+    prior: "",
+    ...(readHead ? { readHead } : {}),
+  });
+  const head = Array.from({ length: 40 }, (_, index) => `const v${index + 1} = ${index + 1};`).join("\n");
+
+  it("asks for a fix for each inline finding with its head lines, and keeps only one that passes the checks", async () => {
+    const prompts: string[] = [];
+    const result = await review((prompt, parse) => {
+      prompts.push(prompt);
+      return parse({ rows: [
+        { id: "security/C1", start_line: 3, end_line: 3, replacement: "const v3 = 4;" },
+        // a range that misses the finding's line is not posted
+        { id: "cleanup/C1", start_line: 29, end_line: 29, replacement: "const v29 = 0;" },
+      ] });
+    }, async (path) => path === "src/a.ts" ? head : undefined);
+    expect(prompts).toHaveLength(1);
+    expect(prompts[0]).toContain("3: const v3 = 3;");
+    expect(result.suggestions).toEqual({ "security/C1": { start_line: 3, line: 3, code: "const v3 = 4;" } });
+    expect(result.coverage.find((row) => row.lens === "suggest")!.outcome).toMatch(/^1 of 2 inline findings got a suggestion in 1 sessions, \d+s; 0 tokens; 1 range outside the finding's hunk$/);
+  });
+
+  it("costs a failed session its suggestions, never the review", async () => {
+    const result = await review(() => { throw new Error("session crashed"); }, async () => head);
+    expect(result.findings.report).toHaveLength(2);
+    expect(result.suggestions).toEqual({});
+    expect(result.coverage.find((row) => row.lens === "suggest")!.outcome).toMatch(/; 1 sessions failed$/);
+  });
+
+  it("offers none without the head's files", async () => {
+    const result = await review(() => { throw new Error("not run"); });
+    expect(result.suggestions).toEqual({});
+    expect(result.coverage.find((row) => row.lens === "suggest")!.outcome).toBe("skipped: no inline finding alone on its line");
   });
 });
 

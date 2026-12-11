@@ -198,6 +198,20 @@ describe("rendering", () => {
     expect(bodies[1]!.body).toContain("### Actionable findings (2)");
   });
 
+  it("anchors a comment with a suggestion to the lines it replaces (#206)", async () => {
+    const sent: unknown[] = [];
+    const octokit = { rest: { pulls: { createReview: async (req: { comments?: unknown[] }) => {
+      sent.push(...req.comments ?? []);
+      return { data: { id: 9 } };
+    } } } };
+    const access = { octokit: async () => octokit, botLogin: async () => "leveret-ai[bot]", token: async () => "t" } as never;
+    await postReview(access, "o/r", 7, "2".repeat(40), () => "s", [{ path: "a.ts", start_line: 3, line: 5, body: "b" }, { path: "a.ts", line: 9, body: "c" }]);
+    expect(sent).toEqual([
+      { path: "a.ts", start_line: 3, start_side: "RIGHT", line: 5, side: "RIGHT", body: "b" },
+      { path: "a.ts", line: 9, side: "RIGHT", body: "c" },
+    ]);
+  });
+
   it("returns the review GitHub created despite failing the request, without posting another", async () => {
     const head = "2".repeat(40);
     const render = (posted: boolean) => renderWalkthrough(layoutOutput, scanResult, scope, posted);
