@@ -785,6 +785,35 @@ it("keeps a newer successful sign-in when an earlier rejected one answers late",
   expect(dom.getById("dashboard").hidden).toBe(false);
 });
 
+it("keeps a new session when a request from the expired one fails late", async () => {
+  const { operatorPage } = await import("../src/dashboard/operator-ui.js");
+  const script = /<script nonce="[^"]+">([\s\S]*)<\/script>/.exec(operatorPage("fixture"))![1]!;
+  const dom = createFakeDom();
+  const stale = Promise.withResolvers<Response>();
+  let polls = 0;
+  const timers: Array<() => Promise<void>> = [];
+  new Script(script).runInNewContext({
+    document: dom.document,
+    AbortSignal,
+    fetch: firstVisit(async (path: string) => {
+      if (path === "/api/session") return new Response(null, { status: 204 });
+      return ++polls === 2 ? stale.promise : Response.json([]);
+    }),
+    setTimeout: (fn: () => Promise<void>) => { timers.push(fn); return timers.length; },
+    clearTimeout: () => {},
+  });
+  const submit = dom.listeners.get("login:submit")! as (event: { preventDefault(): void }) => Promise<void>;
+  dom.getById("token").value = "owner";
+  await submit({ preventDefault() {} });
+  // a poll from this session is still out when the operator signs in again
+  const late = timers.at(-1)!();
+  await submit({ preventDefault() {} });
+  stale.resolve(Response.json({ error: "operator credential required" }, { status: 401 }));
+  await late;
+  expect(dom.getById("sign-in").hidden).toBe(true);
+  expect(dom.getById("dashboard").hidden).toBe(false);
+});
+
 it("marks the live dot as error on failed refresh and ignores stale overlapping refreshes", async () => {
   const { operatorPage } = await import("../src/dashboard/operator-ui.js");
   const script = /<script nonce="[^"]+">([\s\S]*)<\/script>/.exec(operatorPage("fixture"))![1]!;

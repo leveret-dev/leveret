@@ -526,10 +526,11 @@ export function operatorPage(nonce: string): string {
 
   // the token travels only to open a session; after that the HttpOnly session cookie, which no script can read, does
   async function api(path, options = {}) {
+    const attempt = signInAttempt;
     const response = await fetch(path, { ...options, headers: { "x-leveret-session": "1", ...options.headers } });
     if (!response.ok) {
-      // no session (it expired, the token changed, or a sign-in failed): the sign-in form
-      if (response.status === 401) signedOut();
+      // no session (it expired or the token changed): the sign-in form, unless a sign-in since then opened a new one
+      if (response.status === 401 && attempt === signInAttempt) signedOut();
       const { error } = await response.json().catch(() => ({}));
       throw Object.assign(new Error(error || "Request failed"), { status: response.status });
     }
