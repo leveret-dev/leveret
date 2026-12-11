@@ -176,6 +176,8 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
   await audit?.record("app", "work_item_captured", job.workItem);
   await audit?.writeCapabilities({ scanner: "not-run", node: process.version });
   let ackId: number | undefined;
+  /** What posting did, comment by comment, for the operator: a failure's notice joins what was posted before it. */
+  const posted: DetailItem[] = [];
   const work = await mkdtemp(join(tmpdir(), "leveret-app-"));
   // a root App runs the harness container as an unprivileged uid, which must read the clone; nobody else may
   await shareWithContainer(work);
@@ -295,16 +297,23 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
         active?.skipBecause("no change since the last reviewed head");
         log.info("review skipped: no change since the last reviewed head", { from: scope.from });
         if (access) {
+          const notice = { name: ackId ? "acknowledgement comment" : "unchanged comment", note: "no change since the last review" };
           try {
             if (ackId) await updateComment(access, job.repo, ackId, unchangedMessage(scope));
             else await postComment(access, job.repo, job.pr, unchangedMessage(scope));
+            posted.push({ ...notice, state: ackId ? "updated" : "posted" });
             await audit?.record("app", "publication_completed", { action: "unchanged-comment", comment_id: ackId ?? null });
           } catch (error) {
+            if (!posted.length) posted.push({ ...notice, state: "failed" });
             await audit?.record("app", "publication_failed", { action: "unchanged-comment", error });
+          } finally {
+            active?.stage("publish", { state: "done", details: [{ title: "Comments", items: posted }] });
           }
         }
         return;
       }
+      // a deterministic-only review scans the whole change whatever its scope (below)
+      const prepared = !env.LEVERET_RUNNER && scope.mode === "incremental" ? { mode: "full", reason: "a deterministic-only review scans the whole change", files: Object.keys(change ?? {}) } : scope;
       active?.stage("prepare", {
         state: "done",
         details: [{
@@ -313,7 +322,7 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
             { name: `head ${job.headSha.slice(0, 12)}`, state: "done", note: `pull/${job.pr}/head` },
             { name: `base ${base.slice(0, 12)}`, state: "done", note: job.baseRef },
             { name: "repository learnings", state: "done", note: memoryOverlay ? "the operator's override" : "the base's own file, if any" },
-            { name: `scope: ${scope.mode}`, state: "chosen", note: scope.reason, counts: { out: scope.files.length } },
+            { name: `scope: ${prepared.mode}`, state: "chosen", note: prepared.reason, counts: { out: prepared.files.length } },
             ...(access ? [{ name: "acknowledgement comment", state: ackId ? "posted" as const : "failed" as const }] : []),
           ],
         }],
@@ -682,8 +691,6 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
       active?.beginPublication();
       active?.stage("publish", { state: "running", counts: { in: publicationVerify.report.length } });
       const publicationStartedAt = performance.now();
-      /** What posting did, comment by comment, for the operator. */
-      const posted: DetailItem[] = [];
       if (access) {
         await audit?.record("app", "publication_started", { repository: job.repo, pr: job.pr, head_sha: job.headSha, findings: publicationVerify.report.length, decisions: findingPublications });
         let reviewPublication: Awaited<ReturnType<typeof postReview>>;
@@ -770,12 +777,16 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
       // the retry command needs the App's login; without it the notice still says how to retry
       const body = cancelled ? "🐇 **Review cancelled by the instance operator.**" : failMessage(err, runId,
         await access.botLogin().then((login) => `@${bare(login)}`, () => undefined));
+      const notice = cancelled ? "cancellation notice" : "failure notice";
       try {
         if (ackId) await updateComment(access, job.repo, ackId, body);
         else await postComment(access, job.repo, job.pr, body);
+        posted.push({ name: notice, state: ackId ? "updated" : "posted", note: ackId ? "on the acknowledgement comment" : "a new comment" });
       } catch (publicationError) {
+        posted.push({ name: notice, state: "failed" });
         await audit?.record("app", "publication_failed", { action: "failure-notice", error: publicationError }).catch(() => {});
       }
+      active?.stage("publish", { details: [{ title: "Comments", items: posted }] });
     }
     throw err;
   } finally {
