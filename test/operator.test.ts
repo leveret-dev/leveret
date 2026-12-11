@@ -757,6 +757,34 @@ it("does not sign in on a superseded attempt whose own request failed", async ()
   expect(dom.getById("login-status").textContent).toBe("bad token");
 });
 
+it("keeps a newer successful sign-in when an earlier rejected one answers late", async () => {
+  const { operatorPage } = await import("../src/dashboard/operator-ui.js");
+  const script = /<script nonce="[^"]+">([\s\S]*)<\/script>/.exec(operatorPage("fixture"))![1]!;
+  const dom = createFakeDom();
+  const first = Promise.withResolvers<Response>();
+  let sessions = 0;
+  new Script(script).runInNewContext({
+    document: dom.document,
+    AbortSignal,
+    fetch: firstVisit(async (path: string, options?: RequestInit) => {
+      if (path === "/api/session") return ++sessions === 1 ? first.promise : new Response(null, { status: 204 });
+      return Response.json([]);
+    }),
+    setTimeout: () => 0,
+    clearTimeout: () => {},
+  });
+  const submit = dom.listeners.get("login:submit")! as (event: { preventDefault(): void }) => Promise<void>;
+  dom.getById("token").value = "wrong";
+  const slow = submit({ preventDefault() {} });
+  dom.getById("token").value = "owner";
+  await submit({ preventDefault() {} });
+  expect(dom.getById("dashboard").hidden).toBe(false);
+  first.resolve(Response.json({ error: "operator credential required" }, { status: 401 }));
+  await slow;
+  expect(dom.getById("sign-in").hidden).toBe(true);
+  expect(dom.getById("dashboard").hidden).toBe(false);
+});
+
 it("marks the live dot as error on failed refresh and ignores stale overlapping refreshes", async () => {
   const { operatorPage } = await import("../src/dashboard/operator-ui.js");
   const script = /<script nonce="[^"]+">([\s\S]*)<\/script>/.exec(operatorPage("fixture"))![1]!;

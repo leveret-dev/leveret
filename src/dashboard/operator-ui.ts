@@ -518,6 +518,7 @@ export function operatorPage(nonce: string): string {
   let loadedRepo = "", etag = "", activityError = "", savedText = "";
   let editorGeneration = 0;
   let refreshGeneration = 0;
+  let signInAttempt = 0;
   let refreshTimer;
 
   const isActive = (run) => run.status === "running" || run.status === "cancelling";
@@ -841,14 +842,17 @@ export function operatorPage(nonce: string): string {
 
   byId("login").addEventListener("submit", async (event) => {
     event.preventDefault();
-    try {
-      await api("/api/session", { method: "POST", headers: { authorization: "Bearer " + byId("token").value } });
-      byId("token").value = "";
-      byId("login-status").textContent = "";
-    } catch (error) {
-      byId("login-status").textContent = error.message;
+    const attempt = ++signInAttempt;
+    // fetched directly: a rejected token must not sign out a session a newer attempt already opened
+    const response = await fetch("/api/session", { method: "POST", headers: { "x-leveret-session": "1", authorization: "Bearer " + byId("token").value } }).catch(() => null);
+    if (attempt !== signInAttempt) return;
+    if (!response?.ok) {
+      const { error } = await response?.json().catch(() => ({})) ?? {};
+      byId("login-status").textContent = error || "Request failed";
       return;
     }
+    byId("token").value = "";
+    byId("login-status").textContent = "";
     try {
       // a newer sign-in superseded this one and reports its own outcome
       if (await refresh()) signedIn();
