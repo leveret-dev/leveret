@@ -42,6 +42,12 @@ export function fitWindow(harness: HarnessId, model: string | undefined, need: n
   return windows.find((window) => need <= window * COMPACT_AT) ?? windows.at(-1);
 }
 
+/** The bytes a lens reads of its target files, whole: the head's text, or the base's for a deleted file; undefined when one size is unknown. */
+export function targetBytes(files: ReadonlyArray<{ new: { exists: boolean; bytes: number | null }; old: { bytes: number | null } }>): number | undefined {
+  const sizes = files.map((file) => (file.new.exists ? file.new.bytes : file.old.bytes));
+  return sizes.includes(null) ? undefined : sizes.reduce<number>((sum, bytes) => sum + bytes!, 0);
+}
+
 /** Whether a failed turn ran out of context: Codex's `ContextWindowExceeded` or the API's code. */
 export const isContextOverflow = (error?: string): boolean =>
   Boolean(error && /ran out of room in the model's context window|context_length_exceeded/i.test(error));

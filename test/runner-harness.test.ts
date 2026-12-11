@@ -291,6 +291,7 @@ describe("runPhase through a harness", () => {
   it("runs a sized session on the smallest window that fits and retries one that ran out of context on the next larger", async () => {
     const windows: Array<number | undefined> = [];
     let turns = 0;
+    let overflows = 2;
     const inner = scripted(async (turn) => { await turn.call("leveret_submit_phase", { ids: ["R1", "R2"] }); });
     const harness: Harness = {
       id: "codex",
@@ -299,8 +300,8 @@ describe("runPhase through a harness", () => {
         const session = await inner.open(openOpts);
         return {
           async *runTurn(prompt, signal) {
-            // the first two turns run out of context
-            if (++turns <= 2) {
+            // the first turns run out of context
+            if (++turns <= overflows) {
               yield { type: "terminal", status: "failed", error: "Codex ran out of room in the model's context window. Start a new thread or clear earlier history before retrying.", usage: { input: 0, cachedInput: 0, output: 0 } };
               return;
             }
@@ -323,7 +324,17 @@ describe("runPhase through a harness", () => {
     await runPhase(phaseOptions(runtime, { pool: sol, evidenceBytes: 800_000 }));
     turns = 2;
     await runPhase(phaseOptions(runtime, { pool: sol }));
-    expect(windows).toEqual([500_000, undefined]);
+    // the prompt counts as well: a large prompt alone starts on the larger window
+    turns = 2;
+    await runPhase(phaseOptions(runtime, { pool: sol, evidenceBytes: 0, prompt: "x".repeat(800_000) }));
+    expect(windows).toEqual([500_000, undefined, 500_000]);
+
+    // out of context on the largest window: the ordinary retry stays on it, never falling back to the harness's default
+    windows.length = 0;
+    turns = 0;
+    overflows = 4;
+    await expect(runPhase(phaseOptions(runtime, { pool: sol, evidenceBytes: 4_000 }))).rejects.toThrow(/ran out of room/);
+    expect(windows).toEqual([272_000, 500_000, 872_000, 872_000]);
   });
 
   it("raises the window, not the member, when a two-member pool's first turn overflows before any event, and keeps the ordinary retry", async () => {

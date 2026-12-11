@@ -1,11 +1,20 @@
 import { describe, expect, it } from "vitest";
-import { contextNeed, fitWindow, isContextOverflow, TOOL_MARGIN_TOKENS } from "../src/runner/context-window.js";
+import { contextNeed, fitWindow, isContextOverflow, targetBytes, TOOL_MARGIN_TOKENS } from "../src/runner/context-window.js";
 
 describe("contextNeed", () => {
   it("counts the prompt and the scoped evidence at three bytes a token, plus a 64K-token tool margin", () => {
     expect(TOOL_MARGIN_TOKENS).toBe(64_000);
     expect(contextNeed({ promptBytes: 3_000, evidenceBytes: 300_000 })).toBe(1_000 + 100_000 + 64_000);
     expect(contextNeed({ promptBytes: 1 })).toBe(1 + 64_000);
+  });
+});
+
+describe("targetBytes", () => {
+  it("sums the head's size, or the base's for a deleted file, and gives up on an unknown size", () => {
+    const file = (exists: boolean, head: number | null, base: number | null) => ({ new: { exists, bytes: head }, old: { bytes: base } });
+    expect(targetBytes([file(true, 100, 40), file(false, null, 30)])).toBe(130);
+    expect(targetBytes([file(true, 100, 40), file(true, null, 30)])).toBeUndefined();
+    expect(targetBytes([])).toBe(0);
   });
 });
 

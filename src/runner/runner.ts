@@ -142,7 +142,7 @@ import {
   type DiscoveryMode,
   type SpecializedDiscoveryResult,
 } from "./discovery-legs.js";
-import { contextNeed, fitWindow, isContextOverflow } from "./context-window.js";
+import { contextNeed, fitWindow, isContextOverflow, targetBytes } from "./context-window.js";
 import { addUsage, HARNESS_IDS, ZERO_USAGE, type Harness, type HarnessEvent, type ProcessLauncher, type Usage } from "./harness.js";
 import { DEFAULT_HARNESS, EFFORT_LEVELS, type Effort, harnessEffort, modelLabel, HARNESS_LOGIN_VARS, HARNESS_PROVIDER_HOSTS, HARNESS_SETTINGS_DIR, harnessEnv, harnessTelemetry } from "./harness-env.js";
 import { ClaudeHarness } from "./harness-claude.js";
@@ -2084,10 +2084,8 @@ export async function runReview(options: ReviewOptions): Promise<void> {
         release: (key) => pool!.release(key),
         changedFiles: evidence.manifest.files.map((file) => file.path),
         reviewedFiles: targets,
-        // each lens reads its target files whole: the head's text, or the base's for a deleted file; one size unknown leaves the window to the harness
-        evidenceBytes: targetFiles.some((file) => (file.new.exists ? file.new.bytes : file.old.bytes) === null)
-          ? undefined
-          : targetFiles.reduce((bytes, file) => bytes + ((file.new.exists ? file.new.bytes : file.old.bytes) ?? 0), 0),
+        // an unknown size leaves the window to the harness
+        evidenceBytes: targetBytes(targetFiles),
         hunks: new Map(evidence.manifest.files.map((file) => [file.path, file.hunks.map((hunk) => [hunk.newStart, hunk.newStart + Math.max(hunk.newLines, 1) - 1] as const)])),
         // the people's replies are the verifier's to weigh (#141): the probe only matches the threads
         prior: prior && JSON.stringify((JSON.parse(prior) as Array<Record<string, unknown>>).map(({ replies: _replies, awaitingReply: _awaiting, ...thread }) => thread)),
