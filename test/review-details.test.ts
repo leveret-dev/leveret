@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { copyFile, link, mkdir, mkdtemp, readFile, rename, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -6,7 +7,10 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { analysisView, describeContainers, ENTRY_REF, fullEntry, inspectContainers, linkContainers, pipeline, readTail, shortArgs, TAIL_BYTES, TAIL_LINES, transcript, type ReviewDetails } from "../src/app/review-details.js";
 import { trackContainer } from "../src/runner/container.js";
 import { localLauncher } from "../src/runner/harness.js";
-import { MAX_STEPS, observedLauncher, operatorOutputPath, operatorPhase, operatorProgress, SESSION_FILE, sessionFile, STAGES, type SessionRecord, type Step } from "../src/runner/operator-progress.js";
+import { progressSchema } from "../src/app/activity.js";
+import { MAX_DETAILS, MAX_ITEMS, MAX_STEPS, observedLauncher, operatorOutputPath, operatorPhase, operatorProgress, SESSION_BYTES, SESSION_FILE, sessionFile, sessionText, STAGES, type SessionRecord, type Step } from "../src/runner/operator-progress.js";
+
+const progressSchemaOf = (written: unknown): boolean => progressSchema.safeParse(written).success;
 
 let dir: string;
 beforeEach(async () => { dir = await mkdtemp(join(tmpdir(), "leveret-details-")); });
@@ -374,23 +378,57 @@ describe("operatorProgress steps", () => {
 });
 
 describe("operatorProgress sessions", () => {
-  it("puts a session's route on its step and its record beside the output, bounded and private", async () => {
+  it("puts a session's route on its step and its container, and its record beside the output, numbered in the step, bounded and private", async () => {
     const path = join(dir, "operator-progress.json");
     const progress = operatorProgress(path);
-    const record = { step: "probe-C1/C2", attempt: 2, container: "leveret-0123456789ab", route: { harness: "codex", model: "gpt-test", effort: "xhigh", effectiveEffort: "high" }, startedAt: "2026-12-11T09:00:00.000Z", prompt: "p".repeat((1 << 20) + 5), files: [{ path: "~/work/AGENTS.md", text: "standing" }], schema: { type: "object" } };
+    const record = { step: "probe-C1/C2", attempt: 1, container: "leveret-0123456789ab", route: { harness: "codex", model: "gpt-test", effort: "xhigh", effectiveEffort: "high" }, startedAt: "2026-12-11T09:00:00.000Z", prompt: "p".repeat((1 << 20) + 5), files: [{ path: "~/work/AGENTS.md", text: "standing" }], schema: { type: "object" } };
+    // a failover: the next member, its own container and route, the runner's attempt counter starting over
+    const next = { ...record, container: "leveret-ffffffffffff", route: { harness: "claude", model: "m".repeat(200) }, startedAt: "2026-12-11T09:01:00.000Z", prompt: "q" };
     await progress.phase("probe-C1/C2", async () => {
       progress.session(record);
+      progress.session(next);
       progress.session({ ...record, result: { rows: [] } });
     });
     progress.close();
-    const steps = (JSON.parse(await readFile(path, "utf8")) as { steps: Step[] }).steps;
-    expect(steps[0]).toMatchObject({ id: "probe-C1/C2", route: record.route, sessions: 2 });
-    const file = join(dir, "operator-output", sessionFile("probe-C1/C2", 2));
+    const written = JSON.parse(await readFile(path, "utf8")) as { steps: Step[]; seen: Array<{ name: string; route?: unknown }> };
+    const bounded = { harness: "claude", model: "m".repeat(160) };
+    expect(written.steps[0]).toMatchObject({ id: "probe-C1/C2", route: record.route, sessions: 2 });
+    expect(written.seen).toEqual(expect.arrayContaining([
+      expect.objectContaining({ name: record.container, route: record.route }),
+      expect.objectContaining({ name: next.container, route: bounded }),
+    ]));
+    // the App reads the whole file: a field past its bound would void it
+    expect(progressSchemaOf(written)).toBe(true);
+    const read = async (n: number) => JSON.parse(await readFile(join(dir, "operator-output", sessionFile("probe-C1/C2", n)), "utf8")) as SessionRecord;
     expect(SESSION_FILE.test(sessionFile("probe-C1/C2", 2))).toBe(true);
-    expect((await stat(file)).mode & 0o777).toBe(0o600);
-    const kept = JSON.parse(await readFile(file, "utf8")) as SessionRecord;
-    expect(kept).toMatchObject({ step: "probe-C1/C2", attempt: 2, files: record.files, schema: record.schema, result: { rows: [] } });
-    expect(kept.prompt).toBe(`${"p".repeat(1 << 20)}\n[5 more characters were not kept]`);
+    expect((await stat(join(dir, "operator-output", sessionFile("probe-C1/C2", 1)))).mode & 0o777).toBe(0o600);
+    const first = await read(1);
+    expect(first).toMatchObject({ step: "probe-C1/C2", attempt: 1, files: record.files, schema: record.schema, result: { rows: [] } });
+    expect(first.prompt).toBe(`${"p".repeat(1 << 20)}\n[5 more characters were not kept]`);
+    expect(await read(2)).toMatchObject({ attempt: 2, container: next.container, route: bounded, prompt: "q" });
+  });
+
+  it("keeps a session's record within the bytes the history keeps a file, whatever its text", () => {
+    // characters are not bytes: a JSON escape is six, a CJK character three
+    const heavy = "\u0001漢\"".repeat(400_000);
+    const text = sessionText({ step: "lens-a", attempt: 1, container: "leveret-0123456789ab", route: { harness: "codex" }, startedAt: "2026-12-11T09:00:00.000Z", prompt: heavy, files: Array.from({ length: 20 }, (_, index) => ({ path: `~/f${index}`, text: heavy })), schema: heavy, result: { text: heavy } });
+    expect(Buffer.byteLength(text)).toBeLessThanOrEqual(SESSION_BYTES);
+    expect(JSON.parse(text)).toMatchObject({ step: "lens-a", prompt: expect.stringContaining("more characters were not kept") });
+  });
+
+  it("keeps the progress readable whatever the stages' notes and details hold", () => {
+    const path = join(dir, "operator-progress.json");
+    const progress = operatorProgress(path);
+    const long = "x".repeat(1000);
+    progress.stage("suggest", { state: "done", note: long, details: Array.from({ length: 12 }, () => ({ title: long, items: Array.from({ length: MAX_ITEMS + 5 }, () => ({ name: long, state: "kept" as const, note: long })) })) });
+    progress.step("lens-a", { stage: "lenses", label: "a", state: "skipped", note: long });
+    for (let index = 0; index < 25; index++) progress.container("lens-a", `leveret-${String(index).padStart(12, "0")}`);
+    progress.close();
+    const written = JSON.parse(readFileSync(path, "utf8")) as { stages: { suggest: { details: Array<{ items: unknown[] }> } }; steps: Step[] };
+    expect(written.stages.suggest.details).toHaveLength(MAX_DETAILS);
+    expect(written.stages.suggest.details[0]!.items).toHaveLength(MAX_ITEMS);
+    expect(written.steps[0]!.containers).toHaveLength(20);
+    expect(progressSchemaOf(written)).toBe(true);
   });
 
   it("names the containers a phase starts as serving its step", async () => {
@@ -407,7 +445,7 @@ describe("operatorProgress sessions", () => {
 });
 
 describe("linkContainers", () => {
-  it("names the steps and stages each container served, its egress proxy's too, an engine's analysis, and a harness's route", () => {
+  it("names the steps and stages each container served, its egress proxy's too, and an engine's analysis", () => {
     const route = { harness: "codex", model: "gpt-test", effort: "xhigh", effectiveEffort: "high" };
     const stages = pipeline({ plan: ["truth", "gate"], stages: {}, finished: false, steps: [
       { id: "probe-C1-C2", stage: "truth", label: "truth", state: "done", containers: ["leveret-0123456789ab", "leveret-serena-aaaaaaaaaaaa"], route: { harness: "codex" } },
@@ -415,7 +453,7 @@ describe("linkContainers", () => {
     ] });
     const names = ["leveret-0123456789ab", "leveret-0123456789ab-egress", "leveret-serena-aaaaaaaaaaaa", "leveret-engine-bbbbbbbbbbbb", "leveret-engine-bbbbbbbbbbbb-egress", "leveret-cccccccccccc"];
     expect(linkContainers(names.map((name) => ({ name })), stages)).toEqual([
-      { name: "leveret-0123456789ab", route, steps: ["probe-C1-C2", "gate-G1-G1"], stages: ["truth", "gate"] },
+      { name: "leveret-0123456789ab", steps: ["probe-C1-C2", "gate-G1-G1"], stages: ["truth", "gate"] },
       { name: "leveret-0123456789ab-egress", steps: ["probe-C1-C2", "gate-G1-G1"], stages: ["truth", "gate"] },
       { name: "leveret-serena-aaaaaaaaaaaa", steps: ["probe-C1-C2"], stages: ["truth"] },
       { name: "leveret-engine-bbbbbbbbbbbb", stages: ["analysis"] },

@@ -753,6 +753,8 @@ describe("lens summary", () => {
 });
 
 describe("fix suggestions (#206)", () => {
+  /** The gate's group that has no demonstrated consequence, in the one test that needs one. */
+  let undemonstrated = "";
   const review = (suggest: (prompt: string, parse: (value: unknown) => unknown) => unknown, readHead?: (path: string) => Promise<string | undefined>, shared = false, file = "src/a.ts", progress?: ReturnType<typeof operatorProgress>) => runLenses({
     brief: "b", selectionBrief: "b", tools: [], engineTools: [], scheduler: { id: "serial/v1", concurrency_bound: 1 }, usage: [],
     route: () => ({ harness: "codex", model: "a", effort: "high" }),
@@ -769,7 +771,7 @@ describe("fix suggestions (#206)", () => {
         if (!shared) throw new Error("check crashed");
         return extra.submission!.parse({ groups: [{ findings: [1] }, { findings: [2] }, { findings: [3] }] });
       }
-      if (phase.startsWith("gate-")) return extra.submission!.parse({ rows: gateIds(phase).map((group) => ({ group, verdict: "demonstrated", impact: "High", evidence: "e", introduced: "change", kind: "defect", origin: "o" })) });
+      if (phase.startsWith("gate-")) return extra.submission!.parse({ rows: gateIds(phase).map((group) => ({ group, ...(group === undemonstrated ? { verdict: "undemonstrated" } : { verdict: "demonstrated", impact: "High" }), evidence: "e", introduced: "change", kind: "defect", origin: "o" })) });
       if (phase.startsWith("suggest-")) return suggest(extra.prompt, (value) => extra.submission!.parse(value));
       const ids = [...extra.prompt.matchAll(/"id": "(C\d+)"/g)].map((match) => match[1]!);
       return extra.submission!.parse({ rows: [...new Set(ids)].map((id) => ({ id, verdict: "confirmed", evidence: "e" })) });
@@ -815,6 +817,24 @@ describe("fix suggestions (#206)", () => {
     expect(written.stages.grouping).toMatchObject({ details: [{ title: "Causes", items: [{ name: "G1 security/C1", counts: { in: 1 } }, { name: "G2 cleanup/C1", counts: { in: 1 } }] }] });
     expect(written.stages.truth).toMatchObject({ details: [{ title: "Verdicts", items: [{ name: "confirmed", counts: { out: 2 } }] }, { title: "Findings", items: [{ name: "security/C1", state: "kept", note: "confirmed: src/a.ts:3" }, { name: "cleanup/C1", state: "kept" }] }] });
     expect(written.stages.gate).toMatchObject({ details: [{ title: "Verdicts", items: [{ name: "G1 security/C1", state: "kept", note: "demonstrated · High · introduced by the change · defect" }, { name: "G2 cleanup/C1" }] }] });
+  });
+
+  it("counts a cause without a demonstrated consequence as published, in the summary, and only an unreachable one as withheld", async () => {
+    const path = join(mkdtempSync(join(tmpdir(), "leveret-gate-progress-")), "operator-progress.json");
+    const progress = operatorProgress(path);
+    undemonstrated = "G2";
+    try {
+      await review((_prompt, parse) => parse({ rows: [] }), async () => head, false, "src/a.ts", progress);
+    } finally {
+      undemonstrated = "";
+    }
+    progress.close();
+    const written = JSON.parse(readFileSync(path, "utf8")) as { stages: Record<string, object> };
+    expect(written.stages.gate).toMatchObject({
+      counts: { in: 2, out: 2 },
+      note: "0 withheld as not reachable, 1 without a demonstrated consequence (in the summary)",
+      details: [{ title: "Verdicts", items: [{ name: "G1 security/C1", state: "kept" }, { name: "G2 cleanup/C1", state: "kept", note: "undemonstrated: in the summary · introduced by the change · defect" }] }],
+    });
   });
 
   it("shows failed and idle suggestion stages as such", async () => {

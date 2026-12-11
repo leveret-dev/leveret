@@ -20,7 +20,7 @@ import { loadProfile } from "../profile.js";
 import { scan } from "../scan.js";
 import { ENGINES } from "../engines/registry.js";
 import { buildPhaseInstructions, PHASE_INSTRUCTIONS_VERSION } from "./phase-instructions.js";
-import { MAX_ITEMS, observedLauncher, operatorOutputPath, operatorProgress, phaseStep, STAGE_PLANS, type OperatorProgress, type SessionRecord } from "./operator-progress.js";
+import { observedLauncher, operatorOutputPath, operatorProgress, phaseStep, STAGE_PLANS, type OperatorProgress, type SessionRecord } from "./operator-progress.js";
 import { MECHANISM_CHECKLISTS, MECHANISM_CHECKLIST_SET_SHA256, selectMechanismChecklists, type ChecklistLeg } from "./mechanism-checklists.js";
 import {
   buildLeveretTools,
@@ -1320,7 +1320,7 @@ export async function runLenses(options: LensOptions): Promise<LensResult> {
   });
   // selection's reasons, short: a session's reason is model text, which the view shows only as text
   for (const decision of decisions) {
-    progress?.step(`lens-${decision.lens}`, { stage: "lenses", label: decision.lens, state: decision.run ? "pending" : "skipped", note: decision.reason.slice(0, 300) });
+    progress?.step(`lens-${decision.lens}`, { stage: "lenses", label: decision.lens, state: decision.run ? "pending" : "skipped", note: decision.reason });
   }
   progress?.stage("lenses", { state: "running" });
   const selection: LensResult["selection"] = {
@@ -1389,7 +1389,7 @@ export async function runLenses(options: LensOptions): Promise<LensResult> {
   const joined = units.filter((unit) => unit.length > 1);
   progress?.stage("identity", {
     state: "done", counts: { in: found.length, out: units.length }, note: "findings on the same code joined, by the host",
-    ...(joined.length ? { details: [{ title: "Joined on the same code", items: joined.slice(0, MAX_ITEMS).map((unit) => ({ name: unit.map((item) => item.id).join(" + ").slice(0, 300), state: "kept" as const, note: `${unit[0]!.candidate.file}:${unit[0]!.candidate.line}`, counts: { in: unit.length, out: 1 } })) }] } : {}),
+    ...(joined.length ? { details: [{ title: "Joined on the same code", items: joined.map((unit) => ({ name: unit.map((item) => item.id).join(" + "), state: "kept" as const, note: `${unit[0]!.candidate.file}:${unit[0]!.candidate.line}`, counts: { in: unit.length, out: 1 } })) }] } : {}),
   });
   const batches = units.length > 1 ? causeBatches(units) : [];
   progress?.stage("grouping", batches.length ? { state: "running" } : { state: "skipped", note: "fewer than two distinct findings" });
@@ -1419,7 +1419,7 @@ export async function runLenses(options: LensOptions): Promise<LensResult> {
   if (batches.length) {
     progress?.stage("grouping", {
       state: "done", counts: { in: units.length, out: causes.length }, ...(fellBack ? { note: `${fellBack} findings grouped by location after a session failed` } : {}),
-      details: [{ title: "Causes", items: causes.slice(0, MAX_ITEMS).map((cause, index) => ({ name: `G${index + 1} ${cause[0]!.id}`, counts: { in: cause.length }, ...(cause.length > 1 ? { note: `with ${cause.slice(1).map((item) => item.id).join(", ")}`.slice(0, 300) } : {}) })) }],
+      details: [{ title: "Causes", items: causes.map((cause, index) => ({ name: `G${index + 1} ${cause[0]!.id}`, counts: { in: cause.length }, ...(cause.length > 1 ? { note: `with ${cause.slice(1).map((item) => item.id).join(", ")}` } : {}) })) }],
     });
   }
   // Stage 3, truth: one check per cause, on its representative, with the other members' claims and evidence beside it.
@@ -1459,7 +1459,7 @@ export async function runLenses(options: LensOptions): Promise<LensResult> {
       state: "done", counts: { in: causes.length, out: fresh.length },
       details: [
         { title: "Verdicts", items: [...verdicts].map(([verdict, n]) => ({ name: verdict, counts: { out: n } })) },
-        { title: "Findings", items: rows.slice(0, MAX_ITEMS).map((row) => ({ name: row.id, state: fresh.some((group) => group.includes(row)) ? "kept" as const : "withheld" as const, note: `${row.row.verdict}${row.row.same_as ? `, same as ${row.row.same_as}` : ""}: ${row.file}:${row.line}` })) },
+        { title: "Findings", items: rows.map((row) => ({ name: row.id, state: fresh.some((group) => group.includes(row)) ? "kept" as const : "withheld" as const, note: `${row.row.verdict}${row.row.same_as ? `, same as ${row.row.same_as}` : ""}: ${row.file}:${row.line}` })) },
       ],
     });
   }
@@ -1494,14 +1494,15 @@ export async function runLenses(options: LensOptions): Promise<LensResult> {
   if (gateWork.length) {
     progress?.stage("gate", {
       state: "done",
-      counts: { in: fresh.length, out: fresh.length - withheld.unreachable - withheld.undemonstrated },
-      note: `${withheld.unreachable} not reachable, ${withheld.undemonstrated} without a demonstrated consequence`,
+      counts: { in: fresh.length, out: fresh.length - withheld.unreachable },
+      note: `${withheld.unreachable} withheld as not reachable, ${withheld.undemonstrated} without a demonstrated consequence (in the summary)`,
       details: [{
         title: "Verdicts",
-        items: gateRows.slice(0, MAX_ITEMS).map(([group, row]) => ({
+        items: gateRows.map(([group, row]) => ({
           name: `${row.group} ${group[0]!.id}`,
-          state: row.verdict === "demonstrated" ? "kept" as const : "withheld" as const,
-          note: [row.verdict, row.impact, row.introduced && `introduced by the ${row.introduced === "change" ? "change" : "base"}`, row.kind].filter(Boolean).join(" · "),
+          // only an unreachable cause is withheld: an undemonstrated one is published, in the summary
+          state: row.verdict === "unreachable" ? "withheld" as const : "kept" as const,
+          note: [row.verdict === "undemonstrated" ? "undemonstrated: in the summary" : row.verdict, row.impact, row.introduced && `introduced by the ${row.introduced === "change" ? "change" : "base"}`, row.kind].filter(Boolean).join(" · "),
         })),
       }],
     });

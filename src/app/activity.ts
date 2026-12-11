@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { z } from "zod";
-import { boundDetails, ITEM_STATES, MAX_DETAILS, MAX_ITEMS, MAX_STEPS, operatorOutputDir, stageReported, STAGES, type ContainerLifetime, type SessionRecord, type Stage, type StageReport, type Step } from "../runner/operator-progress.js";
+import { ITEM_STATES, MAX_DETAILS, MAX_ITEMS, MAX_SESSIONS, MAX_STEPS, operatorOutputDir, stageReported, STAGES, type ContainerLifetime, type SessionRecord, type Stage, type StageReport, type Step } from "../runner/operator-progress.js";
 import { containerEntry, linkContainers, NAME, pipeline, stepSessions } from "./review-details.js";
 import type { ReviewHistory } from "./review-history.js";
 
@@ -41,7 +41,7 @@ const counts = z.object({ in: count.optional(), out: count.optional() }).strict(
 const time = z.string().datetime();
 const note = z.string().max(300);
 const item = z.object({
-  name: z.string().max(300), state: z.enum(ITEM_STATES).optional(), note: note.optional(), durationMs: count.optional(), exitCode: z.number().int().optional(), counts: counts.optional(),
+  name: z.string().max(300), state: z.enum(ITEM_STATES).optional(), note: note.optional(), durationMs: count.optional(), counts: counts.optional(),
 }).strict();
 const details = z.array(z.object({ title: z.string().max(160), items: z.array(item).max(MAX_ITEMS) }).strict()).max(MAX_DETAILS);
 const route = z.object({ harness: z.string().max(40), model: z.string().max(160).optional(), effort: z.string().max(20).optional(), effectiveEffort: z.string().max(20).optional() }).strict();
@@ -60,15 +60,15 @@ const step = z.object({
   note: note.optional(),
   containers: z.array(containerName).max(20).optional(),
   route: route.optional(),
-  sessions: z.number().int().min(1).max(1000).optional(),
-  details: details.optional(),
+  sessions: z.number().int().min(1).max(MAX_SESSIONS).optional(),
 }).strict();
 
-// what the runner publishes (src/runner/operator-progress.ts): names, states, times and counts, never content
-const progressSchema = z.object({
+// what the runner publishes (src/runner/operator-progress.ts): names, states, times, counts, routes and bounded notes;
+// a note can quote a model's reason or a checkout path, so it is rendered as text
+export const progressSchema = z.object({
   phases: z.array(phaseId).max(MAX_STEPS),
   containers: z.array(containerName).max(100),
-  seen: z.array(z.object({ name: containerName, startedAt: time.optional(), finishedAt: time.optional() }).strict()).max(MAX_STEPS).default([]),
+  seen: z.array(z.object({ name: containerName, startedAt: time.optional(), finishedAt: time.optional(), route: route.optional() }).strict()).max(MAX_STEPS).default([]),
   plan: z.array(z.enum(STAGES)).max(STAGES.length).default([]),
   stages: z.partialRecord(z.enum(STAGES), stageReport).default({}),
   steps: z.array(step).max(MAX_STEPS).default([]),
@@ -192,7 +192,7 @@ export class ReviewActivity {
       stage: (stage, report) => { record.appStages[stage] = stageReported(record.appStages[stage], report); },
       step: (stepId, patch) => {
         if (!record.appSteps.has(stepId) && record.appSteps.size >= MAX_STEPS) return;
-        record.appSteps.set(stepId, { state: "pending", ...record.appSteps.get(stepId), ...patch, ...(patch.details ? { details: boundDetails(patch.details) } : {}), id: stepId });
+        record.appSteps.set(stepId, { state: "pending", ...record.appSteps.get(stepId), ...patch, ...(patch.note === undefined ? {} : { note: patch.note.slice(0, 300) }), id: stepId });
       },
       settle: async () => {
         if (!record.progressFile || record.final) return;

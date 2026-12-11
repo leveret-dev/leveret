@@ -178,7 +178,7 @@ describe("review history", () => {
       const route = { harness: "claude", model: "claude-opus-5-5", effort: "high", effectiveEffort: "high" };
       const selected = { title: "Lenses", items: [{ name: "security", state: "chosen" as const, note: "always runs" }] };
       await writeFile(progress, JSON.stringify({
-        phases: [], containers: [], seen: [{ name: "leveret-0123456789ab" }], plan: ["select"],
+        phases: [], containers: [], seen: [{ name: "leveret-0123456789ab", route }], plan: ["select"],
         stages: { select: { state: "done", details: [selected] } },
         steps: [{ id: "select", stage: "select", label: "lens selection", state: "done", containers: ["leveret-0123456789ab"], route, sessions: 1 }],
       }));

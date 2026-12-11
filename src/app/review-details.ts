@@ -52,7 +52,7 @@ export interface ContainerDetail {
   startedAt?: string;
   finishedAt?: string;
   output?: Transcript;
-  /** A harness container's route, from the steps it served. */
+  /** A harness container's route, as its sessions ran: each container keeps its own after a failover. */
   route?: Route;
   /** The steps it served, and their stages: a support container (engine, egress proxy, code intelligence, project command) serves those of the steps or stage that started it. */
   steps?: string[];
@@ -489,19 +489,17 @@ export async function fullEntry(path: string, harness: string | undefined, ref: 
 }
 
 /**
- * Each container with the steps it served and their stages, and a harness's route from them: an egress proxy serves
+ * Each container with the steps it served and their stages: an egress proxy serves
  * what its container serves, an engine the static analysis.
  */
-export function linkContainers<T extends { name: string }>(containers: T[], stages: readonly StageView[]): Array<T & Pick<ContainerDetail, "route" | "steps" | "stages">> {
+export function linkContainers<T extends { name: string }>(containers: T[], stages: readonly StageView[]): Array<T & Pick<ContainerDetail, "steps" | "stages">> {
   const steps = stages.flatMap((stage) => stage.steps);
   return containers.map((container) => {
     const base = container.name.endsWith("-egress") ? container.name.slice(0, -"-egress".length) : container.name;
     const mine = steps.filter((step) => step.containers?.includes(container.name) || step.containers?.includes(base));
-    const route = role(container.name) === "harness" ? mine.findLast((step) => step.route)?.route : undefined;
     const served = mine.length ? [...new Set(mine.map((step) => step.stage))] : base.startsWith("leveret-engine-") ? ["analysis" as const] : [];
     return {
       ...container,
-      ...(route ? { route } : {}),
       ...(mine.length ? { steps: mine.map((step) => step.id) } : {}),
       ...(served.length ? { stages: STAGES.filter((stage) => served.includes(stage)) } : {}),
     };
