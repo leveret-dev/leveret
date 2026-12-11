@@ -1,5 +1,5 @@
-import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
-import { chmod, copyFile, lstat, mkdir, open, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { appendFileSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { chmod, copyFile, lstat, mkdir, open, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
 /**
@@ -132,11 +132,14 @@ export class ReviewHistory {
   async prune(): Promise<void> {
     await mkdir(this.dir, { recursive: true, mode: 0o700 });
     const cutoff = this.cutoff();
-    const kept = (await readFile(this.index, "utf8").catch(() => "")).split("\n").filter((line) => {
+    // synchronous, as `save` is: a review that finishes meanwhile cannot append between the read and the rename
+    let text = "";
+    try { text = readFileSync(this.index, "utf8"); } catch { /* no rows yet */ }
+    const kept = text.split("\n").filter((line) => {
       try { const row: unknown = JSON.parse(line); return isRow(row) && Date.parse(row.finishedAt) >= cutoff; } catch { return false; }
     });
-    await writeFile(`${this.index}.tmp`, kept.map((line) => `${line}\n`).join(""), { mode: 0o600 });
-    await rename(`${this.index}.tmp`, this.index);
+    writeFileSync(`${this.index}.tmp`, kept.map((line) => `${line}\n`).join(""), { mode: 0o600 });
+    renameSync(`${this.index}.tmp`, this.index);
     this.offsets.delete(`${this.instance}.jsonl`);
     for (const name of await readdir(this.dir)) {
       if (!ID.test(name)) continue;
