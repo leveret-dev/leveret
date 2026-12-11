@@ -1,9 +1,8 @@
 import { operatorScript } from "./operator-script.js";
 import { operatorStyles } from "./operator-styles.js";
 
-/** Leveret's inline SVG mark (from assets/logo.svg: rabbit silhouette with diff-minus and diff-plus eyes). */
-function leveretMark(className: string): string {
-  return `<svg class="${className}" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" aria-hidden="true">
+/** Leveret's mark (from assets/logo.svg: rabbit silhouette with diff-minus and diff-plus eyes), defined once and drawn by reference. */
+const LEVERET_MARK_SYMBOL = `<svg xmlns="http://www.w3.org/2000/svg" hidden><symbol id="leveret-mark" viewBox="0 0 1024 1024">
   <rect width="1024" height="1024" rx="176" fill="#1d1728"/>
   <g transform="translate(-9 13) translate(512 512) scale(1.3) translate(-512 -512)">
     <g transform="translate(0 49.5)">
@@ -24,7 +23,10 @@ function leveretMark(className: string): string {
       </g>
     </g>
   </g>
-</svg>`;
+</symbol></svg>`;
+
+function leveretMark(className: string): string {
+  return `<svg class="${className}" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" aria-hidden="true"><use href="#leveret-mark"/></svg>`;
 }
 
 export function operatorPage(nonce: string): string {
@@ -37,6 +39,7 @@ export function operatorPage(nonce: string): string {
 <style nonce="${nonce}">${operatorStyles()}</style>
 </head>
 <body>
+${LEVERET_MARK_SYMBOL}
 <header class="app-header">
   <div class="app-header-inner">
     <div class="app-brand">
@@ -47,7 +50,7 @@ export function operatorPage(nonce: string): string {
     <div class="header-controls">
       <button id="back-to-list" class="header-btn" type="button" hidden>← Reviews</button>
       <span id="sync-meta" class="sync-meta" hidden><span id="live-dot" class="live-dot" aria-hidden="true"></span><span id="sync-text">Live</span></span>
-      <button id="theme-toggle" class="header-btn" type="button" aria-label="Switch colour theme">Theme: Auto</button>
+      <button id="theme-toggle" class="header-btn" type="button">Theme: Auto</button>
       <button id="sign-out" class="header-btn header-btn-subtle" type="button" title="Sign out (ends all active sessions)" hidden>Sign out</button>
     </div>
   </div>
@@ -131,7 +134,7 @@ export function operatorPage(nonce: string): string {
     </section>
   </div>
 
-  <section id="details" aria-label="Review details" hidden>
+  <section id="details" aria-label="Review details" tabindex="-1" hidden>
     <div class="details-bar">
       <div class="details-bar-top">
         <div id="details-title-group" class="details-title-group"></div>

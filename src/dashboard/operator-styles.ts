@@ -5,6 +5,86 @@
  * `prefers-color-scheme` with an optional in-memory `data-theme` override,
  * and zero external URLs so it stays under the strict CSP.
  */
+/** The dark palette, shared by the system preference and the explicit dark theme. */
+const DARK_TOKENS = String.raw`
+    --chrome-bg: #161120;
+    --chrome-border: #2a213b;
+    --bg: #0e1017;
+    --surface: #151924;
+    --surface-2: #1b202e;
+    --surface-hover: #232a3c;
+    --border: #2a3145;
+    --border-strong: #3b4561;
+    --text: #ebeff7;
+    --text-muted: #a1adc4;
+    --text-subtle: #828fa8;
+    --primary: #7c5dfa;
+    --primary-hover: #9075ff;
+    --primary-fg: #ffffff;
+    --primary-soft-bg: rgba(124, 93, 250, .18);
+    --primary-soft-bd: rgba(154, 130, 255, .45);
+    --primary-soft-fg: #c6b7ff;
+    --link: #99b8ff;
+    --link-hover: #c2d6ff;
+    --focus: #9a82ff;
+    --shadow: 0 1px 2px rgba(0, 0, 0, .35);
+    --shadow-md: 0 6px 18px rgba(0, 0, 0, .42);
+    --st-pending-bg: rgba(148, 163, 184, .12);
+    --st-pending-bd: rgba(148, 163, 184, .3);
+    --st-pending-fg: #a7b4c9;
+    --st-running-bg: rgba(59, 130, 246, .16);
+    --st-running-bd: rgba(96, 165, 250, .45);
+    --st-running-fg: #82b8ff;
+    --st-cancelling-bg: rgba(245, 158, 11, .16);
+    --st-cancelling-bd: rgba(251, 191, 36, .42);
+    --st-cancelling-fg: #fcd34d;
+    --st-done-bg: rgba(34, 197, 94, .15);
+    --st-done-bd: rgba(74, 222, 128, .38);
+    --st-done-fg: #5ee38d;
+    --st-failed-bg: rgba(244, 63, 94, .16);
+    --st-failed-bd: rgba(251, 113, 133, .45);
+    --st-failed-fg: #fca5a5;
+    --st-cancelled-bg: rgba(148, 163, 184, .14);
+    --st-cancelled-bd: rgba(148, 163, 184, .32);
+    --st-cancelled-fg: #cbd5e1;
+    --st-skipped-bg: rgba(167, 139, 250, .15);
+    --st-skipped-bd: rgba(167, 139, 250, .38);
+    --st-skipped-fg: #c9b8ff;
+    --inst-blue-bg: rgba(59, 130, 246, .16);
+    --inst-blue-bd: rgba(96, 165, 250, .42);
+    --inst-blue-fg: #93c5fd;
+    --inst-green-bg: rgba(16, 185, 129, .16);
+    --inst-green-bd: rgba(52, 211, 153, .42);
+    --inst-green-fg: #6ee7b7;
+    --inst-other-bg: rgba(148, 163, 184, .14);
+    --inst-other-bd: rgba(148, 163, 184, .32);
+    --inst-other-fg: #cbd5e1;
+    --danger-bg: rgba(244, 63, 94, .15);
+    --danger-bd: rgba(251, 113, 133, .45);
+    --danger-fg: #fca5a5;
+    --danger-hover: rgba(244, 63, 94, .26);
+    --chip-phase-bg: rgba(96, 165, 250, .14);
+    --chip-phase-bd: rgba(96, 165, 250, .34);
+    --chip-phase-fg: #93c5fd;
+    --chip-container-bg: rgba(148, 163, 184, .12);
+    --chip-container-bd: rgba(148, 163, 184, .28);
+    --chip-container-fg: #cbd5e1;
+    --tr-bg: #10141e;
+    --tr-tool-bg: rgba(59, 130, 246, .14);
+    --tr-tool-fg: #93c5fd;
+    --tr-result-bg: rgba(148, 163, 184, .1);
+    --tr-result-fg: #c6d0e0;
+    --tr-subagent-bg: rgba(124, 93, 250, .16);
+    --tr-subagent-bd: rgba(167, 139, 250, .5);
+    --tr-subagent-fg: #c9b8ff;
+    --tr-thinking-bg: rgba(148, 163, 184, .08);
+    --tr-thinking-fg: #9ca7bc;
+    --tr-assistant-bg: #171c29;
+    --tr-error-bg: rgba(244, 63, 94, .16);
+    --tr-error-bd: rgba(251, 113, 133, .45);
+    --tr-error-fg: #fca5a5;
+  `;
+
 export function operatorStyles(): string {
   return String.raw`
   :root {
@@ -125,178 +205,11 @@ export function operatorStyles(): string {
   }
 
   @media (prefers-color-scheme: dark) {
-    :root:not([data-theme="light"]) {
-      --chrome-bg: #161120;
-      --chrome-border: #2a213b;
-      --bg: #0e1017;
-      --surface: #151924;
-      --surface-2: #1b202e;
-      --surface-hover: #232a3c;
-      --border: #2a3145;
-      --border-strong: #3b4561;
-      --text: #ebeff7;
-      --text-muted: #a1adc4;
-      --text-subtle: #828fa8;
-
-      --primary: #7c5dfa;
-      --primary-hover: #9075ff;
-      --primary-fg: #ffffff;
-      --primary-soft-bg: rgba(124, 93, 250, .18);
-      --primary-soft-bd: rgba(154, 130, 255, .45);
-      --primary-soft-fg: #c6b7ff;
-
-      --link: #99b8ff;
-      --link-hover: #c2d6ff;
-      --focus: #9a82ff;
-      --shadow: 0 1px 2px rgba(0, 0, 0, .35);
-      --shadow-md: 0 6px 18px rgba(0, 0, 0, .42);
-
-      --st-pending-bg: rgba(148, 163, 184, .12);
-      --st-pending-bd: rgba(148, 163, 184, .3);
-      --st-pending-fg: #a7b4c9;
-
-      --st-running-bg: rgba(59, 130, 246, .16);
-      --st-running-bd: rgba(96, 165, 250, .45);
-      --st-running-fg: #82b8ff;
-
-      --st-cancelling-bg: rgba(245, 158, 11, .16);
-      --st-cancelling-bd: rgba(251, 191, 36, .42);
-      --st-cancelling-fg: #fcd34d;
-
-      --st-done-bg: rgba(34, 197, 94, .15);
-      --st-done-bd: rgba(74, 222, 128, .38);
-      --st-done-fg: #5ee38d;
-
-      --st-failed-bg: rgba(244, 63, 94, .16);
-      --st-failed-bd: rgba(251, 113, 133, .45);
-      --st-failed-fg: #fca5a5;
-
-      --st-cancelled-bg: rgba(148, 163, 184, .14);
-      --st-cancelled-bd: rgba(148, 163, 184, .32);
-      --st-cancelled-fg: #cbd5e1;
-
-      --st-skipped-bg: rgba(167, 139, 250, .15);
-      --st-skipped-bd: rgba(167, 139, 250, .38);
-      --st-skipped-fg: #c9b8ff;
-
-      --inst-blue-bg: rgba(59, 130, 246, .16);
-      --inst-blue-bd: rgba(96, 165, 250, .42);
-      --inst-blue-fg: #93c5fd;
-      --inst-green-bg: rgba(16, 185, 129, .16);
-      --inst-green-bd: rgba(52, 211, 153, .42);
-      --inst-green-fg: #6ee7b7;
-      --inst-other-bg: rgba(148, 163, 184, .14);
-      --inst-other-bd: rgba(148, 163, 184, .32);
-      --inst-other-fg: #cbd5e1;
-
-      --danger-bg: rgba(244, 63, 94, .15);
-      --danger-bd: rgba(251, 113, 133, .45);
-      --danger-fg: #fca5a5;
-      --danger-hover: rgba(244, 63, 94, .26);
-
-      --chip-phase-bg: rgba(96, 165, 250, .14);
-      --chip-phase-bd: rgba(96, 165, 250, .34);
-      --chip-phase-fg: #93c5fd;
-      --chip-container-bg: rgba(148, 163, 184, .12);
-      --chip-container-bd: rgba(148, 163, 184, .28);
-      --chip-container-fg: #cbd5e1;
-
-      --tr-bg: #10141e;
-      --tr-tool-bg: rgba(59, 130, 246, .14);
-      --tr-tool-fg: #93c5fd;
-      --tr-result-bg: rgba(148, 163, 184, .1);
-      --tr-result-fg: #c6d0e0;
-      --tr-subagent-bg: rgba(124, 93, 250, .16);
-      --tr-subagent-bd: rgba(167, 139, 250, .5);
-      --tr-subagent-fg: #c9b8ff;
-      --tr-thinking-bg: rgba(148, 163, 184, .08);
-      --tr-thinking-fg: #9ca7bc;
-      --tr-assistant-bg: #171c29;
-      --tr-error-bg: rgba(244, 63, 94, .16);
-      --tr-error-bd: rgba(251, 113, 133, .45);
-      --tr-error-fg: #fca5a5;
-    }
+    :root:not([data-theme="light"]) {${DARK_TOKENS}}
   }
 
   :root[data-theme="dark"] {
-    color-scheme: dark;
-    --chrome-bg: #161120;
-    --chrome-border: #2a213b;
-    --bg: #0e1017;
-    --surface: #151924;
-    --surface-2: #1b202e;
-    --surface-hover: #232a3c;
-    --border: #2a3145;
-    --border-strong: #3b4561;
-    --text: #ebeff7;
-    --text-muted: #a1adc4;
-    --text-subtle: #828fa8;
-    --primary: #7c5dfa;
-    --primary-hover: #9075ff;
-    --primary-fg: #ffffff;
-    --primary-soft-bg: rgba(124, 93, 250, .18);
-    --primary-soft-bd: rgba(154, 130, 255, .45);
-    --primary-soft-fg: #c6b7ff;
-    --link: #99b8ff;
-    --link-hover: #c2d6ff;
-    --focus: #9a82ff;
-    --shadow: 0 1px 2px rgba(0, 0, 0, .35);
-    --shadow-md: 0 6px 18px rgba(0, 0, 0, .42);
-    --st-pending-bg: rgba(148, 163, 184, .12);
-    --st-pending-bd: rgba(148, 163, 184, .3);
-    --st-pending-fg: #a7b4c9;
-    --st-running-bg: rgba(59, 130, 246, .16);
-    --st-running-bd: rgba(96, 165, 250, .45);
-    --st-running-fg: #82b8ff;
-    --st-cancelling-bg: rgba(245, 158, 11, .16);
-    --st-cancelling-bd: rgba(251, 191, 36, .42);
-    --st-cancelling-fg: #fcd34d;
-    --st-done-bg: rgba(34, 197, 94, .15);
-    --st-done-bd: rgba(74, 222, 128, .38);
-    --st-done-fg: #5ee38d;
-    --st-failed-bg: rgba(244, 63, 94, .16);
-    --st-failed-bd: rgba(251, 113, 133, .45);
-    --st-failed-fg: #fca5a5;
-    --st-cancelled-bg: rgba(148, 163, 184, .14);
-    --st-cancelled-bd: rgba(148, 163, 184, .32);
-    --st-cancelled-fg: #cbd5e1;
-    --st-skipped-bg: rgba(167, 139, 250, .15);
-    --st-skipped-bd: rgba(167, 139, 250, .38);
-    --st-skipped-fg: #c9b8ff;
-    --inst-blue-bg: rgba(59, 130, 246, .16);
-    --inst-blue-bd: rgba(96, 165, 250, .42);
-    --inst-blue-fg: #93c5fd;
-    --inst-green-bg: rgba(16, 185, 129, .16);
-    --inst-green-bd: rgba(52, 211, 153, .42);
-    --inst-green-fg: #6ee7b7;
-    --inst-other-bg: rgba(148, 163, 184, .14);
-    --inst-other-bd: rgba(148, 163, 184, .32);
-    --inst-other-fg: #cbd5e1;
-    --danger-bg: rgba(244, 63, 94, .15);
-    --danger-bd: rgba(251, 113, 133, .45);
-    --danger-fg: #fca5a5;
-    --danger-hover: rgba(244, 63, 94, .26);
-    --chip-phase-bg: rgba(96, 165, 250, .14);
-    --chip-phase-bd: rgba(96, 165, 250, .34);
-    --chip-phase-fg: #93c5fd;
-    --chip-container-bg: rgba(148, 163, 184, .12);
-    --chip-container-bd: rgba(148, 163, 184, .28);
-    --chip-container-fg: #cbd5e1;
-    --tr-bg: #10141e;
-    --tr-tool-bg: rgba(59, 130, 246, .14);
-    --tr-tool-fg: #93c5fd;
-    --tr-result-bg: rgba(148, 163, 184, .1);
-    --tr-result-fg: #c6d0e0;
-    --tr-subagent-bg: rgba(124, 93, 250, .16);
-    --tr-subagent-bd: rgba(167, 139, 250, .5);
-    --tr-subagent-fg: #c9b8ff;
-    --tr-thinking-bg: rgba(148, 163, 184, .08);
-    --tr-thinking-fg: #9ca7bc;
-    --tr-assistant-bg: #171c29;
-    --tr-error-bg: rgba(244, 63, 94, .16);
-    --tr-error-bd: rgba(251, 113, 133, .45);
-    --tr-error-fg: #fca5a5;
-  }
+    color-scheme: dark;${DARK_TOKENS}}
 
   :root[data-theme="light"] {
     color-scheme: light;
@@ -448,13 +361,13 @@ export function operatorStyles(): string {
   button:hover:not(:disabled) { background: var(--surface-hover); border-color: var(--text-subtle); }
   button:disabled { opacity: .45; cursor: not-allowed; }
 
-  .btn-primary, #login button[type="submit"], #save {
+  #login button[type="submit"], #save {
     background: var(--primary);
     color: var(--primary-fg);
     border-color: transparent;
     font-weight: 600;
   }
-  .btn-primary:hover:not(:disabled), #login button[type="submit"]:hover:not(:disabled), #save:hover:not(:disabled) {
+  #login button[type="submit"]:hover:not(:disabled), #save:hover:not(:disabled) {
     background: var(--primary-hover);
     border-color: transparent;
   }

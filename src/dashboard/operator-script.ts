@@ -23,6 +23,8 @@ export function operatorScript(): string {
 
   let openReviewId = "";
   let detailsGeneration = 0;
+  // each details load supersedes the ones before it: one load renders and owns the timer at a time
+  let detailsLoad = 0;
   let detailsTimer;
   let currentDetails = null;
   let selectedNodeKey = "";
@@ -47,7 +49,7 @@ export function operatorScript(): string {
     });
     if (!response.ok) {
       // a session ended: the sign-in form, unless a sign-in since this request opened a new one
-      if (response.status === 401 && attempt === loginGeneration && !(path === "/api/session" && options.method === "POST")) signedOut();
+      if (response.status === 401 && attempt === loginGeneration) signedOut();
       const body = await response.json().catch(() => ({}));
       const err = new Error(body.error || "Request failed");
       err.status = response.status;
@@ -66,6 +68,15 @@ export function operatorScript(): string {
   function hasUnsavedLearnings() {
     const field = byId("learnings");
     return !field.disabled && field.value !== savedText;
+  }
+
+  function resetDetailsState() {
+    detailsGeneration++;
+    stopDetailsPolling();
+    openReviewId = "";
+    currentDetails = null;
+    selectedNodeKey = "";
+    detailsAutoScrolled = false;
   }
 
   function signedIn() {
@@ -90,13 +101,14 @@ export function operatorScript(): string {
     const wasSignedIn = isSignedIn;
     isSignedIn = false;
     refreshGeneration++;
-    detailsGeneration++;
     if (typeof clearTimeout === "function") clearTimeout(refreshTimer);
-    stopDetailsPolling();
-    openReviewId = "";
-    currentDetails = null;
-    selectedNodeKey = "";
-    detailsAutoScrolled = false;
+    resetDetailsState();
+    // nothing of the ended session stays on the page, to reappear under a later error
+    renderActive([]);
+    renderRecent([]);
+    byId("pipeline-graph").replaceChildren();
+    byId("details-containers").replaceChildren();
+    byId("node-panel").replaceChildren();
     byId("dashboard").hidden = true;
     byId("details").hidden = true;
     byId("back-to-list").hidden = true;
@@ -228,26 +240,27 @@ export function operatorScript(): string {
     return badge;
   }
 
-  function makeExternalLink(href, className, text, title) {
+  function makeExternalLink(href, className, text, title, key) {
     const link = makeEl("a", className, text);
     link.href = href;
     link.target = "_blank";
     link.rel = "noopener noreferrer";
-    link.dataset.focus = href;
+    // two rows may link the same PR: the key names the row too
+    link.dataset.focus = (key ? key + ":" : "") + href;
     if (title) link.title = title;
     return link;
   }
 
   function makePrElement(run) {
     const href = "https://github.com/" + repoPath(run.repo) + "/pull/" + encodeURIComponent(String(run.pr));
-    return makeExternalLink(href, "pr-link", String(run.repo ?? "") + " #" + String(run.pr ?? ""));
+    return makeExternalLink(href, "pr-link", String(run.repo ?? "") + " #" + String(run.pr ?? ""), undefined, String(run.id ?? ""));
   }
 
   function makeShaElement(run) {
     const raw = String(run.headSha ?? "");
     if (!raw) return makeEl("span", "quiet", "—");
     const href = "https://github.com/" + repoPath(run.repo) + "/commit/" + encodeURIComponent(raw);
-    return makeExternalLink(href, "sha", raw.slice(0, 7), raw);
+    return makeExternalLink(href, "sha", raw.slice(0, 7), raw, String(run.id ?? ""));
   }
 
   function makeTimeElement(iso) {
@@ -291,7 +304,9 @@ export function operatorScript(): string {
     const hash = String(window.location.hash ?? "");
     if (!hash.startsWith("#review/")) return "";
     try {
-      return decodeURIComponent(hash.slice(8)).trim();
+      const id = decodeURIComponent(hash.slice(8)).trim();
+      // review IDs are UUIDs: anything else is ignored
+      return /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id) ? id : "";
     } catch {
       return "";
     }
@@ -482,7 +497,11 @@ export function operatorScript(): string {
         updateSyncMeta(false, error.message);
       }
     }
-    if (isSignedIn && typeof setTimeout === "function") refreshTimer = setTimeout(follow, 3000);
+    if (isSignedIn && typeof setTimeout === "function") {
+      // one poll loop: a late one from an earlier session replaces the timer rather than adding one
+      clearTimeout(refreshTimer);
+      refreshTimer = setTimeout(follow, 3000);
+    }
   }
 
   /* ==================== Review Details & Pipeline Graph ==================== */
@@ -493,12 +512,7 @@ export function operatorScript(): string {
   }
 
   function closeDetails() {
-    detailsGeneration++;
-    stopDetailsPolling();
-    openReviewId = "";
-    currentDetails = null;
-    selectedNodeKey = "";
-    detailsAutoScrolled = false;
+    resetDetailsState();
     byId("details").hidden = true;
     byId("dashboard").hidden = false;
     byId("back-to-list").hidden = true;
@@ -508,13 +522,9 @@ export function operatorScript(): string {
   async function openDetails(id) {
     const reviewId = String(id ?? "");
     if (!reviewId) return;
-    detailsGeneration++;
+    resetDetailsState();
     const generation = detailsGeneration;
-    stopDetailsPolling();
     openReviewId = reviewId;
-    currentDetails = null;
-    selectedNodeKey = "";
-    detailsAutoScrolled = false;
 
     byId("dashboard").hidden = true;
     byId("details").hidden = false;
@@ -529,33 +539,42 @@ export function operatorScript(): string {
     byId("node-panel").hidden = true;
     byId("details-workspace").className = "details-workspace";
     setHash("#review/" + encodeURIComponent(reviewId));
+    // the Details button that had focus is hidden now: keyboard users land on the view that replaced it
+    byId("details").focus?.();
 
     await loadDetailsOnce(reviewId, generation);
   }
 
+  function scheduleDetails(reviewId, generation) {
+    stopDetailsPolling();
+    if (typeof setTimeout === "function") detailsTimer = setTimeout(() => void loadDetailsOnce(reviewId, generation), 2500);
+  }
+
   async function loadDetailsOnce(reviewId, generation) {
+    const load = ++detailsLoad;
     let data;
     try {
       const sig = timeoutSignal(15000);
       data = await (await api("/api/reviews/" + encodeURIComponent(reviewId), sig ? { signal: sig } : {})).json();
     } catch (error) {
-      if (generation !== detailsGeneration || openReviewId !== reviewId) return;
-      if (error.status === 404) {
+      if (generation !== detailsGeneration || load !== detailsLoad || openReviewId !== reviewId) return;
+      // the server refuses this review for good (gone, or an ID it rejects): polling stops; a 401 has signed out
+      if (error.status >= 400 && error.status < 500 && error.status !== 401) {
         stopDetailsPolling();
-        byId("details-error").textContent = "Review not found (404) — live updates stopped.";
-        byId("details-poll-status").textContent = "Stopped (404)";
+        byId("details-error").textContent = (error.status === 404 ? "Review not found" : error.message) + " — live updates stopped.";
+        byId("details-poll-status").textContent = "Stopped (" + error.status + ")";
         return;
       }
       byId("details-error").textContent = error.message || "Failed to load review details.";
-      byId("details-poll-status").textContent = "Retrying…";
       if (!currentDetails || isActive(currentDetails)) {
-        if (typeof setTimeout === "function") {
-          detailsTimer = setTimeout(() => void loadDetailsOnce(reviewId, generation), 2500);
-        }
+        byId("details-poll-status").textContent = "Retrying…";
+        scheduleDetails(reviewId, generation);
+      } else {
+        byId("details-poll-status").textContent = "Update failed";
       }
       return;
     }
-    if (generation !== detailsGeneration || openReviewId !== reviewId) return;
+    if (generation !== detailsGeneration || load !== detailsLoad || openReviewId !== reviewId) return;
 
     currentDetails = data;
     byId("details-error").textContent = "";
@@ -563,9 +582,7 @@ export function operatorScript(): string {
 
     if (isActive(data)) {
       byId("details-poll-status").textContent = "Live · 2.5s";
-      if (typeof setTimeout === "function") {
-        detailsTimer = setTimeout(() => void loadDetailsOnce(reviewId, generation), 2500);
-      }
+      scheduleDetails(reviewId, generation);
     } else {
       stopDetailsPolling();
       byId("details-poll-status").textContent = "Final state";
@@ -798,7 +815,9 @@ export function operatorScript(): string {
       pill.dataset.focus = key;
       pill.setAttribute("aria-pressed", selectedNodeKey === key ? "true" : "false");
       pill.addEventListener("click", () => selectNode(key));
-      const dotState = c.state === "running" ? "running" : c.state === "exited" ? "done" : "pending";
+      const dotState = c.state === "running" ? "running"
+        : c.state === "dead" || (c.state === "exited" && c.exitCode !== undefined && c.exitCode !== 0) ? "failed"
+        : c.state === "exited" ? "done" : "pending";
       pill.append(
         makeStateDot(dotState),
         document.createTextNode(String(c.name)),
@@ -952,6 +971,10 @@ export function operatorScript(): string {
     }
 
     workspace.className = "details-workspace has-panel";
+    // a poll would wipe text the operator is selecting in this node's transcript: leave the panel until it is done
+    const picked = typeof getSelection === "function" ? getSelection() : null;
+    if (panel.dataset.node === selectedNodeKey && picked && !picked.isCollapsed && panel.contains(picked.anchorNode)) return;
+    panel.dataset.node = selectedNodeKey;
     panel.hidden = false;
     panel.replaceChildren();
 
@@ -964,8 +987,10 @@ export function operatorScript(): string {
     closeBtn.dataset.focus = "inspector:close";
     closeBtn.setAttribute("aria-label", "Close task details");
     closeBtn.addEventListener("click", () => {
-      selectedNodeKey = "";
-      if (currentDetails) renderDetails(currentDetails);
+      // focus goes back to the node that opened the panel
+      const opener = selectedNodeKey;
+      selectNode("");
+      [...byId("pipeline-graph").querySelectorAll("[data-focus]")].find((item) => item.dataset.focus === opener)?.focus();
     });
 
     const body = makeEl("div", "inspector-body");
@@ -1089,7 +1114,6 @@ export function operatorScript(): string {
     renderPipeline(details);
     renderContainersStrip(details);
     renderInspector(details);
-    updatePipelineScrollCues();
 
     if (focus) [...root.querySelectorAll("[data-focus]")].find((item) => item.dataset.focus === focus)?.focus();
   }
@@ -1137,6 +1161,11 @@ export function operatorScript(): string {
 
   byId("login").addEventListener("submit", async (event) => {
     event.preventDefault();
+    // a sign-out still under way would clear the new session's cookie: wait for it
+    if (signingOut) {
+      setLoginStatus("Signing out… try again in a moment.", "notice");
+      return;
+    }
     const attempt = ++loginGeneration;
     const value = byId("token").value;
     const submitBtn = byId("login-submit");
@@ -1213,10 +1242,21 @@ export function operatorScript(): string {
     (error) => { if (error.status !== 401) showUnavailable(error); },
   );
 
-  byId("back-to-list").addEventListener("click", () => closeDetails());
+  byId("back-to-list").addEventListener("click", () => {
+    const id = openReviewId;
+    closeDetails();
+    [...byId("dashboard").querySelectorAll("[data-focus]")].find((item) => item.dataset.focus === id + ":details")?.focus();
+  });
   byId("pipeline-scroll")?.addEventListener("scroll", updatePipelineScrollCues);
   if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
     window.addEventListener("resize", updatePipelineScrollCues);
+    // a pasted #review/<id> opens that review; a cleared hash goes back to the list
+    window.addEventListener("hashchange", () => {
+      if (!isSignedIn) return;
+      const id = readHashReviewId();
+      if (id && id !== openReviewId) void openDetails(id);
+      else if (!id && openReviewId) closeDetails();
+    });
   }
 
   byId("theme-toggle").addEventListener("click", () => {

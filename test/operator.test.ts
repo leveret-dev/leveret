@@ -1716,3 +1716,199 @@ it("shows startedAt and finishedAt times on removed containers", async () => {
   const times = dom.walk(panel).filter((n) => n.tag === "time");
   expect(times.map((t) => t.attrs.datetime)).toEqual([startedAt, finishedAt]);
 });
+
+/** Timers the page can cancel, unlike the no-op stubs: what is still pending is what would fire. */
+function timerTable() {
+  let next = 0;
+  const live = new Map<number, { fn: () => unknown; ms: number }>();
+  return {
+    setTimeout: (fn: () => unknown, ms: number) => { live.set(++next, { fn, ms }); return next; },
+    clearTimeout: (id: number) => { live.delete(id); },
+    pending: (ms: number) => [...live.values()].filter((timer) => timer.ms === ms).length,
+    take: (ms: number) => {
+      const [id, timer] = [...live.entries()].find(([, item]) => item.ms === ms)!;
+      live.delete(id);
+      return timer.fn;
+    },
+  };
+}
+
+it("keeps one details poll at a time and stops it when the view, the review or the session ends", async () => {
+  const { operatorPage } = await import("../src/dashboard/operator-ui.js");
+  const running = JSON.parse(await readFile(resolve("test/fixtures/review-details.json"), "utf8"));
+  const script = /<script nonce="[^"]+">([\s\S]*)<\/script>/.exec(operatorPage("fixture"))![1]!;
+  const dom = createFakeDom();
+  const timers = timerTable();
+  let details = 0;
+  let gate: PromiseWithResolvers<Response> | undefined;
+  let refuse = 0;
+  new Script(script).runInNewContext({
+    document: dom.document,
+    AbortSignal,
+    confirm: () => true,
+    fetch: firstVisit(async (path: string) => {
+      if (path === "/api/activity") return Response.json([{ ...running, containers: [] }]);
+      if (path === "/api/session") return new Response(null, { status: 204 });
+      if (path.endsWith("/cancel")) return new Response(null, { status: 202 });
+      if (path === `/api/reviews/${running.id}`) {
+        details++;
+        if (refuse) return Response.json({ error: "invalid review ID" }, { status: refuse });
+        return gate ? gate.promise : Response.json(running);
+      }
+      return Response.json({ error: "not found" }, { status: 404 });
+    }),
+    setTimeout: timers.setTimeout,
+    clearTimeout: timers.clearTimeout,
+  });
+  dom.getById("token").value = "operator-token";
+  await dom.listeners.get("login:submit")!({ preventDefault() {} });
+  const open = async () => {
+    const before = details;
+    dom.walk(dom.getById("active-runs")).find((n) => n.tag === "button" && n.textContent === "Details")!.click();
+    await vi.waitFor(() => expect(details).toBe(before + 1));
+    // let the load settle
+    await new Promise((settle) => setImmediate(settle));
+  };
+  await open();
+  expect(timers.pending(2500)).toBe(1);
+
+  // Cancel reloads the details at once: the earlier poll gives way, it does not run alongside
+  await dom.walk(dom.getById("details-actions")).find((n) => n.tag === "button" && n.textContent === "Cancel")!.click();
+  await vi.waitFor(() => expect(details).toBe(2));
+  await new Promise((settle) => setImmediate(settle));
+  expect(timers.pending(2500)).toBe(1);
+
+  // a poll still out when Cancel reloads answers late: its older state is not drawn
+  gate = Promise.withResolvers<Response>();
+  timers.take(2500)();
+  const older = gate;
+  gate = undefined;
+  await dom.walk(dom.getById("details-actions")).find((n) => n.tag === "button" && n.textContent === "Cancel")!.click();
+  await vi.waitFor(() => expect(details).toBe(4));
+  await new Promise((settle) => setImmediate(settle));
+  const fresh = dom.getById("details-title-group").textContent;
+  older.resolve(Response.json({ ...running, status: "failed", instance: "green" }));
+  // the timer callback hands back nothing to await: let the late answer run through
+  for (let turn = 0; turn < 5; turn++) await new Promise((settle) => setImmediate(settle));
+  expect(dom.getById("details-title-group").textContent).toBe(fresh);
+  expect(timers.pending(2500)).toBe(1);
+
+  // Back stops it
+  dom.listeners.get("back-to-list:click")!();
+  expect(timers.pending(2500)).toBe(0);
+
+  // a response that lands after Back renders nothing and schedules nothing
+  gate = Promise.withResolvers<Response>();
+  const opening = open();
+  dom.listeners.get("back-to-list:click")!();
+  gate.resolve(Response.json(running));
+  await opening;
+  gate = undefined;
+  expect(timers.pending(2500)).toBe(0);
+  expect(dom.getById("details").hidden).toBe(true);
+
+  // an ID the server refuses stops polling instead of retrying it forever
+  refuse = 400;
+  await open();
+  expect(dom.getById("details-poll-status").textContent).toBe("Stopped (400)");
+  expect(timers.pending(2500)).toBe(0);
+  refuse = 0;
+
+  // signing out stops it, and nothing of the session stays rendered
+  await open();
+  expect(timers.pending(2500)).toBe(1);
+  await dom.listeners.get("sign-out:click")!();
+  expect(timers.pending(2500)).toBe(0);
+  expect(timers.pending(3000)).toBe(0);
+  expect(dom.walk(dom.getById("active-runs")).filter((n) => n.tag === "button")).toHaveLength(0);
+  expect(dom.walk(dom.getById("pipeline-graph"))).toHaveLength(1);
+});
+
+it("does not re-arm an earlier session's poll, and holds a sign-in until a sign-out settles", async () => {
+  const { operatorPage } = await import("../src/dashboard/operator-ui.js");
+  const script = /<script nonce="[^"]+">([\s\S]*)<\/script>/.exec(operatorPage("fixture"))![1]!;
+  const dom = createFakeDom();
+  const timers = timerTable();
+  let slow: PromiseWithResolvers<Response> | undefined;
+  let leaving: PromiseWithResolvers<Response> | undefined;
+  const posts: string[] = [];
+  new Script(script).runInNewContext({
+    document: dom.document,
+    AbortSignal,
+    confirm: () => true,
+    fetch: async (path: string, options?: RequestInit) => {
+      if (path === "/api/session" && options?.method === "DELETE") return leaving ? leaving.promise : new Response(null, { status: 204 });
+      if (path === "/api/session") { posts.push(path); return new Response(null, { status: 204 }); }
+      // the first visit finds no session
+      if (!posts.length) return Response.json({ error: "operator credential required" }, { status: 401 });
+      return slow ? slow.promise : Response.json([]);
+    },
+    setTimeout: timers.setTimeout,
+    clearTimeout: timers.clearTimeout,
+  });
+  const signIn = () => {
+    dom.getById("token").value = "operator-token";
+    return dom.listeners.get("login:submit")!({ preventDefault() {} });
+  };
+  await signIn();
+  expect(posts).toHaveLength(1);
+  expect(timers.pending(3000)).toBe(1);
+
+  // a poll is out when the operator signs out and in again; it answers late
+  slow = Promise.withResolvers<Response>();
+  const late = timers.take(3000)();
+  const pending = slow;
+  slow = undefined;
+  await dom.listeners.get("sign-out:click")!();
+  await signIn();
+  pending.resolve(Response.json([]));
+  await late;
+  expect(timers.pending(3000)).toBe(1);
+
+  // a sign-in while the sign-out is still out would lose its cookie to it: it waits
+  leaving = Promise.withResolvers<Response>();
+  const out = dom.listeners.get("sign-out:click")!();
+  const before = posts.length;
+  await signIn();
+  expect(posts).toHaveLength(before);
+  expect(dom.getById("login-status").textContent).toContain("Signing out");
+  leaving.resolve(new Response(null, { status: 204 }));
+  await out;
+  await signIn();
+  expect(posts).toHaveLength(before + 1);
+});
+
+it("returns focus to the node that opened the inspector, ignores a hash that is no review ID, and marks a failed exit", async () => {
+  const { operatorPage } = await import("../src/dashboard/operator-ui.js");
+  const running = JSON.parse(await readFile(resolve("test/fixtures/review-details.json"), "utf8"));
+  running.containers[0] = { ...running.containers[0], state: "exited", exitCode: 1 };
+  const script = /<script nonce="[^"]+">([\s\S]*)<\/script>/.exec(operatorPage("fixture"))![1]!;
+  const dom = createFakeDom();
+  const fetched: string[] = [];
+  new Script(script).runInNewContext({
+    document: dom.document,
+    window: { location: { hash: "#review/%2e%2e" }, history: { replaceState: () => {} }, addEventListener: () => {} },
+    AbortSignal,
+    fetch: firstVisit(async (path: string) => {
+      fetched.push(path);
+      if (path === "/api/activity") return Response.json([{ ...running, containers: [] }]);
+      if (path === "/api/session") return new Response(null, { status: 204 });
+      return Response.json(running);
+    }),
+    setTimeout: () => 0,
+    clearTimeout: () => {},
+  });
+  dom.getById("token").value = "operator-token";
+  await dom.listeners.get("login:submit")!({ preventDefault() {} });
+  expect(fetched.filter((path) => path.startsWith("/api/reviews/"))).toEqual([]);
+
+  dom.walk(dom.getById("active-runs")).find((n) => n.tag === "button" && n.textContent === "Details")!.click();
+  await vi.waitFor(() => expect(dom.walk(dom.getById("details-containers")).some((n) => n.dataset.nodeId === "container:leveret-0f9d2dbe5944")).toBe(true));
+  const pill = dom.walk(dom.getById("details-containers")).find((n) => n.dataset.nodeId === "container:leveret-0f9d2dbe5944")!;
+  expect(dom.walk(pill).some((n) => n.dataset.state === "failed")).toBe(true);
+
+  dom.walk(dom.getById("pipeline-graph")).find((n) => n.tag === "button" && n.dataset.nodeId === "step:lens-security")!.click();
+  dom.walk(dom.getById("node-panel")).find((n) => n.dataset.focus === "inspector:close")!.click();
+  expect(dom.getById("node-panel").hidden).toBe(true);
+  expect(dom.document.activeElement?.dataset.nodeId).toBe("step:lens-security");
+});
