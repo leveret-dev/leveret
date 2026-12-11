@@ -669,8 +669,8 @@ describe("lens summary", () => {
     expect(sized.length).toBeGreaterThan(0);
     expect(new Set(sized)).toEqual(new Set([12_345]));
     const outcome = (lens: string) => result.coverage.find((row) => row.lens === lens)!.outcome;
-    expect(outcome("security")).toMatch(/^0 candidates in \d+s; codex\/gpt-6\.2-sol at medium effort with a 872K window \(raised from 272K, 500K\); web on; 0 tokens; /);
-    expect(outcome("claims-vs-code")).toMatch(/^0 candidates in \d+s; codex\/gpt-6\.2-sol at medium effort with a 272K window; web on; 0 tokens; /);
+    expect(outcome("security")).toMatch(/^0 candidates in \d+s; codex\/gpt-6\.2-sol at medium effort, 872K window \(raised from 272K, 500K\); web on; 0 tokens; /);
+    expect(outcome("claims-vs-code")).toMatch(/^0 candidates in \d+s; codex\/gpt-6\.2-sol at medium effort, 272K window; web on; 0 tokens; /);
   });
 
   it("checks causes in slices of twenty across lenses, and names every route the slices ran on, with their tokens", async () => {

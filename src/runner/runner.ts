@@ -1541,7 +1541,7 @@ export async function runLenses(options: LensOptions): Promise<LensResult> {
   const tokens = (usage: Usage) => usage.input + usage.cachedInput + (usage.cacheWrite ?? 0) + usage.output;
   const seconds = (ms: number) => `${Math.round(ms / 1000)}s`;
   const count = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
-  const by = (route: StepRecord["route"]) => `${route.harness}/${route.model ?? "harness default"} at ${route.effectiveEffort ?? route.effort} effort${route.contextWindow ? ` with a ${route.contextWindow / 1000}K window${route.raisedFrom ? ` (raised from ${route.raisedFrom.map((window) => `${window / 1000}K`).join(", ")})` : ""}` : ""}`;
+  const by = (route: StepRecord["route"]) => `${route.harness}/${route.model ?? "harness default"} at ${route.effectiveEffort ?? route.effort} effort${route.contextWindow ? `, ${route.contextWindow / 1000}K window${route.raisedFrom ? ` (raised from ${route.raisedFrom.map((window) => `${window / 1000}K`).join(", ")})` : ""}` : ""}`;
   const coverage = [
     {
       lens: "selection",
