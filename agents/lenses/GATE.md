@@ -83,11 +83,12 @@ places the group; they never withhold it.
   or exposes it. For `pre-existing`, cite the file and line at the base that already has it: read it with
   `git show <base>:<path>` in `project/`, where `<base>` is the base commit the review brief names.
   Look; never guess from the code's age or style.
-- `kind`, judged for the whole group, not only its first member:
-  - `defect`: wrong behaviour of the shipped code, or a cleanup claim. A group where any member's fix changes what
-    the code does is a `defect`, even when another member is the documentation that describes it.
+- `kind`, decided by your witness, for the whole group:
+  - `defect`: the witness shows the shipped code doing something wrong (a wrong value returned, stored or shown, an
+    error, a hang, a contract broken), or the group is a cleanup claim. This holds even when the group's first member
+    is the documentation the code contradicts.
   - `test-gap`: the code behaves correctly, and a test is missing, too weak or wrong to catch a regression.
-  - `docs`: the only fix is to documentation, comments or other prose.
+  - `docs`: the code behaves as intended, and only documentation, comments or other prose are wrong.
 
 ## Return
 
