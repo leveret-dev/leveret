@@ -307,7 +307,7 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
             if (!posted.length) posted.push({ ...notice, state: "failed" });
             await audit?.record("app", "publication_failed", { action: "unchanged-comment", error });
           } finally {
-            active?.stage("publish", { state: "done", details: [{ title: "Comments", items: posted }] });
+            active?.stage("publish", { state: posted.some((item) => item.state === "failed") ? "failed" : "done", details: [{ title: "Comments", items: posted }] });
           }
         }
         return;
@@ -786,7 +786,7 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
         posted.push({ name: notice, state: "failed" });
         await audit?.record("app", "publication_failed", { action: "failure-notice", error: publicationError }).catch(() => {});
       }
-      active?.stage("publish", { details: [{ title: "Comments", items: posted }] });
+      active?.stage("publish", { state: posted.some((item) => item.state === "failed") ? "failed" : "done", details: [{ title: "Comments", items: posted }] });
     }
     throw err;
   } finally {

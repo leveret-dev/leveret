@@ -37,6 +37,7 @@ export function operatorScript(): string {
   let entryCache = new Map();
   let expandedEntries = new Set();
   let sessionCache = new Map();
+  let sessionEpoch = 0;
   let openInputsSteps = new Set();
   let openOutputSteps = new Set();
   let closedOutputSteps = new Set();
@@ -662,7 +663,11 @@ export function operatorScript(): string {
     if (generation !== detailsGeneration || load !== detailsLoad || openReviewId !== reviewId) return;
 
     // a finished review's sessions come from the history's copy, which may hold fewer: read them again
-    if (currentDetails && isActive(currentDetails) && !isActive(data)) sessionCache.clear();
+    if (currentDetails && isActive(currentDetails) && !isActive(data)) {
+      sessionCache.clear();
+      // a read still on its way is the live folder's
+      sessionEpoch++;
+    }
     currentDetails = data;
     byId("details-error").textContent = "";
     renderDetails(data);
@@ -853,6 +858,7 @@ export function operatorScript(): string {
     const reviewId = openReviewId;
     const generation = detailsGeneration;
     const stepId = String(step.id);
+    const epoch = sessionEpoch;
     if (!reviewId || !stepId) return;
     const existing = sessionCache.get(stepId);
     const wantedCount = Number(step.sessions) || 0;
@@ -870,7 +876,7 @@ export function operatorScript(): string {
       const sig = timeoutSignal(15000);
       const path = "/api/reviews/" + encodeURIComponent(reviewId) + "/sessions/" + encodeURIComponent(stepId);
       const body = await (await api(path, sig ? { signal: sig } : {})).json();
-      if (generation !== detailsGeneration || openReviewId !== reviewId) return;
+      if (generation !== detailsGeneration || openReviewId !== reviewId || epoch !== sessionEpoch) return;
       sessionCache.set(stepId, {
         status: "loaded",
         sessions: Array.isArray(body.sessions) ? body.sessions : [],
@@ -879,7 +885,7 @@ export function operatorScript(): string {
         fetchedCount: wantedCount,
       });
     } catch (error) {
-      if (generation !== detailsGeneration || openReviewId !== reviewId) return;
+      if (generation !== detailsGeneration || openReviewId !== reviewId || epoch !== sessionEpoch) return;
       if (error.status === 404) {
         sessionCache.set(stepId, {
           status: "loaded",
