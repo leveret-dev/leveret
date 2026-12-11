@@ -13,7 +13,7 @@ import { SPECIALIZED_LEG_DEFINITIONS } from "../src/runner/discovery-legs.js";
 import { LENS_NAMES, LENS_SET } from "../src/runner/lenses.js";
 import { onePool, type Account, type LoadedRouting, type RoutedPhase, type RoutePool } from "../src/runner/experiment.js";
 import { accountVariables, LIMIT_COOLDOWN_MS, memberId, PoolSelector, reviewPools, type PoolData } from "../src/runner/pools.js";
-import { HarnessPool, loginFile, main, runPhase, SUBMISSION_REMINDER, type HarnessId, runReview, usageSummary, type HarnessRuntime, type PhaseUsage, type RunPhaseOptions, type ToolMetric } from "../src/runner/runner.js";
+import { HarnessPool, loginFile, main, runPhase, SUBMISSION_REMINDER, type HarnessId, runReview, sessionUsage, usageSummary, type HarnessRuntime, type PhaseUsage, type RunPhaseOptions, type ToolMetric } from "../src/runner/runner.js";
 import { EGRESS_PROXY_ENV, type Container, type startContainer } from "../src/runner/container.js";
 import { localLauncher, type Harness, type ProcessLauncher, type Usage } from "../src/runner/harness.js";
 import { operatorPhase } from "../src/runner/operator-progress.js";
@@ -883,6 +883,18 @@ for (let i = 0; i < 200; i++) selector.take({ strategy: "round-robin", routes: [
     expect(usageSummary([item("a", 10), item("a", 5), item("b", 1)])).toEqual({
       phases: { a: { input: 2, cachedInput: 15, cacheWrite: 0, output: 4, reasoning: 2 }, b: { input: 1, cachedInput: 1, cacheWrite: 0, output: 2, reasoning: 1 } },
       total: { input: 3, cachedInput: 16, cacheWrite: 0, output: 6, reasoning: 3 },
+    });
+  });
+
+  it("maps an attempt to the dashboard's session usage: per model when the harness splits them, else on its route's model", () => {
+    const base: PhaseUsage = { phase: "a", attempt: 1, harness: "codex", model: "gpt-6.2-sol", effort: "low", effectiveEffort: "low", status: "completed", strategy: "failover", member: 0, input: 1, cachedInput: 2, cacheWrite: 3, output: 4, reasoning: 0 };
+    expect(sessionUsage(base)).toEqual({ harness: "codex", models: [{ model: "gpt-6.2-sol", input: 1, cacheRead: 2, cacheWrite: 3, output: 4 }] });
+    expect(sessionUsage({
+      ...base, harness: "claude", account: "max", model: "claude-opus-5-5", reasoning: 7, compactions: [500000], weeklyQuota: { start: 0.1, end: 0.2 },
+      models: [{ model: "claude-opus-5-5", input: 1, cachedInput: 2, cacheWrite: 3, output: 4, reasoning: 7, contextWindow: 1000000, peakContext: 400000 }],
+    })).toEqual({
+      harness: "claude", account: "max", compactions: [500000], weeklyQuota: { start: 0.1, end: 0.2 },
+      models: [{ model: "claude-opus-5-5", input: 1, cacheRead: 2, cacheWrite: 3, output: 4, reasoning: 7, contextWindow: 1000000, peakContext: 400000 }],
     });
   });
 });

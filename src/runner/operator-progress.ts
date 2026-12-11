@@ -34,7 +34,28 @@ export interface ContainerLifetime { startedAt?: string; finishedAt?: string; ro
 
 /** Counts into and out of a stage or step: findings, causes, lenses. */
 export interface Counts { in?: number; out?: number }
-export interface Tokens { input: number; cachedInput: number; output: number }
+/**
+ * One model's tokens in a session: input excludes the cache reads and writes, output includes the reasoning. The context
+ * window it ran with and the largest prompt one call sent are unset when the harness does not report them.
+ */
+export interface ModelTokens { model: string; input: number; cacheRead: number; cacheWrite: number; output: number; reasoning?: number; contextWindow?: number; peakContext?: number }
+/**
+ * One session's usage: its harness and account, its tokens per model, the context size before each compaction and the
+ * share of its account's weekly quota (0 to 1) as it first and last reported it; each unset when the harness does not
+ * report it.
+ */
+export interface SessionUsage { harness: string; account?: string; models: ModelTokens[]; compactions?: number[]; weeklyQuota?: { start: number; end: number } }
+/** At most this many sessions a step's usage lists, models a session and compactions a session. */
+export const MAX_USAGE_SESSIONS = 100;
+export const MAX_MODELS = 10;
+export const MAX_COMPACTIONS = 100;
+const boundUsage = (usage: readonly SessionUsage[]): SessionUsage[] => usage.slice(-MAX_USAGE_SESSIONS).map((session) => ({
+  ...session,
+  harness: session.harness.slice(0, 40),
+  ...(session.account === undefined ? {} : { account: session.account.slice(0, 160) }),
+  models: session.models.slice(0, MAX_MODELS).map((item) => ({ ...item, model: item.model.slice(0, 160) })),
+  ...(session.compactions ? { compactions: session.compactions.slice(0, MAX_COMPACTIONS) } : {}),
+}));
 
 /** The model a session ran on: its harness, its model (unset: the harness's default), the effort asked for and the one it ran at. */
 export interface Route { harness: string; model?: string; effort?: string; effectiveEffort?: string }
@@ -76,7 +97,8 @@ export interface Step {
   startedAt?: string;
   finishedAt?: string;
   durationMs?: number;
-  tokens?: Tokens;
+  /** Each session's usage, once it ended. */
+  usage?: SessionUsage[];
   counts?: Counts;
   /** A short reason the host wrote: why a lens was skipped, why a stage did not run. */
   note?: string;
@@ -179,7 +201,7 @@ export function phaseStep(phase: string): Pick<Step, "stage" | "label" | "parent
  * selection session gave it (bounded model output, rendered as text).
  */
 export function operatorProgress(path: string | undefined) {
-  let tokensOf: (phase: string) => Tokens | undefined = () => undefined;
+  let usageOf: (phase: string) => SessionUsage[] = () => [];
   const phases = new Map<string, number>();
   // every container the review started, with when it was first and last seen live: the runtime forgets a removed one
   const seen = new Map<string, ContainerLifetime>();
@@ -229,12 +251,12 @@ export function operatorProgress(path: string | undefined) {
     current.state = state;
     current.finishedAt = now();
     current.durationMs = (current.durationMs ?? 0) + Math.round(performance.now() - started);
-    const tokens = tokensOf(id);
-    if (tokens) current.tokens = tokens;
+    const usage = usageOf(id);
+    if (usage.length) current.usage = boundUsage(usage);
   };
   return {
-    /** Where a finished phase's tokens come from: the review's usage ledger. */
-    tokens(source: (phase: string) => Tokens | undefined): void { tokensOf = source; },
+    /** Where a finished phase's usage comes from: the review's usage ledger. */
+    usage(source: (phase: string) => SessionUsage[]): void { usageOf = source; },
     /** The runner's stages for this review, in order; each is pending until a step or report moves it. */
     plan(next: Stage[]): void { plan = next; flush(); },
     /** Reports on a whole stage: its counts, a note, or a state its steps cannot show (skipped, or done with no session). */

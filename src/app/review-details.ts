@@ -7,7 +7,8 @@ import { promisify } from "node:util";
 import type { EngineReport, ScanResult } from "../findings.js";
 import type { ContainerRuntime } from "../runner/container.js";
 import { grokToolFailed, grokToolName } from "../runner/harness-grok.js";
-import { SESSION_FILE, STAGES, type Counts, type Detail, type Route, type SessionRecord, type Stage, type StageReport, type Step, type StepState, type Tokens } from "../runner/operator-progress.js";
+import { SESSION_FILE, STAGES, type Counts, type Detail, type ModelTokens, type Route, type SessionRecord, type SessionUsage, type Stage, type StageReport, type Step, type StepState } from "../runner/operator-progress.js";
+import { addSession, addTotals, DEFAULT_PRICES, emptyTotals, modelCost, quotaUse, type Cost, type PriceTable, type QuotaUse, type Tier, type UsageTotals } from "./prices.js";
 
 // The operator dashboard's details of one review (docs/app.md, "Operator dashboard"): its pipeline's stages and
 // steps, its containers' state from the container runtime, and a readable tail of what each harness writes
@@ -60,6 +61,12 @@ export interface ContainerDetail {
   stages?: Stage[];
 }
 
+/** A model's tokens in a session with their estimated cost and the context tier priced; no cost when the model has no price. */
+export interface ModelTokensView extends ModelTokens { cost?: Cost; tier?: Tier }
+export interface SessionUsageView extends Omit<SessionUsage, "models"> { models: ModelTokensView[] }
+/** A step with each session's usage priced, and their totals. */
+export interface StepView extends Omit<Step, "usage"> { usage?: SessionUsageView[]; totals?: UsageTotals }
+
 /** One stage of the review's pipeline, with its steps: the graph's columns and their nodes. */
 export interface StageView {
   id: Stage;
@@ -68,11 +75,12 @@ export interface StageView {
   startedAt?: string;
   finishedAt?: string;
   durationMs?: number;
-  tokens?: Tokens;
+  /** Its steps' sessions' tokens and cost. */
+  totals?: UsageTotals;
   counts?: Counts;
   note?: string;
   details?: Detail[];
-  steps: Step[];
+  steps: StepView[];
 }
 
 /** What `GET /api/reviews/<id>` answers. */
@@ -92,6 +100,9 @@ export interface ReviewDetails {
   instance?: string;
   stages: StageView[];
   containers: ContainerDetail[];
+  /** Every session's tokens and cost, and the weekly quota of each account whose harness reports one. */
+  totals?: UsageTotals;
+  quota?: QuotaUse[];
 }
 
 const STAGE_LABELS: Record<Stage, string> = {
@@ -125,28 +136,27 @@ function ended<T extends { state: StepState; note?: string }>(item: T): T {
  * The review's pipeline: the App's stages around the runner's plan, each with its steps, state, times, tokens and
  * counts. A stage's own report wins over what its steps say.
  */
-export function pipeline(input: { plan: readonly Stage[]; stages: Partial<Record<Stage, StageReport>>; steps: readonly Step[]; finished: boolean }): StageView[] {
+export function pipeline(input: { plan: readonly Stage[]; stages: Partial<Record<Stage, StageReport>>; steps: readonly Step[]; finished: boolean; prices?: PriceTable }): StageView[] {
+  const prices = input.prices ?? DEFAULT_PRICES;
   const named = new Set<Stage>(["prepare", "analysis", ...input.plan, "publish"]);
   for (const step of input.steps) named.add(step.stage);
   for (const stage of Object.keys(input.stages) as Stage[]) named.add(stage);
   const order = [...named].sort((a, b) => STAGES.indexOf(a) - STAGES.indexOf(b));
   return order.map((id) => {
     const report = input.stages[id] ?? {};
-    const steps = input.steps.filter((step) => step.stage === id).map((step) => (input.finished ? ended(step) : step));
+    const steps = input.steps.filter((step) => step.stage === id).map((step) => priced(input.finished ? ended(step) : step, prices));
     const state = report.state ?? (steps.length ? derived(steps) : "pending");
     const starts = steps.map((step) => ms(step.startedAt)).filter((value): value is number => value !== undefined);
     const ends = steps.map((step) => ms(step.finishedAt)).filter((value): value is number => value !== undefined);
     const startedAt = report.startedAt ?? (starts.length ? new Date(Math.min(...starts)).toISOString() : undefined);
     const finishedAt = report.finishedAt ?? (TERMINAL.has(state) && ends.length ? new Date(Math.max(...ends)).toISOString() : undefined);
-    const withTokens = steps.filter((step) => step.tokens);
+    const withTotals = steps.filter((step) => step.totals);
     const view: StageView = {
       id, label: STAGE_LABELS[id], state,
       ...(startedAt ? { startedAt } : {}),
       ...(finishedAt ? { finishedAt } : {}),
       ...(startedAt && finishedAt ? { durationMs: Math.max(0, ms(finishedAt)! - ms(startedAt)!) } : {}),
-      ...(withTokens.length ? {
-        tokens: withTokens.reduce((sum, step) => ({ input: sum.input + step.tokens!.input, cachedInput: sum.cachedInput + step.tokens!.cachedInput, output: sum.output + step.tokens!.output }), { input: 0, cachedInput: 0, output: 0 }),
-      } : {}),
+      ...(withTotals.length ? { totals: withTotals.reduce((sum, step) => addTotals(sum, step.totals!), emptyTotals()) } : {}),
       ...(report.counts ? { counts: report.counts } : {}),
       ...(report.note ? { note: report.note } : {}),
       ...(report.details ? { details: report.details } : {}),
@@ -154,6 +164,26 @@ export function pipeline(input: { plan: readonly Stage[]; stages: Partial<Record
     };
     return input.finished ? ended(view) : view;
   });
+}
+
+/** A step's sessions, each model's tokens with its cost, and their totals. */
+function priced(step: Step, prices: PriceTable): StepView {
+  if (!step.usage?.length) return step as StepView;
+  const usage = step.usage.map((session) => ({
+    ...session,
+    models: session.models.map((tokens): ModelTokensView => ({ ...tokens, ...modelCost(tokens, prices) })),
+  }));
+  return { ...step, usage, totals: step.usage.reduce((sum, session) => addSession(sum, session, prices), emptyTotals()) };
+}
+
+/** The review's totals over its stages, and the weekly quota each reporting account's sessions span. */
+export function reviewUsage(stages: readonly StageView[]): Pick<ReviewDetails, "totals" | "quota"> {
+  const withTotals = stages.filter((stage) => stage.totals);
+  const quota = quotaUse(stages.flatMap((stage) => stage.steps.flatMap((step) => step.usage ?? [])));
+  return {
+    ...(withTotals.length ? { totals: withTotals.reduce((sum, stage) => addTotals(sum, stage.totals!), emptyTotals()) } : {}),
+    ...(quota.length ? { quota } : {}),
+  };
 }
 
 type Json = Record<string, unknown>;

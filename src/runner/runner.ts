@@ -20,7 +20,7 @@ import { loadProfile } from "../profile.js";
 import { scan } from "../scan.js";
 import { ENGINES } from "../engines/registry.js";
 import { buildPhaseInstructions, PHASE_INSTRUCTIONS_VERSION } from "./phase-instructions.js";
-import { observedLauncher, operatorOutputPath, operatorProgress, phaseStep, STAGE_PLANS, type OperatorProgress, type SessionRecord } from "./operator-progress.js";
+import { observedLauncher, operatorOutputPath, operatorProgress, phaseStep, STAGE_PLANS, type OperatorProgress, type SessionRecord, type SessionUsage } from "./operator-progress.js";
 import { MECHANISM_CHECKLISTS, MECHANISM_CHECKLIST_SET_SHA256, selectMechanismChecklists, type ChecklistLeg } from "./mechanism-checklists.js";
 import {
   buildLeveretTools,
@@ -142,7 +142,7 @@ import {
   type DiscoveryMode,
   type SpecializedDiscoveryResult,
 } from "./discovery-legs.js";
-import { addUsage, HARNESS_IDS, ZERO_USAGE, type Harness, type HarnessEvent, type ProcessLauncher, type Usage } from "./harness.js";
+import { addUsage, HARNESS_IDS, ZERO_USAGE, type Counts, type Harness, type HarnessEvent, type ProcessLauncher, type Usage } from "./harness.js";
 import { DEFAULT_HARNESS, EFFORT_LEVELS, type Effort, harnessEffort, modelLabel, HARNESS_LOGIN_VARS, HARNESS_PROVIDER_HOSTS, HARNESS_SETTINGS_DIR, harnessEnv, harnessTelemetry } from "./harness-env.js";
 import { ClaudeHarness } from "./harness-claude.js";
 import { CodexHarness, refreshCodexLogin } from "./harness-codex.js";
@@ -323,9 +323,30 @@ export interface PhaseUsage extends Usage {
   account?: string;
 }
 
+/** One attempt's usage as the operator dashboard shows it: its counts per model, with what its harness reported beside them. */
+export function sessionUsage(item: PhaseUsage): SessionUsage {
+  const tokens = (counts: Counts) => ({
+    input: counts.input, cacheRead: counts.cachedInput, cacheWrite: counts.cacheWrite ?? 0, output: counts.output,
+    ...(counts.reasoning ? { reasoning: counts.reasoning } : {}),
+  });
+  const reported = (from: { contextWindow?: number; peakContext?: number }) => ({
+    ...(from.contextWindow ? { contextWindow: from.contextWindow } : {}),
+    ...(from.peakContext ? { peakContext: from.peakContext } : {}),
+  });
+  return {
+    harness: item.harness,
+    ...(item.account ? { account: item.account } : {}),
+    models: item.models?.length
+      ? item.models.map((entry) => ({ model: entry.model, ...tokens(entry), ...reported(entry) }))
+      : [{ model: item.model, ...tokens(item), ...reported(item) }],
+    ...(item.compactions ? { compactions: item.compactions } : {}),
+    ...(item.weeklyQuota ? { weeklyQuota: item.weeklyQuota } : {}),
+  };
+}
+
 /** Usage summed per phase and over the review. */
-export function usageSummary(usage: PhaseUsage[]): { phases: Record<string, Usage>; total: Usage } {
-  const phases: Record<string, Usage> = {};
+export function usageSummary(usage: PhaseUsage[]): { phases: Record<string, Counts>; total: Counts } {
+  const phases: Record<string, Counts> = {};
   let total = { ...ZERO_USAGE };
   for (const item of usage) {
     phases[item.phase] = addUsage(phases[item.phase] ?? ZERO_USAGE, item);
@@ -1899,12 +1920,7 @@ export async function runReview(options: ReviewOptions): Promise<void> {
     });
     const metrics: ToolMetric[] = [];
     const usage: PhaseUsage[] = [];
-    progress.tokens((phase) => {
-      const items = usage.filter((item) => item.phase === phase);
-      if (!items.length) return undefined;
-      const { input, cachedInput, cacheWrite, output } = usageSummary(items).total;
-      return { input, cachedInput: cachedInput + (cacheWrite ?? 0), output };
-    });
+    progress.usage((phase) => usage.filter((item) => item.phase === phase).map(sessionUsage));
     const harnessTools: HarnessToolSummary = {};
     const workItemContext = await loadWorkItemContext(repo, env.LEVERET_WORK_ITEM);
     await audit?.record("repository", "work_item_context", workItemContext);

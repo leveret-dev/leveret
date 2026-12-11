@@ -90,7 +90,7 @@ const operatorActivity = new ReviewActivity((names, outputDir) => {
   let runtime: ContainerRuntime | undefined;
   try { runtime = resolveSandbox({ runtime: liveEnv().LEVERET_CONTAINER_RUNTIME }); } catch { /* no runtime on PATH */ }
   return describeContainers(runtime, names, outputDir);
-});
+}, () => configuration.current.prices);
 /** Starts a job through the journal, so a drain waits for it and a restart resumes it; main() sets it. */
 let enqueue: ((job: Job, access: GitHubAccess) => Promise<void>) | undefined;
 const listenPort = (env: Env): number => Number(env.PORT ?? 8090);

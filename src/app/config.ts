@@ -26,6 +26,7 @@ import {
 import { readSecretFile } from "../runner/pools.js";
 import { resolveSandbox } from "../runner/container.js";
 import { parseDuration, runtimeConfig } from "../runner/runner.js";
+import { DEFAULT_PRICES, type PriceTable } from "./prices.js";
 
 // The server's own configuration file: host-owned, outside any reviewed checkout. Most settings stand for one
 // LEVERET_* variable the App and the runner already read, so the file is applied as an environment overlay and
@@ -41,6 +42,9 @@ const duration = z.string().refine((value) => (parseDuration(value) ?? 0) > 0, "
 const effort = z.enum(EFFORT_LEVELS);
 const agent = z.enum(ROUTED_PHASES as [string, ...string[]]);
 const name = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]*$/, "letters, digits, '.', '_' and '-'");
+const usd = z.number().min(0).max(1e4);
+const prices = { input: usd, cacheRead: usd, cacheWrite: usd, output: usd };
+const modelPrice = z.object({ ...prices, longContext: z.object({ above: z.number().int().positive(), ...prices }).strict().optional() }).strict();
 
 const configSchema = z.object({
   schema: z.literal(SERVER_CONFIG_SCHEMA),
@@ -91,6 +95,11 @@ const configSchema = z.object({
     /** How many days finished reviews, their pipelines and their agents' output stay on disk for the dashboard. */
     days: z.number().int().min(1).max(3650).optional(),
   }).strict().optional(),
+  /**
+   * USD per million tokens, per model as its harness names it: each entry replaces the shipped one (src/app/prices.ts).
+   * The dashboard's cost estimates use them.
+   */
+  prices: z.record(z.string().min(1).max(160), modelPrice).optional(),
   /** Where each account's secret lives: a variable name, a 0600 file or a login file, never the secret. */
   accounts: z.record(name, accountSchema).optional(),
 }).strict();
@@ -105,6 +114,8 @@ export interface LoadedConfig {
   autoReview: boolean;
   /** How many days the dashboard's review history is kept (`history.days`). */
   historyDays: number;
+  /** The model price table: the shipped prices with the file's `prices` over them. */
+  prices: PriceTable;
   /** The LEVERET_* (and PORT) values the file sets, to lay over the process environment. */
   env: Record<string, string>;
   /** The default route's settings the file makes (`review.harness`, `model` and `effort`), handed to the runner as its flags. */
@@ -113,7 +124,7 @@ export interface LoadedConfig {
   routing: { body: string; sha256: string; routes: Record<RoutedPhase, RoutePool> } | null;
 }
 
-const empty = (path: string): LoadedConfig => ({ path, sha256: null, autoReview: true, historyDays: HISTORY_DAYS, env: {}, route: {}, routing: null });
+const empty = (path: string): LoadedConfig => ({ path, sha256: null, autoReview: true, historyDays: HISTORY_DAYS, prices: DEFAULT_PRICES, env: {}, route: {}, routing: null });
 
 /** Settings only the file makes: a variable that once made one refuses to start, naming the key that replaced it. */
 const REMOVED_VARIABLES: Record<string, string> = {
@@ -230,7 +241,7 @@ export async function loadServerConfig(path: string, processEnv: NodeJS.ProcessE
   const webless = active.find((phase) => runtime.web[phase].web === "off" && pools[phase]?.routes.some((route) => route.harness === "antigravity"));
   if (webless) throw new Error(`${path}: ${webless} runs on antigravity, which cannot run without web access`);
   effortCap(effective.LEVERET_MAX_EFFORT);
-  return { path, sha256: createHash("sha256").update(body).digest("hex"), autoReview: config.review?.auto ?? true, historyDays: config.history?.days ?? HISTORY_DAYS, env, route, routing };
+  return { path, sha256: createHash("sha256").update(body).digest("hex"), autoReview: config.review?.auto ?? true, historyDays: config.history?.days ?? HISTORY_DAYS, prices: { ...DEFAULT_PRICES, ...config.prices }, env, route, routing };
 }
 
 /**

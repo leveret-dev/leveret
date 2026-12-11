@@ -1,0 +1,61 @@
+import { describe, expect, it } from "vitest";
+import { addSession, DEFAULT_PRICES, emptyTotals, modelCost, quotaUse, type PriceTable } from "../src/app/prices.js";
+
+const table: PriceTable = {
+  flat: { input: 4, cacheRead: 0.2, cacheWrite: 8, output: 20 },
+  tiered: { input: 1, cacheRead: 0.1, cacheWrite: 2, output: 5, longContext: { above: 100_000, input: 2, cacheRead: 0.2, cacheWrite: 4, output: 10 } },
+};
+const tokens = { input: 1_000_000, cacheRead: 1_000_000, cacheWrite: 1_000_000, output: 1_000_000 };
+
+describe("modelCost", () => {
+  it("prices each kind of token at its own price", () => {
+    expect(modelCost({ model: "flat", ...tokens }, table)).toEqual({ cost: { min: 32.2, max: 32.2 }, tier: "standard" });
+  });
+
+  it("uses the long-context prices only when the largest prompt passed the threshold", () => {
+    expect(modelCost({ model: "tiered", ...tokens, peakContext: 100_000 }, table)).toEqual({ cost: { min: 8.1, max: 8.1 }, tier: "standard" });
+    expect(modelCost({ model: "tiered", ...tokens, peakContext: 100_001 }, table)).toEqual({ cost: { min: 16.2, max: 16.2 }, tier: "long" });
+  });
+
+  it("rules the long tier out by a window within the threshold, and otherwise gives both tiers' range", () => {
+    expect(modelCost({ model: "tiered", ...tokens, contextWindow: 100_000 }, table)?.tier).toBe("standard");
+    expect(modelCost({ model: "tiered", ...tokens, contextWindow: 1_000_000 }, table)).toEqual({ cost: { min: 8.1, max: 16.2 }, tier: "not reported" });
+    expect(modelCost({ model: "tiered", ...tokens }, table)).toEqual({ cost: { min: 8.1, max: 16.2 }, tier: "not reported" });
+  });
+
+  it("leaves a model the table does not name unpriced", () => {
+    expect(modelCost({ model: "harness default (claude)", ...tokens }, table)).toBeUndefined();
+  });
+
+  it("ships a price for each model production routes name, every one above zero", () => {
+    for (const model of ["claude-opus-5-5", "gpt-6.2-sol", "gpt-6-luna"]) expect(DEFAULT_PRICES[model]).toBeDefined();
+    for (const [model, prices] of Object.entries(DEFAULT_PRICES)) {
+      for (const value of [prices.input, prices.cacheRead, prices.cacheWrite, prices.output]) expect(value, model).toBeGreaterThan(0);
+      if (prices.longContext) expect(prices.longContext.input, model).toBeGreaterThan(prices.input);
+    }
+  });
+});
+
+describe("addSession", () => {
+  it("sums tokens and cost over sessions and models, and names each unpriced model once", () => {
+    const totals = emptyTotals();
+    addSession(totals, { harness: "claude", models: [{ model: "flat", input: 10, cacheRead: 20, cacheWrite: 30, output: 40, reasoning: 5 }, { model: "mystery", input: 1, cacheRead: 0, cacheWrite: 0, output: 1 }] }, table);
+    addSession(totals, { harness: "codex", models: [{ model: "mystery", input: 1, cacheRead: 0, cacheWrite: 0, output: 1 }] }, table);
+    expect(totals).toEqual({
+      sessions: 2, input: 12, cacheRead: 20, cacheWrite: 30, output: 42, reasoning: 5,
+      cost: { min: (10 * 4 + 20 * 0.2 + 30 * 8 + 40 * 20) / 1e6, max: (10 * 4 + 20 * 0.2 + 30 * 8 + 40 * 20) / 1e6 },
+      unpriced: ["mystery"],
+    });
+  });
+});
+
+describe("quotaUse", () => {
+  it("spans each account's lowest first share to its highest last share, and skips sessions that report none", () => {
+    expect(quotaUse([
+      { harness: "claude", account: "max", models: [], weeklyQuota: { start: 0.72, end: 0.73 } },
+      { harness: "claude", account: "max", models: [], weeklyQuota: { start: 0.73, end: 0.75 } },
+      { harness: "claude", models: [], weeklyQuota: { start: 0.1, end: 0.1 } },
+      { harness: "codex", models: [] },
+    ])).toEqual([{ account: "max", start: 0.72, end: 0.75 }, { account: "claude", start: 0.1, end: 0.1 }]);
+  });
+});
