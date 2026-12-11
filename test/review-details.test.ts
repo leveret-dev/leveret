@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { analysisView, describeContainers, ENTRY_REF, fullEntry, inspectContainers, linkContainers, pipeline, readTail, shortArgs, TAIL_BYTES, TAIL_LINES, transcript, type ReviewDetails } from "../src/app/review-details.js";
+import { analysisView, describeContainers, ENTRY_REF, fullEntry, inspectContainers, linkContainers, pipeline, readTail, shortArgs, stepSessions, TAIL_BYTES, TAIL_LINES, transcript, type ReviewDetails } from "../src/app/review-details.js";
 import { trackContainer } from "../src/runner/container.js";
 import { localLauncher } from "../src/runner/harness.js";
 import { progressSchema } from "../src/app/activity.js";
@@ -441,6 +441,18 @@ describe("operatorProgress sessions", () => {
     expect(await read(2)).toMatchObject({ attempt: 2, container: next.container, route: bounded, prompt: "q" });
   });
 
+  it("reads back a step's sessions in order, and only those whose record names that step", async () => {
+    const out = join(dir, "operator-output");
+    await mkdir(out);
+    const record = (step: string, attempt: number) => ({ step, attempt, container: "leveret-0123456789ab", route: { harness: "codex" }, startedAt: "2026-12-11T09:00:00.000Z", prompt: "p", files: [], schema: {} });
+    await writeFile(join(out, sessionFile("lens-a", 2)), JSON.stringify(record("lens-a", 2)));
+    await writeFile(join(out, sessionFile("lens-a", 1)), JSON.stringify(record("lens-a", 1)));
+    // a file named for the step whose record is another's
+    await writeFile(join(out, sessionFile("lens-a", 3)), JSON.stringify(record("lens-b", 3)));
+    expect((await stepSessions(out, "lens-a"))!.map((item) => item.attempt)).toEqual([1, 2]);
+    expect(await stepSessions(out, "lens-c")).toBeUndefined();
+  });
+
   it("keeps a session's record within the bytes the history keeps a file, whatever its text", () => {
     // characters are not bytes: a JSON escape is six, a CJK character three
     const heavy = "\u0001漢\"".repeat(400_000);
@@ -604,8 +616,8 @@ describe("analysisView", () => {
       { id: "engine-ruff", stage: "analysis", label: "ruff", state: "skipped", durationMs: 1, counts: {}, note: "not-applicable" },
       { id: "engine-gitleaks", stage: "analysis", label: "gitleaks", state: "failed", counts: {}, note: "error · 1 file · exit 1" },
     ]);
-    expect(view.details.map((detail) => detail.title)).toEqual(["Engines", "Filters", "Caveat cards chosen"]);
-    expect(view.details[1]!.items).toEqual([
+    expect(view.details.map((detail) => detail.title)).toEqual(["Filters", "Caveat cards chosen"]);
+    expect(view.details[0]!.items).toEqual([
       { name: "already at the base", counts: { out: 3 } },
       { name: "suppressed: go/unchecked", counts: { out: 2 }, note: "generated code" },
       { name: "reminders near the change", state: "kept", counts: { out: 1 } },

@@ -2334,13 +2334,11 @@ it("shows rich stage summaries and host details for lenses, select, analysis, ga
   expect(panel.textContent).toContain("4 skipped");
   expect(panel.textContent).toContain("always runs on this change (host rule)");
 
-  // analysis stage summary: Engines + Filters details tables
+  // analysis stage summary: its engine steps and the Filters details table
   dom.walk(dom.getById("pipeline-graph")).find((n) => n.tag === "button" && n.dataset.nodeId === "stage:analysis")!.click();
-  expect(panel.textContent).toContain("Engines");
   expect(panel.textContent).toContain("Filters");
   expect(panel.textContent).toContain("semgrep");
-  expect(panel.textContent).toContain("8.1s");
-  expect(panel.textContent).toContain("2ms");
+  expect(panel.textContent).toContain("8s");
   expect(panel.textContent).toContain("suppressed by the profile: go/unchecked-error");
 
   // Host step with details

@@ -112,46 +112,6 @@
       ],
       "details": [
         {
-          "title": "Engines",
-          "items": [
-            {
-              "name": "semgrep",
-              "state": "done",
-              "durationMs": 8120,
-              "counts": {
-                "in": 3,
-                "out": 2
-              },
-              "note": "5 found, 2 kept after delta, profile and memory"
-            },
-            {
-              "name": "gitleaks",
-              "state": "done",
-              "durationMs": 1430,
-              "counts": {
-                "in": 3,
-                "out": 0
-              },
-              "note": "clean"
-            },
-            {
-              "name": "ruff",
-              "state": "skipped",
-              "durationMs": 2,
-              "note": "not applicable: no Python file changed"
-            },
-            {
-              "name": "govulncheck",
-              "state": "failed",
-              "durationMs": 40210,
-              "counts": {
-                "in": 3
-              },
-              "note": "govulncheck: exit status 2"
-            }
-          ]
-        },
-        {
           "title": "Filters",
           "items": [
             {
@@ -824,7 +784,7 @@
             {
               "name": "G1 security/C1",
               "state": "kept",
-              "note": "demonstrated \u00b7 High"
+              "note": "demonstrated · High"
             },
             {
               "name": "G2 local-logic/C3",
@@ -873,7 +833,7 @@
         "entries": [
           {
             "kind": "status",
-            "text": "session started \u00b7 claude-opus-5-5",
+            "text": "session started · claude-opus-5-5",
             "step": "prewalk-security"
           },
           {
@@ -898,13 +858,13 @@
           },
           {
             "kind": "assistant",
-            "text": "The refresh path re-reads the token store on every request. The refresh path re-reads the token store on every request. The refresh path re-reads the token store on every request. The refresh path re-reads the token store on every request. The refresh path re-reads the token store on every request. The refresh path re-reads the token store on every request. The refresh path re-reads the token store on every request. The refresh path re-reads the token store on every request. The refresh path re-reads the token store on every request. The refresh path re-reads the token store on every request. The refresh path re-reads the token store on every request. The refresh path re-reads the token store on every request. The refresh path re-reads the token store on every request. The refresh path re-reads the token store on every request. The refresh path re-reads the token store on every request. \u2026",
+            "text": "The refresh path re-reads the token store on every request. The refresh path re-reads the token store on every request. The refresh path re-reads the token store on every request. The refresh path re-reads the token store on every request. The refresh path re-reads the token store on every request. The refresh path re-reads the token store on every request. The refresh path re-reads the token store on every request. The refresh path re-reads the token store on every request. The refresh path re-reads the token store on every request. The refresh path re-reads the token store on every request. The refresh path re-reads the token store on every request. The refresh path re-reads the token store on every request. The refresh path re-reads the token store on every request. The refresh path re-reads the token store on every request. The refresh path re-reads the token store on every request. …",
             "step": "lens-security",
             "ref": "40960.5f1c0a9e3b7d2c48.0"
           },
           {
             "kind": "tool",
-            "text": "mcp__leveret__leveret_submit_phase({\"candidates\":[{\"id\":\"C1\",\"file\":\"src/auth/refresh.ts\",\"line\":88,\"reach\":\"\u2026",
+            "text": "mcp__leveret__leveret_submit_phase({\"candidates\":[{\"id\":\"C1\",\"file\":\"src/auth/refresh.ts\",\"line\":88,\"reach\":\"…",
             "step": "lens-security",
             "ref": "52011.a3e9b0c4d7f21865.0"
           },
@@ -1021,7 +981,7 @@
           },
           {
             "kind": "result",
-            "text": "exit 0 \u00b7 1 line: src/api/session.ts:4:export interface Session {"
+            "text": "exit 0 · 1 line: src/api/session.ts:4:export interface Session {"
           },
           {
             "kind": "subagent",

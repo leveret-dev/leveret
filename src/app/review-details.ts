@@ -608,7 +608,7 @@ export async function stepSessions(outputDir: string, step: string): Promise<Ses
   const files = (await readdir(outputDir).catch(() => [] as string[])).filter((file) => file.startsWith(prefix) && SESSION_FILE.test(file) && /^\d+\.json$/.test(file.slice(prefix.length)));
   const sessions: SessionRecord[] = [];
   for (const file of files) {
-    const handle = await open(join(outputDir, file), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK).catch(() => undefined);
+    const handle = await openOutput(join(outputDir, file));
     if (!handle) continue;
     try {
       if (!(await handle.stat()).isFile()) continue;
@@ -650,8 +650,8 @@ const ENGINE_STATE: Record<EngineReport["status"], Step["state"]> = { findings: 
 
 /**
  * The static analysis as the dashboard shows it: one step per engine (what it scanned, found and kept, how long it
- * took, why it did not run), and the stage's details: the engines, what the filters dropped, and the caveat cards the
- * host's rules chose. Engine details are the host's own text, never a finding's.
+ * took, why it did not run), and the stage's details: what the filters dropped, and the caveat cards the host's rules
+ * chose. An engine's detail can quote its own error output, so the dashboard renders it as text.
  */
 export function analysisView(scan: ScanResult, cached: boolean, cards: readonly string[]): { steps: Array<Pick<Step, "id" | "stage" | "label" | "state" | "durationMs" | "counts" | "note">>; details: Detail[] } {
   const files = (report: EngineReport): string => (report.selectedFiles?.length ? `${report.selectedFiles.length} file${report.selectedFiles.length === 1 ? "" : "s"}` : "");
@@ -671,7 +671,6 @@ export function analysisView(scan: ScanResult, cached: boolean, cards: readonly 
   return {
     steps,
     details: [
-      { title: "Engines", items: scan.engines.map((report) => ({ name: report.engine, state: report.status === "error" ? "failed" as const : ENGINE_STATE[report.status] === "skipped" ? "skipped" as const : "done" as const, note: note(report), ...(report.durationMs !== undefined ? { durationMs: report.durationMs } : {}), counts: counts(report) })) },
       ...(filters.length ? [{ title: "Filters", items: filters }] : []),
       ...(cards.length ? [{ title: "Caveat cards chosen", items: cards.map((id) => ({ name: id, state: "chosen" as const })) }] : []),
     ],

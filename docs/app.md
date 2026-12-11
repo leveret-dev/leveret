@@ -646,23 +646,26 @@ each with the reason selection gave when it skipped that lens, its scout, each g
 and gate session, and one per static-analysis engine. Each step has the same fields plus the
 containers that served it and, for a session, its route: harness, model, the effort asked for
 and the effort it ran at. The runner writes these steps to its progress file. They hold names,
-states, times, counts and notes only, never a prompt. The host writes every note except a
-skipped lens's reason when a selection session decided it: that reason is model output, cut to
-300 characters.
+states, times, counts, routes and notes only, never a prompt. Every note is cut to 300
+characters. The host writes every note except a skipped lens's reason when a selection session
+decided it: that reason is model output. A note can name a file and line of the checkout, so
+the dashboard renders notes as text.
 
 A stage or step can also carry details: lists of what it did, item by item, each with a state
-(chosen, skipped, done, failed, posted, updated, withheld or kept), a note, a duration, an exit
-status and counts. Preparing records the checkout, the base and the review's scope. The static
-analysis records each engine (files scanned, findings found and kept, duration, why it did not
-run), what the filters dropped and the caveat cards the host chose. Lens selection records each
+(chosen, skipped, done, failed, posted, updated, withheld or kept), a note, a duration and
+counts. Preparing records the checkout, the base and the review's scope. The static analysis
+records each engine as a step (files scanned, findings found and kept, duration, why it did not
+run), and what the filters dropped and the caveat cards the host chose as details. Lens selection records each
 lens, chosen or skipped, and whether the host's rules or the session decided it. Code identity
 and grouping record the findings they joined, the truth check and the gate each finding's
-verdict, the verifier its verdicts by grade, the suggested fixes those it kept and why it
+verdict (a cause without a demonstrated consequence is kept for the summary; only an
+unreachable one is withheld), the verifier its verdicts by grade, the suggested fixes those it kept and why it
 declined others, and posting each comment it posted or updated.
 
 Each container has its role (harness, egress proxy, engine, code intelligence, or project
-command), harness, image, state, exit code, health, and start and finish times, and the steps
-and stages it served. A container a session's phase starts (its harness, its egress proxy, its
+command), harness, image, state, exit code, health, and start and finish times, the steps
+and stages it served, and, for a harness, the route its sessions ran on. After a failover, each
+container keeps its own route. A container a session's phase starts (its harness, its egress proxy, its
 code intelligence, a project command) serves that step; an engine's serves the static analysis. The App reads
 only those fields, with one `docker inspect` call. It never reads a container's environment,
 mounts, or the harness's login. A container the runtime no longer knows is `removed`, and keeps
@@ -690,17 +693,22 @@ The output is untrusted: the dashboard renders it as text only, and the App neve
 A transcript entry cut short (a message past 1,000 characters, a tool call's arguments, a
 result's first line) carries a `ref`. `GET /api/reviews/<review ID>/entries/<container>/<ref>`
 (operator token only) reads that entry again from the output file, from its line on, and
-answers its whole text, at most 256 KiB. The ref names the file by its inode, so it survives a
-rotation; once a review ends, its refs name the history's copy instead, and an old one answers
-404.
+answers its whole text, at most 256 KiB. The ref is the line's byte offset, a hash of the line,
+and the entry's place on it. The App looks for that line in the file and in the file it rotated
+to, so a ref survives a rotation and the history's whole copy. A ref whose line is gone, or
+whose offset now holds another line, answers 404. An ACP message whose chunks span a rotation
+reads on into the newer file.
 
 The runner also records each session's inputs and output beside its output:
-`operator-output/session.<step>.<attempt>.json` (mode 0600). It holds the session's route, the
+`operator-output/session.<step>.<n>.json` (mode 0600), where `n` numbers the step's sessions
+from 1, failovers included. It holds the session's route, the
 turn prompt as the harness got it, every instruction and settings file Leveret placed in its
 home and working directory with its text, the JSON Schema of its `leveret_submit_phase`, and,
-once accepted, what it submitted. The prompt is cut at 1 MiB, each file at 64 KiB, the schema
-and the submission at 512 KiB. `GET /api/reviews/<review ID>/sessions/<step>` (operator token
-only) answers a step's sessions, oldest attempt first. These files hold reviewed-checkout
+once accepted, what it submitted. The prompt is cut at 1 MiB characters, each file at 64 KiB,
+the schema and the submission at 512 KiB. If the file would still pass 4 MiB minus 64 KiB in
+bytes, each of those limits halves until it fits, so the history can keep it whole. The history
+copies these records before the output files. `GET /api/reviews/<review ID>/sessions/<step>`
+(operator token only) answers a step's sessions, oldest first. These files hold reviewed-checkout
 content: they never reach stdout or a log, and they leave the host only to the operator.
 
 Finished reviews outlast a restart or a blue/green handover. Each instance writes what it

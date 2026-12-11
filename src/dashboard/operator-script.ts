@@ -709,7 +709,6 @@ export function operatorScript(): string {
 
   function containersForStage(details, stage) {
     const all = Array.isArray(details.containers) ? details.containers : [];
-    const byName = new Map(all.map((c) => [c.name, c]));
     const list = [];
     const seen = new Set();
     const steps = Array.isArray(stage.steps) ? stage.steps : [];
@@ -1496,7 +1495,7 @@ export function operatorScript(): string {
     }
 
     // 4. merge*: { groups: [{ group?: "G1", findings: [1, 2] }] }
-    if ((id === "merge" || id.startsWith("merge")) && Array.isArray(obj.groups)) {
+    if (id.startsWith("merge") && Array.isArray(obj.groups)) {
       if (rawMode) return { hasNative: true, node: rawPre() };
       const wrap = makeEl("div", "attempt-block");
       const totalFindings = obj.groups.reduce((sum, g) => sum + (g && Array.isArray(g.findings) ? g.findings.length : 0), 0);
