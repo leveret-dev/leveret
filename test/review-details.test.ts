@@ -9,7 +9,7 @@ import { analysisView, describeContainers, ENTRY_REF, fullEntry, inspectContaine
 import { trackContainer } from "../src/runner/container.js";
 import { localLauncher } from "../src/runner/harness.js";
 import { progressSchema } from "../src/app/activity.js";
-import { MAX_DETAILS, MAX_ITEMS, MAX_STEPS, observedLauncher, operatorOutputPath, operatorPhase, operatorProgress, SESSION_BYTES, SESSION_FILE, sessionFile, sessionText, STAGES, type SessionRecord, type Step } from "../src/runner/operator-progress.js";
+import { boundDetails, MAX_DETAILS, MAX_ITEMS, MAX_STEPS, observedLauncher, operatorOutputPath, operatorPhase, operatorProgress, SESSION_BYTES, SESSION_FILE, sessionFile, sessionText, STAGES, type SessionRecord, type Step } from "../src/runner/operator-progress.js";
 
 const at = (offset: number, text: string): string => `${offset}.${createHash("sha256").update(text).digest("hex").slice(0, 16)}`;
 const progressSchemaOf = (written: unknown): boolean => progressSchema.safeParse(written).success;
@@ -329,6 +329,52 @@ describe("whole entries", () => {
   });
 });
 
+describe("whole entries, at their edges", () => {
+  const acp = (step: string, text: string) => `${step}\t${JSON.stringify({ jsonrpc: "2.0", method: "session/update", params: { update: { sessionUpdate: "agent_message_chunk", content: { text } } } })}\n`;
+
+  it("joins each step's ACP chunks when parallel sessions interleave in one file", async () => {
+    const path = join(dir, "leveret-0123456789ab.antigravity.log");
+    await writeFile(path, acp("gate-1", "a".repeat(900)) + acp("gate-2", "visible") + acp("gate-1", "b".repeat(900)));
+    const entries = transcript("antigravity", (await readTail(path))!, true).entries;
+    expect(entries.map((entry) => [entry.step, entry.text.length])).toEqual([["gate-1", 1_000], ["gate-2", 7]]);
+    expect(await fullEntry(path, "antigravity", entries[0]!.ref!)).toBe(`${"a".repeat(900)}${"b".repeat(900)}`);
+  });
+
+  it("reads no ACP message back when both files start one alike and go on differently", async () => {
+    const path = join(dir, "leveret-0123456789ab.antigravity.log");
+    await writeFile(path, acp("lens-x", "a".repeat(900)) + acp("lens-x", "old".repeat(300)));
+    const [entry] = transcript("antigravity", (await readTail(path))!, true).entries;
+    await rename(path, `${path}.1`);
+    await writeFile(path, acp("lens-x", "a".repeat(900)) + acp("lens-x", "new".repeat(300)));
+    expect(await fullEntry(path, "antigravity", entry!.ref!)).toBeUndefined();
+  });
+
+  it("gives a Claude subagent's long result, and a Grok result its label hides, a ref", async () => {
+    const claude = join(dir, "leveret-0123456789ab.claude.log");
+    const events = [
+      { type: "assistant", message: { content: [{ type: "tool_use", id: "s1", name: "Agent", input: { subagent_type: "explore", description: "look" } }] } },
+      { type: "user", message: { content: [{ type: "tool_result", tool_use_id: "s1", content: "one\ntwo" }] } },
+    ];
+    await writeFile(claude, events.map((event) => `lens-a\t${JSON.stringify(event)}\n`).join(""));
+    const [, finished] = transcript("claude", (await readTail(claude))!, true).entries;
+    expect(finished!.text).toBe("finished");
+    expect(await fullEntry(claude, "claude", finished!.ref!)).toBe("one\ntwo");
+    const call = { readToolCall: { args: { path: "a" }, result: { success: { content: "ok" } } } };
+    const grok = join(dir, "leveret-0123456789ab.grok.log");
+    await writeFile(grok, `lens-a\t${JSON.stringify({ type: "tool_call", subtype: "completed", call_id: "r", tool_call: call })}\n`);
+    const [result] = transcript("grok", (await readTail(grok))!, true).entries;
+    expect(await fullEntry(grok, "grok", result!.ref!)).toBe(JSON.stringify(call));
+  });
+
+  it("gives no ref an entry the ref's four-digit place cannot name, and never cuts a character in half", () => {
+    const many = transcript("claude", [{ text: JSON.stringify({ type: "assistant", message: { content: [...Array.from({ length: 10_000 }, () => ({ type: "text", text: "ab" })), { type: "text", text: "x".repeat(1_001) }] } }), at: `0.${"0".repeat(16)}` }]);
+    expect(many.entries.filter((entry) => entry.ref).every((entry) => ENTRY_REF.test(entry.ref!))).toBe(true);
+    expect(many.entries.at(-1)!.ref).toBeUndefined();
+    const [entry] = transcript(undefined, [`${"a".repeat(998)}🙂 and more`]).entries;
+    expect(entry!.text).toBe(`${"a".repeat(998)}…`);
+  });
+});
+
 describe("readTail's guards", () => {
   it("follows no link", async () => {
     await writeFile(join(dir, "secret"), "not output\n");
@@ -449,6 +495,28 @@ describe("operatorProgress sessions", () => {
     expect(first).toMatchObject({ step: "probe-C1/C2", attempt: 1, files: record.files, schema: record.schema, result: { rows: [] } });
     expect(first.prompt).toBe(`${"p".repeat(1 << 20)}\n[5 more characters were not kept]`);
     expect(await read(2)).toMatchObject({ attempt: 2, container: next.container, route: bounded, prompt: "q" });
+  });
+
+  it("numbers two attempts that start in the same millisecond apart, and writes no record for a step past the cap", async () => {
+    const path = join(dir, "operator-progress.json");
+    const progress = operatorProgress(path);
+    const record = { step: "lens-a", attempt: 1, container: "leveret-0123456789ab", route: { harness: "codex" }, startedAt: "2026-12-11T09:00:00.000Z", prompt: "first", files: [], schema: {} };
+    await progress.phase("lens-a", async () => {
+      progress.session(record);
+      progress.session({ ...record, attempt: 2, prompt: "second" });
+    });
+    progress.session({ ...record, step: "lens-unknown" });
+    progress.close();
+    const out = join(dir, "operator-output");
+    expect((await stepSessions(out, "lens-a"))!.map((item) => item.prompt)).toEqual(["first", "second"]);
+    expect(await stepSessions(out, "lens-unknown")).toBeUndefined();
+  });
+
+  it("marks a detail cut at its item bound", () => {
+    const items = Array.from({ length: MAX_ITEMS + 2 }, (_, index) => ({ name: `v${index}`, state: "kept" as const }));
+    const [detail] = boundDetails([{ title: "Verdicts", items }]);
+    expect(detail!.items).toHaveLength(MAX_ITEMS);
+    expect(detail!.items.at(-1)).toEqual({ name: "3 more not shown" });
   });
 
   it("reads back a step's sessions in order, and only those whose record names that step", async () => {
@@ -622,9 +690,9 @@ describe("analysisView", () => {
     };
     const view = analysisView(scan, false, ["card-1"]);
     expect(view.steps).toEqual([
-      { id: "engine-semgrep", stage: "analysis", label: "semgrep", state: "done", durationMs: 81, counts: { in: 5, out: 2 }, note: "findings · 2 files" },
+      { id: "engine-semgrep", stage: "analysis", label: "semgrep", state: "done", durationMs: 81, counts: { in: 5, out: 2 }, note: "findings · 2 files selected" },
       { id: "engine-ruff", stage: "analysis", label: "ruff", state: "skipped", durationMs: 1, counts: {}, note: "not-applicable" },
-      { id: "engine-gitleaks", stage: "analysis", label: "gitleaks", state: "failed", counts: {}, note: "error · 1 file · exit 1" },
+      { id: "engine-gitleaks", stage: "analysis", label: "gitleaks", state: "failed", counts: {}, note: "error · 1 file selected · exit 1" },
     ]);
     expect(view.details.map((detail) => detail.title)).toEqual(["Filters", "Caveat cards chosen"]);
     expect(view.details[0]!.items).toEqual([
@@ -633,6 +701,6 @@ describe("analysisView", () => {
       { name: "reminders near the change", state: "kept", counts: { out: 1 } },
       { name: "base pass: semgrep", state: "failed", note: "error · exit 2" },
     ]);
-    expect(analysisView(scan, true, []).steps[0]!.note).toBe("cached · findings · 2 files");
+    expect(analysisView(scan, true, []).steps[0]!.note).toBe("cached · findings · 2 files selected");
   });
 });
