@@ -238,6 +238,8 @@ describe("review history", () => {
       run.finish("succeeded");
       expect(await activity.sessions(run.id, "select")).toEqual({ sessions: [session] });
       days = 0;
+      // past the review's finish by at least a millisecond: the cutoff is strict
+      await new Promise((resolve) => setTimeout(resolve, 2));
       expect(await activity.sessions(run.id, "select")).toBeUndefined();
     } finally {
       await rm(dir, { recursive: true, force: true });
