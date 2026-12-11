@@ -20,6 +20,8 @@ import { ReviewActivity, type ActiveReview, type ReviewOutcome } from "./activit
 import { Settler, type SettleTicket } from "./settle.js";
 import { OperatorLearnings } from "./learnings.js";
 import { listenForInstance } from "./instance-api.js";
+import { describeContainers } from "./review-details.js";
+import { ReviewHistory } from "./review-history.js";
 import { CONFIG_VARIABLES, configReloader, routingOverlay, runnerArgv, type LoadedConfig } from "./config.js";
 import { bare, parsePreviousFindings, parsePriorThreads, resolvedThreads, threadReplies, type PreviousFinding, type PriorFinding } from "./incremental.js";
 import { majorChangeScope, prChange, reviewScope, scopeLifecycle, unchangedSinceReview, type PrChange, type ReviewScope } from "../review-scope.js";
@@ -44,7 +46,7 @@ import { missingHostCommands, run, runStreaming, safeChildEnvironment, type RunO
 import { writeWorkItem } from "../work-item.js";
 import { DEFAULT_HARNESS, harnessTelemetry } from "../runner/harness-env.js";
 import { HARNESS_IDS } from "../runner/harness.js";
-import { ownSignals, removeLeftoverContainers, removeOperatorContainers, resolveSandbox, shareWithContainer } from "../runner/container.js";
+import { ownSignals, removeLeftoverContainers, removeOperatorContainers, resolveSandbox, shareWithContainer, type ContainerRuntime } from "../runner/container.js";
 import { acknowledge, jobQueue, shutdown } from "./journal.js";
 import { autoupdateSettings, scheduleUpdates } from "../runner/harness-install.js";
 import {
@@ -82,7 +84,12 @@ const operatorLearnings = new OperatorLearnings(join(DATA_DIR, "operator-learnin
 // The live configuration: main() loads it before serving; every review and every SIGHUP reloads it.
 // what main() bound once: a change to these takes a restart
 let bound: { port: number; runtime: string | undefined } | undefined;
-const operatorActivity = new ReviewActivity();
+// the details view inspects containers on the reviews' runtime; none on PATH leaves their state unknown
+const operatorActivity = new ReviewActivity((names, outputDir) => {
+  let runtime: ContainerRuntime | undefined;
+  try { runtime = resolveSandbox({ runtime: liveEnv().LEVERET_CONTAINER_RUNTIME }); } catch { /* no runtime on PATH */ }
+  return describeContainers(runtime, names, outputDir);
+});
 /** Starts a job through the journal, so a drain waits for it and a restart resumes it; main() sets it. */
 let enqueue: ((job: Job, access: GitHubAccess) => Promise<void>) | undefined;
 const listenPort = (env: Env): number => Number(env.PORT ?? 8090);
@@ -181,6 +188,7 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
   try {
     await withAuditTrace(audit, async () => {
       active?.signal.throwIfAborted();
+      active?.stage("prepare", { state: "running" });
       const token = await access?.token();
       const gitEnv = {
         ...safeChildEnvironment(process.env),
@@ -296,6 +304,8 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
         }
         return;
       }
+      active?.stage("prepare", { state: "done" });
+      active?.stage("analysis", { state: "running" });
       const evidencePath = join(runnerWork, "change-evidence.v1.json");
       const manifestKey = cache.key("change-manifest", base, job.headSha, {
         schema_version: 1,
@@ -470,6 +480,7 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
       // without the replies: the record holds no raw thread content
       await audit?.record("repository", "prior_findings", prior.map(({ replies: _replies, ...thread }) => thread));
       active?.signal.throwIfAborted();
+      active?.stage("analysis", { state: "done" });
       const modelStartedAt = performance.now();
       let verify: VerifyOutput;
       if (env.LEVERET_RUNNER) {
@@ -654,6 +665,7 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
       };
 
       active?.beginPublication();
+      active?.stage("publish", { state: "running", counts: { in: publicationVerify.report.length } });
       const publicationStartedAt = performance.now();
       if (access) {
         await audit?.record("app", "publication_started", { repository: job.repo, pr: job.pr, head_sha: job.headSha, findings: publicationVerify.report.length, decisions: findingPublications });
@@ -717,6 +729,7 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
       }
       const timings = (runConfiguration.timings ?? {}) as Record<string, unknown>;
       timings.publication_ms = Math.max(0, performance.now() - publicationStartedAt);
+      active?.stage("publish", { state: "done", ...(access ? {} : { note: "no GitHub access: nothing posted" }) });
       timings.wall_ms = Math.max(0, performance.now() - wallStartedAt);
       await audit?.record("result", "run_metrics", { timings, cache: runConfiguration.cache });
       await audit?.writeResult(verify);
@@ -760,6 +773,8 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
       cleanup.trusted_state = "failed";
       cleanup.trusted_state_error = error;
     }
+    // the operator's details view keeps the runner's last progress and output, which go with its folder
+    await active?.settle().catch(() => {});
     for (const [name, path] of [["checkout", work], ["runner_work", runnerWork]] as const) {
       try {
         await rm(path, { recursive: true, force: true });
@@ -1150,6 +1165,9 @@ export async function main(): Promise<void> {
       process.exit(0);
     });
   });
+  // finished reviews, every instance's, outlive a restart or a handover
+  await operatorActivity.remember(new ReviewHistory(join(DATA_DIR, "review-history"), String(port), () => configuration.current.historyDays)).catch((error: unknown) =>
+    process.stderr.write(`${formatLine("error", "review history unavailable; the dashboard shows this instance's reviews only", { component: "app" }, { err: error })}\n`));
   // the dashboard's way in, not the reviews': one that cannot listen (a path past 107 bytes) leaves them running
   await listenForInstance(DATA_DIR, port, operatorActivity).then(
     (socket) => process.stdout.write(`${formatLine("info", "instance API listening", { component: "app", socket })}\n`),

@@ -464,6 +464,8 @@ runner:
   containerMemory: 8g
   containerCpus: 2
   requireIndexes: true
+history:
+  days: 30                       # how long finished reviews, with their transcripts, are kept
 review:
   auto: true                     # allow automatic reviews where the repository also allows them
   settle: 2m                     # quiet time (no push, review request or reply) before a review starts
@@ -629,6 +631,62 @@ Once publication starts, cancel is unavailable. Retry fetches the PR's current
 head and runs a full review. It requires
 working GitHub access for that PR. A closed PR or expired relay credential makes
 retry unavailable.
+
+`GET /api/reviews/<review ID>` (operator token only) answers one review's details: its
+pipeline and its containers. The shapes are in `src/app/review-details.ts` (`ReviewDetails`),
+with samples in `test/fixtures/review-details*.json`. The dashboard checks the ID is a UUID and
+asks the instance that owns the review; the instance finds the containers from its own record.
+
+The pipeline is a list of stages, in order: prepare, static analysis, then the runner's stages
+for its discovery mode (lens selection, lenses, code identity, grouping by cause, truth check,
+reachability gate, verifier, suggested fixes; or review and verifier), then posting. Each stage has a state
+(pending, running, done, failed, or skipped), times, tokens, counts in and out, and a short note.
+Its steps are the model sessions and host decisions within it: one per lens,
+each with the reason selection gave when it skipped that lens, its scout, each grouping, truth
+and gate session. Each step has the same fields plus the containers that served it. The runner
+writes these steps to its progress file. They hold names, states, times, counts and notes only,
+never a prompt. The host writes every note except a skipped lens's reason when a selection
+session decided it: that reason is model output, cut to 300 characters.
+
+Each container has its role (harness, egress proxy, engine, code intelligence, or project
+command), harness, image, state, exit code, health, and start and finish times. The App reads
+only those fields, with one `docker inspect` call. It never reads a container's environment,
+mounts, or the harness's login. A container the runtime no longer knows is `removed`, and keeps
+the times its review first and last saw it running; when the runtime does not answer, its state
+is `unknown`.
+
+Each container also carries the end of its output: the last 300 lines, at most 256 KiB.
+
+- Claude Code, Codex and Grok write JSON events, and Antigravity writes ACP messages. The App turns
+  them into a transcript: messages, reasoning, tool calls with short arguments, results in a line,
+  and, for Claude Code and Codex, subagent starts and ends with a count.
+- Any other line, such as a harness's stderr, stays plain text. So does the log of a container
+  that runs its own command, such as an engine or an egress proxy.
+
+Each harness process's output is copied, in whole lines, to
+`operator-output/<container>.<harness>.log` in the review's private runner directory (mode
+0600). Each line starts with the phase its process ran for and a tab, since parallel sessions
+can share a container, so each transcript entry names its step. Past 4 MiB, a file moves to `<file>.1`, so two files bound it. The prompt is never
+copied. When the review ends, the App keeps its last progress and the end of each container's
+output before the runner directory goes. Without a history (below), the output of the 10
+newest finished reviews is kept in memory.
+
+The output is untrusted: the dashboard renders it as text only, and the App never logs it.
+
+Finished reviews outlast a restart or a blue/green handover. Each instance writes what it
+finishes under `$LEVERET_DATA/review-history` (directories 0700, files 0600):
+
+- `<instance>.jsonl`: one row per finished review. Only its own instance appends to it; the
+  other reads it, so two instances alive during a deploy never write one file.
+- `<review ID>/details.json`: its pipeline and containers.
+- `<review ID>/output/`: a copy of its harnesses' output files, each cut to its last 4 MiB
+  and the review to 64 MiB in all, with a marker line where a file was cut.
+
+The details page reads a finished review's transcripts from that copy. An instance lists what
+every instance kept, once each, and offers no retry for a review another instance ran.
+Everything is kept for `history.days` (default 30) in the server configuration file; each
+instance drops what is older when it starts. The copy holds reviewed-checkout content: only
+the operator token reads it, and nothing of it goes to stdout or the App's logs.
 
 The learnings editor shows `.leveret/memory.jsonl` from the last trusted base the
 server observed for that repository. Saving valid JSONL creates a host-owned

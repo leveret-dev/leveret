@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { afterEach, expect, it } from "vitest";
 import { ReviewActivity } from "../src/app/activity.js";
 import { instanceSocketDir, listenForInstance } from "../src/app/instance-api.js";
+import { ReviewHistory } from "../src/app/review-history.js";
 import { Instances, mergeMetrics } from "../src/dashboard/instances.js";
 import { runStreaming } from "../src/exec.js";
 
@@ -101,6 +102,10 @@ it("merges every reachable instance, routes controls to the owner, labels metric
   expect(await instances.retry(done.id)).toBe("accepted");
   expect(retried).toBe(true);
   expect(await instances.cancel("00000000-0000-4000-8000-000000000000")).toBe("missing");
+  // a review's details come from the instance that owns it
+  expect(await instances.details(draining.id)).toMatchObject({ id: draining.id, repo: "owner/old", instance: "8090", containers: [] });
+  expect(await instances.details(done.id)).toMatchObject({ id: done.id, status: "succeeded", instance: "8091" });
+  expect(await instances.details("00000000-0000-4000-8000-000000000000")).toBeUndefined();
 
   const metrics = await instances.metrics();
   expect(metrics).toContain('leveret_reviews_active{server="8090"} 1\n');
@@ -113,6 +118,7 @@ it("lists nothing before any instance has started", async () => {
   const instances = new Instances(join(tmpdir(), "leveret-no-such-dir", "instances"));
   expect(await instances.list()).toEqual([]);
   expect(await instances.cancel("00000000-0000-4000-8000-000000000000")).toBe("missing");
+  expect(await instances.details("00000000-0000-4000-8000-000000000000")).toBeUndefined();
 });
 
 it("labels each instance's samples and keeps HELP and TYPE once, each family together", () => {
@@ -156,4 +162,33 @@ it("accepts one of two concurrent retries of the same pull request on different 
   const results = await Promise.all([instances.retry(first!.id), instances.retry(second!.id)]);
   expect(results.sort()).toEqual(["accepted", "conflict"]);
   expect(started).toBe(1);
+});
+
+it("lists a review both instances know once, as the instance that ran it", async () => {
+  const data = await mkdtemp(join(tmpdir(), "leveret-instances-history-"));
+  dirs.push(data);
+  const blue = new ReviewActivity();
+  const green = new ReviewActivity();
+  await blue.remember(new ReviewHistory(join(data, "review-history"), "8091", () => 30));
+  await green.remember(new ReviewHistory(join(data, "review-history"), "8090", () => 30));
+  let retried = 0;
+  const run = blue.start(review("owner/repo", 1), async () => { retried++; return true; });
+  run.finish("succeeded");
+  await listenForInstance(data, 8091, blue);
+  await listenForInstance(data, 8090, green);
+  // the copy the other instance restored is read first: the one that ran it still wins
+  const instances = new Instances(instanceSocketDir(data));
+
+  expect(await instances.list()).toEqual([expect.objectContaining({ id: run.id, instance: "8091", status: "succeeded" })]);
+  expect((await instances.list())[0]).not.toHaveProperty("restored");
+  // so do its details: the owner's live copy, still retryable, not the restored one
+  expect(await instances.details(run.id)).toMatchObject({ id: run.id, instance: "8091", canRetry: true });
+  expect(await instances.details(run.id)).not.toHaveProperty("restored");
+  // a control goes to the instance that ran it, past the other's restored copy
+  expect(await instances.retry(run.id)).toBe("accepted");
+  expect(retried).toBe(1);
+  // the instance that ran it gone, the other still shows it, under the instance that ran it
+  await rm(join(instanceSocketDir(data), "8091.sock"));
+  expect(await instances.list()).toEqual([expect.objectContaining({ id: run.id, instance: "8091", restored: true, canRetry: false })]);
+  expect(await instances.details(run.id)).toMatchObject({ id: run.id, instance: "8091", status: "succeeded" });
 });

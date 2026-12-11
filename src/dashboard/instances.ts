@@ -6,6 +6,9 @@ import type { Activity } from "./operator.js";
 
 export interface Reply { instance: string; body: string }
 
+/** A socket nothing listens on: its instance is gone. */
+const gone = (error: unknown): boolean => ["ECONNREFUSED", "ENOENT"].includes((error as NodeJS.ErrnoException).code ?? "");
+
 function call(socketPath: string, method: string, path: string): Promise<string> {
   return new Promise((resolve, reject) => {
     const req = request({ socketPath, method, path, timeout: 10_000 }, (res) => {
@@ -13,7 +16,7 @@ function call(socketPath: string, method: string, path: string): Promise<string>
       res.setEncoding("utf8");
       res.on("data", (chunk: string) => { body += chunk; });
       res.on("error", reject);
-      res.on("end", () => res.statusCode === 200 ? resolve(body) : reject(new Error(`instance answered ${res.statusCode}`)));
+      res.on("end", () => res.statusCode === 200 ? resolve(body) : reject(Object.assign(new Error(`instance answered ${res.statusCode}`), { status: res.statusCode })));
     });
     req.on("timeout", () => req.destroy(new Error("instance did not answer")));
     req.on("error", reject);
@@ -50,7 +53,7 @@ export function mergeMetrics(replies: Reply[]): string {
   return [...families.values()].flat().join("\n") + "\n";
 }
 
-interface Review { id: string; repo: string; pr: number; status: string; startedAt: string; canRetry: boolean; instance: string }
+interface Review { id: string; repo: string; pr: number; status: string; startedAt: string; canRetry: boolean; instance: string; restored?: boolean }
 
 const runningElsewhere = (reviews: Review[], { id, repo, pr }: Review): boolean => reviews.some((other) => other.id !== id &&
   other.repo.toLowerCase() === repo.toLowerCase() && other.pr === pr && (other.status === "running" || other.status === "cancelling"));
@@ -79,8 +82,15 @@ export class Instances implements Activity {
   }
 
   async list(): Promise<Review[]> {
-    const reviews = (await this.each("GET", "/api/activity"))
-      .flatMap(({ instance, body }) => (JSON.parse(body) as Review[]).map((review) => ({ ...review, instance })));
+    const byId = new Map<string, Review>();
+    // every instance reads the others' history: a review shows once, from the instance that still holds it live
+    for (const { instance, body } of await this.each("GET", "/api/activity")) {
+      for (const review of JSON.parse(body) as Review[]) {
+        const known = byId.get(review.id);
+        if (!known || (known.restored && !review.restored)) byId.set(review.id, { ...review, instance: review.instance ?? instance });
+      }
+    }
+    const reviews = [...byId.values()];
     // each instance knows only its own reviews: a pull request under review on another one is not retried
     for (const review of reviews) if (review.canRetry && runningElsewhere(reviews, review)) review.canRetry = false;
     return reviews.sort((a, b) => b.startedAt.localeCompare(a.startedAt));
@@ -95,10 +105,31 @@ export class Instances implements Activity {
         if (result !== "missing") return result;
       } catch (error) {
         // a refused or vanished socket is a gone instance's; any other failure may hide the owner
-        if (!["ECONNREFUSED", "ENOENT"].includes((error as NodeJS.ErrnoException).code ?? "")) unreachable = true;
+        if (!gone(error)) unreachable = true;
       }
     }
     return unreachable ? "unavailable" : "missing";
+  }
+
+  /** The instance that ran the review answers, else one that restored it; undefined when none does. */
+  async details(id: string): Promise<unknown> {
+    let failure: unknown;
+    let restored: object | undefined;
+    for (const name of await this.sockets()) {
+      try {
+        // a review read back from the history names the instance that ran it
+        const details = { instance: name.slice(0, -".sock".length), ...JSON.parse(await call(join(this.dir, name), "GET", `/api/reviews/${id}`)) as object };
+        // as in `list`: the instance that still holds the review live answers for it, a restored copy only without one
+        if (!(details as { restored?: boolean }).restored) return details;
+        restored ??= details;
+      } catch (error) {
+        // as in `control`: a gone instance's socket hides no review, any other failure may
+        if ((error as { status?: number }).status !== 404 && !gone(error)) failure = error;
+      }
+    }
+    if (restored) return restored;
+    if (failure) throw failure;
+    return undefined;
   }
 
   cancel(id: string): Promise<ControlResult> { return this.control(id, "cancel"); }

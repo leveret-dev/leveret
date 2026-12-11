@@ -23,6 +23,11 @@ function instanceHandler(activity: ReviewActivity): RequestListener {
       res.writeHead(200, { "content-type": "text/plain; version=0.0.4; charset=utf-8" }).end(await activity.metrics());
       return;
     }
+    const details = /^\/api\/reviews\/([a-f0-9-]+)$/.exec(path);
+    if (details && method === "GET") {
+      const found = await activity.details(details[1]!);
+      return found ? send(res, 200, found) : send(res, 404, { error: "not found" });
+    }
     const review = /^\/api\/reviews\/([a-f0-9-]+)\/(cancel|retry)$/.exec(path);
     // every control answers 200 with its result; "missing" tells the dashboard to ask the next instance
     if (review && method === "POST") return send(res, 200, await (review[2] === "cancel" ? activity.cancel(review[1]!) : activity.retry(review[1]!)));

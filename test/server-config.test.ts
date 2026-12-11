@@ -17,7 +17,7 @@ const load = async (yaml: string, env: NodeJS.ProcessEnv = {}) => { await writeF
 
 describe("loadServerConfig", () => {
   it("treats a missing file as no configuration", async () => {
-    expect(await loadServerConfig(path, {})).toEqual({ path, sha256: null, env: {}, route: {}, routing: null, autoReview: true });
+    expect(await loadServerConfig(path, {})).toEqual({ path, sha256: null, env: {}, route: {}, routing: null, autoReview: true, historyDays: 30 });
   });
 
   it("defaults to automatic reviews and accepts an explicit opt-out", async () => {
@@ -334,7 +334,7 @@ describe("configReloader", () => {
   it("applies reloads in the order they were asked for, however long each read takes", async () => {
     // the first read is the slow one: run side by side, it would land last and put the older file back
     const reads = [200, 0];
-    const config = (effort: string, sha256: string) => ({ path, sha256, autoReview: true, env: {}, route: { effort } as const, routing: null });
+    const config = (effort: string, sha256: string) => ({ path, sha256, autoReview: true, historyDays: 30, env: {}, route: { effort } as const, routing: null });
     const slowFirst = async () => {
       const [delay, effort] = reads.length === 2 ? [reads.shift()!, "low"] : [reads.shift()!, "high"];
       await new Promise((resolve) => setTimeout(resolve, delay));

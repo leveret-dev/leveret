@@ -14,7 +14,8 @@ import { onePool, type Account, type LoadedRouting, type RoutedPhase, type Route
 import { accountVariables, LIMIT_COOLDOWN_MS, memberId, PoolSelector, reviewPools, type PoolData } from "../src/runner/pools.js";
 import { HarnessPool, loginFile, main, runPhase, SUBMISSION_REMINDER, type HarnessId, runReview, usageSummary, type HarnessRuntime, type PhaseUsage, type RunPhaseOptions, type ToolMetric } from "../src/runner/runner.js";
 import { EGRESS_PROXY_ENV, type Container, type startContainer } from "../src/runner/container.js";
-import { localLauncher, type Harness, type Usage } from "../src/runner/harness.js";
+import { localLauncher, type Harness, type ProcessLauncher, type Usage } from "../src/runner/harness.js";
+import { operatorPhase } from "../src/runner/operator-progress.js";
 import { grokConfig } from "../src/runner/harness-grok.js";
 import type { LeveretTool } from "../src/runner/tools.js";
 import { aborted, ScriptedHarness, type ScriptedTurn } from "./scripted-harness.js";
@@ -943,6 +944,17 @@ describe("harness pool and logins", () => {
     expect(readFileSync(join(on.run.work, "AGENTS.md"), "utf8")).not.toMatch(/Web access is off/);
   });
 
+  it("copies each harness process's output for the operator dashboard, tagged with its phase", async () => {
+    const progressFile = join(scratch("leveret-pool-progress-"), "operator-progress.json");
+    let launcher: ProcessLauncher | undefined;
+    const pool = new HarnessPool({ checkout: scratch("leveret-pool-checkout-"), docs: {}, runtime: "docker", startContainer: fakeStartContainer(), env: { PATH: "/bin", LEVERET_OPERATOR_PROGRESS: progressFile }, factory: (id, given) => { launcher = given; return scripted(async () => {}, undefined, id); } });
+    pools.push(pool);
+    const { container } = await pool.get("grok");
+    const child = operatorPhase.run("verify", () => launcher!.spawn("sh", ["-c", "echo working"], { cwd: "/", env: { PATH: "/bin:/usr/bin" } }));
+    for await (const _ of child.stdout) { /* drain */ }
+    expect(readFileSync(join(dirname(progressFile), "operator-output", `${container.name}.grok.log`), "utf8")).toBe("verify\tworking\n");
+  });
+
   it("gives Grok Leveret's MCP server in its pinned user config, and no other harness a Grok config", async () => {
     const pool = new HarnessPool({ checkout: scratch("leveret-pool-checkout-"), docs: {}, runtime: "docker", startContainer: fakeStartContainer(), env: { PATH: "/bin" }, factory: (id) => scripted(async () => {}, undefined, id) });
     pools.push(pool);
@@ -1357,6 +1369,27 @@ describe("runReview with a scripted harness", () => {
       expect(existsSync(fake.runs[0]!)).toBe(false);
     });
   }
+
+  it("publishes its pipeline for the operator dashboard: the plan, each phase's step and the container that served it", async () => {
+    const { repo, base } = fixtureRepo();
+    const progressFile = join(scratch("leveret-runner-progress-"), "operator-progress.json");
+    await runReview({
+      runtimeDir: scratch("leveret-runner-runtime-"),
+      env: { PATH: process.env.PATH, LEVERET_REPO: repo, LEVERET_BASE: base, CODEX_API_KEY: "test-key", LEVERET_OPERATOR_PROGRESS: progressFile },
+      argv: ["--effort", "low"],
+      factory: () => scripted(reviewer),
+      container: fakeReviewContainer().container,
+      write: () => {},
+    });
+    const published = JSON.parse(readFileSync(progressFile, "utf8"));
+    expect(published.plan).toEqual(["review", "verify"]);
+    expect(published.steps).toMatchObject([
+      { id: "review", stage: "review", state: "done", containers: ["fake-1"] },
+      { id: "verify", stage: "verify", state: "done", containers: ["fake-1"] },
+    ]);
+    expect(published.stages.review).toMatchObject({ counts: { out: expect.any(Number) } });
+    expect(published.stages.verify).toMatchObject({ counts: { in: expect.any(Number), out: expect.any(Number) } });
+  });
 
   it("runs a route without a model on the harness's default, recorded with the CLI version that picked it", async () => {
     const { repo, base } = fixtureRepo();
