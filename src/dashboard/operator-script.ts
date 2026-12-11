@@ -306,7 +306,7 @@ export function operatorScript(): string {
     try {
       const id = decodeURIComponent(hash.slice(8)).trim();
       // review IDs are UUIDs: anything else is ignored
-      return /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id) ? id : "";
+      return /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(id) ? id : "";
     } catch {
       return "";
     }
@@ -991,7 +991,7 @@ export function operatorScript(): string {
       // focus goes back to the node that opened the panel
       const opener = selectedNodeKey;
       selectNode("");
-      [...byId("pipeline-graph").querySelectorAll("[data-focus]")].find((item) => item.dataset.focus === opener)?.focus();
+      [...byId("details").querySelectorAll("[data-focus]")].find((item) => item.dataset.focus === opener)?.focus();
     });
 
     const body = makeEl("div", "inspector-body");
@@ -1218,7 +1218,8 @@ export function operatorScript(): string {
     const btn = byId("sign-out");
     btn.disabled = true;
     try {
-      await api("/api/session", { method: "DELETE" });
+      const sig = timeoutSignal(15000);
+      await api("/api/session", sig ? { method: "DELETE", signal: sig } : { method: "DELETE" });
     } catch (error) {
       signingOut = false;
       btn.disabled = false;

@@ -748,10 +748,11 @@ it("keeps a newer successful sign-in when an earlier rejected one answers late",
   new Script(script).runInNewContext({
     document: dom.document,
     AbortSignal,
-    fetch: firstVisit(async (path: string, options?: RequestInit) => {
+    // its own fetch: firstVisit answers every sign-in itself, and this one must reach the page late
+    fetch: async (path: string) => {
       if (path === "/api/session") return ++sessions === 1 ? first.promise : new Response(null, { status: 204 });
-      return Response.json([]);
-    }),
+      return sessions ? Response.json([]) : Response.json({ error: "operator credential required" }, { status: 401 });
+    },
     setTimeout: () => 0,
     clearTimeout: () => {},
   });
@@ -1495,6 +1496,20 @@ it("distinguishes a rejected session cookie and a 503 outage at load from a miss
   expect(wrongToken.document.activeElement).toBe(wrongToken.getById("token"));
   expect(wrongToken.getById("login-status").dataset.tone).toBeUndefined();
 
+  // a sign-in that opens a session, then finds the instances down: the dashboard shows the outage
+  let opened = false;
+  const { dom: downAfter } = visit(async (path, options) => {
+    if (path === "/api/session" && options?.method === "POST") { opened = true; return new Response(null, { status: 204 }); }
+    return opened
+      ? Response.json({ error: "instances unavailable" }, { status: 503 })
+      : Response.json({ error: "operator credential required" }, { status: 401 });
+  });
+  await vi.waitFor(() => expect(downAfter.getById("sign-in").hidden).toBe(false));
+  downAfter.getById("token").value = "operator-token";
+  await downAfter.listeners.get("login:submit")!({ preventDefault() {} });
+  expect(downAfter.getById("activity-status").textContent).toBe("instances unavailable");
+  expect(downAfter.getById("dashboard").hidden).toBe(false);
+
   // Non-401 error on initial load shows dashboard error state and keeps polling
   const { dom: down, timers: downTimers } = visit(async () =>
     Response.json({ error: "instances unavailable" }, { status: 503 }),
@@ -1824,6 +1839,40 @@ it("keeps one details poll at a time and stops it when the view, the review or t
   expect(dom.walk(dom.getById("pipeline-graph"))).toHaveLength(1);
 });
 
+it("tells a failed update of a final review apart from a retry, and schedules nothing", async () => {
+  const { operatorPage } = await import("../src/dashboard/operator-ui.js");
+  const finished = JSON.parse(await readFile(resolve("test/fixtures/review-details-finished.json"), "utf8"));
+  const script = /<script nonce="[^"]+">([\s\S]*)<\/script>/.exec(operatorPage("fixture"))![1]!;
+  const dom = createFakeDom();
+  const timers = timerTable();
+  let down = false;
+  new Script(script).runInNewContext({
+    document: dom.document,
+    AbortSignal,
+    confirm: () => true,
+    fetch: firstVisit(async (path: string) => {
+      if (path === "/api/activity") return Response.json([{ ...finished, containers: [] }]);
+      if (path.endsWith("/retry")) return new Response(null, { status: 202 });
+      if (path === `/api/reviews/${finished.id}`) {
+        return down ? Response.json({ error: "instances unavailable" }, { status: 503 }) : Response.json(finished);
+      }
+      return Response.json({ error: "not found" }, { status: 404 });
+    }),
+    setTimeout: timers.setTimeout,
+    clearTimeout: timers.clearTimeout,
+  });
+  dom.getById("token").value = "operator-token";
+  await dom.listeners.get("login:submit")!({ preventDefault() {} });
+  dom.walk(dom.getById("runs")).find((n) => n.tag === "button" && n.textContent === "Details")!.click();
+  await vi.waitFor(() => expect(dom.getById("details-poll-status").textContent).toBe("Final state"));
+  expect(timers.pending(2500)).toBe(0);
+
+  down = true;
+  await dom.walk(dom.getById("details-actions")).find((n) => n.tag === "button" && n.textContent === "Retry")!.click();
+  await vi.waitFor(() => expect(dom.getById("details-poll-status").textContent).toBe("Update failed"));
+  expect(timers.pending(2500)).toBe(0);
+});
+
 it("does not re-arm an earlier session's poll, and holds a sign-in until a sign-out settles", async () => {
   const { operatorPage } = await import("../src/dashboard/operator-ui.js");
   const script = /<script nonce="[^"]+">([\s\S]*)<\/script>/.exec(operatorPage("fixture"))![1]!;
@@ -1895,12 +1944,17 @@ it("returns focus to the node that opened the inspector, ignores a hash that is 
   const { operatorPage } = await import("../src/dashboard/operator-ui.js");
   const running = JSON.parse(await readFile(resolve("test/fixtures/review-details.json"), "utf8"));
   running.containers[0] = { ...running.containers[0], state: "exited", exitCode: 1 };
+  running.containers[4] = { ...running.containers[4], state: "dead" };
   const script = /<script nonce="[^"]+">([\s\S]*)<\/script>/.exec(operatorPage("fixture"))![1]!;
   const dom = createFakeDom();
   const fetched: string[] = [];
+  const location = { hash: "#review/%2e%2e" };
+  const windowListeners = new Map<string, () => void>();
+  let selection: { isCollapsed: boolean; anchorNode: unknown } | null = null;
   new Script(script).runInNewContext({
     document: dom.document,
-    window: { location: { hash: "#review/%2e%2e" }, history: { replaceState: () => {} }, addEventListener: () => {} },
+    window: { location, history: { replaceState: () => {} }, addEventListener: (type: string, fn: () => void) => windowListeners.set(type, fn) },
+    getSelection: () => selection,
     AbortSignal,
     fetch: firstVisit(async (path: string) => {
       fetched.push(path);
@@ -1917,11 +1971,44 @@ it("returns focus to the node that opened the inspector, ignores a hash that is 
 
   dom.walk(dom.getById("active-runs")).find((n) => n.tag === "button" && n.textContent === "Details")!.click();
   await vi.waitFor(() => expect(dom.walk(dom.getById("details-containers")).some((n) => n.dataset.nodeId === "container:leveret-0f9d2dbe5944")).toBe(true));
+  // the details view takes focus when it opens
+  expect(dom.document.activeElement).toBe(dom.getById("details"));
   const pill = dom.walk(dom.getById("details-containers")).find((n) => n.dataset.nodeId === "container:leveret-0f9d2dbe5944")!;
   expect(dom.walk(pill).some((n) => n.dataset.state === "failed")).toBe(true);
+  const deadPill = dom.walk(dom.getById("details-containers")).find((n) => n.dataset.nodeId === "container:leveret-5e1ec7000001")!;
+  expect(dom.walk(deadPill).some((n) => n.dataset.state === "failed")).toBe(true);
 
   dom.walk(dom.getById("pipeline-graph")).find((n) => n.tag === "button" && n.dataset.nodeId === "step:lens-security")!.click();
+
+  // text selected in the panel survives a poll that redraws the same node
+  const panel = dom.getById("node-panel");
+  const kept = panel.children[0];
+  selection = { isCollapsed: false, anchorNode: kept };
+  const reloads = fetched.length;
+  dom.walk(dom.getById("details-actions")).find((n) => n.tag === "button" && n.textContent === "Cancel")!.click();
+  await vi.waitFor(() => expect(fetched.filter((path) => path.startsWith("/api/reviews/")).length).toBeGreaterThan(1));
+  await new Promise((settle) => setImmediate(settle));
+  expect(fetched.length).toBeGreaterThan(reloads);
+  expect(panel.children[0]).toBe(kept);
+  selection = null;
+
   dom.walk(dom.getById("node-panel")).find((n) => n.dataset.focus === "inspector:close")!.click();
   expect(dom.getById("node-panel").hidden).toBe(true);
   expect(dom.document.activeElement?.dataset.nodeId).toBe("step:lens-security");
+
+  // a panel opened from a container pill hands focus back to that pill
+  pill.click();
+  dom.walk(dom.getById("node-panel")).find((n) => n.dataset.focus === "inspector:close")!.click();
+  expect(dom.document.activeElement?.dataset.nodeId).toBe("container:leveret-0f9d2dbe5944");
+
+  // Back returns focus to the row's Details button
+  dom.listeners.get("back-to-list:click")!();
+  expect(dom.document.activeElement?.dataset.focus).toBe(running.id + ":details");
+
+  // a pasted review ID opens that review
+  const opens = fetched.filter((path) => path.startsWith("/api/reviews/")).length;
+  location.hash = "#review/" + running.id;
+  windowListeners.get("hashchange")!();
+  await vi.waitFor(() => expect(fetched.filter((path) => path.startsWith("/api/reviews/")).length).toBe(opens + 1));
+  await vi.waitFor(() => expect(dom.getById("details").hidden).toBe(false));
 });
