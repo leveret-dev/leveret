@@ -4,7 +4,7 @@ import { appendFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/pro
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
-import { auditConfig, createAuditRun, redactAuditText, withAuditTrace } from "../audit.js";
+import { auditConfig, createAuditRun, type AuditWriter, redactAuditText, withAuditTrace } from "../audit.js";
 import { materializeChangeEvidence, openChangeEvidence, type ChangeManifest } from "../change-evidence.js";
 import { createEvidencePack, writeEvidencePack, type EvidencePack } from "../evidence-pack.js";
 import { createGuidanceResult, writeGuidanceResult, SEMANTIC_DATA_SHA256, SEMANTIC_RULE_SET_SHA256, type GuidanceResult } from "../semantic-checks.js";
@@ -283,6 +283,7 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
       if (unchangedSinceReview(scope)) {
         active?.beginPublication();
         outcome = "skipped";
+        active?.finish("skipped", "no change since the last reviewed head");
         log.info("review skipped: no change since the last reviewed head", { from: scope.from });
         if (access) {
           try {
@@ -844,16 +845,15 @@ async function dispatch(job: Job, access?: GitHubAccess): Promise<void> {
 type Skip = NonNullable<ReturnType<typeof reviewSkip>>;
 
 /** The note a skipped review leaves on the pull request, when its settings ask for one. */
-async function announceSkip(job: Extract<Job, { kind: "review" }>, access: GitHubAccess | undefined, skip: Skip, audit?: { record(...args: never[]): Promise<void> } | null): Promise<void> {
+async function announceSkip(job: Extract<Job, { kind: "review" }>, access: GitHubAccess | undefined, skip: Skip, audit?: AuditWriter): Promise<void> {
   if (!access || skip.notice === "none") return;
-  const record = audit?.record.bind(audit) as ((source: string, event: string, data: unknown) => Promise<void>) | undefined;
   try {
     const mention = `@${bare(await access.botLogin())}`;
     const notice = skip.notice === "auto-off" ? autoOffMessage(mention) : skipMessage(skip.reason, mention);
     const commentId = await postComment(access, job.repo, job.pr, notice);
-    await record?.("app", "publication_completed", { action: "skip-comment", comment_id: commentId });
+    await audit?.record("app", "publication_completed", { action: "skip-comment", comment_id: commentId });
   } catch (error) {
-    await record?.("app", "publication_failed", { action: "skip-comment", error });
+    await audit?.record("app", "publication_failed", { action: "skip-comment", error });
   }
 }
 
@@ -881,7 +881,10 @@ async function trackReview(job: Extract<Job, { kind: "review" }>, access?: GitHu
   let outcome: ReviewOutcome = "failed";
   try {
     // a review the repository's settings turn down is skipped at once: the quiet period only debounces reviews that run
-    const skip = access ? await settingsSkip(job, access) : null;
+    // the server's own switch is a local read: it decides first, in reviewJob, without asking GitHub
+    const serverOff = !isManualReview(job.action) && !(await configuration.reload()).autoReview;
+    const skip = access && !serverOff ? await settingsSkip(job, access) : null;
+    active.signal.throwIfAborted();
     if (skip) {
       outcome = "skipped";
       active.finish("skipped", skip.reason);
