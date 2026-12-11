@@ -22,7 +22,30 @@
       "startedAt": "2026-12-11T09:00:00.000Z",
       "finishedAt": "2026-12-11T09:00:12.000Z",
       "durationMs": 12000,
-      "steps": []
+      "steps": [],
+      "details": [
+        {
+          "title": "Checkout",
+          "items": [
+            {
+              "name": "head c0ffee42dead",
+              "state": "done",
+              "note": "fetched",
+              "durationMs": 2310
+            },
+            {
+              "name": "base 7d1e0c2b9a41",
+              "state": "done",
+              "note": "main, merge base"
+            },
+            {
+              "name": "scope",
+              "state": "chosen",
+              "note": "incremental: 4 files changed since the last review"
+            }
+          ]
+        }
+      ]
     },
     {
       "id": "analysis",
@@ -31,7 +54,91 @@
       "startedAt": "2026-12-11T09:00:12.000Z",
       "finishedAt": "2026-12-11T09:00:38.000Z",
       "durationMs": 26000,
-      "steps": []
+      "steps": [
+        {
+          "id": "engine-semgrep",
+          "stage": "analysis",
+          "label": "semgrep",
+          "state": "done",
+          "startedAt": "2026-12-11T09:00:12.000Z",
+          "finishedAt": "2026-12-11T09:00:38.000Z",
+          "durationMs": 8120,
+          "counts": {
+            "in": 3,
+            "out": 2
+          },
+          "note": "findings: 2 of 5 kept",
+          "containers": [
+            "leveret-engine-5b21e9aa04c7"
+          ]
+        },
+        {
+          "id": "engine-gitleaks",
+          "stage": "analysis",
+          "label": "gitleaks",
+          "state": "done",
+          "durationMs": 1430,
+          "counts": {
+            "in": 3,
+            "out": 0
+          },
+          "note": "clean",
+          "containers": [
+            "leveret-engine-5b21e9aa04c7"
+          ]
+        },
+        {
+          "id": "engine-ruff",
+          "stage": "analysis",
+          "label": "ruff",
+          "state": "skipped",
+          "durationMs": 2,
+          "counts": {
+            "in": 0
+          },
+          "note": "not applicable: no Python file changed"
+        },
+        {
+          "id": "engine-govulncheck",
+          "stage": "analysis",
+          "label": "govulncheck",
+          "state": "failed",
+          "durationMs": 40210,
+          "counts": {
+            "in": 3
+          },
+          "note": "error: govulncheck: exit status 2",
+          "containers": [
+            "leveret-engine-5b21e9aa04c7"
+          ]
+        }
+      ],
+      "details": [
+        {
+          "title": "Filters",
+          "items": [
+            {
+              "name": "pre-existing at the base",
+              "counts": {
+                "out": 3
+              }
+            },
+            {
+              "name": "suppressed by the profile: go/unchecked-error",
+              "counts": {
+                "out": 1
+              },
+              "note": "generated code"
+            },
+            {
+              "name": "reminders near the change",
+              "counts": {
+                "out": 1
+              }
+            }
+          ]
+        }
+      ]
     },
     {
       "id": "select",
@@ -66,6 +173,65 @@
           },
           "containers": [
             "leveret-5e1ec7000001"
+          ],
+          "route": {
+            "harness": "claude",
+            "model": "claude-opus-5-5",
+            "effort": "high",
+            "effectiveEffort": "high"
+          },
+          "sessions": 1
+        }
+      ],
+      "details": [
+        {
+          "title": "Lenses",
+          "items": [
+            {
+              "name": "security",
+              "state": "chosen",
+              "note": "always runs on this change (host rule)"
+            },
+            {
+              "name": "claims-vs-code",
+              "state": "chosen",
+              "note": "always runs on this change (host rule)"
+            },
+            {
+              "name": "local-logic",
+              "state": "chosen",
+              "note": "selected (session)"
+            },
+            {
+              "name": "contracts",
+              "state": "chosen",
+              "note": "new exported function signatures (session)"
+            },
+            {
+              "name": "tests",
+              "state": "chosen",
+              "note": "test files changed (session)"
+            },
+            {
+              "name": "project-rules",
+              "state": "skipped",
+              "note": "no AGENTS.md or rules file applies to the changed paths (session)"
+            },
+            {
+              "name": "static-analysis",
+              "state": "skipped",
+              "note": "the engines made no reports (host rule)"
+            },
+            {
+              "name": "cleanup",
+              "state": "skipped",
+              "note": "no deleted or moved code (session)"
+            },
+            {
+              "name": "concurrency",
+              "state": "skipped",
+              "note": "no shared state or async code in the diff (session)"
+            }
           ]
         }
       ]
@@ -97,7 +263,14 @@
           },
           "containers": [
             "leveret-0f9d2dbe5944"
-          ]
+          ],
+          "route": {
+            "harness": "claude",
+            "model": "claude-sonnet-5-5",
+            "effort": "medium",
+            "effectiveEffort": "medium"
+          },
+          "sessions": 1
         },
         {
           "id": "lens-security",
@@ -117,7 +290,14 @@
           },
           "containers": [
             "leveret-0f9d2dbe5944"
-          ]
+          ],
+          "route": {
+            "harness": "claude",
+            "model": "claude-opus-5-5",
+            "effort": "high",
+            "effectiveEffort": "high"
+          },
+          "sessions": 1
         },
         {
           "id": "prewalk-local-logic",
@@ -135,7 +315,14 @@
           },
           "containers": [
             "leveret-15781ee5b6b7"
-          ]
+          ],
+          "route": {
+            "harness": "claude",
+            "model": "claude-sonnet-5-5",
+            "effort": "medium",
+            "effectiveEffort": "medium"
+          },
+          "sessions": 1
         },
         {
           "id": "lens-local-logic",
@@ -155,7 +342,14 @@
           },
           "containers": [
             "leveret-15781ee5b6b7"
-          ]
+          ],
+          "route": {
+            "harness": "claude",
+            "model": "claude-opus-5-5",
+            "effort": "high",
+            "effectiveEffort": "high"
+          },
+          "sessions": 1
         },
         {
           "id": "prewalk-contracts",
@@ -173,7 +367,14 @@
           },
           "containers": [
             "leveret-1190d3762315"
-          ]
+          ],
+          "route": {
+            "harness": "claude",
+            "model": "claude-sonnet-5-5",
+            "effort": "medium",
+            "effectiveEffort": "medium"
+          },
+          "sessions": 1
         },
         {
           "id": "lens-contracts",
@@ -193,7 +394,14 @@
           },
           "containers": [
             "leveret-1190d3762315"
-          ]
+          ],
+          "route": {
+            "harness": "claude",
+            "model": "claude-opus-5-5",
+            "effort": "high",
+            "effectiveEffort": "high"
+          },
+          "sessions": 1
         },
         {
           "id": "prewalk-tests",
@@ -211,7 +419,14 @@
           },
           "containers": [
             "leveret-09c23c96fbd1"
-          ]
+          ],
+          "route": {
+            "harness": "claude",
+            "model": "claude-sonnet-5-5",
+            "effort": "medium",
+            "effectiveEffort": "medium"
+          },
+          "sessions": 1
         },
         {
           "id": "lens-tests",
@@ -221,7 +436,14 @@
           "startedAt": "2026-12-11T09:02:44.000Z",
           "containers": [
             "leveret-09c23c96fbd1"
-          ]
+          ],
+          "route": {
+            "harness": "codex",
+            "model": "gpt-5.5-codex",
+            "effort": "xhigh",
+            "effectiveEffort": "high"
+          },
+          "sessions": 1
         },
         {
           "id": "prewalk-claims-vs-code",
@@ -239,7 +461,14 @@
           },
           "containers": [
             "leveret-1b53100d142a"
-          ]
+          ],
+          "route": {
+            "harness": "claude",
+            "model": "claude-sonnet-5-5",
+            "effort": "medium",
+            "effectiveEffort": "medium"
+          },
+          "sessions": 1
         },
         {
           "id": "lens-claims-vs-code",
@@ -249,7 +478,14 @@
           "startedAt": "2026-12-11T09:02:48.000Z",
           "containers": [
             "leveret-1b53100d142a"
-          ]
+          ],
+          "route": {
+            "harness": "claude",
+            "model": "claude-opus-5-5",
+            "effort": "high",
+            "effectiveEffort": "high"
+          },
+          "sessions": 1
         },
         {
           "id": "lens-project-rules",
@@ -333,78 +569,124 @@
         "entries": [
           {
             "kind": "status",
-            "text": "session started · claude-opus-5-5"
+            "text": "session started · claude-opus-5-5",
+            "step": "prewalk-security"
           },
           {
             "kind": "thinking",
-            "text": "The change adds a token refresh path; check expiry handling first."
+            "text": "The change adds a token refresh path; check expiry handling first.",
+            "step": "prewalk-security"
           },
           {
             "kind": "assistant",
-            "text": "Starting with the auth middleware the diff touches, then its callers."
+            "text": "Starting with the auth middleware the diff touches, then its callers.",
+            "step": "prewalk-security"
           },
           {
             "kind": "tool",
-            "text": "Read(/home/leveret/work/project/src/auth/middleware.ts)"
+            "text": "Read(/home/leveret/work/project/src/auth/middleware.ts)",
+            "step": "prewalk-security"
           },
           {
             "kind": "result",
-            "text": "3 lines: import { verify } from './token.js';"
+            "text": "3 lines: import { verify } from './token.js';",
+            "step": "lens-security"
+          },
+          {
+            "kind": "assistant",
+            "text": "The refresh path re-reads the token store on every request. The refresh path re-reads the token store on every request. The refresh path re-reads the token store on every request. The refresh path re-reads the token store on every request. The refresh path re-reads the token store on every request. The refresh path re-reads the token store on every request. The refresh path re-reads the token store on every request. The refresh path re-reads the token store on every request. The refresh path re-reads the token store on every request. The refresh path re-reads the token store on every request. The refresh path re-reads the token store on every request. The refresh path re-reads the token store on every request. The refresh path re-reads the token store on every request. The refresh path re-reads the token store on every request. The refresh path re-reads the token store on every request. …",
+            "step": "lens-security",
+            "ref": "40960.5f1c0a9e3b7d2c48.0"
+          },
+          {
+            "kind": "tool",
+            "text": "mcp__leveret__leveret_submit_phase({\"candidates\":[{\"id\":\"C1\",\"file\":\"src/auth/refresh.ts\",\"line\":88,\"reach\":\"…",
+            "step": "lens-security",
+            "ref": "52011.a3e9b0c4d7f21865.0"
+          },
+          {
+            "kind": "result",
+            "text": "{\"ok\":true,\"accepted\":\"phase result\"}",
+            "step": "lens-security"
           },
           {
             "kind": "subagent",
-            "text": "started Explore: Find every caller of verifyToken"
+            "text": "started Explore: Find every caller of verifyToken",
+            "step": "lens-security"
           },
           {
             "kind": "tool",
             "text": "Grep(verifyToken\\()",
-            "subagent": true
+            "subagent": true,
+            "step": "lens-security"
           },
           {
             "kind": "result",
             "text": "3 lines: src/auth/middleware.ts:14",
-            "subagent": true
+            "subagent": true,
+            "step": "lens-security"
           },
           {
             "kind": "subagent",
-            "text": "finished"
+            "text": "finished",
+            "step": "lens-security"
           },
           {
             "kind": "subagent",
-            "text": "started general-purpose: Check the refresh tests cover expiry"
+            "text": "started general-purpose: Check the refresh tests cover expiry",
+            "step": "lens-security"
           },
           {
             "kind": "tool",
             "text": "Bash(npm test -- refresh.spec.ts)",
-            "subagent": true
+            "subagent": true,
+            "step": "lens-security"
           },
           {
             "kind": "result",
             "text": "1 line: FAIL refresh.spec.ts > rejects an expired token",
             "subagent": true,
-            "error": true
+            "error": true,
+            "step": "lens-security"
           },
           {
             "kind": "tool",
-            "text": "mcp__leveret__leveret_scan(src/auth)"
+            "text": "mcp__leveret__leveret_scan(src/auth)",
+            "step": "lens-security"
           },
           {
             "kind": "result",
-            "text": "1 line: 2 findings: semgrep jwt-none-alg (src/auth/token.ts:22)"
+            "text": "1 line: 2 findings: semgrep jwt-none-alg (src/auth/token.ts:22)",
+            "step": "lens-security"
           },
           {
             "kind": "assistant",
-            "text": "The expiry check in token.ts compares with `<` where the refresh path needs `<=`; confirming against the failing test."
+            "text": "The expiry check in token.ts compares with `<` where the refresh path needs `<=`; confirming against the failing test.",
+            "step": "lens-security"
           },
           {
             "kind": "text",
-            "text": "<img src=x onerror=alert(1)> untrusted stderr line: rendered as text"
+            "text": "<img src=x onerror=alert(1)> untrusted stderr line: rendered as text",
+            "step": "lens-security"
           }
         ],
         "subagents": {
           "started": 2,
           "finished": 1
         }
+      },
+      "steps": [
+        "prewalk-security",
+        "lens-security"
+      ],
+      "stages": [
+        "lenses"
+      ],
+      "route": {
+        "harness": "claude",
+        "model": "claude-opus-5-5",
+        "effort": "high",
+        "effectiveEffort": "high"
       }
     },
     {
@@ -450,6 +732,19 @@
           "started": 1,
           "finished": 0
         }
+      },
+      "steps": [
+        "prewalk-tests",
+        "lens-tests"
+      ],
+      "stages": [
+        "lenses"
+      ],
+      "route": {
+        "harness": "codex",
+        "model": "gpt-5.5-codex",
+        "effort": "xhigh",
+        "effectiveEffort": "high"
       }
     },
     {
@@ -474,36 +769,102 @@
             "text": "denied registry.npmjs.org:443"
           }
         ]
-      }
+      },
+      "steps": [
+        "prewalk-tests",
+        "lens-tests"
+      ],
+      "stages": [
+        "lenses"
+      ]
     },
     {
       "name": "leveret-engine-5b21e9aa04c7",
       "role": "engine",
-      "state": "removed"
+      "state": "removed",
+      "steps": [
+        "engine-semgrep",
+        "engine-gitleaks",
+        "engine-govulncheck"
+      ],
+      "stages": [
+        "analysis"
+      ]
     },
     {
       "name": "leveret-5e1ec7000001",
       "role": "harness",
       "harness": "claude",
-      "state": "unknown"
+      "state": "unknown",
+      "steps": [
+        "select"
+      ],
+      "stages": [
+        "select"
+      ],
+      "route": {
+        "harness": "claude",
+        "model": "claude-opus-5-5",
+        "effort": "high",
+        "effectiveEffort": "high"
+      }
     },
     {
       "name": "leveret-15781ee5b6b7",
       "role": "harness",
       "harness": "claude",
-      "state": "removed"
+      "state": "removed",
+      "steps": [
+        "prewalk-local-logic",
+        "lens-local-logic"
+      ],
+      "stages": [
+        "lenses"
+      ],
+      "route": {
+        "harness": "claude",
+        "model": "claude-opus-5-5",
+        "effort": "high",
+        "effectiveEffort": "high"
+      }
     },
     {
       "name": "leveret-1190d3762315",
       "role": "harness",
       "harness": "claude",
-      "state": "removed"
+      "state": "removed",
+      "steps": [
+        "prewalk-contracts",
+        "lens-contracts"
+      ],
+      "stages": [
+        "lenses"
+      ],
+      "route": {
+        "harness": "claude",
+        "model": "claude-opus-5-5",
+        "effort": "high",
+        "effectiveEffort": "high"
+      }
     },
     {
       "name": "leveret-1b53100d142a",
       "role": "harness",
       "harness": "claude",
-      "state": "running"
+      "state": "running",
+      "steps": [
+        "prewalk-claims-vs-code",
+        "lens-claims-vs-code"
+      ],
+      "stages": [
+        "lenses"
+      ],
+      "route": {
+        "harness": "claude",
+        "model": "claude-opus-5-5",
+        "effort": "high",
+        "effectiveEffort": "high"
+      }
     }
   ]
 }

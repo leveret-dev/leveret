@@ -20,7 +20,7 @@ import { loadProfile } from "../profile.js";
 import { scan } from "../scan.js";
 import { ENGINES } from "../engines/registry.js";
 import { buildPhaseInstructions, PHASE_INSTRUCTIONS_VERSION } from "./phase-instructions.js";
-import { observedLauncher, operatorOutputPath, operatorProgress, phaseStep, STAGE_PLANS, type OperatorProgress } from "./operator-progress.js";
+import { observedLauncher, operatorOutputPath, operatorProgress, phaseStep, STAGE_PLANS, type OperatorProgress, type SessionRecord } from "./operator-progress.js";
 import { MECHANISM_CHECKLISTS, MECHANISM_CHECKLIST_SET_SHA256, selectMechanismChecklists, type ChecklistLeg } from "./mechanism-checklists.js";
 import {
   buildLeveretTools,
@@ -116,6 +116,7 @@ import {
   sortGroups,
   suggestRole,
   truthRows,
+  SELECTION_DEFAULTS,
   truthSlice,
   type CauseAnswer,
   type Found,
@@ -708,7 +709,11 @@ export class HarnessPool {
       const mcpCommand = CONTAINER_MCP_COMMAND;
       // Grok takes its MCP servers from its user config only; it is pinned read-only so a turn's shell cannot tamper with it for later phases.
       if (id === "grok") {
-        await writeFile(join(run.dir, "pinned", HARNESS_SETTINGS_DIR.grok, "config.toml"), grokConfig(mcpCommand), { mode: 0o644 });
+        const text = grokConfig(mcpCommand);
+        await writeFile(join(run.dir, "pinned", HARNESS_SETTINGS_DIR.grok, "config.toml"), text, { mode: 0o644 });
+        // the sessions' records show the file as placed
+        const placed = run.files.find((file) => file.path === `~/${HARNESS_SETTINGS_DIR.grok}/config.toml`);
+        if (placed) placed.text = text;
       }
       container = await (options.startContainer ?? startContainer)({ runtime: options.runtime, harness: id, run, web, limits: options.limits, cli: options.clis?.[id] });
       // a login might expire during the review: refresh it now, once, and only when it can be written back
@@ -829,6 +834,8 @@ export interface RunPhaseOptions {
   signal?: AbortSignal;
   submitGraceMs?: number;
   terminalGraceMs?: number;
+  /** Told of each session's inputs as it starts, and again with its submission once accepted (`OperatorProgress.session`). */
+  onSession?: (record: SessionRecord) => void;
 }
 
 function toolServer(name: string): ToolMetric["server"] {
@@ -944,6 +951,18 @@ export async function runPhase(options: RunPhaseOptions): Promise<unknown> {
     const contextWindow = options.evidenceBytes === undefined
       ? undefined
       : fitWindow(route.harness, route.model, contextNeed({ promptBytes: Buffer.byteLength(prompt), evidenceBytes: options.evidenceBytes }), overflowed.get(`${route.harness}/${route.model}`));
+    const inputs: SessionRecord = {
+      step: options.phase,
+      attempt,
+      container: runtime.container.name,
+      route: { harness: route.harness, ...(route.model ? { model: route.model } : {}), ...(route.effort ? { effort: route.effort } : {}), ...(effectiveEffort ? { effectiveEffort } : {}) },
+      startedAt: new Date().toISOString(),
+      prompt,
+      files: runtime.run.files,
+      schema: options.submission.parameters,
+    };
+    /** The submission as the session sent it, before Leveret's parse fills or reshapes it. */
+    let sent: unknown;
     let submitted = false;
     /**
      * Set once the turn has produced its first event: a failure before that (the harness not opening, or its CLI not
@@ -961,12 +980,13 @@ export async function runPhase(options: RunPhaseOptions): Promise<unknown> {
     const harnessMcpDir = posix.dirname(runtime.run.harness.socketPath);
     const mcp = await startLeveretMcp({
       tools: options.tools.map((tool) => measuredTool(tool, options, attempt)),
-      submission: options.submission,
+      submission: { ...options.submission, parse: (value) => { const parsed = options.submission.parse(value); sent = value; return parsed; } },
       onSubmit: (value) => {
         if (submitted) throw new Error(`${PHASE_SUBMISSION_TOOL} accepts one result per phase`);
         if (failed) throw new Error(`${PHASE_SUBMISSION_TOOL} came too late: this phase attempt already failed`);
         submitted = true;
         phaseResult = value;
+        options.onSession?.({ ...inputs, result: sent });
         graceTimer = setTimeout(() => turn.abort(new Error("phase result submitted")), options.submitGraceMs ?? SUBMIT_GRACE_MS);
         // Tells the harness's Stop hook not to remind; written before the tool reply, so the next stop sees it. In
         // the container the MCP mount is read-only, so the harness cannot write it. Best effort: without it, the
@@ -1013,6 +1033,8 @@ export async function runPhase(options: RunPhaseOptions): Promise<unknown> {
       if (options.signal?.aborted) throw options.signal.reason ?? new Error("phase was aborted");
       const remainingMs = phaseDeadline - Date.now();
       if (remainingMs <= 0) throw new PhaseDeadlineError(options.deadlineMs);
+      // recorded once the harness is asked to open: an attempt stopped before has no session
+      options.onSession?.(inputs);
       const signal = AbortSignal.any([turn.signal, deadline.signal, ...(options.signal ? [options.signal] : [])]);
       // The deadline bounds the harness's start as well as its turn.
       const opening = runtime.harness.open({
@@ -1320,10 +1342,19 @@ export async function runLenses(options: LensOptions): Promise<LensResult> {
     state: undecided.length === 0 || chosen ? "done" : "failed",
     counts: { in: names.length, out: decisions.filter((decision) => decision.run).length },
     note: undecided.length === 0 ? "decided by the host's rules; no session ran" : chosen ? `${undecided.length} lenses chosen by a session` : "selection failed: every undecided lens runs",
+    details: [{
+      title: "Lenses",
+      items: decisions.map((decision) => ({
+        name: decision.lens,
+        state: decision.run ? "chosen" as const : "skipped" as const,
+        // a failed selection's reason says so already
+        note: decided.has(decision.lens) ? `host rule: ${decision.reason}` : chosen ? `${SELECTION_DEFAULTS.has(decision.reason) ? "host default" : "selection session"}: ${decision.reason}` : decision.reason,
+      })),
+    }],
   });
   // selection's reasons, short: a session's reason is model text, which the view shows only as text
   for (const decision of decisions) {
-    progress?.step(`lens-${decision.lens}`, { stage: "lenses", label: decision.lens, state: decision.run ? "pending" : "skipped", note: decision.reason.slice(0, 300) });
+    progress?.step(`lens-${decision.lens}`, { stage: "lenses", label: decision.lens, state: decision.run ? "pending" : "skipped", note: decision.reason });
   }
   progress?.stage("lenses", { state: "running" });
   const selection: LensResult["selection"] = {
@@ -1390,7 +1421,11 @@ export async function runLenses(options: LensOptions): Promise<LensResult> {
   // group whose representative sits on the same line of its file.
   const found: Found[] = [...reports].flatMap(([lens, report]) => report.candidates.map((candidate) => ({ id: `${lens}/${candidate.id}`, lens, candidate })));
   const units = identical(found);
-  progress?.stage("identity", { state: "done", counts: { in: found.length, out: units.length }, note: "findings on the same code joined, by the host" });
+  const joined = units.filter((unit) => unit.length > 1);
+  progress?.stage("identity", {
+    state: "done", counts: { in: found.length, out: units.length }, note: "findings on the same code joined, by the host",
+    ...(joined.length ? { details: [{ title: "Joined on the same code", items: joined.map((unit) => ({ name: unit.map((item) => item.id).join(" + "), state: "kept" as const, note: `${unit[0]!.candidate.file}:${unit[0]!.candidate.line}`, counts: { in: unit.length, out: 1 } })) }] } : {}),
+  });
   const batches = units.length > 1 ? causeBatches(units) : [];
   progress?.stage("grouping", batches.length ? { state: "running" } : { state: "skipped", note: "fewer than two distinct findings" });
   const mergePhases = batches.map((_, index) => (batches.length === 1 ? "merge" : `merge-${index + 1}`));
@@ -1416,7 +1451,12 @@ export async function runLenses(options: LensOptions): Promise<LensResult> {
   }
   causes = causes.map(leadOf);
   const mergeMs = Math.max(0, performance.now() - mergeStarted);
-  if (batches.length) progress?.stage("grouping", { state: "done", counts: { in: units.length, out: causes.length }, ...(fellBack ? { note: `${fellBack} findings grouped by location after a session failed` } : {}) });
+  if (batches.length) {
+    progress?.stage("grouping", {
+      state: "done", counts: { in: units.length, out: causes.length }, ...(fellBack ? { note: `${fellBack} findings grouped by location after a session failed` } : {}),
+      details: [{ title: "Causes", items: causes.map((cause, index) => ({ name: `G${index + 1} ${cause[0]!.id}`, counts: { in: cause.length }, ...(cause.length > 1 ? { note: `with ${cause.slice(1).map((item) => item.id).join(", ")}` } : {}) })) }],
+    });
+  }
   // Stage 3, truth: one check per cause, on its representative, with the other members' claims and evidence beside it.
   const work = probeSlices(causes);
   const probePhases = work.map((slice) => `probe-C${causes.indexOf(slice[0]!) + 1}-C${causes.indexOf(slice.at(-1)!) + 1}`);
@@ -1447,7 +1487,17 @@ export async function runLenses(options: LensOptions): Promise<LensResult> {
   // Stages 4 and 5, the gate: reachability and the consequence of every cause neither disclosed nor a repeat, in one
   // session for both, ten causes a session.
   const { fresh } = sortGroups(rows, same);
-  if (work.length) progress?.stage("truth", { state: "done", counts: { in: causes.length, out: fresh.length } });
+  if (work.length) {
+    const verdicts = new Map<string, number>();
+    for (const row of rows) verdicts.set(row.row.verdict, (verdicts.get(row.row.verdict) ?? 0) + 1);
+    progress?.stage("truth", {
+      state: "done", counts: { in: causes.length, out: fresh.length },
+      details: [
+        { title: "Verdicts", items: [...verdicts].map(([verdict, n]) => ({ name: verdict, counts: { out: n } })) },
+        { title: "Findings", items: rows.map((row) => ({ name: row.id, state: fresh.some((group) => group.includes(row)) ? "kept" as const : "withheld" as const, note: `${row.row.verdict}${row.row.same_as ? `, same as ${row.row.same_as}` : ""}: ${row.file}:${row.line}` })) },
+      ],
+    });
+  }
   const gateWork = probeSlices(fresh.map((group, index) => ({ group, id: `G${index + 1}` })), LENS_DISCOVERY.gate_slice);
   const gatePhases = gateWork.map((slice) => `gate-${slice[0]!.id}-${slice.at(-1)!.id}`);
   progress?.stage("gate", gateWork.length ? { state: "running" } : { state: "skipped", note: "no findings left" });
@@ -1479,8 +1529,17 @@ export async function runLenses(options: LensOptions): Promise<LensResult> {
   if (gateWork.length) {
     progress?.stage("gate", {
       state: "done",
-      counts: { in: fresh.length, out: fresh.length - withheld.unreachable - withheld.undemonstrated },
-      note: `${withheld.unreachable} not reachable, ${withheld.undemonstrated} without a demonstrated consequence`,
+      counts: { in: fresh.length, out: fresh.length - withheld.unreachable },
+      note: `${withheld.unreachable} withheld as not reachable, ${withheld.undemonstrated} without a demonstrated consequence (in the summary)`,
+      details: [{
+        title: "Verdicts",
+        items: gateRows.map(([group, row]) => ({
+          name: `${row.group} ${group[0]!.id}`,
+          // only an unreachable cause is withheld: an undemonstrated one is published, in the summary
+          state: row.verdict === "unreachable" ? "withheld" as const : "kept" as const,
+          note: [row.verdict === "undemonstrated" ? "undemonstrated: in the summary" : row.verdict, row.impact, row.introduced && `introduced by the ${row.introduced === "change" ? "change" : "base"}`, row.kind].filter(Boolean).join(" · "),
+        })),
+      }],
     });
   }
   // The last step (#206): a committable fix for what posts inline, alone on its line (a line's comment holds one
@@ -1514,13 +1573,17 @@ export async function runLenses(options: LensOptions): Promise<LensResult> {
   });
   const suggestions: Record<string, Suggestion> = {};
   const declined = new Map<string, number>();
+  /** Each finding the host declined a fix for, and why. */
+  const declinedFor: Array<{ id: string; why: string }> = [];
   for (const [index, rows] of suggested.outputs.entries()) {
     for (const row of rows ?? []) {
       const target = suggestWork[index]!.find((item) => item.id === row.id)!;
       // a check that cannot run (no room for its file, say) costs the suggestion
       const checked = await checkSuggestion(target, row, contents.get(target.file), options.hunks).catch(() => ({ rejected: "check failed" }));
-      if ("rejected" in checked) declined.set(checked.rejected, (declined.get(checked.rejected) ?? 0) + 1);
-      else suggestions[target.id] = checked;
+      if ("rejected" in checked) {
+        declined.set(checked.rejected, (declined.get(checked.rejected) ?? 0) + 1);
+        declinedFor.push({ id: target.id, why: checked.rejected });
+      } else suggestions[target.id] = checked;
     }
   }
   const failedSuggest = suggested.outputs.filter((rows) => !rows).length;
@@ -1532,6 +1595,14 @@ export async function runLenses(options: LensOptions): Promise<LensResult> {
       state: failedSuggest === suggestWork.length ? "failed" : "done",
       counts: { in: targets.length, out: Object.keys(suggestions).length },
       ...(notes.length ? { note: notes.join(", ") } : {}),
+      details: [{
+        title: "Fixes",
+        items: [
+          ...Object.keys(suggestions).map((id) => ({ name: id, state: "kept" as const })),
+          ...declinedFor.map(({ id, why }) => ({ name: id, state: "skipped" as const, note: why })),
+          ...suggested.outputs.flatMap((rows, index) => (rows ? [] : suggestWork[index]!.map((item) => ({ name: item.id, state: "failed" as const, note: "its session failed" })))),
+        ],
+      }],
     });
   } else {
     progress?.stage("suggest", { state: "skipped", note: options.readHead ? "no inline finding to fix" : "fixes not offered" });
@@ -1991,6 +2062,7 @@ export async function runReview(options: ReviewOptions): Promise<void> {
       harnessTools,
       deadlineMs: runtime.deadlineMs,
       audit,
+      onSession: (record) => progress.session(record),
       ...extra,
     }));
     const prior = env.LEVERET_PRIOR ? await readFile(env.LEVERET_PRIOR, "utf8") : "";
@@ -2274,7 +2346,11 @@ export async function runReview(options: ReviewOptions): Promise<void> {
       changedFiles,
     );
     // the verifier's own findings: the lenses' join them below
-    if (!verifySkipped) progress.stage("verify", { counts: { out: mergedVerify.report.length } });
+    if (!verifySkipped) {
+      const grades = new Map<string, number>();
+      for (const verdict of mergedVerify.verdicts) grades.set(verdict.grade, (grades.get(verdict.grade) ?? 0) + 1);
+      progress.stage("verify", { counts: { out: mergedVerify.report.length }, details: [{ title: "Verdicts", items: [...grades].map(([grade, n]) => ({ name: grade, counts: { out: n } })) }] });
+    }
     if (lenses) {
       const { verdicts, priced } = lenses.findings;
       const { suggestions } = lenses;

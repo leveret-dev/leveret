@@ -28,6 +28,14 @@ function instanceHandler(activity: ReviewActivity): RequestListener {
       const found = await activity.details(details[1]!);
       return found ? send(res, 200, found) : send(res, 404, { error: "not found" });
     }
+    // a whole transcript entry, or a step's sessions: what the dashboard asks for on demand
+    const entry = /^\/api\/reviews\/([a-f0-9-]+)\/entries\/([^/]+)\/([^/]+)$/.exec(path);
+    const sessions = /^\/api\/reviews\/([a-f0-9-]+)\/sessions\/([^/]+)$/.exec(path);
+    if ((entry || sessions) && method === "GET") {
+      const found = entry ? await activity.entry(entry[1]!, decodeURIComponent(entry[2]!), decodeURIComponent(entry[3]!))
+        : await activity.sessions(sessions![1]!, decodeURIComponent(sessions![2]!));
+      return found ? send(res, 200, found) : send(res, 404, { error: "not found" });
+    }
     const review = /^\/api\/reviews\/([a-f0-9-]+)\/(cancel|retry)$/.exec(path);
     // every control answers 200 with its result; "missing" tells the dashboard to ask the next instance
     if (review && method === "POST") return send(res, 200, await (review[2] === "cancel" ? activity.cancel(review[1]!) : activity.retry(review[1]!)));
@@ -35,8 +43,10 @@ function instanceHandler(activity: ReviewActivity): RequestListener {
   };
   return (req, res) => {
     req.resume();
-    void handle(req.method, req.url ?? "/", res).catch(() => {
-      if (!res.headersSent && !res.destroyed) send(res, 500, { error: "instance request failed" });
+    void handle(req.method, req.url ?? "/", res).catch((error: unknown) => {
+      if (res.headersSent || res.destroyed) return;
+      if (error instanceof URIError) send(res, 400, { error: "invalid request path" });
+      else send(res, 500, { error: "instance request failed" });
     });
   };
 }

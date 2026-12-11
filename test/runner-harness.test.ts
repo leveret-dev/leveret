@@ -1,4 +1,5 @@
 import type { SerenaBridge } from "../src/runner/serena.js";
+import type { SessionRecord } from "../src/runner/operator-progress.js";
 import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
@@ -240,6 +241,37 @@ describe("runPhase through a harness", () => {
     expect(options.usage).toEqual([{ phase: "review", attempt: 1, harness: "codex", model: "gpt-test", effort: "low", effectiveEffort: "low", status: "completed", strategy: "failover", member: 0, input: 100, cachedInput: 900, cacheWrite: 10, output: 50, reasoning: 20 }]);
     // The phase's socket is gone once the phase ends.
     expect(existsSync(join(runtime.run.mcpDir, basename(socket)))).toBe(false);
+  });
+
+  it("tells the operator of each session's inputs as it starts, and of its submission as sent once accepted", async () => {
+    const harness = scripted(async (turn) => {
+      await turn.call("leveret_submit_phase", { ids: ["R1"] });
+      await turn.call("leveret_submit_phase", { ids: ["R2", "R1"] });
+      turn.message("done");
+    });
+    const runtime = await scriptedRuntime(harness);
+    const records: SessionRecord[] = [];
+    // the parse reorders: the record keeps what the session sent
+    const sorted = { ...ledger, parse: (value: unknown) => ({ ids: [...ledger.parse(value).ids].sort() }) };
+    await expect(runPhase(phaseOptions(runtime, { submission: sorted, onSession: (record) => records.push(structuredClone(record)) }))).resolves.toEqual({ ids: ["R1", "R2"] });
+    const inputs = {
+      step: "review", attempt: 1, container: runtime.container.name, route: { harness: "codex", model: "gpt-test", effort: "low", effectiveEffort: "low" },
+      startedAt: expect.any(String), prompt: "PHASE INSTRUCTIONS\nreview the change", schema: ledger.parameters,
+      files: expect.arrayContaining([{ path: "~/work/AGENTS.md", text: expect.stringContaining("leveret_submit_phase") }, { path: "~/.codex/skills/", text: "" }]),
+    };
+    expect(records).toEqual([inputs, { ...inputs, result: { ids: ["R2", "R1"] } }]);
+  });
+
+  it("records no session for an attempt stopped before its harness is asked to open", async () => {
+    const harness = scripted(async (turn) => { turn.message("never"); });
+    const runtime = await scriptedRuntime(harness);
+    const records: SessionRecord[] = [];
+    const abort = new AbortController();
+    // stopped while the attempt's pre-turn audit runs: after the pool opened its member, before the harness opens
+    const audit = { record: async (_category: string, name: string) => { if (name === "attempt_started") abort.abort(new Error("cancelled")); }, nativeSessionsEnabled: () => false, flush: async () => {} };
+    await expect(runPhase(phaseOptions(runtime, { signal: abort.signal, audit: audit as never, onSession: (record) => records.push(record) }))).rejects.toThrow("cancelled");
+    expect(records).toEqual([]);
+    expect(harness.opened).toHaveLength(0);
   });
 
   it("accepts a submission whose Stop-hook flag cannot be written: the flag only spares a reminder", async () => {
@@ -1050,6 +1082,8 @@ describe("harness pool and logins", () => {
     pools.push(pool);
     const [grok, codex] = await Promise.all([pool.get("grok"), pool.get("codex")]);
     expect(readFileSync(join(grok.run.dir, "pinned", ".grok", "config.toml"), "utf8")).toBe(grokConfig(grok.mcpCommand));
+    // the sessions' records show the file as placed, not its empty mount point
+    expect(grok.run.files.find((file) => file.path === "~/.grok/config.toml")!.text).toBe(grokConfig(grok.mcpCommand));
     expect(grok.mcpCommand.args.at(-1)).toMatch(/mcp-stdio-proxy\.js$/);
     expect(existsSync(join(codex.run.home, ".grok"))).toBe(false);
   });

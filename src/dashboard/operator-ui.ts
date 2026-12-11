@@ -2,9 +2,7 @@ import { operatorScript } from "./operator-script.js";
 import { operatorStyles } from "./operator-styles.js";
 
 /** Leveret's mark (from assets/logo.svg: rabbit silhouette with diff-minus and diff-plus eyes), defined once and drawn by reference. */
-const LEVERET_MARK_SYMBOL = `<svg xmlns="http://www.w3.org/2000/svg" hidden><symbol id="leveret-mark" viewBox="0 0 1024 1024">
-  <rect width="1024" height="1024" rx="176" fill="#1d1728"/>
-  <g transform="translate(-9 13) translate(512 512) scale(1.3) translate(-512 -512)">
+const LEVERET_MARK_PATHS = `<g transform="translate(-9 13) translate(512 512) scale(1.3) translate(-512 -512)">
     <g transform="translate(0 49.5)">
       <g transform="translate(0,1024) scale(0.1,-0.1)" fill="#fafafa">
         <path d="M3192 8268 c-115 -231 -199 -482 -236 -698 -49 -293 -39 -614 29 -905 40 -172 114 -372 206 -557 l59 -118 121 0 c66 0 119 3 117 8 -1 4 -27 67 -56 140 -89 225 -154 467 -187 694 -23 152 -30 411 -16 566 13 143 40 309 72 437 28 112 92 306 144 436 25 61 45 113 45 115 0 2 -53 4 -118 4 l-119 0 -61 -122z"/>
@@ -22,8 +20,24 @@ const LEVERET_MARK_SYMBOL = `<svg xmlns="http://www.w3.org/2000/svg" hidden><sym
         <path transform="rotate(90 6420 4040)" d="M6298 4408 l-3 -213 -227 -3 -228 -2 0 -155 0 -155 230 0 230 0 0 -210 0 -210 125 0 125 0 0 210 0 210 225 0 225 0 0 155 0 155 -225 0 -225 0 0 215 0 215 -125 0 -125 0 -2 -212z"/>
       </g>
     </g>
-  </g>
+  </g>`;
+
+const LEVERET_MARK_SYMBOL = `<svg xmlns="http://www.w3.org/2000/svg" hidden><symbol id="leveret-mark" viewBox="0 0 1024 1024">
+  <rect width="1024" height="1024" rx="176" fill="#1d1728"/>
+  ${LEVERET_MARK_PATHS}
 </symbol></svg>`;
+
+/** Standalone SVG favicon served at `/favicon.svg`: deep plum badge on light tabs, lifted plum with crisp violet rim on dark tabs. */
+export const faviconSvg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+  <style>
+    .bg { fill: #1d1728; stroke: none; }
+    @media (prefers-color-scheme: dark) {
+      .bg { fill: #28203c; stroke: #6c53c9; stroke-width: 36; }
+    }
+  </style>
+  <rect class="bg" x="18" y="18" width="988" height="988" rx="196"/>
+  ${LEVERET_MARK_PATHS}
+</svg>`;
 
 function leveretMark(className: string): string {
   return `<svg class="${className}" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" aria-hidden="true"><use href="#leveret-mark"/></svg>`;
@@ -36,6 +50,7 @@ export function operatorPage(nonce: string): string {
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Leveret — Operator Dashboard</title>
+<link rel="icon" type="image/svg+xml" href="/favicon.svg">
 <style nonce="${nonce}">${operatorStyles()}</style>
 </head>
 <body>
