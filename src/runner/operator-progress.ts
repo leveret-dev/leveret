@@ -3,7 +3,7 @@ import { appendFileSync, mkdirSync, renameSync, statSync, writeFileSync } from "
 import { dirname, join } from "node:path";
 import { PassThrough, pipeline } from "node:stream";
 import { StringDecoder } from "node:string_decoder";
-import { liveContainerNames } from "./container.js";
+import { liveContainerNames, onContainerStarted } from "./container.js";
 import type { ProcessLauncher } from "./harness.js";
 
 /** A review's pipeline stages, in order. Which run depends on the discovery mode (`STAGE_PLANS`). */
@@ -104,6 +104,8 @@ export function operatorProgress(path: string | undefined) {
     }
   };
   const timer = path ? setInterval(flush, 1000).unref() : undefined;
+  // a container that ends between two flushes is still one the review started
+  const unsubscribe = path ? onContainerStarted(see) : undefined;
   flush();
   const step = (id: string, patch: Partial<Step> & Pick<Step, "stage" | "label">): void => {
     if (!path) return;
@@ -158,7 +160,7 @@ export function operatorProgress(path: string | undefined) {
         flush();
       }
     },
-    close(): void { clearInterval(timer); flush(); },
+    close(): void { clearInterval(timer); unsubscribe?.(); flush(); },
   };
 }
 

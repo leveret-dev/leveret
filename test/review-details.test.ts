@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { describeContainers, inspectContainers, pipeline, readTail, shortArgs, TAIL_BYTES, TAIL_LINES, transcript, type ReviewDetails } from "../src/app/review-details.js";
+import { trackContainer } from "../src/runner/container.js";
 import { localLauncher } from "../src/runner/harness.js";
 import { MAX_STEPS, observedLauncher, operatorOutputPath, operatorPhase, operatorProgress, STAGES, type Step } from "../src/runner/operator-progress.js";
 
@@ -289,6 +290,15 @@ describe("inspectContainers", () => {
 });
 
 describe("operatorProgress steps", () => {
+  it("names a container that came and went between two samples", async () => {
+    const path = join(dir, "operator-progress.json");
+    const progress = operatorProgress(path);
+    const remove = trackContainer("leveret-project-aabbccddeeff", "docker");
+    await remove();
+    progress.close();
+    expect((JSON.parse(await readFile(path, "utf8")) as { seen: unknown[] }).seen).toEqual([{ name: "leveret-project-aabbccddeeff", startedAt: expect.any(String), finishedAt: expect.any(String) }]);
+  });
+
   it("names at most as many containers as the App reads", async () => {
     const path = join(dir, "operator-progress.json");
     const progress = operatorProgress(path);
