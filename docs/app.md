@@ -362,10 +362,11 @@ The pieces, top to bottom:
   `<!-- leveret:lenses=… -->` marker that later pushes read. As the last step, an inline
   finding alone on its line may get a committable fix: a session writes only the
   replacement lines, and code posts them as a `suggestion` block on a comment spanning
-  those lines only when they replace lines of the finding's own hunk at the reviewed
-  head, including its line, hold complete code (no `...` placeholder), change
+  those lines only when they replace at most thirty lines of the finding's own hunk at
+  the reviewed head, ending at its line (where a later push matches the thread), hold
+  complete code (no `...` placeholder) in an LF-terminated UTF-8 file, change
   something, and leave the file parsing where a cheap syntax check exists (TypeScript
-  and JavaScript in process; Python, Go, PHP and shell with their parse-only checks).
+  in process; JavaScript, Python and shell with parse-only checks).
   A failed session costs only its suggestions; the coverage line counts the
   suggestions and why the others were not posted. The summary comment (`## 🐇 Leveret review`) states the reviewed range and scope,
   counts the actionable findings by tier, out-of-diff ones included, without repeating
