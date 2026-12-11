@@ -81,6 +81,9 @@ export function operatorHandler(options: OperatorOptions): RequestListener {
   const scraper = options.metricsToken ? digest(`Bearer ${options.metricsToken}`) : undefined;
   const days = options.sessionDays ?? SESSION_DAYS;
   let signedOutAt = readSignOut(options.signOutFile);
+  // a sign-out still being recorded already ends sessions, so no request can renew one past it meanwhile
+  let pendingSignOut = 0;
+  const endedAt = () => Math.max(signedOutAt, pendingSignOut);
 
   const handle = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
     res.setHeader("cache-control", "no-store");
@@ -98,18 +101,23 @@ export function operatorHandler(options: OperatorOptions): RequestListener {
     const supplied = digest(req.headers.authorization ?? "");
     const bearer = timingSafeEqual(supplied, operator);
     // a session cookie reads; a change it asks for also needs the header a cross-site request cannot send
-    const session = !bearer && validSession(options.token, req.headers.cookie, days, signedOutAt) && (req.method === "GET" || req.headers[SESSION_HEADER] === "1");
+    const session = !bearer && validSession(options.token, req.headers.cookie, days, endedAt()) && (req.method === "GET" || req.headers[SESSION_HEADER] === "1");
     const canOperate = bearer || session;
     if (path === "/api/session" && req.method === "DELETE") {
       // signing out ends every session issued until now, in every browser; an unauthenticated request only clears its own cookie
       if (canOperate) {
-        const at = Math.max(signedOutAt, Date.now());
-        // recorded before it takes effect: a sign-out that fails to persist changes nothing, and says so
-        if (options.signOutFile) {
-          await writeFile(`${options.signOutFile}.tmp`, String(at), { mode: 0o600 });
-          await rename(`${options.signOutFile}.tmp`, options.signOutFile);
+        const at = Math.max(endedAt(), Date.now());
+        pendingSignOut = at;
+        // recorded before it lasts: a sign-out that fails to persist ends nothing once it fails, and says so
+        try {
+          if (options.signOutFile) {
+            await writeFile(`${options.signOutFile}.tmp`, String(at), { mode: 0o600 });
+            await rename(`${options.signOutFile}.tmp`, options.signOutFile);
+          }
+          signedOutAt = at;
+        } finally {
+          if (pendingSignOut === at) pendingSignOut = 0;
         }
-        signedOutAt = at;
       }
       send(res, 204, undefined, { "set-cookie": CLEARED_SESSION });
       return;
@@ -117,12 +125,12 @@ export function operatorHandler(options: OperatorOptions): RequestListener {
     if (path === "/api/session" && req.method === "POST") {
       // only the token itself opens a session
       if (!bearer) { send(res, 401, { error: "operator credential required" }, { "www-authenticate": "Bearer" }); return; }
-      send(res, 204, undefined, { "set-cookie": sessionCookie(options.token, Math.max(Date.now(), signedOutAt + 1), days) });
+      send(res, 204, undefined, { "set-cookie": sessionCookie(options.token, Math.max(Date.now(), endedAt() + 1), days) });
       return;
     }
     // each use renews the session
     // a renewal issued before a sign-out that lands before its slow response is still ended by it
-    if (session) res.setHeader("set-cookie", sessionCookie(options.token, Date.now(), days));
+    if (session) res.setHeader("set-cookie", sessionCookie(options.token, Math.max(Date.now(), endedAt() + 1), days));
     if (path === "/metrics" && req.method === "GET" && (canOperate || (scraper && timingSafeEqual(supplied, scraper)))) {
       const metrics = await activity.metrics();
       res.writeHead(200, { "content-type": "text/plain; version=0.0.4; charset=utf-8" }).end(metrics);

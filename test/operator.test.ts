@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { createHmac } from "node:crypto";
 import { once } from "node:events";
 import { createServer } from "node:http";
@@ -158,8 +159,27 @@ it("keeps the operator signed in with a lasting session cookie that holds no tok
     await writeFile(signOutFile, String(Date.now() + 60_000));
     const ahead = await serve("owner");
     const signedIn = (await fetch(`${ahead.url}/api/session`, { method: "POST", headers: { authorization: "Bearer owner" } })).headers.get("set-cookie")!.split(";")[0]!;
-    expect((await fetch(`${ahead.url}/api/activity`, { headers: { cookie: signedIn } })).status).toBe(200);
+    const aheadRenewal = (await fetch(`${ahead.url}/api/activity`, { headers: { cookie: signedIn } }));
+    expect(aheadRenewal.status).toBe(200);
+    // and its renewal stays past the recorded sign-out too
+    expect((await fetch(`${ahead.url}/api/activity`, { headers: { cookie: aheadRenewal.headers.get("set-cookie")!.split(";")[0]! } })).status).toBe(200);
     ahead.server.close();
+
+    // while a sign-out is still being recorded, no request renews a session past it
+    const slowFile = join(dir, "slow-sign-out");
+    execFileSync("mkfifo", [`${slowFile}.tmp`]);
+    const slow = createServer(operatorHandler({ activity, learnings, token: "owner", signOutFile: slowFile }));
+    slow.listen(0, "127.0.0.1");
+    await once(slow, "listening");
+    const slowUrl = `http://127.0.0.1:${(slow.address() as { port: number }).port}`;
+    const slowCookie = (await fetch(`${slowUrl}/api/session`, { method: "POST", headers: { authorization: "Bearer owner" } })).headers.get("set-cookie")!.split(";")[0]!;
+    // the write blocks on the pipe until something reads it
+    const signingOut = fetch(`${slowUrl}/api/session`, { method: "DELETE", headers: { cookie: slowCookie, [SESSION_HEADER]: "1" } });
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect((await fetch(`${slowUrl}/api/activity`, { headers: { cookie: slowCookie } })).status).toBe(401);
+    await readFile(`${slowFile}.tmp`, "utf8");
+    expect((await signingOut).status).toBe(204);
+    slow.close();
     // a damaged record ends every earlier session rather than reviving them
     await writeFile(signOutFile, "garbage");
     const damaged = await serve("owner");
