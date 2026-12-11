@@ -61,6 +61,8 @@ export interface HarnessOpenOptions {
   /** Unset: the harness runs its own default model. */
   model?: string;
   effort?: string;
+  /** The context window in tokens (`fitWindow`); unset: the harness's default for the model. Only Codex takes one. */
+  contextWindow?: number;
   /** How to start `leveret-mcp-stdio` as the harness's stdio MCP server. */
   mcp: { command: string; args: string[]; env: Record<string, string> };
   /** The full environment of the harness process; the caller builds the allowlist. */

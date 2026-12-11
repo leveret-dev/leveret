@@ -638,6 +638,34 @@ describe("lens selection with the host's facts", () => {
 });
 
 describe("lens summary", () => {
+  it("sizes each lens session by its files and names the window it ran on", async () => {
+    const usage: PhaseUsage[] = [];
+    const sized: Array<number | undefined> = [];
+    const result = await runLenses({
+      brief: "b", selectionBrief: "b", engineReports: 0, tools: [], engineTools: [], scheduler: { id: "serial/v1", concurrency_bound: 1 }, usage,
+      route: () => ({ harness: "codex", model: "gpt-6.2-sol", effort: "medium" }),
+      web: () => ({ web: "on", source: "default" }),
+      run: async (phase, _agent, extra) => {
+        if (phase === "select" || phase.startsWith("prewalk-")) throw new Error("not in this test");
+        if (phase.startsWith("lens-")) {
+          sized.push(extra.evidenceBytes);
+          usage.push({ ...ZERO_USAGE, phase, attempt: 1, harness: "codex", model: "gpt-6.2-sol", effort: "medium", effectiveEffort: "medium", contextWindow: 272_000, status: "completed", strategy: "failover", member: 0 });
+          return { candidates: [], report: "r" };
+        }
+        throw new Error("not in this test");
+      },
+      release: async () => {},
+      changedFiles: ["src/app.js"],
+      evidenceBytes: 12_345,
+      hunks: new Map([["src/app.js", [[1, 9]]]]),
+      prior: "",
+    });
+    expect(sized.length).toBeGreaterThan(0);
+    expect(new Set(sized)).toEqual(new Set([12_345]));
+    expect(result.coverage.find((row) => row.lens === "security")!.outcome).toMatch(/^0 candidates in \d+s; codex\/gpt-6\.2-sol at medium effort with a 272K window; web on; 0 tokens; /);
+  });
+
+
   it("checks causes in slices of twenty across lenses, and names every route the slices ran on, with their tokens", async () => {
     const usage: PhaseUsage[] = [];
     const candidates = Array.from({ length: 21 }, (_, index) => candidate(`C${index + 1}`, { file: "src/app.js", title: `Off by one ${index + 1}` }));

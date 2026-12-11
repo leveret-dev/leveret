@@ -1,0 +1,40 @@
+import { describe, expect, it } from "vitest";
+import { contextNeed, fitWindow, isContextOverflow, TOOL_MARGIN_TOKENS } from "../src/runner/context-window.js";
+
+describe("contextNeed", () => {
+  it("counts the prompt, the standing instructions and the scoped evidence at four bytes a token, plus the tool margin", () => {
+    expect(contextNeed({ promptBytes: 4_000, evidenceBytes: 400_000 })).toBe(1_000 + 100_000 + TOOL_MARGIN_TOKENS);
+    expect(contextNeed({ promptBytes: 1 })).toBe(1 + TOOL_MARGIN_TOKENS);
+  });
+});
+
+describe("fitWindow", () => {
+  it("picks Sol's 272K window, under the long-context price tier, while the need fits before Codex compacts", () => {
+    expect(fitWindow("codex", "gpt-6.2-sol", 200_000)).toBe(272_000);
+    // Codex compacts at 90% of the window: 244,800 tokens of 272K
+    expect(fitWindow("codex", "gpt-6.2-sol", 244_800)).toBe(272_000);
+    expect(fitWindow("codex", "gpt-6.2-sol", 244_801)).toBe(500_000);
+  });
+
+  it("falls back to the largest window when nothing fits, and moves above a window a session overflowed", () => {
+    expect(fitWindow("codex", "gpt-6.2-sol", 5_000_000)).toBe(872_000);
+    expect(fitWindow("codex", "gpt-6.2-sol", 1_000, 272_000)).toBe(500_000);
+    expect(fitWindow("codex", "gpt-6.2-sol", 1_000, 872_000)).toBeUndefined();
+    expect(fitWindow("codex", "gpt-6-luna", 1_000, 272_000)).toBe(872_000);
+  });
+
+  it("leaves a model without known windows, or the harness default model, to its harness", () => {
+    expect(fitWindow("claude", "claude-opus-5-5", 1_000)).toBeUndefined();
+    expect(fitWindow("codex", undefined, 1_000)).toBeUndefined();
+    expect(fitWindow("codex", "gpt-unknown", 1_000)).toBeUndefined();
+  });
+});
+
+describe("isContextOverflow", () => {
+  it("recognizes Codex's out-of-context error and the API's code, nothing else", () => {
+    expect(isContextOverflow("Codex ran out of room in the model's context window. Start a new thread or clear earlier history before retrying.")).toBe(true);
+    expect(isContextOverflow("400 context_length_exceeded")).toBe(true);
+    expect(isContextOverflow("rate limit exceeded")).toBe(false);
+    expect(isContextOverflow(undefined)).toBe(false);
+  });
+});
