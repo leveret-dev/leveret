@@ -25,7 +25,8 @@ vi.mock("../src/app/github.js", async (original) => ({
   appAccess: () => ({
     botLogin: async () => "leveret-ai[bot]",
     octokit: async () => ({ rest: {
-      repos: { getCollaboratorPermissionLevel: async () => ({ data: { permission: "write" } }) },
+      repos: { getCollaboratorPermissionLevel: async () => ({ data: { permission: "write" } }),
+        getContent: async () => { throw Object.assign(new Error("Not Found"), { status: 404 }); } },
       pulls: { get: async () => ({ data: pr }) },
     } }),
   }),

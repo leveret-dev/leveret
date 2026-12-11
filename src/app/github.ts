@@ -226,6 +226,19 @@ export async function replyInThread(
   });
 }
 
+/** A file's text at a commit, or undefined when the commit has no such file. */
+export async function fileAtCommit(access: GitHubAccess, repo: string, ref: string, path: string): Promise<string | undefined> {
+  const octokit = await access.octokit();
+  const [owner, name] = repo.split("/") as [string, string];
+  try {
+    const { data } = await octokit.rest.repos.getContent({ owner, repo: name, path, ref, mediaType: { format: "raw" } });
+    return data as unknown as string;
+  } catch (error) {
+    if ((error as { status?: number }).status === 404) return undefined;
+    throw error;
+  }
+}
+
 /** Turn a `@<app> review` comment into a review of the PR's current head, or null.
  * It must mention this App, and its author must hold write, maintain or admin on
  * the repository (GitHub reports maintain as `write`). The review job reacts to

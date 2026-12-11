@@ -68,6 +68,11 @@ export async function loadProfile(path: string): Promise<Profile> {
   } catch {
     return EMPTY;
   }
+  return parseProfile(raw, path);
+}
+
+/** A `.leveret.yml` document's profile; `path` names it in errors. */
+export function parseProfile(raw: string, path: string): Profile {
   const doc = (parse(raw) ?? {}) as {
     engines?: Record<string, EngineProfile>;
     suppress?: Partial<SuppressEntry>[];
