@@ -1,6 +1,7 @@
 import { appendFileSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { chmod, copyFile, lstat, mkdir, open, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { SESSION_FILE } from "../runner/operator-progress.js";
 
 /**
  * Finished reviews on disk, under `$LEVERET_DATA/review-history` (mode 0700), so the dashboard shows them after a
@@ -58,26 +59,34 @@ export class ReviewHistory {
     const to = this.output(id);
     await mkdir(to, { recursive: true, mode: 0o700 });
     let budget = OUTPUT_REVIEW_BYTES;
-    for (const name of (await readdir(from).catch(() => [] as string[])).filter((file) => /^[a-z0-9-]+\.[a-z]+\.log(?:\.1)?$/.test(file)).sort()) {
+    const names = (await readdir(from).catch(() => [] as string[])).sort();
+    // the sessions' records first: they are small, and the output files could take the whole budget
+    for (const name of [...names.filter((file) => SESSION_FILE.test(file)), ...names.filter((file) => /^[a-z0-9-]+\.[a-z]+\.log(?:\.1)?$/.test(file))]) {
       const source = join(from, name);
       // only the runner's own files: never a link out of its folder
       const info = await lstat(source).catch(() => undefined);
       if (!info?.isFile()) continue;
+      // a session's record is JSON: whole, or not at all
+      if (SESSION_FILE.test(name) && info.size > Math.min(OUTPUT_FILE_BYTES, budget)) continue;
       const keep = Math.min(info.size, OUTPUT_FILE_BYTES, budget);
       budget -= keep;
-      if (keep === info.size) {
-        // a copy keeps its source's mode: this one holds reviewed-checkout content
-        await copyFile(source, join(to, name));
-        await chmod(join(to, name), 0o600);
-      } else {
-        const handle = await open(source, "r");
-        try {
-          const buffer = Buffer.alloc(keep);
-          await handle.read(buffer, 0, keep, info.size - keep);
-          await writeFile(join(to, name), Buffer.concat([Buffer.from(`\t[${info.size - keep} earlier bytes of this output were not kept]\n`), buffer]), { mode: 0o600 });
-        } finally {
-          await handle.close();
+      try {
+        if (keep === info.size) {
+          // a copy keeps its source's mode: this one holds reviewed-checkout content
+          await copyFile(source, join(to, name));
+          await chmod(join(to, name), 0o600);
+        } else {
+          const handle = await open(source, "r");
+          try {
+            const buffer = Buffer.alloc(keep);
+            await handle.read(buffer, 0, keep, info.size - keep);
+            await writeFile(join(to, name), Buffer.concat([Buffer.from(`\t[${info.size - keep} earlier bytes of this output were not kept]\n`), buffer]), { mode: 0o600 });
+          } finally {
+            await handle.close().catch(() => {});
+          }
         }
+      } catch {
+        // one file that fails to copy leaves the others to copy
       }
     }
   }

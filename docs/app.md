@@ -643,13 +643,32 @@ reachability gate, verifier, suggested fixes; or review and verifier), then post
 (pending, running, done, failed, or skipped), times, tokens, counts in and out, and a short note.
 Its steps are the model sessions and host decisions within it: one per lens,
 each with the reason selection gave when it skipped that lens, its scout, each grouping, truth
-and gate session. Each step has the same fields plus the containers that served it. The runner
-writes these steps to its progress file. They hold names, states, times, counts and notes only,
-never a prompt. The host writes every note except a skipped lens's reason when a selection
-session decided it: that reason is model output, cut to 300 characters.
+and gate session, and one per static-analysis engine. Each step has the same fields plus the
+containers that served it and, for a session, its route: harness, model, the effort asked for
+and the effort it ran at. The App adds the static-analysis engine steps; the runner writes the
+rest to its progress file. They hold names,
+states, times, counts, routes and notes only, never a prompt. Every note is cut to 300
+characters. The host writes every note except a skipped lens's reason when a selection session
+decided it: that reason is model output. A note can name a file and line of the checkout, so
+the dashboard renders notes as text.
+
+A stage can also carry details: lists of what it did, item by item, each with a state
+(chosen, skipped, done, failed, posted, updated, withheld or kept), a note, a duration and
+counts. Preparing records the checkout, the base and the review's scope. The static analysis
+records each engine as a step (files scanned, findings found and kept, duration, why it did not
+run), and what the filters dropped and the caveat cards the host chose as details. Lens selection records each
+lens, chosen or skipped, and whether the host's rules or the session decided it. Code identity
+and grouping record the findings they joined. The truth check and the gate record each
+finding's verdict: a cause without a demonstrated consequence is kept for the summary, and only
+an unreachable one is withheld. The verifier records its verdicts by grade, the suggested fixes
+record those kept and why others were declined, and posting records each comment it posted or
+updated.
 
 Each container has its role (harness, egress proxy, engine, code intelligence, or project
-command), harness, image, state, exit code, health, and start and finish times. The App reads
+command), harness, image, state, exit code, health, start and finish times, the steps
+and stages it served, and, for a harness, the route its sessions ran on. After a failover, each
+container keeps its own route. A container a session's phase starts (its harness, its egress proxy, its
+code intelligence, a project command) serves that step; an engine container serves the static analysis. The App reads
 only those fields, with one `docker inspect` call. It never reads a container's environment,
 mounts, or the harness's login. A container the runtime no longer knows is `removed`, and keeps
 the times its review first and last saw it running; when the runtime does not answer, its state
@@ -673,6 +692,34 @@ newest finished reviews is kept in memory.
 
 The output is untrusted: the dashboard renders it as text only, and the App never logs it.
 
+A transcript entry cut short (a message past 1,000 characters, a tool call's arguments, a
+result's first line) carries a `ref`. `GET /api/reviews/<review ID>/entries/<container>/<ref>`
+(operator token only) reads that entry again from the output file, from its line on, and
+answers its whole text, at most 262,144 characters. The ref is the line's byte offset, a hash of the line,
+and the entry's place on it. The App looks for that line in the file and in the file it rotated
+to, so a ref survives a rotation and the history's whole copy. A ref whose line is gone, or
+whose offset now holds another line, answers 404, as does an ACP message whose line both
+files start alike at that offset while its chunks go on differently. An ACP message whose chunks
+span a rotation reads on into the newer file, within 4 MiB of output read from its line on.
+Entries from the container runtime's own logs (an engine's, an egress proxy's) carry no ref:
+those lines have no file to read again.
+
+The runner also records each session's inputs and output beside the harness output:
+`operator-output/session.<step>.<n>.json` (mode 0600), where `n` numbers the step's sessions
+from 1, failovers included. It holds the session's route, the
+turn prompt as the harness got it, every instruction and settings file Leveret placed in its
+home and working directory with its text, the JSON Schema of its `leveret_submit_phase`, and,
+once accepted, what it submitted. The prompt is cut at 1,048,576 characters, each file at
+65,536 characters, and the schema and the submission at 524,288 characters. If the file would
+still pass 4 MiB minus 64 KiB in bytes, each of those limits halves until it fits, so the history can keep it whole. The history
+copies these records before the output files. `GET /api/reviews/<review ID>/sessions/<step>`
+(operator token only) answers a step's sessions, oldest first. These files hold reviewed-checkout
+content: they never reach stdout or a log, and they leave the host only to the operator. They
+are the dashboard's, apart from the audit trace: the trace's content policy
+(`LEVERET_TRACE_POLICY`) does not apply to them, and the history keeps them for `history.days`.
+A session is recorded once its harness is asked to open; the prompt is the turn's first, not the
+submission reminder a harness may send after it.
+
 Finished reviews outlast a restart or a blue/green handover. Each instance writes what it
 finishes under `$LEVERET_DATA/review-history` (directories 0700, files 0600):
 
@@ -680,7 +727,8 @@ finishes under `$LEVERET_DATA/review-history` (directories 0700, files 0600):
   other reads it, so two instances alive during a deploy never write one file.
 - `<review ID>/details.json`: its pipeline and containers.
 - `<review ID>/output/`: a copy of its harnesses' output files, each cut to its last 4 MiB
-  and the review to 64 MiB in all, with a marker line where a file was cut.
+  and the review to 64 MiB in all, with a marker line where a file was cut, and its
+  sessions' records, each kept whole or, past those bounds, not at all.
 
 The details page reads a finished review's transcripts from that copy. An instance lists what
 every instance kept, once each, and offers no retry for a review another instance ran.
