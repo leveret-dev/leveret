@@ -2,6 +2,7 @@ import { LENSES_SENTENCE, lensMarker, renderResolutions } from "./incremental.js
 import type { Finding, ScanResult } from "../findings.js";
 import type { PostWalkLeadAccounting } from "../runner/post-walk-leads.js";
 import type { GateRow } from "../runner/lenses.js";
+import { suggestionBlock, type Suggestion } from "../runner/suggest.js";
 import { majorChange, type ReviewScope } from "../review-scope.js";
 
 // Rendering the verify output + scan result into the published review: tier-grouped
@@ -26,6 +27,8 @@ export interface ReportItem {
   introduced?: GateRow["introduced"];
   kind?: GateRow["kind"];
   suggested_fix?: string;
+  /** A committable fix (#206): the comment covers its lines and offers it as a suggestion block. */
+  suggestion?: Suggestion;
   extra_real?: boolean | null;
   beyond_diff?: boolean | null;
 }
@@ -93,7 +96,7 @@ const SECTIONS: ReadonlyArray<readonly [Section, string, string]> = [
 const sectionOf = (r: ReportItem): Section | undefined =>
   r.kind === "test-gap" || r.kind === "docs" ? r.kind : r.introduced === "pre-existing" ? "pre-existing" : undefined;
 /** Posted inline: an actionable defect the change introduced, on the diff. Everything else lives in the summary. */
-const inline = (r: ReportItem) => !sectionOf(r) && r.scope !== "out-of-diff" && r.tier !== "nit";
+export const postsInline = (r: ReportItem) => !sectionOf(r) && r.scope !== "out-of-diff" && r.tier !== "nit";
 /** A list item with its evidence and fix as paragraphs of their own; one outside the diff says why it relates. */
 const summaryItem = (r: ReportItem) => [
   // blank lines keep headline, evidence and fix separate paragraphs of the list item
@@ -127,7 +130,7 @@ export function renderWalkthrough(
   const unsectioned = sorted.filter((r) => !sectionOf(r));
   const outOfDiff = unsectioned.filter((r) => r.scope === "out-of-diff");
   const nits = unsectioned.filter((r) => r.scope !== "out-of-diff" && r.tier === "nit");
-  const actionable = unsectioned.filter(inline);
+  const actionable = unsectioned.filter(postsInline);
   const outsideActionable = outOfDiff.filter((r) => r.tier !== "nit").length;
   const sectioned = SECTIONS.map(([section, heading]) => [heading, sorted.filter((r) => sectionOf(r) === section)] as const).filter(([, items]) => items.length > 0);
   const s: string[] = ["## 🐇 Leveret review", ""];
@@ -223,7 +226,9 @@ export function renderWalkthrough(
 
 export interface InlineComment {
   path: string;
+  /** The comment's last line, and its first when it spans several (a suggestion's range). */
   line: number;
+  start_line?: number;
   body: string;
 }
 
@@ -232,15 +237,18 @@ export interface InlineComment {
 export function renderInline(v: VerifyOutput): InlineComment[] {
   // findings on one line share one comment, each kept whole: GitHub threads are per line, and a reply answers them all
   const lines = new Map<string, ReportItem[]>();
-  for (const r of v.report.filter(inline).sort(byTier)) {
+  for (const r of v.report.filter(postsInline).sort(byTier)) {
     const key = `${r.file}\0${r.line}`;
     lines.set(key, [...lines.get(key) ?? [], r]);
   }
   return [...lines.values()].map((group) => {
     const lenses = [...new Set(group.flatMap((r) => lensesOf(r) ?? []))];
+    // one suggestion a comment: a block replaces the comment's lines, so only a finding alone on its line offers one
+    const suggestion = group.length === 1 ? group[0]!.suggestion : undefined;
     return {
       path: group[0]!.file,
-      line: group[0]!.line,
+      line: suggestion?.line ?? group[0]!.line,
+      ...(suggestion && suggestion.start_line < suggestion.line ? { start_line: suggestion.start_line } : {}),
       body: [
         // several findings open with their headlines: a later push reads a thread's start, and each must be in it
         ...(group.length > 1 ? [`**${group.length} findings on this line:**`, ...group.map((r) => `- ${LABEL[r.tier]} — ${r.title}`), "", "---", ""] : []),
@@ -251,6 +259,7 @@ export function renderInline(v: VerifyOutput): InlineComment[] {
             "",
             visibleEvidence(r.evidence),
             ...(r.suggested_fix ? ["", `**Suggested fix:** ${r.suggested_fix}`] : []),
+            ...(suggestion ? ["", suggestionBlock(suggestion)] : []),
             ...(own ? ["", ...lensList(own)] : []),
           ].join("\n");
         }).join("\n\n---\n\n"),

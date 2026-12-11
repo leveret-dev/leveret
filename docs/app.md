@@ -359,7 +359,16 @@ The pieces, top to bottom:
 - **The review.** Actionable in-diff defects the change introduced (critical, major,
   minor) become inline comments, most severe first, each headed by its tier (`🟠 **Major** — title`) and
   ending with the lenses that reported it (set by code from the findings' sources, not model prose) as a collapsed `Found by N lenses` block and a hidden
-  `<!-- leveret:lenses=… -->` marker that later pushes read. The summary comment (`## 🐇 Leveret review`) states the reviewed range and scope,
+  `<!-- leveret:lenses=… -->` marker that later pushes read. As the last step, an inline
+  finding alone on its line may get a committable fix: a session writes only the
+  replacement lines, and code posts them as a `suggestion` block on a comment spanning
+  those lines only when they replace at most thirty lines of the finding's own hunk at
+  the reviewed head, ending at its line (where a later push matches the thread), hold
+  complete code (no `...` placeholder) in an LF-terminated UTF-8 file, change
+  something, and leave the file parsing where a cheap syntax check exists (TypeScript
+  in process; JavaScript, Python and shell with parse-only checks).
+  A failed session costs only its suggestions; the coverage line counts the
+  suggestions and why the others were not posted. The summary comment (`## 🐇 Leveret review`) states the reviewed range and scope,
   counts the actionable findings by tier, out-of-diff ones included, without repeating
   them (it lists the in-diff ones, with evidence, only when GitHub rejects the inline
   comments), shows the previously raised ones, and collapses the
