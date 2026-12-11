@@ -74,7 +74,8 @@ async function collect(events: AsyncIterable<HarnessEvent>): Promise<HarnessEven
 
 const methods = (rec: Record_) => rec.messages.filter((m) => m.method).map((m) => m.method);
 const sent = (rec: Record_, method: string) => rec.messages.filter((m) => m.method === method).map((m) => m.params!);
-const ZERO = { input: 0, cachedInput: 0, cacheWrite: 0, output: 0, reasoning: 0 };
+// What a turn whose harness reported no counts carries.
+const UNREPORTED = { input: 0, cachedInput: 0, cacheWrite: 0, output: 0, reasoning: 0, unreported: true };
 const never = new AbortController().signal;
 const isAlive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
 
@@ -101,7 +102,7 @@ handlers["session/new"] = (m) => reply(m.id, { sessionId: "s-1", configOptions: 
   it("starts agy acp with its profile in the per-run home, leaves its system prompt alone even when it offers an append, and sets model and effort", async () => {
     const fake = fakeAgent(capabilities);
     const session = await new AntigravityHarness(fake.command).open({ ...open, env: { ...open.env, GEMINI_API_KEY: "g" } });
-    expect(await collect(session.runTurn("review this", never))).toEqual([{ type: "terminal", status: "completed", usage: ZERO }]);
+    expect(await collect(session.runTurn("review this", never))).toEqual([{ type: "terminal", status: "completed", usage: UNREPORTED }]);
     const rec = fake.record();
     expect(rec.argv).toEqual([
       "acp", "--gemini-dir", "/home/leveret/.gemini", "--app-data-dir", "antigravity-acp",
@@ -171,7 +172,7 @@ handlers["session/set_config_option"] = (m) => reply(m.id, { configOptions: m.pa
     const session = await new AntigravityHarness(fake.command).open(open);
     expect(await collect(session.runTurn("x", never))).toEqual([
       { type: "message", text },
-      { type: "terminal", status: "failed", error: "generating and executing: Error 400, Message: API key not valid.", usage: ZERO },
+      { type: "terminal", status: "failed", error: "generating and executing: Error 400, Message: API key not valid.", usage: UNREPORTED },
     ]);
     await session.close();
   });
@@ -182,7 +183,7 @@ handlers["session/set_config_option"] = (m) => reply(m.id, { configOptions: m.pa
     const session = await new AntigravityHarness(fake.command).open(open);
     expect(await collect(session.runTurn("x", never))).toEqual([
       { type: "message", text },
-      { type: "terminal", status: "failed", error: "Error 429, Status: RESOURCE_EXHAUSTED, Message: Quota exceeded.", rateLimited: true, usage: ZERO },
+      { type: "terminal", status: "failed", error: "Error 429, Status: RESOURCE_EXHAUSTED, Message: Quota exceeded.", rateLimited: true, usage: UNREPORTED },
     ]);
     await session.close();
 
@@ -197,10 +198,24 @@ handlers["session/set_config_option"] = (m) => reply(m.id, { configOptions: m.pa
     const fake = fakeAgent(`handlers["session/prompt"] = (m) => { notify({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: ${JSON.stringify(text)} } }); reply(m.id, { stopReason: "end_turn" }); };`);
     const session = await new AntigravityHarness(fake.command).open(open);
     try {
-      expect(await collect(session.runTurn("x", never))).toEqual([{ type: "message", text }, { type: "terminal", status: "completed", usage: ZERO }]);
+      expect(await collect(session.runTurn("x", never))).toEqual([{ type: "message", text }, { type: "terminal", status: "completed", usage: UNREPORTED }]);
     } finally {
       await session.close();
     }
+  });
+
+  it("reads the context window and the most context in use from ACP's usage_update, ignoring counts that are not whole", async () => {
+    const fake = fakeAgent(`handlers["session/prompt"] = (m) => {
+      notify({ sessionUpdate: "usage_update", used: 120000, size: 1000000 });
+      notify({ sessionUpdate: "usage_update", used: 200000.5, size: 1048576.5 });
+      notify({ sessionUpdate: "usage_update", used: 90000, size: 1000000 });
+      reply(m.id, { stopReason: "end_turn", usage: { inputTokens: 4, cachedReadTokens: 6, outputTokens: 2 } });
+    };`);
+    const session = await new AntigravityHarness(fake.command).open(open);
+    expect(await collect(session.runTurn("x", never))).toEqual([
+      { type: "terminal", status: "completed", usage: { input: 4, cachedInput: 6, cacheWrite: 0, output: 2, reasoning: 0, contextWindow: 1000000, peakContext: 120000 } },
+    ]);
+    await session.close();
   });
 
   it("reads usage from the prompt response, where inputTokens excludes the cached tokens", async () => {
@@ -325,9 +340,9 @@ handlers["session/cancel"] = () => reply(pending, { stopReason: "cancelled" });`
       events.push(event);
       if (event.type === "tool") abort.abort();
     }
-    expect(events).toEqual([{ type: "tool", name: "execute", status: "started" }, { type: "terminal", status: "interrupted", usage: ZERO }]);
+    expect(events).toEqual([{ type: "tool", name: "execute", status: "started" }, { type: "terminal", status: "interrupted", usage: UNREPORTED }]);
     expect(sent(fake.record(), "session/cancel")).toEqual([{ sessionId: "s-1" }]);
-    expect(await collect(session.runTurn("again", never))).toEqual([{ type: "terminal", status: "completed", usage: ZERO }]);
+    expect(await collect(session.runTurn("again", never))).toEqual([{ type: "terminal", status: "completed", usage: UNREPORTED }]);
     await session.close();
   });
 
@@ -340,7 +355,7 @@ handlers["session/cancel"] = () => reply(pending, { stopReason: "cancelled" });`
       events.push(event);
       if (event.type === "tool") abort.abort();
     }
-    expect(events.at(-1)).toEqual({ type: "terminal", status: "interrupted", usage: ZERO });
+    expect(events.at(-1)).toEqual({ type: "terminal", status: "interrupted", usage: UNREPORTED });
     expect(isAlive(fake.record().pid)).toBe(false);
     expect((await collect(session.runTurn("x", never))).at(-1)).toMatchObject({ type: "terminal", status: "failed" });
     await session.close();
@@ -353,7 +368,7 @@ handlers["session/cancel"] = () => reply(pending, { stopReason: "cancelled" });`
     abort.abort();
     const session = await new AntigravityHarness(fake.command, 100).open(open);
     try {
-      expect(await collect(session.runTurn("x", abort.signal))).toEqual([{ type: "terminal", status: "interrupted", usage: ZERO }]);
+      expect(await collect(session.runTurn("x", abort.signal))).toEqual([{ type: "terminal", status: "interrupted", usage: UNREPORTED }]);
       expect(() => fake.record()).toThrow(/ENOENT/);
     } finally {
       await session.close();
@@ -387,7 +402,7 @@ handlers["session/cancel"] = () => reply(pending, { stopReason: "cancelled" });`
     const events = await collect(session.runTurn("x", never)).finally(() => session.close());
     expect(events.slice(0, -1)).toEqual([{ type: "tool", name: "execute", status: "started" }]);
     const terminal = events.at(-1) as { type: string; status: string; error: string; usage: unknown };
-    expect(terminal).toMatchObject({ type: "terminal", status: "failed", usage: ZERO });
+    expect(terminal).toMatchObject({ type: "terminal", status: "failed", usage: UNREPORTED });
     expect(terminal.error.startsWith(`session/prompt: ${fake.command} exited with code 3\n`)).toBe(true);
     expect(terminal.error.endsWith("panic at the end")).toBe(true);
     expect(terminal.error.length).toBeLessThan(2_200);
@@ -404,13 +419,13 @@ handlers["session/cancel"] = () => reply(pending, { stopReason: "cancelled" });`
     };
     const auth = fakeAgent(`handlers.authenticate = (m) => fail(m.id, "Authentication required");`);
     expect(await turn(new AntigravityHarness(auth.command))).toEqual([
-      { type: "terminal", status: "failed", error: "authenticate: Authentication required", usage: ZERO },
+      { type: "terminal", status: "failed", error: "authenticate: Authentication required", usage: UNREPORTED },
     ]);
     expect(methods(auth.record())).toEqual(["initialize", "authenticate"]);
 
     const refused = fakeAgent(`handlers["session/prompt"] = (m) => reply(m.id, { stopReason: "refusal" });`);
     expect(await turn(new AntigravityHarness(refused.command))).toEqual([
-      { type: "terminal", status: "failed", error: "the agent stopped with refusal", usage: ZERO },
+      { type: "terminal", status: "failed", error: "the agent stopped with refusal", usage: UNREPORTED },
     ]);
 
     const missing = await turn(new AntigravityHarness(join(dir, "no-such-agy")));

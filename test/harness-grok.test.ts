@@ -18,7 +18,8 @@ const open: HarnessOpenOptions = {
   mcp: { command: "/usr/bin/node", args: ["/opt/leveret/mcp-stdio.js"], env: { LEVERET_MCP_SOCKET: "/run/leveret/mcp.sock", LEVERET_MCP_TOKEN: TOKEN } },
   env: { PATH: "/usr/bin:/bin", XAI_API_KEY: "k" },
 };
-const ZERO = { input: 0, cachedInput: 0, cacheWrite: 0, output: 0, reasoning: 0 };
+// What a turn whose harness reported no counts carries.
+const UNREPORTED = { input: 0, cachedInput: 0, cacheWrite: 0, output: 0, reasoning: 0, unreported: true };
 const never = new AbortController().signal;
 
 let scripts = 0;
@@ -94,7 +95,7 @@ describe("GrokHarness", () => {
 
   it("maps assistant messages, tool calls (MCP calls by server and tool) and the result's usage, whose inputTokens excludes the cache", async () => {
     const fake = fakeGrok(`
-out({ type: "system", subtype: "init", permissionMode: "default" });
+out({ type: "system", subtype: "init", permissionMode: "default", model: "grok-4.7" });
 out({ type: "user", message: { role: "user", content: [{ type: "text", text: "x" }] } });
 out({ type: "thinking", subtype: "delta", text: "hmm" });
 out({ type: "assistant", message: { role: "assistant", content: [{ type: "text", text: "Look" }, { type: "text", text: "ing." }] } });
@@ -119,7 +120,7 @@ ${result}`);
       { type: "tool", name: "shell", status: "started" },
       { type: "tool", name: "shell", status: "failed" },
       { type: "message", text: "Done." },
-      { type: "terminal", status: "completed", usage: { input: 300, cachedInput: 600, cacheWrite: 100, output: 50, reasoning: 20 } },
+      { type: "terminal", status: "completed", usage: { input: 300, cachedInput: 600, cacheWrite: 100, output: 50, reasoning: 20, reportedModel: "grok-4.7" } },
     ]);
   });
 
@@ -140,6 +141,30 @@ ${result}`);
     expect(fake.record()).toMatchObject({ argv: expect.arrayContaining(["--session-id"]), stdin: "x" });
   });
 
+  it("keeps the first run's counts as reported when the reminder run reports none", async () => {
+    const reminder = { flag: join(dir, "q.submitted"), prompt: "call the submission tool" };
+    const fake = fakeGrok(`if (stdin === "call the submission tool") process.exit(1);\n${result}`);
+    const [terminal] = await collect((await new GrokHarness(fake.command).open({ ...open, reminder })).runTurn("x", never));
+    expect(terminal).toMatchObject({ type: "terminal", status: "failed", usage: { input: 300, cachedInput: 600, cacheWrite: 100, output: 50, reasoning: 20 } });
+    expect((terminal as { usage: { unreported?: true } }).usage.unreported).toBeUndefined();
+  });
+
+  it("keeps the first run's model when the reminder run names its own but reports no counts", async () => {
+    const reminder = { flag: join(dir, "m.submitted"), prompt: "call the submission tool" };
+    const fake = fakeGrok(`if (stdin === "call the submission tool") { out({ type: "system", subtype: "init", model: "grok-4.6" }); process.exit(1); }\nout({ type: "system", subtype: "init", model: "grok-4.7" });\n${result}`);
+    const [terminal] = await collect((await new GrokHarness(fake.command).open({ ...open, reminder })).runTurn("x", never));
+    expect(terminal).toMatchObject({ usage: { input: 300, reportedModel: "grok-4.7" } });
+  });
+
+  it("reports a result without a usage object as unreported, completed when it succeeded", async () => {
+    const fake = fakeGrok(`out({ type: "result", subtype: "error", is_error: true, errors: ["boom"] });`);
+    const [terminal] = await collect((await new GrokHarness(fake.command).open(open)).runTurn("x", never));
+    expect(terminal).toMatchObject({ type: "terminal", status: "failed", usage: { unreported: true } });
+    const ok = fakeGrok(`out({ type: "result", subtype: "success", is_error: false, result: "done" });`);
+    const [done] = await collect((await new GrokHarness(ok.command).open(open)).runTurn("x", never));
+    expect(done).toMatchObject({ type: "terminal", status: "completed", usage: { unreported: true } });
+  });
+
   it("does not resume a failed turn", async () => {
     const failed = fakeGrok("process.exit(3);");
     const events = await collect((await new GrokHarness(failed.command).open({ ...open, reminder: { flag: join(dir, "never"), prompt: "remind" } })).runTurn("x", never));
@@ -155,7 +180,7 @@ ${result}`);
 
     const crashed = fakeGrok(`process.stderr.write("x".repeat(5000) + "Error: Couldn't create session"); process.exitCode = 1;`);
     const [terminal] = await collect((await new GrokHarness(crashed.command).open(open)).runTurn("x", never));
-    expect(terminal).toMatchObject({ type: "terminal", status: "failed", usage: ZERO });
+    expect(terminal).toMatchObject({ type: "terminal", status: "failed", usage: UNREPORTED });
     const error = (terminal as { error: string }).error;
     expect(error.startsWith("grok exited with code 1\n")).toBe(true);
     expect(error.endsWith("Couldn't create session")).toBe(true);
@@ -163,21 +188,21 @@ ${result}`);
 
     const silent = fakeGrok("");
     expect(await collect((await new GrokHarness(silent.command).open(open)).runTurn("x", never))).toEqual([
-      { type: "terminal", status: "failed", error: "Grok ended without a result", usage: ZERO },
+      { type: "terminal", status: "failed", error: "Grok ended without a result", usage: UNREPORTED },
     ]);
   });
 
   it("marks API rate-limit failures as rateLimited", async () => {
     const fake = fakeGrok(`out({ type: "result", subtype: "error", is_error: true, errors: ["429 Too Many Requests"], usage: {} });`);
     expect(await collect((await new GrokHarness(fake.command).open(open)).runTurn("x", never))).toEqual([
-      { type: "terminal", status: "failed", error: "429 Too Many Requests", rateLimited: true, usage: ZERO },
+      { type: "terminal", status: "failed", error: "429 Too Many Requests", rateLimited: true, usage: { input: 0, cachedInput: 0, cacheWrite: 0, output: 0, reasoning: 0 } },
     ]);
   });
 
   it("reports a run that exits 0 without a result line as failed, with Grok's reason from stderr", async () => {
     const fake = fakeGrok(`process.stderr.write("permission required: GitHub__get_me was not run, as a headless run cannot ask for approval\\n");`);
     expect(await collect((await new GrokHarness(fake.command).open(open)).runTurn("x", never))).toEqual([
-      { type: "terminal", status: "failed", error: "Grok ended without a result\npermission required: GitHub__get_me was not run, as a headless run cannot ask for approval", usage: ZERO },
+      { type: "terminal", status: "failed", error: "Grok ended without a result\npermission required: GitHub__get_me was not run, as a headless run cannot ask for approval", usage: UNREPORTED },
     ]);
   });
 
@@ -186,7 +211,7 @@ ${result}`);
     writeFileSync(command, `#!${process.execPath}\nprocess.exit(0);\n`);
     chmodSync(command, 0o755);
     const events = await collect((await new GrokHarness(command).open(open)).runTurn("x".repeat(8 * 1024 * 1024), never));
-    expect(events).toEqual([{ type: "terminal", status: "failed", error: "Grok ended without a result", usage: ZERO }]);
+    expect(events).toEqual([{ type: "terminal", status: "failed", error: "Grok ended without a result", usage: UNREPORTED }]);
   });
 
   it("reports a missing binary as failed", async () => {
@@ -207,14 +232,14 @@ setInterval(() => {}, 1000);`;
       events.push(event);
       if (event.type === "tool") signal.abort();
     }
-    expect(events).toEqual([{ type: "tool", name: "shell", status: "started" }, { type: "terminal", status: "interrupted", usage: ZERO }]);
+    expect(events).toEqual([{ type: "tool", name: "shell", status: "started" }, { type: "terminal", status: "interrupted", usage: UNREPORTED }]);
     expect(isAlive(fake.record().pid)).toBe(false);
   });
 
   it("never lets an already-aborted turn run, and leaves no abort listener behind", async () => {
     // A child that would finish on its own: unless it is stopped, the turn would complete.
     const fake = fakeGrok(`setTimeout(() => { ${result} }, 1000);`);
-    expect(await collect((await new GrokHarness(fake.command, 100).open(open)).runTurn("x", AbortSignal.abort()))).toEqual([{ type: "terminal", status: "interrupted", usage: ZERO }]);
+    expect(await collect((await new GrokHarness(fake.command, 100).open(open)).runTurn("x", AbortSignal.abort()))).toEqual([{ type: "terminal", status: "interrupted", usage: UNREPORTED }]);
 
     const done = fakeGrok(result);
     const controller = new AbortController();

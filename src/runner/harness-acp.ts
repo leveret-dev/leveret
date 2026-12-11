@@ -2,7 +2,7 @@ import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import { realpathSync } from "node:fs";
 import { posix } from "node:path";
 import { createInterface } from "node:readline";
-import { appendTail, exitMessage, graceKill, isRateLimitError, localLauncher, ZERO_USAGE, type Harness, type HarnessEvent, type HarnessOpenOptions, type HarnessSession, type ProcessLauncher, type Usage } from "./harness.js";
+import { appendTail, exitMessage, graceKill, isRateLimitError, localLauncher, UNREPORTED_USAGE, type Harness, type HarnessEvent, type HarnessOpenOptions, type HarnessSession, type ProcessLauncher, type Usage } from "./harness.js";
 
 /** The name Leveret's MCP server gets in `session/new`; tool calls on it are pre-approved. */
 export const ACP_MCP_SERVER = "leveret";
@@ -169,6 +169,9 @@ interface Turn {
   error?: string;
   /** Tool names by call id: updates often leave out the kind and input. */
   started: Map<string, string>;
+  /** ACP's `usage_update`: the session's context window and the most context it reported in use. */
+  contextWindow?: number;
+  peakContext?: number;
 }
 
 /**
@@ -216,6 +219,11 @@ export class AcpHarness implements Harness {
         case "agent_message_chunk": {
           const content = record(update.content);
           if (content.type === "text" && typeof content.text === "string") current.text += content.text;
+          break;
+        }
+        case "usage_update": {
+          if (Number.isSafeInteger(update.size) && Number(update.size) > 0) current.contextWindow = Number(update.size);
+          if (Number.isSafeInteger(update.used) && Number(update.used) > (current.peakContext ?? 0)) current.peakContext = Number(update.used);
           break;
         }
         case "tool_call":
@@ -322,7 +330,11 @@ export class AcpHarness implements Harness {
         if (turn === current) turn = undefined;
       }
       flushText(current);
-      const usage = responseUsage ?? { ...ZERO_USAGE };
+      const usage: Usage = {
+        ...responseUsage ?? UNREPORTED_USAGE,
+        ...(current.contextWindow ? { contextWindow: current.contextWindow } : {}),
+        ...(current.peakContext ? { peakContext: current.peakContext } : {}),
+      };
       const providerError = [current.error, error?.message].filter(Boolean).join("\n");
       // Structured turnError is authoritative; transport/exit errors still fall back to stderr.
       const rateLimited = current.error

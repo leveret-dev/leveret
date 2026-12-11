@@ -131,6 +131,24 @@ describe("a review's details", () => {
     }
   });
 
+  it("prices the details at the price table it is given when they are asked for", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "leveret-activity-"));
+    try {
+      let table = { "gpt-6.2-sol": { input: 1, cacheRead: 0, cacheWrite: 0, output: 0 } };
+      const activity = new ReviewActivity(undefined, () => table);
+      const run = activity.start(pr);
+      run.trackProgress(await writeProgress(dir, {
+        phases: [], containers: [], plan: ["review"], stages: {},
+        steps: [{ id: "review", stage: "review", label: "review", state: "done", usage: [{ harness: "codex", models: [{ model: "gpt-6.2-sol", input: 1_000_000, cacheRead: 0, cacheWrite: 0, output: 0 }] }] }],
+      }));
+      expect((await activity.details(run.id))!.totals!.cost).toEqual({ min: 1, max: 1 });
+      table = { "gpt-6.2-sol": { input: 2, cacheRead: 0, cacheWrite: 0, output: 0 } };
+      expect((await activity.details(run.id))!.totals!.cost).toEqual({ min: 2, max: 2 });
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it("ends the preparation of a skipped review as done, with why", async () => {
     const activity = new ReviewActivity();
     const run = activity.start(pr);
@@ -237,9 +255,8 @@ describe("review history", () => {
       expect(await activity.sessions(run.id, "select")).toEqual({ sessions: [session] });
       run.finish("succeeded");
       expect(await activity.sessions(run.id, "select")).toEqual({ sessions: [session] });
-      days = 0;
-      // past the review's finish by at least a millisecond: the cutoff is strict
-      await new Promise((resolve) => setTimeout(resolve, 2));
+      // a retention that ends before the review did: one of 0 days can end in the millisecond it finished
+      days = -1;
       expect(await activity.sessions(run.id, "select")).toBeUndefined();
     } finally {
       await rm(dir, { recursive: true, force: true });

@@ -1,18 +1,41 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 
-/** Token usage of one turn. `input` excludes `cachedInput` and `cacheWrite`, as the Anthropic API counts it. */
-export interface Usage {
+/** Token counts. `input` excludes `cachedInput` and `cacheWrite`, as the Anthropic API counts it. */
+export interface Counts {
   input: number;
   cachedInput: number;
   cacheWrite?: number;
   output: number;
   reasoning?: number;
 }
+/** One model's counts within a turn, with the context window it ran with and the largest prompt one of its calls sent. */
+export interface ModelUsage extends Counts { model: string; contextWindow?: number; peakContext?: number }
+/**
+ * Token usage of one turn, and what the harness reports beyond the counts; each of those is absent when the harness
+ * does not report it.
+ */
+export interface Usage extends Counts {
+  /** The model that served the turn, as the harness names it: the ledger's `model` stays the route's. */
+  reportedModel?: string;
+  /** The harness ended the turn without reporting its counts, which then read zero. */
+  unreported?: true;
+  /** The counts per model, when the harness splits them (Claude Code's subagents and internal calls). */
+  models?: ModelUsage[];
+  contextWindow?: number;
+  /** The largest prompt (input, cache read and cache write) a single model call sent: it decides a long-context price. */
+  peakContext?: number;
+  /** The context size before each compaction. */
+  compactions?: number[];
+  /** The share of the account's weekly quota used, from 0 to 1, as the turn first and last reported it. */
+  weeklyQuota?: { start: number; end: number };
+}
 
 export const ZERO_USAGE: Readonly<Usage> = { input: 0, cachedInput: 0, cacheWrite: 0, output: 0, reasoning: 0 };
+/** A turn's usage when its harness reported none. */
+export const UNREPORTED_USAGE: Readonly<Usage> = { ...ZERO_USAGE, unreported: true };
 
-/** Sums two usages, counting an absent cache-write or reasoning count as zero. */
-export function addUsage(a: Usage, b: Usage): Usage {
+/** Sums two usages' counts, counting an absent cache-write or reasoning count as zero. */
+export function addUsage(a: Counts, b: Counts): Counts {
   return {
     input: a.input + b.input,
     cachedInput: a.cachedInput + b.cachedInput,

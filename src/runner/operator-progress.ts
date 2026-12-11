@@ -34,7 +34,48 @@ export interface ContainerLifetime { startedAt?: string; finishedAt?: string; ro
 
 /** Counts into and out of a stage or step: findings, causes, lenses. */
 export interface Counts { in?: number; out?: number }
-export interface Tokens { input: number; cachedInput: number; output: number }
+/**
+ * One model's tokens in a session: input excludes the cache reads and writes, output includes the reasoning. The context
+ * window it ran with and the largest prompt one call sent are unset when the harness does not report them.
+ */
+export interface ModelTokens { model: string; input: number; cacheRead: number; cacheWrite: number; output: number; reasoning?: number; contextWindow?: number; peakContext?: number }
+/**
+ * One session's usage: its harness and account, its tokens per model, the context size before each compaction and the
+ * share of its account's weekly quota (0 to 1) as it first and last reported it; each unset when the harness does not
+ * report it.
+ */
+/** One session's usage; `unreported` when its harness reported no counts, which then read zero. */
+export interface SessionUsage { harness: string; account?: string; models: ModelTokens[]; unreported?: true; compactions?: number[]; weeklyQuota?: { start: number; end: number } }
+/** At most this many sessions a step's usage lists, models a session and compactions a session. */
+export const MAX_USAGE_SESSIONS = 100;
+export const MAX_MODELS = 10;
+export const MAX_COMPACTIONS = 100;
+/** A token count the App reads: a whole number from 0 to 10^12. */
+const isCount = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) >= 0 && (value as number) <= 1e12;
+const isShare = (value: unknown): value is number => typeof value === "number" && value >= 0 && value <= 1;
+/**
+ * Within what the App reads, whatever a harness reported: a snapshot the App cannot parse loses every step. A count
+ * that is not one leaves its session unreported; an optional figure that is not one is dropped.
+ */
+const boundUsage = (usage: readonly SessionUsage[]): SessionUsage[] => usage.slice(-MAX_USAGE_SESSIONS).map((session) => {
+  const models = session.models.slice(0, MAX_MODELS);
+  const counted = models.every((item) => isCount(item.input) && isCount(item.cacheRead) && isCount(item.cacheWrite) && isCount(item.output));
+  const quota = session.weeklyQuota;
+  return {
+    harness: String(session.harness).slice(0, 40),
+    ...(session.account === undefined ? {} : { account: String(session.account).slice(0, 160) }),
+    models: models.map((item) => ({
+      model: String(item.model).slice(0, 160),
+      ...(counted ? { input: item.input, cacheRead: item.cacheRead, cacheWrite: item.cacheWrite, output: item.output } : { input: 0, cacheRead: 0, cacheWrite: 0, output: 0 }),
+      ...(counted && isCount(item.reasoning) ? { reasoning: item.reasoning } : {}),
+      ...(isCount(item.contextWindow) ? { contextWindow: item.contextWindow } : {}),
+      ...(isCount(item.peakContext) ? { peakContext: item.peakContext } : {}),
+    })),
+    ...(session.unreported || !counted ? { unreported: true as const } : {}),
+    ...(session.compactions ? { compactions: session.compactions.filter(isCount).slice(0, MAX_COMPACTIONS) } : {}),
+    ...(quota && isShare(quota.start) && isShare(quota.end) ? { weeklyQuota: { start: quota.start, end: quota.end } } : {}),
+  };
+});
 
 /** The model a session ran on: its harness, its model (unset: the harness's default), the effort asked for and the one it ran at. */
 export interface Route { harness: string; model?: string; effort?: string; effectiveEffort?: string }
@@ -80,7 +121,8 @@ export interface Step {
   startedAt?: string;
   finishedAt?: string;
   durationMs?: number;
-  tokens?: Tokens;
+  /** Each session's usage, once it ended. */
+  usage?: SessionUsage[];
   counts?: Counts;
   /** A short reason the host wrote: why a lens was skipped, why a stage did not run. */
   note?: string;
@@ -183,7 +225,7 @@ export function phaseStep(phase: string): Pick<Step, "stage" | "label" | "parent
  * selection session gave it (bounded model output, rendered as text).
  */
 export function operatorProgress(path: string | undefined) {
-  let tokensOf: (phase: string) => Tokens | undefined = () => undefined;
+  let usageOf: (phase: string) => SessionUsage[] = () => [];
   const phases = new Map<string, number>();
   // every container the review started, with when it was first and last seen live: the runtime forgets a removed one
   const seen = new Map<string, ContainerLifetime>();
@@ -206,6 +248,12 @@ export function operatorProgress(path: string | undefined) {
       const live = new Set(containers);
       for (const name of containers) see(name);
       for (const [name, lifetime] of seen) if (!lifetime.finishedAt && !live.has(name)) lifetime.finishedAt = now();
+      // a running phase's ended attempts count before the phase ends: a retry can run long
+      for (const [id, current] of steps) {
+        if (current.state !== "running") continue;
+        const usage = usageOf(id);
+        if (usage.length) current.usage = boundUsage(usage);
+      }
       const tmp = `${path}.tmp`;
       writeFileSync(tmp, JSON.stringify({ phases: [...phases.keys()], containers, seen: [...seen].map(([name, lifetime]) => ({ name, ...lifetime })), plan, stages, steps: [...steps.values()] }), { mode: 0o600 });
       renameSync(tmp, path);
@@ -233,12 +281,12 @@ export function operatorProgress(path: string | undefined) {
     current.state = state;
     current.finishedAt = now();
     current.durationMs = (current.durationMs ?? 0) + Math.round(performance.now() - started);
-    const tokens = tokensOf(id);
-    if (tokens) current.tokens = tokens;
+    const usage = usageOf(id);
+    if (usage.length) current.usage = boundUsage(usage);
   };
   return {
-    /** Where a finished phase's tokens come from: the review's usage ledger. */
-    tokens(source: (phase: string) => Tokens | undefined): void { tokensOf = source; },
+    /** Where a finished phase's usage comes from: the review's usage ledger. */
+    usage(source: (phase: string) => SessionUsage[]): void { usageOf = source; },
     /** The runner's stages for this review, in order; each is pending until a step or report moves it. */
     plan(next: Stage[]): void { plan = next; flush(); },
     /** Reports on a whole stage: its counts, a note, or a state its steps cannot show (skipped, or done with no session). */

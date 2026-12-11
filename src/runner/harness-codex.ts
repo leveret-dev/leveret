@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { join, posix } from "node:path";
 import { HARNESS_SETTINGS_DIR, harnessTelemetry } from "./harness-env.js";
 import { createInterface } from "node:readline";
-import { appendTail, exitMessage, graceKill, isRateLimitError, localLauncher, STOP_HOOK, stopHookEnv, toml, ZERO_USAGE, type Harness, type HarnessEvent, type HarnessOpenOptions, type HarnessSession, type ProcessLauncher, type Usage } from "./harness.js";
+import { appendTail, exitMessage, graceKill, isRateLimitError, localLauncher, STOP_HOOK, stopHookEnv, toml, UNREPORTED_USAGE, type Harness, type HarnessEvent, type HarnessOpenOptions, type HarnessSession, type ProcessLauncher, type Usage } from "./harness.js";
 
 
 /**
@@ -216,7 +216,7 @@ export class CodexHarness implements Harness {
           running.delete(kill);
         }
 
-        const turnUsage = usage ?? { ...ZERO_USAGE };
+        const turnUsage = usage ?? { ...UNREPORTED_USAGE };
         const providerError = errors.join("\n");
         const rateLimited = providerError ? isRateLimitError(providerError) : isRateLimitError(stderr);
         if (stopped && !rateLimited) {

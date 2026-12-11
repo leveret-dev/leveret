@@ -13,7 +13,7 @@ import { SPECIALIZED_LEG_DEFINITIONS } from "../src/runner/discovery-legs.js";
 import { LENS_NAMES, LENS_SET } from "../src/runner/lenses.js";
 import { onePool, type Account, type LoadedRouting, type RoutedPhase, type RoutePool } from "../src/runner/experiment.js";
 import { accountVariables, LIMIT_COOLDOWN_MS, memberId, PoolSelector, reviewPools, type PoolData } from "../src/runner/pools.js";
-import { HarnessPool, loginFile, main, runPhase, SUBMISSION_REMINDER, type HarnessId, runReview, usageSummary, type HarnessRuntime, type PhaseUsage, type RunPhaseOptions, type ToolMetric } from "../src/runner/runner.js";
+import { HarnessPool, loginFile, main, runPhase, SUBMISSION_REMINDER, type HarnessId, runReview, sessionUsage, usageSummary, type HarnessRuntime, type PhaseUsage, type RunPhaseOptions, type ToolMetric } from "../src/runner/runner.js";
 import { EGRESS_PROXY_ENV, type Container, type startContainer } from "../src/runner/container.js";
 import { localLauncher, type Harness, type ProcessLauncher, type Usage } from "../src/runner/harness.js";
 import { operatorPhase } from "../src/runner/operator-progress.js";
@@ -897,6 +897,22 @@ for (let i = 0; i < 200; i++) selector.take({ strategy: "round-robin", routes: [
       total: { input: 3, cachedInput: 16, cacheWrite: 0, output: 6, reasoning: 3 },
     });
   });
+
+  it("maps an attempt to the dashboard's session usage: per model when the harness splits them, else on its route's model", () => {
+    const base: PhaseUsage = { phase: "a", attempt: 1, harness: "codex", model: "gpt-6.2-sol", effort: "low", effectiveEffort: "low", status: "completed", strategy: "failover", member: 0, input: 1, cachedInput: 2, cacheWrite: 3, output: 4, reasoning: 0 };
+    expect(sessionUsage(base)).toEqual({ harness: "codex", models: [{ model: "gpt-6.2-sol", input: 1, cacheRead: 2, cacheWrite: 3, output: 4 }] });
+    expect(sessionUsage({ ...base, model: "harness default (grok)", harness: "grok", reportedModel: "grok-4.7" }).models[0]!.model).toBe("grok-4.7");
+    expect(sessionUsage({ ...base, input: 0, cachedInput: 0, cacheWrite: 0, output: 0, unreported: true })).toEqual({
+      harness: "codex", unreported: true, models: [{ model: "gpt-6.2-sol", input: 0, cacheRead: 0, cacheWrite: 0, output: 0 }],
+    });
+    expect(sessionUsage({
+      ...base, harness: "claude", account: "max", model: "claude-opus-5-5", reasoning: 7, compactions: [500000], weeklyQuota: { start: 0.1, end: 0.2 },
+      models: [{ model: "claude-opus-5-5", input: 1, cachedInput: 2, cacheWrite: 3, output: 4, reasoning: 7, contextWindow: 1000000, peakContext: 400000 }],
+    })).toEqual({
+      harness: "claude", account: "max", compactions: [500000], weeklyQuota: { start: 0.1, end: 0.2 },
+      models: [{ model: "claude-opus-5-5", input: 1, cacheRead: 2, cacheWrite: 3, output: 4, reasoning: 7, contextWindow: 1000000, peakContext: 400000 }],
+    });
+  });
 });
 
 describe("runner main", () => {
@@ -1407,15 +1423,27 @@ describe("runReview with a scripted harness", () => {
   it("publishes its pipeline for the operator dashboard: the plan, each phase's step and the container that served it", async () => {
     const { repo, base } = fixtureRepo();
     const progressFile = join(scratch("leveret-runner-progress-"), "operator-progress.json");
+    let output = "";
     await runReview({
       runtimeDir: scratch("leveret-runner-runtime-"),
       env: { PATH: process.env.PATH, LEVERET_REPO: repo, LEVERET_BASE: base, CODEX_API_KEY: "test-key", LEVERET_OPERATOR_PROGRESS: progressFile },
       argv: ["--effort", "low"],
-      factory: () => scripted(reviewer),
+      factory: () => scripted(reviewer, {
+        input: 1, cachedInput: 2, cacheWrite: 0, output: 3, reportedModel: "gpt-6.2-sol", contextWindow: 400000, weeklyQuota: { start: 0.1, end: 0.2 },
+        models: [{ model: "gpt-6.2-sol", input: 1, cachedInput: 2, cacheWrite: 0, output: 3 }],
+      }),
       container: fakeReviewContainer().container,
-      write: () => {},
+      write: (text) => { output += text; },
     });
     const published = JSON.parse(readFileSync(progressFile, "utf8"));
+    // the dashboard gets what the harness reported; the run output keeps each attempt's counts only
+    expect(published.steps[0].usage).toEqual([{ harness: "codex", weeklyQuota: { start: 0.1, end: 0.2 }, models: [{ model: "gpt-6.2-sol", input: 1, cacheRead: 2, cacheWrite: 0, output: 3 }] }]);
+    const attempts = JSON.parse(output).run_configuration.usage.attempts;
+    expect(attempts.length).toBeGreaterThan(0);
+    for (const attempt of attempts) {
+      expect(attempt).toMatchObject({ input: 1, output: 3 });
+      for (const key of ["reportedModel", "unreported", "models", "contextWindow", "peakContext", "compactions", "weeklyQuota"]) expect(attempt).not.toHaveProperty(key);
+    }
     expect(published.plan).toEqual(["review", "verify"]);
     expect(published.steps).toMatchObject([
       { id: "review", stage: "review", state: "done", containers: ["fake-1"] },

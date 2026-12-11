@@ -671,11 +671,30 @@ export function operatorStyles(): string {
   }
   .details-meta-row {
     display: flex;
+    flex-direction: column;
+    gap: .5rem;
+    font-size: .83rem;
+    color: var(--text-muted);
+  }
+  .details-meta-primary {
+    display: flex;
     align-items: center;
     gap: 1.1rem;
     flex-wrap: wrap;
-    font-size: .83rem;
-    color: var(--text-muted);
+  }
+  .details-usage-strip {
+    display: flex;
+    flex-direction: column;
+    gap: .35rem;
+    padding-top: .5rem;
+    border-top: 1px solid var(--border);
+    font-size: .8rem;
+  }
+  .details-usage-row {
+    display: flex;
+    align-items: center;
+    gap: .35rem 1rem;
+    flex-wrap: wrap;
   }
   .details-meta-row strong { color: var(--text); font-weight: 600; }
   .poll-badge {
@@ -971,6 +990,11 @@ export function operatorStyles(): string {
     border: 1px solid var(--border);
     font-size: .69rem;
     color: var(--text-muted);
+  }
+  .node-pill-cost {
+    color: var(--text);
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
   }
   .graph-node-note {
     font-size: .72rem;
@@ -1747,6 +1771,63 @@ export function operatorStyles(): string {
     flex-wrap: wrap;
   }
 
+  /* Usage & cost cards inside inspector */
+  .usage-section { gap: .55rem; }
+  .usage-card {
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    background: var(--surface-2);
+    padding: .55rem .7rem;
+    display: flex;
+    flex-direction: column;
+    gap: .45rem;
+  }
+  .usage-card-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: .45rem;
+    flex-wrap: wrap;
+  }
+  .usage-card-title {
+    font-size: .78rem;
+    font-weight: 650;
+    color: var(--text);
+  }
+  .usage-card table.facts {
+    font-size: .79rem;
+  }
+  .usage-card table.facts th {
+    width: 7.8rem;
+    padding-top: .22rem;
+    padding-bottom: .22rem;
+  }
+  .usage-card table.facts td {
+    padding-top: .22rem;
+    padding-bottom: .22rem;
+  }
+  .usage-model {
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    background: var(--surface);
+    padding: .48rem .6rem;
+    display: flex;
+    flex-direction: column;
+    gap: .3rem;
+  }
+  .usage-model-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: .45rem;
+    flex-wrap: wrap;
+  }
+  .usage-model-name {
+    font-weight: 650;
+    color: var(--text);
+    word-break: break-all;
+  }
+
   .tr-entry[data-kind="status"] {
     background: transparent;
     color: var(--text-muted);
@@ -1857,6 +1938,8 @@ export function operatorStyles(): string {
     .stage-col.is-single { width: 168px; }
     .outcome-cell { justify-content: flex-end; text-align: right; }
     .transcript { max-height: 360px; }
+    .details-usage-row { gap: .28rem .75rem; }
+    .usage-card table.facts th { width: 6.8rem; }
   }
 
   /* Below 600px, the mark alone carries the brand in the header (matching Andaru), leaving room for controls. */
