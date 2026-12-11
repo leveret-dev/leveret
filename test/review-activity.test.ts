@@ -8,6 +8,11 @@ import { OUTPUT_FILE_BYTES, ReviewHistory } from "../src/app/review-history.js";
 import { operatorOutputDir, sessionFile } from "../src/runner/operator-progress.js";
 
 const pr = { repo: "owner/repo", pr: 7, headSha: "a".repeat(40), action: "opened" };
+const writeProgress = async (dir: string, progress: object) => {
+  const path = join(dir, "operator-progress.json");
+  await writeFile(path, JSON.stringify(progress));
+  return path;
+};
 
 describe("operator review activity", () => {
   it("publishes metadata and permits cancellation until publication starts", async () => {
@@ -84,11 +89,6 @@ describe("operator review activity", () => {
 });
 
 describe("a review's details", () => {
-  const writeProgress = async (dir: string, progress: object) => {
-    const path = join(dir, "operator-progress.json");
-    await writeFile(path, JSON.stringify(progress));
-    return path;
-  };
 
   it("keeps every container and the pipeline of a review nobody watched while it ran", async () => {
     const dir = await mkdtemp(join(tmpdir(), "leveret-activity-"));
@@ -214,6 +214,59 @@ describe("review history", () => {
       expect((await stat(history)).mode & 0o777).toBe(0o700);
       expect((await stat(join(history, run.id, "details.json"))).mode & 0o777).toBe(0o600);
       expect((await stat(join(history, run.id, "output", "leveret-0123456789ab.claude.log"))).mode & 0o777).toBe(0o600);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("reads a settled review's sessions from the history, even when its transcripts fail to read, and not past the history's days", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "leveret-history-"));
+    try {
+      let days = 30;
+      const activity = new ReviewActivity(async (names, outputDir) => { if (outputDir) throw new Error("EIO"); return names.map((name) => ({ name })); });
+      await activity.remember(new ReviewHistory(join(dir, "review-history"), "8090", () => days));
+      const run = activity.start(pr);
+      const path = await writeProgress(dir, { phases: [], containers: [], seen: [{ name: "leveret-0123456789ab" }] });
+      run.trackProgress(path);
+      await mkdir(operatorOutputDir(path));
+      const session = { step: "select", attempt: 1, container: "leveret-0123456789ab", route: { harness: "codex" }, startedAt: "2026-12-11T09:00:00.000Z", prompt: "choose", files: [], schema: {} };
+      await writeFile(join(operatorOutputDir(path), sessionFile("select", 1)), JSON.stringify(session));
+      await run.settle();
+      // the App removes the runner's folder before the review's job returns
+      await rm(operatorOutputDir(path), { recursive: true });
+      expect(await activity.sessions(run.id, "select")).toEqual({ sessions: [session] });
+      run.finish("succeeded");
+      expect(await activity.sessions(run.id, "select")).toEqual({ sessions: [session] });
+      days = 0;
+      expect(await activity.sessions(run.id, "select")).toBeUndefined();
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("copies the files after one that fails to copy, and offers no whole entry without a history", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "leveret-history-"));
+    try {
+      const history = new ReviewHistory(dir, "8090", () => 30);
+      const id = "00000000-0000-4000-8000-000000000009";
+      const from = join(dir, "runner");
+      await mkdir(from);
+      await writeFile(join(from, sessionFile("lens-a", 1)), "{}");
+      await writeFile(join(from, sessionFile("lens-a", 2)), "{}");
+      await writeFile(join(from, "leveret-0123456789ab.claude.log"), "x\n");
+      // the first record's copy fails: a folder is where it would go
+      await mkdir(join(history.output(id), sessionFile("lens-a", 1)), { recursive: true });
+      await history.keepOutput(id, from);
+      expect(await readdir(history.output(id))).toEqual(expect.arrayContaining([sessionFile("lens-a", 2), "leveret-0123456789ab.claude.log"]));
+
+      const entries = [{ kind: "text" as const, text: "x", ref: `0.${"0".repeat(16)}.0` }];
+      const activity = new ReviewActivity(async (names) => names.map((name) => ({ name, output: { format: "text" as const, entries } })));
+      const run = activity.start(pr);
+      run.trackProgress(await writeProgress(dir, { phases: [], containers: [], seen: [{ name: "leveret-0123456789ab" }] }));
+      await run.settle();
+      run.finish("succeeded");
+      expect((await activity.details(run.id))!.containers).toMatchObject([{ output: { entries: [{ kind: "text", text: "x" }] } }]);
+      expect(JSON.stringify((await activity.details(run.id))!.containers)).not.toContain("ref");
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
