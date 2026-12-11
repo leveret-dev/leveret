@@ -20,7 +20,7 @@ import { loadProfile } from "../profile.js";
 import { scan } from "../scan.js";
 import { ENGINES } from "../engines/registry.js";
 import { buildPhaseInstructions, PHASE_INSTRUCTIONS_VERSION } from "./phase-instructions.js";
-import { operatorProgress } from "./operator-progress.js";
+import { observedLauncher, operatorOutputPath, operatorProgress } from "./operator-progress.js";
 import { MECHANISM_CHECKLISTS, MECHANISM_CHECKLIST_SET_SHA256, selectMechanismChecklists, type ChecklistLeg } from "./mechanism-checklists.js";
 import {
   buildLeveretTools,
@@ -721,7 +721,8 @@ export class HarnessPool {
         container,
         ...(options.clis?.[id] ? { cli: options.clis[id] } : {}),
         ...(login ? { login } : {}),
-        harness: (options.factory ?? createHarness)(id, container.launcher),
+        // the operator dashboard's view of what the agent does (src/app/review-details.ts)
+        harness: (options.factory ?? createHarness)(id, observedLauncher(container.launcher, operatorOutputPath(env.LEVERET_OPERATOR_PROGRESS, container.name, id))),
         mcpCommand,
         // a login file account's harness reads that login, not the host's login variables
         env: harnessEnvironment,

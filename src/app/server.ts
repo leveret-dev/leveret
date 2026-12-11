@@ -20,6 +20,7 @@ import { ReviewActivity, type ActiveReview, type ReviewOutcome } from "./activit
 import { Settler } from "./settle.js";
 import { OperatorLearnings } from "./learnings.js";
 import { listenForInstance } from "./instance-api.js";
+import { describeContainers } from "./review-details.js";
 import { CONFIG_VARIABLES, configReloader, routingOverlay, runnerArgv, type LoadedConfig } from "./config.js";
 import { bare, parsePreviousFindings, parsePriorThreads, resolvedThreads, threadReplies, type PreviousFinding, type PriorFinding } from "./incremental.js";
 import { majorChangeScope, prChange, reviewScope, scopeLifecycle, unchangedSinceReview, type PrChange, type ReviewScope } from "../review-scope.js";
@@ -44,7 +45,7 @@ import { missingHostCommands, run, runStreaming, safeChildEnvironment, type RunO
 import { writeWorkItem } from "../work-item.js";
 import { DEFAULT_HARNESS, harnessTelemetry } from "../runner/harness-env.js";
 import { HARNESS_IDS } from "../runner/harness.js";
-import { ownSignals, removeLeftoverContainers, removeOperatorContainers, resolveSandbox, shareWithContainer } from "../runner/container.js";
+import { ownSignals, removeLeftoverContainers, removeOperatorContainers, resolveSandbox, shareWithContainer, type ContainerRuntime } from "../runner/container.js";
 import { acknowledge, jobQueue, shutdown } from "./journal.js";
 import { autoupdateSettings, scheduleUpdates } from "../runner/harness-install.js";
 import {
@@ -82,7 +83,12 @@ const operatorLearnings = new OperatorLearnings(join(DATA_DIR, "operator-learnin
 // The live configuration: main() loads it before serving; every review and every SIGHUP reloads it.
 // what main() bound once: a change to these takes a restart
 let bound: { port: number; runtime: string | undefined } | undefined;
-const operatorActivity = new ReviewActivity();
+// the details view inspects containers on the reviews' runtime; none on PATH leaves their state unknown
+const operatorActivity = new ReviewActivity((names, outputDir) => {
+  let runtime: ContainerRuntime | undefined;
+  try { runtime = resolveSandbox({ runtime: liveEnv().LEVERET_CONTAINER_RUNTIME }); } catch { /* no runtime on PATH */ }
+  return describeContainers(runtime, names, outputDir);
+});
 /** Starts a job through the journal, so a drain waits for it and a restart resumes it; main() sets it. */
 let enqueue: ((job: Job, access: GitHubAccess) => Promise<void>) | undefined;
 const listenPort = (env: Env): number => Number(env.PORT ?? 8090);

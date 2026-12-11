@@ -61,6 +61,46 @@ it("keeps controls and learnings behind the operator credential and supports a m
   }
 });
 
+it("serves one review's details by review ID to the operator credential only", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "leveret-operator-details-"));
+  const describe = vi.fn(async (names: string[], outputDir?: string) => names.map((name) => ({ name, outputDir })));
+  const activity = new ReviewActivity(describe);
+  const run = activity.start({ repo: "owner/repo", pr: 7, headSha: "a".repeat(40), action: "opened" });
+  const progress = join(dir, "operator-progress.json");
+  await writeFile(progress, JSON.stringify({ phases: ["review"], containers: ["leveret-0123456789ab"] }));
+  run.trackProgress(progress);
+  // an engine container already removed stays in the review's details
+  run.trackContainer("leveret-engine-aaaaaaaaaaaa")();
+  const server = createServer(operatorHandler({ activity, learnings: new OperatorLearnings(dir), token: "owner", metricsToken: "scraper" }));
+  try {
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    const port = (server.address() as { port: number }).port;
+    const get = (path: string, token?: string) => fetch(`http://127.0.0.1:${port}${path}`, token ? { headers: { authorization: `Bearer ${token}` } } : {});
+    expect((await get(`/api/reviews/${run.id}`)).status).toBe(401);
+    expect((await get(`/api/reviews/${run.id}`, "scraper")).status).toBe(401);
+    for (const id of ["not-a-review", "..%2F..%2Fetc", "leveret-0123456789ab", `${run.id}0`]) expect((await get(`/api/reviews/${id}`, "owner")).status).toBe(400);
+    expect((await get("/api/reviews/00000000-0000-4000-8000-000000000000", "owner")).status).toBe(404);
+    expect(describe).not.toHaveBeenCalled();
+
+    const running = await get(`/api/reviews/${run.id}`, "owner");
+    expect(running.status).toBe(200);
+    expect(await running.json()).toMatchObject({
+      id: run.id, repo: "owner/repo", status: "running", phases: ["review"],
+      containers: [{ name: "leveret-engine-aaaaaaaaaaaa", outputDir: join(dir, "operator-output") }, { name: "leveret-0123456789ab", outputDir: join(dir, "operator-output") }],
+    });
+    // finished, its runner folder is gone: the containers it saw remain, with no output to read
+    run.finish("succeeded");
+    expect(await (await get(`/api/reviews/${run.id}`, "owner")).json()).toMatchObject({
+      status: "succeeded", phases: [], containers: [{ name: "leveret-engine-aaaaaaaaaaaa" }, { name: "leveret-0123456789ab" }],
+    });
+    expect(describe).toHaveBeenLastCalledWith(["leveret-engine-aaaaaaaaaaaa", "leveret-0123456789ab"], undefined);
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 it("interrupts a running child on cancellation", async () => {
   const abort = new AbortController();
   const result = await runStreaming(process.execPath, ["-e", 'console.log("ready"); setInterval(() => {}, 60_000);'], process.cwd(), {
@@ -566,4 +606,74 @@ it("marks the live dot as error on failed refresh and ignores stale overlapping 
   await cancelBtn2.click();
   expect(dom.getById("live-dot").className).toBe("live-dot error");
   expect(dom.getById("activity-status").textContent).toBe("backend unreachable");
+});
+
+it("opens a review's details: containers, a readable transcript, untrusted output kept as text, polled only while running", async () => {
+  const { operatorPage } = await import("../src/dashboard/operator-ui.js");
+  const script = /<script nonce="[^"]+">([\s\S]*)<\/script>/.exec(operatorPage("fixture"))![1]!;
+  const dom = createFakeDom();
+  const startedAt = new Date(Date.now() - 60_000).toISOString();
+  const run = {
+    id: "11111111-1111-4111-8111-111111111111", repo: "acme/api", pr: 42, headSha: "c0ffee42deadbeef0123456789abcdef98765432", action: "synchronize",
+    status: "running", startedAt, elapsedMs: 60_000, phases: ["review"], containers: ["leveret-0123456789ab"], canCancel: true, canRetry: false, instance: "8090",
+  };
+  const details = {
+    ...run,
+    containers: [
+      {
+        name: "leveret-0123456789ab", role: "harness", harness: "claude", state: "running", image: "leveret-harness:4", startedAt,
+        output: {
+          format: "claude", subagents: { started: 2, finished: 1 },
+          entries: [
+            { kind: "assistant", text: "<img src=x onerror=alert(1)>" },
+            { kind: "tool", text: "Read(src/a.ts)" },
+            { kind: "subagent", text: "started Explore: find callers" },
+            { kind: "result", text: "<script>pwn()</script>", error: true, subagent: true },
+          ],
+        },
+      },
+      { name: "leveret-engine-aaaaaaaaaaaa", role: "engine", state: "removed" },
+    ],
+  };
+  const requested: string[] = [];
+  const timers: number[] = [];
+  new Script(script).runInNewContext({
+    document: dom.document,
+    AbortSignal,
+    fetch: async (url: string) => { requested.push(url); return Response.json(url.startsWith("/api/reviews/") ? details : [run]); },
+    setTimeout: (_fn: unknown, ms: number) => { timers.push(ms); return 0; },
+    clearTimeout: () => {},
+  });
+  const settle = () => new Promise((resolve) => setImmediate(resolve));
+  dom.getById("token").value = "operator-token";
+  await dom.listeners.get("login:submit")!({ preventDefault() {} });
+
+  const button = (label: string) => dom.walk(dom.getById("active-runs")).find((node) => node.tag === "button" && node.textContent === label)!;
+  button("Details").click();
+  await settle();
+  expect(requested.at(-1)).toBe(`/api/reviews/${run.id}`);
+  expect(dom.getById("details").hidden).toBe(false);
+  const body = dom.getById("details-body");
+  const text = body.textContent;
+  for (const expected of ["acme/api #42", "leveret-0123456789ab", "harness · claude", "running", "leveret-harness:4", "Read(src/a.ts)",
+    "Subagents in this output: 2 started · 1 finished", "leveret-engine-aaaaaaaaaaaa", "engine", "Container removed; its output is not kept."]) {
+    expect(text).toContain(expected);
+  }
+  const nodes = dom.walk(body);
+  expect(nodes.some((node) => ["img", "script", "svg"].includes(node.tag))).toBe(false);
+  expect(text).toContain("<img src=x onerror=alert(1)>");
+  expect(nodes.find((node) => node.textContent === "<script>pwn()</script>")).toBeDefined();
+  expect(nodes.some((node) => node.className === "entry k-result sub err")).toBe(true);
+  expect(timers.at(-1)).toBe(2500);
+
+  // a finished review is shown as it ended and not polled again
+  details.status = "succeeded";
+  timers.length = 0;
+  button("Details").click();
+  await settle();
+  expect(dom.getById("details-body").textContent).toContain("succeeded");
+  expect(timers).toEqual([]);
+
+  dom.listeners.get("details-close:click")!();
+  expect(dom.getById("details").hidden).toBe(true);
 });
