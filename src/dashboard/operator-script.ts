@@ -241,20 +241,89 @@ export function operatorScript(): string {
     return String(num);
   }
 
-  function formatTokensCompact(tokens) {
-    if (!tokens) return "";
-    const total = (Number(tokens.input) || 0) + (Number(tokens.cachedInput) || 0) + (Number(tokens.output) || 0);
+  function totalTokensCount(t) {
+    if (!t) return 0;
+    return (Number(t.input) || 0) + (Number(t.cacheRead) || 0) + (Number(t.cacheWrite) || 0) + (Number(t.output) || 0);
+  }
+
+  function formatTotalsTokensCompact(totals) {
+    if (!totals) return "";
+    const total = totalTokensCount(totals);
     if (!total) return "";
     return formatCompactNumber(total) + " tok";
   }
 
-  function formatTokensFull(tokens) {
-    if (!tokens) return "";
-    const parts = [];
-    if (tokens.input !== undefined) parts.push(formatNumber(tokens.input) + " in");
-    if (tokens.cachedInput) parts.push(formatNumber(tokens.cachedInput) + " cached");
-    if (tokens.output !== undefined) parts.push(formatNumber(tokens.output) + " out");
-    return parts.join(" · ");
+  function formatOutputTokens(output, reasoning) {
+    const base = formatNumber(output);
+    if (reasoning !== undefined && reasoning !== null) {
+      return base + " (" + formatNumber(reasoning) + " reasoning)";
+    }
+    return base;
+  }
+
+  function formatUsd(amount) {
+    const n = Number(amount);
+    if (!Number.isFinite(n)) return "";
+    if (n === 0) return "$0.00";
+    if (Math.abs(n) < 0.01) return "$" + n.toFixed(4);
+    return "$" + n.toFixed(2);
+  }
+
+  function formatCost(cost) {
+    if (!cost || cost.min === undefined || cost.min === null || cost.max === undefined || cost.max === null) return "";
+    const min = Number(cost.min);
+    const max = Number(cost.max);
+    if (!Number.isFinite(min) || !Number.isFinite(max)) return "";
+    if (Math.abs(max - min) < 1e-9) return formatUsd(min);
+    return formatUsd(min) + "–" + formatUsd(max);
+  }
+
+  function formatTotalsCost(totals) {
+    if (!totals) return "";
+    const unpriced = Array.isArray(totals.unpriced) ? totals.unpriced : [];
+    const cost = totals.cost;
+    const hasPriced = cost && (Number(cost.min) > 0 || Number(cost.max) > 0 || unpriced.length === 0);
+    if (!hasPriced) return "unpriced";
+    return formatCost(cost) || "unpriced";
+  }
+
+  function formatTotalsCostCompact(totals) {
+    if (!totals) return "";
+    const unpriced = Array.isArray(totals.unpriced) ? totals.unpriced : [];
+    const cost = totals.cost;
+    const hasPriced = cost && (Number(cost.min) > 0 || Number(cost.max) > 0 || unpriced.length === 0);
+    if (!hasPriced) return "unpriced";
+    const text = formatCost(cost);
+    if (!text) return unpriced.length ? "unpriced" : "";
+    return unpriced.length ? text + " + unpriced" : text;
+  }
+
+  function formatCompactions(compactions) {
+    if (!Array.isArray(compactions)) return "not reported";
+    if (!compactions.length) return "0";
+    return String(compactions.length) + " (" + compactions.map((n) => formatNumber(n)).join(", ") + ")";
+  }
+
+  function formatPct(share) {
+    const num = Number(share);
+    if (!Number.isFinite(num)) return "not reported";
+    return (num * 100).toFixed(1).replace(/\.0$/, "") + "%";
+  }
+
+  function formatPp(diffShare) {
+    const pp = Number(diffShare) * 100;
+    if (!Number.isFinite(pp)) return "not reported";
+    const abs = Math.abs(pp);
+    const fixed = abs > 0 && abs < 0.1 ? pp.toFixed(2) : pp.toFixed(1).replace(/\.0$/, "");
+    return fixed + " pp";
+  }
+
+  function formatWeeklyQuota(q) {
+    if (!q || q.start === undefined || q.start === null || q.end === undefined || q.end === null) return "not reported";
+    const start = Number(q.start);
+    const end = Number(q.end);
+    if (!Number.isFinite(start) || !Number.isFinite(end)) return "not reported";
+    return formatPp(end - start) + " (" + formatPct(start) + " → " + formatPct(end) + ")";
   }
 
   function formatCounts(counts) {
@@ -948,11 +1017,13 @@ export function operatorScript(): string {
     }
 
     const countsText = formatCounts(step.counts);
-    const tokensText = formatTokensCompact(step.tokens);
-    if (countsText || tokensText) {
+    const tokensText = formatTotalsTokensCompact(step.totals);
+    const costText = formatTotalsCostCompact(step.totals);
+    if (countsText || tokensText || costText) {
       const meta = makeEl("div", "graph-node-meta");
       if (countsText) meta.append(makeEl("span", "node-pill", countsText));
       if (tokensText) meta.append(makeEl("span", "node-pill", tokensText));
+      if (costText) meta.append(makeEl("span", "node-pill node-pill-cost", costText));
       btn.append(meta);
     }
 
@@ -1053,11 +1124,13 @@ export function operatorScript(): string {
         btn.append(top);
 
         const countsText = formatCounts(stage.counts);
-        const tokensText = formatTokensCompact(stage.tokens);
+        const tokensText = formatTotalsTokensCompact(stage.totals);
+        const costText = formatTotalsCostCompact(stage.totals);
         const meta = makeEl("div", "graph-node-meta");
         if (countsText) meta.append(makeEl("span", "node-pill", countsText));
         if (tokensText) meta.append(makeEl("span", "node-pill", tokensText));
-        if (!countsText && !tokensText) meta.append(makeEl("span", "", String(stage.state ?? "pending")));
+        if (costText) meta.append(makeEl("span", "node-pill node-pill-cost", costText));
+        if (!countsText && !tokensText && !costText) meta.append(makeEl("span", "", String(stage.state ?? "pending")));
         btn.append(meta);
 
         if (stage.note) {
@@ -1080,8 +1153,10 @@ export function operatorScript(): string {
         if (stage.durationMs !== undefined) stats.append(makeEl("span", "", formatDuration(stage.durationMs)));
         const cText = formatCounts(stage.counts);
         if (cText) stats.append(makeEl("span", "", cText));
-        const tText = formatTokensCompact(stage.tokens);
+        const tText = formatTotalsTokensCompact(stage.totals);
         if (tText) stats.append(makeEl("span", "", tText));
+        const costText = formatTotalsCostCompact(stage.totals);
+        if (costText) stats.append(makeEl("span", "", costText));
         if (stats.children.length) headBtn.append(stats);
         col.append(headBtn);
 
@@ -1915,8 +1990,10 @@ export function operatorScript(): string {
       nameCell.append(jump);
       const rText = formatRoute(lens.route);
       if (rText) nameCell.append(makeEl("span", "cell-sub cell-mono", rText));
-      const tText = formatTokensCompact(lens.tokens);
-      if (tText) nameCell.append(makeEl("span", "cell-sub num", tText));
+      const tText = formatTotalsTokensCompact(lens.totals);
+      const costText = formatTotalsCostCompact(lens.totals);
+      const usageLine = [tText, costText].filter(Boolean).join(" · ");
+      if (usageLine) nameCell.append(makeEl("span", "cell-sub num", usageLine));
       const scout = scoutsByParent.get(lens.id);
       if (scout) {
         const scoutMeta = ["scout: " + String(scout.state ?? "pending")];
@@ -1968,13 +2045,118 @@ export function operatorScript(): string {
       if (step.durationMs !== undefined) meta.append(makeEl("span", "num", formatDuration(step.durationMs)));
       const cText = formatCounts(step.counts);
       if (cText) meta.append(makeEl("span", "node-pill", cText));
-      const tText = formatTokensCompact(step.tokens);
+      const tText = formatTotalsTokensCompact(step.totals);
       if (tText) meta.append(makeEl("span", "node-pill", tText));
+      const costText = formatTotalsCostCompact(step.totals);
+      if (costText) meta.append(makeEl("span", "node-pill node-pill-cost", costText));
       if (meta.children.length) btn.append(meta);
       if (step.note) btn.append(makeEl("div", "graph-node-note", step.note));
       list.append(btn);
     }
     sec.append(list);
+    return sec;
+  }
+
+  function renderTotalsCard(title, totals) {
+    if (!totals) return null;
+    const card = makeEl("div", "usage-card");
+    const head = makeEl("div", "usage-card-head");
+    head.append(makeEl("span", "usage-card-title", title));
+    const pillText = formatTotalsCostCompact(totals);
+    if (pillText) head.append(makeEl("span", "node-pill node-pill-cost", pillText));
+    card.append(head);
+
+    const table = makeEl("table", "facts");
+    const tbody = makeEl("tbody");
+    addFact(tbody, "Sessions", String(totals.sessions ?? 0));
+    addFact(tbody, "Uncached input", formatNumber(totals.input));
+    addFact(tbody, "Cache read", formatNumber(totals.cacheRead));
+    addFact(tbody, "Cache write", formatNumber(totals.cacheWrite));
+    addFact(tbody, "Output", formatOutputTokens(totals.output, totals.reasoning > 0 ? totals.reasoning : undefined));
+    addFact(tbody, "Estimated cost", formatTotalsCost(totals));
+    if (Array.isArray(totals.unpriced) && totals.unpriced.length) {
+      addFact(tbody, "Unpriced", totals.unpriced.join(", "));
+    }
+    table.append(tbody);
+    card.append(table);
+    return card;
+  }
+
+  function renderStepUsage(step) {
+    const usage = Array.isArray(step.usage) ? step.usage : [];
+    const totals = step.totals || null;
+    if (!totals && !usage.length) return null;
+
+    const sec = makeEl("section", "detail-block usage-section");
+    const head = makeEl("div", "detail-head");
+    head.append(makeEl("span", "detail-title", "Usage"));
+    if (usage.length) {
+      head.append(makeEl("span", "count-pill", usage.length + (usage.length === 1 ? " session" : " sessions")));
+    }
+    sec.append(head);
+
+    // one session on one model: its own table already shows the totals
+    const single = usage.length === 1 && Array.isArray(usage[0].models) && usage[0].models.length === 1;
+    if (totals && !single) {
+      const totalsCard = renderTotalsCard("Step totals", totals);
+      if (totalsCard) sec.append(totalsCard);
+    }
+
+    usage.forEach((sess, idx) => {
+      const card = makeEl("div", "usage-card");
+      const cardHead = makeEl("div", "usage-card-head");
+      const title = usage.length > 1 ? "Session " + String(idx + 1) : "Session";
+      cardHead.append(makeEl("span", "usage-card-title", title));
+      const metaParts = [String(sess.harness ?? "")];
+      if (sess.account) metaParts.push(String(sess.account));
+      const metaText = metaParts.filter(Boolean).join(" · ");
+      if (metaText) cardHead.append(makeEl("span", "cell-mono", metaText));
+      card.append(cardHead);
+
+      const sessTable = makeEl("table", "facts");
+      const sessBody = makeEl("tbody");
+      addFact(sessBody, "Compactions", formatCompactions(sess.compactions));
+      addFact(sessBody, "Weekly quota", formatWeeklyQuota(sess.weeklyQuota));
+      sessTable.append(sessBody);
+      card.append(sessTable);
+
+      const models = Array.isArray(sess.models) ? sess.models : [];
+      for (const m of models) {
+        const modelBlock = makeEl("div", "usage-model");
+        const modelHead = makeEl("div", "usage-model-head");
+        modelHead.append(makeEl("span", "cell-mono usage-model-name", String(m.model ?? "")));
+        modelHead.append(makeEl("span", "node-pill node-pill-cost", m.cost ? formatCost(m.cost) : "unpriced"));
+        modelBlock.append(modelHead);
+
+        const mTable = makeEl("table", "facts");
+        const mBody = makeEl("tbody");
+        addFact(mBody, "Uncached input", formatNumber(m.input));
+        addFact(mBody, "Cache read", formatNumber(m.cacheRead));
+        addFact(mBody, "Cache write", formatNumber(m.cacheWrite));
+        addFact(mBody, "Output", formatOutputTokens(m.output, m.reasoning));
+        addFact(mBody, "Context window", m.contextWindow !== undefined && m.contextWindow !== null ? formatNumber(m.contextWindow) : "not reported");
+        addFact(mBody, "Peak context", m.peakContext !== undefined && m.peakContext !== null ? formatNumber(m.peakContext) : "not reported");
+        addFact(mBody, "Context tier", m.tier ? String(m.tier) : "not reported");
+        addFact(mBody, "Estimated cost", m.cost ? formatCost(m.cost) : "unpriced");
+        mTable.append(mBody);
+        modelBlock.append(mTable);
+        card.append(modelBlock);
+      }
+
+      sec.append(card);
+    });
+
+    return sec;
+  }
+
+  function renderStageUsage(stage) {
+    if (!stage.totals) return null;
+    const sec = makeEl("section", "detail-block usage-section");
+    const head = makeEl("div", "detail-head");
+    head.append(makeEl("span", "detail-title", "Usage"));
+    sec.append(head);
+    const card = renderTotalsCard("Stage totals", stage.totals);
+    if (card) sec.append(card);
     return sec;
   }
 
@@ -2069,8 +2251,6 @@ export function operatorScript(): string {
       if (step.finishedAt) addFact(tbody, "Finished", makeTimeElement(step.finishedAt));
       const cText = formatCounts(step.counts);
       if (cText) addFact(tbody, "Counts", cText);
-      const tText = formatTokensFull(step.tokens);
-      if (tText) addFact(tbody, "Tokens", tText);
       if (step.sessions && Number(step.sessions) > 1) addFact(tbody, "Sessions", String(step.sessions) + " attempts");
       if (tbody.children.length) {
         factsTable.append(tbody);
@@ -2080,6 +2260,9 @@ export function operatorScript(): string {
       if (step.note) {
         body.append(makeEl("div", "inspector-note", step.note));
       }
+
+      const stepUsageEl = renderStepUsage(step);
+      if (stepUsageEl) body.append(stepUsageEl);
 
       for (const sessionEl of renderStepSessions(step)) {
         body.append(sessionEl);
@@ -2120,14 +2303,15 @@ export function operatorScript(): string {
       if (stage.finishedAt) addFact(tbody, "Finished", makeTimeElement(stage.finishedAt));
       const cText = formatCounts(stage.counts);
       if (cText) addFact(tbody, "Counts", cText);
-      const tText = formatTokensFull(stage.tokens);
-      if (tText) addFact(tbody, "Tokens", tText);
       const steps = Array.isArray(stage.steps) ? stage.steps : [];
       if (steps.length) addFact(tbody, "Steps", String(steps.length));
       if (tbody.children.length) {
         factsTable.append(tbody);
         body.append(factsTable);
       }
+
+      const stageUsageEl = renderStageUsage(stage);
+      if (stageUsageEl) body.append(stageUsageEl);
 
       const summaryChips = buildStageSummaryChips(stage);
       if (summaryChips.length) {
@@ -2189,7 +2373,7 @@ export function operatorScript(): string {
         body.append(sec);
       }
 
-      if (!steps.length && !stage.note && !cText && !detailBlocks.length && !stageContainers.length) {
+      if (!steps.length && !stage.note && !cText && !detailBlocks.length && !stageContainers.length && !stage.totals) {
         const emptyText = stage.state === "pending"
           ? "Not started yet."
           : stage.state === "skipped"
@@ -2237,13 +2421,52 @@ export function operatorScript(): string {
 
     const meta = byId("details-header-meta");
     meta.replaceChildren();
+    const primaryMeta = makeEl("div", "details-meta-primary");
     const trig = makeEl("span");
     trig.append(document.createTextNode("Trigger: "), makeEl("strong", "", String(details.action ?? "—")));
     const elap = makeEl("span", "num");
     elap.append(document.createTextNode("Elapsed: "), makeEl("strong", "", formatDuration(details.elapsedMs)));
     const started = makeEl("span");
     started.append(document.createTextNode("Started "), makeTimeElement(details.startedAt));
-    meta.append(trig, elap, started);
+    primaryMeta.append(trig, elap, started);
+    meta.append(primaryMeta);
+
+    const reviewTotals = details.totals || null;
+    const reviewQuota = Array.isArray(details.quota) ? details.quota : [];
+    if (reviewTotals || reviewQuota.length) {
+      const usageStrip = makeEl("div", "details-usage-strip");
+      if (reviewTotals) {
+        const totalsRow = makeEl("div", "details-usage-row");
+        const addMetric = (label, value) => {
+          const item = makeEl("span", "num");
+          item.append(document.createTextNode(label + ": "), makeEl("strong", "", value));
+          totalsRow.append(item);
+        };
+        addMetric("Estimated cost", formatTotalsCost(reviewTotals));
+        if (Array.isArray(reviewTotals.unpriced) && reviewTotals.unpriced.length) {
+          addMetric("Unpriced", reviewTotals.unpriced.join(", "));
+        }
+        addMetric("Sessions", String(reviewTotals.sessions ?? 0));
+        addMetric("Uncached input", formatNumber(reviewTotals.input));
+        addMetric("Cache read", formatNumber(reviewTotals.cacheRead));
+        addMetric("Cache write", formatNumber(reviewTotals.cacheWrite));
+        addMetric("Output", formatOutputTokens(reviewTotals.output, reviewTotals.reasoning > 0 ? reviewTotals.reasoning : undefined));
+        usageStrip.append(totalsRow);
+      }
+      if (reviewQuota.length) {
+        const quotaRow = makeEl("div", "details-usage-row");
+        for (const q of reviewQuota) {
+          const item = makeEl("span", "num");
+          item.append(
+            document.createTextNode("Weekly quota (" + String(q.account ?? "") + "): "),
+            makeEl("strong", "", formatWeeklyQuota(q)),
+          );
+          quotaRow.append(item);
+        }
+        usageStrip.append(quotaRow);
+      }
+      meta.append(usageStrip);
+    }
 
     renderPipeline(details);
     renderContainersStrip(details);
