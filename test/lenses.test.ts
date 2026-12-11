@@ -1,6 +1,6 @@
 import type { LeveretTool } from "../src/runner/tools.js";
 import { createHash } from "node:crypto";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -9,6 +9,7 @@ import { renderInline } from "../src/app/render.js";
 import { loadModelRouting } from "../src/runner/experiment.js";
 import { ZERO_USAGE } from "../src/runner/harness.js";
 import { runLenses, type LensResult, type PhaseUsage } from "../src/runner/runner.js";
+import { operatorProgress } from "../src/runner/operator-progress.js";
 import type { SelectionFacts } from "../src/runner/selection-facts.js";
 import type { AuditWriter } from "../src/audit.js";
 
@@ -497,6 +498,40 @@ describe("lens selection with the host's facts", () => {
     });
     return { ran: result.runs.map((run) => run.lens), sessions, coverage: result.coverage[0]!.outcome, logged: records.find(([event]) => event === "lens_selection")![1] as LensResult["selection"] };
   };
+
+  it("reports each stage's state and counts, and why selection skipped a lens, for the operator's pipeline view", async () => {
+    const path = join(mkdtempSync(join(tmpdir(), "leveret-lens-progress-")), "operator-progress.json");
+    const progress = operatorProgress(path);
+    await runLenses({
+      engineReports: 0,
+      brief: "b", selectionBrief: "b", tools: [], engineTools: [], scheduler: { id: "serial/v1", concurrency_bound: 1 }, usage: [],
+      route: () => ({ harness: "codex", model: "a", effort: "low" }),
+      web: () => ({ web: "on", source: "default" }),
+      run: (phase, _agent, extra) => progress.phase(phase, async () => {
+        if (phase === "select") return extra.submission!.parse({ lenses: LENS_NAMES.map((lens) => ({ lens, decision: "skip", reason: "docs only" })) });
+        if (phase.startsWith("prewalk-")) throw new Error("no scout");
+        return { candidates: [], report: "r" };
+      }),
+      release: async () => {},
+      changedFiles: ["docs/a.md"],
+      hunks: new Map(),
+      prior: "",
+      selectionFacts: facts(["claims-vs-code"]),
+      progress,
+    });
+    progress.close();
+    const written = JSON.parse(readFileSync(path, "utf8")) as { stages: Record<string, { state?: string; counts?: object; note?: string }>; steps: Array<{ id: string; stage: string; state: string; note?: string; parent?: string; counts?: object }> };
+    expect(written.stages.select).toMatchObject({ state: "done", counts: { in: LENS_NAMES.length, out: 1 } });
+    expect(written.stages.lenses).toMatchObject({ state: "done", counts: { in: 1, out: 0 } });
+    expect(written.stages.identity).toMatchObject({ state: "done", counts: { in: 0, out: 0 } });
+    for (const stage of ["grouping", "truth", "gate"]) expect(written.stages[stage]?.state).toBe("skipped");
+    const step = (id: string) => written.steps.find((item) => item.id === id);
+    expect(step("lens-claims-vs-code")).toMatchObject({ stage: "lenses", state: "done", counts: { out: 0 } });
+    expect(step("lens-cleanup")).toMatchObject({ stage: "lenses", state: "skipped", note: "docs only" });
+    expect(step("lens-static-analysis")).toMatchObject({ state: "skipped", note: "the engines made no reports" });
+    expect(step("prewalk-claims-vs-code")).toMatchObject({ stage: "lenses", state: "failed", parent: "lens-claims-vs-code" });
+    expect(step("select")).toMatchObject({ stage: "select", state: "done" });
+  });
 
   it("decides static-analysis by the engines' report count, whatever the session says and when it fails", async () => {
     const none = await select(facts(["claims-vs-code", "project-rules"]), { engineReports: 0, selection: "run" });

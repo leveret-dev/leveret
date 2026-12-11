@@ -186,6 +186,7 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
   try {
     await withAuditTrace(audit, async () => {
       active?.signal.throwIfAborted();
+      active?.stage("prepare", { state: "running" });
       const token = await access?.token();
       const gitEnv = {
         ...safeChildEnvironment(process.env),
@@ -308,6 +309,8 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
         }
         return;
       }
+      active?.stage("prepare", { state: "done" });
+      active?.stage("analysis", { state: "running" });
       const evidencePath = join(runnerWork, "change-evidence.v1.json");
       const manifestKey = cache.key("change-manifest", base, job.headSha, {
         schema_version: 1,
@@ -482,6 +485,7 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
       // without the replies: the record holds no raw thread content
       await audit?.record("repository", "prior_findings", prior.map(({ replies: _replies, ...thread }) => thread));
       active?.signal.throwIfAborted();
+      active?.stage("analysis", { state: "done" });
       const modelStartedAt = performance.now();
       let verify: VerifyOutput;
       if (env.LEVERET_RUNNER) {
@@ -666,6 +670,7 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
       };
 
       active?.beginPublication();
+      active?.stage("publish", { state: "running", counts: { in: publicationVerify.report.length } });
       const publicationStartedAt = performance.now();
       if (access) {
         await audit?.record("app", "publication_started", { repository: job.repo, pr: job.pr, head_sha: job.headSha, findings: publicationVerify.report.length, decisions: findingPublications });
@@ -729,6 +734,7 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
       }
       const timings = (runConfiguration.timings ?? {}) as Record<string, unknown>;
       timings.publication_ms = Math.max(0, performance.now() - publicationStartedAt);
+      active?.stage("publish", { state: "done", ...(access ? {} : { note: "no GitHub access: nothing posted" }) });
       timings.wall_ms = Math.max(0, performance.now() - wallStartedAt);
       await audit?.record("result", "run_metrics", { timings, cache: runConfiguration.cache });
       await audit?.writeResult(verify);
@@ -772,6 +778,8 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
       cleanup.trusted_state = "failed";
       cleanup.trusted_state_error = error;
     }
+    // the operator's details view keeps the runner's last progress and output, which go with its folder
+    await active?.settle().catch(() => {});
     for (const [name, path] of [["checkout", work], ["runner_work", runnerWork]] as const) {
       try {
         await rm(path, { recursive: true, force: true });

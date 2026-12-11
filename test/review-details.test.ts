@@ -3,9 +3,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { describeContainers, readTail, shortArgs, TAIL_BYTES, TAIL_LINES, transcript } from "../src/app/review-details.js";
+import { describeContainers, inspectContainers, pipeline, readTail, shortArgs, TAIL_BYTES, TAIL_LINES, transcript, type ReviewDetails } from "../src/app/review-details.js";
 import { localLauncher } from "../src/runner/harness.js";
-import { observedLauncher, operatorOutputPath } from "../src/runner/operator-progress.js";
+import { observedLauncher, operatorOutputPath, operatorProgress, STAGES, type Step } from "../src/runner/operator-progress.js";
 
 let dir: string;
 beforeEach(async () => { dir = await mkdtemp(join(tmpdir(), "leveret-details-")); });
@@ -132,9 +132,9 @@ describe("transcript", () => {
       { kind: "status", text: "session started" },
       { kind: "assistant", text: "Checking." },
       { kind: "tool", text: "read(src/a.ts)" },
-      { kind: "result", text: "done" },
+      { kind: "result", text: "read done" },
       { kind: "tool", text: 'leveret.leveret_submit_phase({"phase":"review"})' },
-      { kind: "result", text: 'error: {"error":"Denied"}', error: true },
+      { kind: "result", text: "shell failed", error: true },
       { kind: "status", text: "turn ended: success" },
     ]);
   });
@@ -167,13 +167,24 @@ describe("transcript", () => {
     expect(transcript("claude", ["{not json"]).entries).toEqual([{ kind: "text", text: "{not json" }]);
   });
 
-  it("bounds each entry and the whole transcript, dropping the oldest", () => {
+  it("bounds each entry and the whole transcript as sent, dropping the oldest", () => {
     const out = transcript(undefined, Array.from({ length: TAIL_LINES }, (_, i) => `${i} ${"x".repeat(5_000)}`));
     expect(out.entries.every((entry) => entry.text.length <= 1_000)).toBe(true);
-    const bytes = out.entries.reduce((sum, entry) => sum + Buffer.byteLength(entry.text), 0);
-    expect(bytes).toBeLessThanOrEqual(TAIL_BYTES);
+    expect(Buffer.byteLength(JSON.stringify(out.entries))).toBeLessThanOrEqual(TAIL_BYTES);
     expect(out.entries.at(-1)!.text.startsWith(`${TAIL_LINES - 1} `)).toBe(true);
     expect(out.entries[0]!.text.startsWith("0 ")).toBe(false);
+    // one event of many short blocks is bounded too, by entries and by its JSON
+    const many = transcript("claude", [JSON.stringify({ type: "assistant", message: { content: Array.from({ length: 10_000 }, () => ({ type: "text", text: "ab" })) } })]);
+    expect(many.entries.length).toBe(TAIL_LINES);
+  });
+
+  it("keeps a JSON line that is no harness event as text, and reads every form of an event's end", () => {
+    expect(transcript("claude", ['{"level":"warn","message":"retrying"}']).entries).toEqual([{ kind: "text", text: '{"level":"warn","message":"retrying"}' }]);
+    const acp = transcript("antigravity", [JSON.stringify({ jsonrpc: "2.0", method: "session/update", params: { update: { sessionUpdate: "tool_call", toolCallId: "t", title: "Read", status: "failed", rawInput: { path: "a" } } } })]);
+    expect(acp.entries).toEqual([{ kind: "tool", text: "Read(a)" }, { kind: "result", text: "failed", error: true }]);
+    const codex = transcript("codex", [JSON.stringify({ type: "item.completed", item: { id: "p", type: "collab_tool_call", tool: "spawn_agent", prompt: "x", status: "failed" } })]);
+    expect(codex.subagents).toEqual({ started: 0, finished: 0 });
+    expect(codex.entries).toEqual([{ kind: "result", text: "spawn_agent failed", error: true }]);
   });
 
   it("shortens tool arguments to their telling field", () => {
@@ -207,6 +218,97 @@ describe("readTail", () => {
   });
 });
 
+describe("readTail at the read's edge", () => {
+  it("keeps a whole line that begins exactly where the read begins", async () => {
+    const path = join(dir, "edge.log");
+    const line = "z".repeat((512 << 10) - 1);
+    await writeFile(path, `older\n${line}\n${line}\n`);
+    const tail = (await readTail(path))!;
+    expect(tail).toEqual([line, line]);
+  });
+});
+
+describe("inspectContainers", () => {
+  const fake = (result: { stdout?: string; stderr?: string; fail?: boolean }) => (async (_cmd: string, args: readonly string[]) => {
+    expect(args.slice(0, 4)).toEqual(["inspect", "--type", "container", "--format"]);
+    expect(args[4]).not.toMatch(/Env|Mounts/);
+    if (result.fail) throw Object.assign(new Error("exit 1"), { stdout: result.stdout ?? "", stderr: result.stderr ?? "" });
+    return { stdout: result.stdout ?? "", stderr: "" };
+  }) as never;
+  const running = `/leveret-0123456789ab\t${JSON.stringify({ Status: "running", Running: true, ExitCode: 0, StartedAt: "2026-12-11T08:00:00Z", FinishedAt: "0001-01-01T00:00:00Z", Health: { Status: "healthy" } })}\t"leveret-harness:4"`;
+  const exited = `/leveret-engine-aaaaaaaaaaaa\t${JSON.stringify({ Status: "exited", Running: false, ExitCode: 2, StartedAt: "2026-12-11T08:00:00Z", FinishedAt: "2026-12-11T08:01:00Z" })}\t"leveret-harness:4"`;
+
+  it("reads only state and image, and tells a removed container from one the runtime did not answer for", async () => {
+    const names = ["leveret-0123456789ab", "leveret-engine-aaaaaaaaaaaa", "leveret-gone-bbbbbbbbbbbb"];
+    const states = await inspectContainers("docker", names, fake({ fail: true, stdout: `${running}\n${exited}\n`, stderr: "Error: No such container: leveret-gone-bbbbbbbbbbbb" }));
+    expect(Object.fromEntries(states)).toEqual({
+      "leveret-0123456789ab": { state: "running", image: "leveret-harness:4", health: "healthy", startedAt: "2026-12-11T08:00:00Z" },
+      "leveret-engine-aaaaaaaaaaaa": { state: "exited", image: "leveret-harness:4", exitCode: 2, startedAt: "2026-12-11T08:00:00Z", finishedAt: "2026-12-11T08:01:00Z" },
+      "leveret-gone-bbbbbbbbbbbb": { state: "removed" },
+    });
+    const down = await inspectContainers("docker", names, fake({ fail: true, stderr: "Cannot connect to the Docker daemon" }));
+    expect([...down.values()]).toEqual(names.map(() => ({ state: "unknown" })));
+  });
+});
+
+describe("operatorProgress steps", () => {
+  it("records each phase as a step with its stage, state, time, tokens and container, and the stages the runner reports", async () => {
+    const path = join(dir, "operator-progress.json");
+    const progress = operatorProgress(path);
+    progress.tokens((phase) => (phase === "lens-security" ? { input: 10, cachedInput: 5, output: 2 } : undefined));
+    progress.plan(["select", "lenses", "verify"]);
+    await progress.phase("lens-security", async () => { progress.container("lens-security", "leveret-0123456789ab"); });
+    await expect(progress.phase("probe-C1-C2", async () => { throw new Error("quota"); })).rejects.toThrow("quota");
+    progress.stage("select", { state: "skipped", note: "decided by the host", counts: { in: 9 } });
+    progress.stage("select", { counts: { out: 2 } });
+    progress.close();
+    const written = JSON.parse(await readFile(path, "utf8")) as { plan: string[]; seen: string[]; stages: Record<string, unknown>; steps: Step[] };
+    expect(written.plan).toEqual(["select", "lenses", "verify"]);
+    expect(written.seen).toEqual(["leveret-0123456789ab"]);
+    expect(written.stages.select).toMatchObject({ state: "skipped", note: "decided by the host", counts: { in: 9, out: 2 }, finishedAt: expect.any(String) });
+    expect(written.steps).toEqual([
+      { id: "lens-security", stage: "lenses", label: "security", state: "done", startedAt: expect.any(String), finishedAt: expect.any(String), durationMs: expect.any(Number), tokens: { input: 10, cachedInput: 5, output: 2 }, containers: ["leveret-0123456789ab"] },
+      { id: "probe-C1-C2", stage: "truth", label: "truth C1-C2", state: "failed", startedAt: expect.any(String), finishedAt: expect.any(String), durationMs: expect.any(Number) },
+    ]);
+    // the error's text never reaches the file
+    expect(JSON.stringify(written)).not.toContain("quota");
+  });
+});
+
+describe("pipeline", () => {
+  const step = (id: string, stage: Step["stage"], state: Step["state"], extra: Partial<Step> = {}): Step => ({ id, stage, label: id, state, ...extra });
+
+  it("orders the App's stages around the runner's plan and derives each stage from its steps", () => {
+    const view = pipeline({
+      plan: ["select", "lenses", "identity", "truth", "verify"],
+      stages: { prepare: { state: "done" }, analysis: { state: "done" }, select: { state: "done", counts: { in: 9, out: 2 } }, lenses: { state: "running" } },
+      steps: [
+        step("lens-a", "lenses", "done", { startedAt: "2026-12-11T08:00:00.000Z", finishedAt: "2026-12-11T08:01:00.000Z", tokens: { input: 1, cachedInput: 2, output: 3 } }),
+        step("lens-b", "lenses", "done", { startedAt: "2026-12-11T08:00:30.000Z", finishedAt: "2026-12-11T08:02:00.000Z", tokens: { input: 10, cachedInput: 20, output: 30 } }),
+        step("lens-c", "lenses", "skipped", { note: "not needed" }),
+      ],
+      finished: false,
+    });
+    expect(view.map((stage) => [stage.id, stage.state])).toEqual([
+      ["prepare", "done"], ["analysis", "done"], ["select", "done"], ["lenses", "running"], ["identity", "pending"], ["truth", "pending"], ["verify", "pending"], ["publish", "pending"],
+    ]);
+    const lenses = view.find((stage) => stage.id === "lenses")!;
+    expect(lenses).toMatchObject({ label: "Lenses", startedAt: "2026-12-11T08:00:00.000Z", tokens: { input: 11, cachedInput: 22, output: 33 } });
+    expect(view.find((stage) => stage.id === "select")).toMatchObject({ label: "Lens selection", counts: { in: 9, out: 2 } });
+  });
+
+  it("marks what still ran as not finished and what still waited as not reached once the review ended", () => {
+    const view = pipeline({
+      plan: ["lenses", "verify"],
+      stages: {},
+      steps: [step("lens-a", "lenses", "running"), step("lens-b", "lenses", "pending")],
+      finished: true,
+    });
+    expect(view.find((stage) => stage.id === "lenses")).toMatchObject({ state: "failed", steps: [{ state: "failed", note: "did not finish" }, { state: "skipped", note: "not reached" }] });
+    expect(view.find((stage) => stage.id === "verify")).toMatchObject({ state: "skipped", note: "not reached" });
+  });
+});
+
 describe("describeContainers", () => {
   it("keeps only review container names, tells their roles, and reads each harness's output", async () => {
     await mkdir(join(dir, "operator-output"));
@@ -214,11 +316,41 @@ describe("describeContainers", () => {
     const details = await describeContainers(undefined, [
       "leveret-0123456789ab", "leveret-0123456789ab-egress", "leveret-engine-aaaaaaaaaaaa", "leveret-serena-bbbbbbbbbbbb", "../../etc/passwd", "--format",
     ], join(dir, "operator-output"));
-    expect(details).toEqual([
-      { name: "leveret-0123456789ab", role: "harness", harness: "codex", state: "removed", output: { format: "codex", entries: [{ kind: "status", text: "turn started" }], subagents: { started: 0, finished: 0 } } },
-      { name: "leveret-0123456789ab-egress", role: "egress proxy", state: "removed" },
-      { name: "leveret-engine-aaaaaaaaaaaa", role: "engine", state: "removed" },
-      { name: "leveret-serena-bbbbbbbbbbbb", role: "code intelligence", state: "removed" },
+    // just after a rotation only the moved file exists: the harness and its output still show
+    await writeFile(join(dir, "operator-output", "leveret-1111111111aa.claude.log.1"), `${JSON.stringify({ type: "system", subtype: "init" })}\n`);
+    expect(await describeContainers(undefined, ["leveret-1111111111aa", "leveret-project-cccccccccccc"], join(dir, "operator-output"))).toEqual([
+      { name: "leveret-1111111111aa", role: "harness", harness: "claude", state: "unknown", output: { format: "claude", entries: [{ kind: "status", text: "session started" }], subagents: { started: 0, finished: 0 } } },
+      { name: "leveret-project-cccccccccccc", role: "project command", state: "unknown" },
     ]);
+    expect(details).toEqual([
+      { name: "leveret-0123456789ab", role: "harness", harness: "codex", state: "unknown", output: { format: "codex", entries: [{ kind: "status", text: "turn started" }], subagents: { started: 0, finished: 0 } } },
+      { name: "leveret-0123456789ab-egress", role: "egress proxy", state: "unknown" },
+      { name: "leveret-engine-aaaaaaaaaaaa", role: "engine", state: "unknown" },
+      { name: "leveret-serena-bbbbbbbbbbbb", role: "code intelligence", state: "unknown" },
+    ]);
+  });
+});
+
+describe("the data contract's fixtures", () => {
+  it.each(["review-details.json", "review-details-finished.json"])("%s holds what the App answers", async (name) => {
+    const fixture = JSON.parse(await readFile(join(import.meta.dirname, "fixtures", name), "utf8")) as ReviewDetails;
+    const states = ["pending", "running", "done", "failed", "skipped"];
+    expect(Object.keys(fixture).sort()).toEqual(["action", "canCancel", "canRetry", "containers", "elapsedMs", "headSha", "id", "instance", "phases", "pr", "repo", "stages", "startedAt", "status"]);
+    for (const stage of fixture.stages) {
+      expect(STAGES).toContain(stage.id);
+      expect(states).toContain(stage.state);
+      for (const step of stage.steps) {
+        expect(step.stage).toBe(stage.id);
+        expect(states).toContain(step.state);
+        for (const container of step.containers ?? []) expect(fixture.containers.map((item) => item.name)).toContain(container);
+      }
+    }
+    // the fixture is what `pipeline` makes of its own stages and steps
+    const plan = fixture.stages.map((stage) => stage.id).filter((id) => !["prepare", "analysis", "publish"].includes(id));
+    const rebuilt = pipeline({ plan, stages: Object.fromEntries(fixture.stages.map(({ id, state, counts, note, startedAt, finishedAt }) => [id, { state, ...(counts ? { counts } : {}), ...(note ? { note } : {}), ...(startedAt ? { startedAt } : {}), ...(finishedAt ? { finishedAt } : {}) }])), steps: fixture.stages.flatMap((stage) => stage.steps), finished: fixture.status !== "running" && fixture.status !== "cancelling" });
+    expect(rebuilt.map(({ id, state }) => [id, state])).toEqual(fixture.stages.map(({ id, state }) => [id, state]));
+    for (const container of fixture.containers) {
+      for (const entry of container.output?.entries ?? []) expect(["assistant", "thinking", "tool", "result", "subagent", "status", "text"]).toContain(entry.kind);
+    }
   });
 });

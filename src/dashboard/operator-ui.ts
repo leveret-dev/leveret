@@ -386,32 +386,6 @@ export function operatorPage(nonce: string): string {
   .note.error { color: var(--st-failed-fg); }
   .note.ok { color: var(--st-succeeded-fg); }
 
-  #details { border-color: var(--border-strong); }
-  .details-meta { display: flex; align-items: center; gap: .55rem 1rem; flex-wrap: wrap; font-size: .83rem; color: var(--text-muted); margin-bottom: .9rem; }
-  .details-meta strong { color: var(--text); font-weight: 600; }
-  .ctr-list { display: flex; flex-direction: column; gap: .85rem; }
-  .ctr { background: var(--surface-2); border: 1px solid var(--border); border-radius: .6rem; padding: .8rem .95rem; display: flex; flex-direction: column; gap: .55rem; min-width: 0; }
-  .ctr-top { display: flex; align-items: center; gap: .5rem; flex-wrap: wrap; }
-  .ctr-name { font-family: var(--mono); font-size: .84rem; font-weight: 600; word-break: break-all; }
-  .ctr-role { font-size: .78rem; color: var(--text-muted); }
-  .ctr-state { font-size: .76rem; font-weight: 600; padding: .1rem .45rem; border-radius: 999px; border: 1px solid var(--chip-container-bd); background: var(--chip-container-bg); color: var(--chip-container-fg); }
-  .ctr-state[data-state="running"] { background: var(--st-running-bg); border-color: var(--st-running-bd); color: var(--st-running-fg); }
-  .ctr-state[data-state="exited"] { background: var(--st-cancelled-bg); border-color: var(--st-cancelled-bd); color: var(--st-cancelled-fg); }
-  .ctr > p { font-size: .82rem; }
-  .ctr-facts { display: flex; gap: .3rem 1rem; flex-wrap: wrap; font-size: .8rem; color: var(--text-muted); }
-  .ctr-facts strong { color: var(--text); font-weight: 600; font-family: var(--mono); font-size: .78rem; }
-  .transcript { max-height: 28rem; overflow: auto; background: var(--surface); border: 1px solid var(--border); border-radius: .45rem; padding: .45rem .6rem; font-size: .8rem; line-height: 1.45; }
-  .entry { display: flex; gap: .55rem; padding: .16rem 0; border-top: 1px solid var(--border); min-width: 0; }
-  .entry:first-child { border-top: 0; }
-  .entry.sub { padding-left: 1.4rem; }
-  .entry-kind { flex: 0 0 4.6rem; font-size: .7rem; font-weight: 650; text-transform: uppercase; letter-spacing: .04em; color: var(--text-subtle); padding-top: .1rem; }
-  .entry-text { white-space: pre-wrap; word-break: break-word; min-width: 0; }
-  .entry.k-tool .entry-text, .entry.k-result .entry-text, .entry.k-text .entry-text { font-family: var(--mono); font-size: .76rem; }
-  .entry.k-tool .entry-kind { color: var(--chip-phase-fg); }
-  .entry.k-subagent .entry-kind, .entry.k-subagent .entry-text { color: var(--st-skipped-fg); font-weight: 600; }
-  .entry.k-thinking .entry-text { color: var(--text-muted); font-style: italic; }
-  .entry.k-status .entry-text { color: var(--text-muted); }
-  .entry.err .entry-kind, .entry.err .entry-text { color: var(--st-failed-fg); }
   @media (max-width: 760px) {
     main { padding: .9rem .75rem 2.25rem; }
     .panel { padding: .95rem .9rem; }
@@ -479,14 +453,6 @@ export function operatorPage(nonce: string): string {
   <div id="dashboard" hidden>
     <pre id="metric-output" hidden></pre>
 
-    <section id="details" class="panel" aria-labelledby="details-heading" hidden>
-      <div class="panel-head">
-        <div class="panel-title"><h2 id="details-heading">Review details</h2></div>
-        <button id="details-close" class="btn-sm btn-ghost" type="button">Close</button>
-      </div>
-      <div id="details-body"></div>
-      <p id="details-status" class="note error" role="status"></p>
-    </section>
     <section class="panel" aria-labelledby="active-heading">
       <div class="panel-head">
         <div class="panel-title">
@@ -551,7 +517,6 @@ export function operatorPage(nonce: string): string {
   let editorGeneration = 0;
   let refreshGeneration = 0;
   let refreshTimer;
-  let detailsId = "", detailsTimer, detailsGeneration = 0;
 
   const isActive = (run) => run.status === "running" || run.status === "cancelling";
   const repoPath = (repo) => String(repo ?? "").split("/").map(encodeURIComponent).join("/");
@@ -706,7 +671,6 @@ export function operatorPage(nonce: string): string {
       idGroup.append(makePrElement(run), makeShaElement(run));
 
       const actions = makeEl("div", "actions");
-      actions.append(makeButton("Details", "btn-sm", () => openDetails(run), run.id + ":details"));
       if (run.canCancel) actions.append(makeButton("Cancel", "btn-sm btn-danger", () => control(run, "cancel"), run.id + ":cancel"));
       actions.append(makeButton("Learnings", "btn-sm", () => openLearningsFor(run.repo), run.id + ":learnings"));
       top.append(idGroup, actions);
@@ -776,7 +740,6 @@ export function operatorPage(nonce: string): string {
       cell(row, "Duration", formatDuration(run.elapsedMs), "num");
       cell(row, "Started", makeTimeElement(run.startedAt));
       const group = makeEl("div", "actions");
-      group.append(makeButton("Details", "btn-sm btn-ghost", () => openDetails(run), run.id + ":details"));
       if (run.canRetry) group.append(makeButton("Retry", "btn-sm", () => control(run, "retry"), run.id + ":retry"));
       group.append(makeButton("Learnings", "btn-sm btn-ghost", () => openLearningsFor(run.repo), run.id + ":learnings"));
       cell(row, "", group, "actions-col");
@@ -813,109 +776,6 @@ export function operatorPage(nonce: string): string {
       updateSyncMeta(false, error.message);
     }
     refreshTimer = setTimeout(follow, 3000);
-  }
-
-  function openDetails(run) {
-    detailsId = String(run.id ?? "");
-    byId("details").hidden = false;
-    byId("details-body").replaceChildren(makeEl("p", "quiet", "Loading…"));
-    byId("details-status").textContent = "";
-    byId("details").scrollIntoView?.({ behavior: "smooth", block: "start" });
-    clearTimeout(detailsTimer);
-    void followDetails();
-  }
-
-  function closeDetails() {
-    detailsId = "";
-    detailsGeneration++;
-    clearTimeout(detailsTimer);
-    byId("details").hidden = true;
-    byId("details-body").replaceChildren();
-  }
-
-  // polls while the review runs; a finished one is shown once, as it ended
-  async function followDetails() {
-    const generation = ++detailsGeneration;
-    let review;
-    try {
-      review = await (await api("/api/reviews/" + encodeURIComponent(detailsId), { signal: AbortSignal.timeout(20000) })).json();
-    } catch (error) {
-      if (generation !== detailsGeneration) return;
-      byId("details-status").textContent = error.message;
-      if (error.message !== "review not found") detailsTimer = setTimeout(followDetails, 5000);
-      return;
-    }
-    if (generation !== detailsGeneration) return;
-    byId("details-status").textContent = "";
-    renderDetails(review);
-    if (isActive(review)) detailsTimer = setTimeout(followDetails, 2500);
-  }
-
-  function fact(parent, label, value) {
-    if (value === undefined || value === null || value === "") return;
-    const item = makeEl("span");
-    item.append(document.createTextNode(label + " "), value instanceof Object ? value : makeEl("strong", "", value));
-    parent.append(item);
-  }
-
-  function renderTranscript(output, previous) {
-    const box = makeEl("div", "transcript");
-    for (const entry of output.entries ?? []) {
-      const row = makeEl("div", "entry k-" + String(entry.kind ?? "text").replace(/[^a-z]/g, "") + (entry.subagent ? " sub" : "") + (entry.error ? " err" : ""));
-      row.append(makeEl("span", "entry-kind", entry.kind === "text" ? "output" : entry.kind), makeEl("span", "entry-text", entry.text));
-      box.append(row);
-    }
-    // follows the newest output unless the operator scrolled up to read; applied once the box is on the page
-    const follow = !previous || previous.scrollTop + previous.clientHeight >= previous.scrollHeight - 8;
-    box.restoreScroll = () => { box.scrollTop = follow ? box.scrollHeight : previous.scrollTop; };
-    return box;
-  }
-
-  function renderDetails(review) {
-    const body = byId("details-body");
-    const previous = new Map([...body.querySelectorAll(".transcript")].map((box) => [box.dataset.name, box]));
-    const meta = makeEl("div", "details-meta");
-    meta.append(makeStatusBadge(review.status));
-    if (review.instance) meta.append(makeInstanceBadge(review.instance));
-    meta.append(makePrElement(review), makeShaElement(review));
-    fact(meta, "Elapsed", formatDuration(review.elapsedMs));
-    fact(meta, "Started", makeTimeElement(review.startedAt));
-    if (review.phases?.length) fact(meta, "Phases", review.phases.join(", "));
-
-    const list = makeEl("div", "ctr-list");
-    const containers = review.containers ?? [];
-    if (!containers.length) {
-      list.append(makeEl("div", "empty-state", isActive(review) ? "No containers started yet." : "No containers recorded for this review."));
-    }
-    for (const ctr of containers) {
-      const card = makeEl("article", "ctr");
-      const top = makeEl("div", "ctr-top");
-      const state = makeEl("span", "ctr-state", ctr.state ?? "unknown");
-      state.dataset.state = String(ctr.state ?? "");
-      top.append(makeEl("span", "ctr-name", ctr.name), makeEl("span", "ctr-role", [ctr.role, ctr.harness].filter(Boolean).join(" · ")), state);
-      const facts = makeEl("div", "ctr-facts");
-      fact(facts, "Image", ctr.image);
-      fact(facts, "Exit code", ctr.exitCode);
-      fact(facts, "Health", ctr.health);
-      if (ctr.startedAt) fact(facts, "Started", makeTimeElement(ctr.startedAt));
-      if (ctr.finishedAt) fact(facts, "Finished", makeTimeElement(ctr.finishedAt));
-      card.append(top, facts);
-      if (ctr.state === "removed") {
-        card.append(makeEl("p", "quiet", ctr.output ? "Container removed; its last output is below." : "Container removed; its output is not kept."));
-      }
-      if (ctr.output) {
-        if (ctr.output.subagents) {
-          const { started, finished } = ctr.output.subagents;
-          card.append(makeEl("p", "quiet", "Subagents in this output: " + started + " started · " + finished + " finished"));
-        }
-        const box = renderTranscript(ctr.output, previous.get(String(ctr.name)));
-        box.dataset.name = String(ctr.name);
-        card.append(box);
-      } else if (ctr.state !== "removed") card.append(makeEl("p", "quiet", "No output yet."));
-      list.append(card);
-    }
-    body.replaceChildren(meta, list);
-    for (const box of body.querySelectorAll(".transcript")) box.restoreScroll?.();
   }
 
   // unsaved edits are discarded only when the operator agrees
@@ -970,7 +830,6 @@ export function operatorPage(nonce: string): string {
     } catch (error) { byId("login-status").textContent = error.message; }
   });
 
-  byId("details-close").addEventListener("click", closeDetails);
   byId("load").addEventListener("submit", (event) => { event.preventDefault(); void loadLearnings(); });
   byId("repo").addEventListener("input", () => {
     if (mayDiscard()) resetEditor();

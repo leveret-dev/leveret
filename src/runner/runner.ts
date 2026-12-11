@@ -20,7 +20,7 @@ import { loadProfile } from "../profile.js";
 import { scan } from "../scan.js";
 import { ENGINES } from "../engines/registry.js";
 import { buildPhaseInstructions, PHASE_INSTRUCTIONS_VERSION } from "./phase-instructions.js";
-import { observedLauncher, operatorOutputPath, operatorProgress } from "./operator-progress.js";
+import { observedLauncher, operatorOutputPath, operatorProgress, STAGE_PLANS, type OperatorProgress } from "./operator-progress.js";
 import { MECHANISM_CHECKLISTS, MECHANISM_CHECKLIST_SET_SHA256, selectMechanismChecklists, type ChecklistLeg } from "./mechanism-checklists.js";
 import {
   buildLeveretTools,
@@ -1141,6 +1141,8 @@ export interface LensOptions {
   selectionFacts?: SelectionFacts;
   /** On a later push, the last review's findings (`LEVERET_PREVIOUS`, #104 section 2). */
   previous?: readonly PreviousFinding[];
+  /** The operator dashboard's pipeline view: stage counts and the lenses selection skipped. */
+  progress?: OperatorProgress;
 }
 
 /** One step's record: the route (and pool member) that served it, its web policy, and how long and how much it took. */
@@ -1278,6 +1280,17 @@ export async function runLenses(options: LensOptions): Promise<LensResult> {
     }
   }
   const decisions = chosen ?? withDecided(names.map((lens) => ({ lens, run: true, reason: "selection failed: every undecided lens runs" })));
+  const progress = options.progress;
+  progress?.stage("select", {
+    state: undecided.length === 0 ? "done" : chosen ? "done" : "failed",
+    counts: { in: names.length, out: decisions.filter((decision) => decision.run).length },
+    note: undecided.length === 0 ? "decided by the host's rules; no session ran" : chosen ? `${undecided.length} lenses chosen by a session` : "selection failed: every undecided lens runs",
+  });
+  // selection's reasons, short: a session's reason is model text, which the view shows only as text
+  for (const decision of decisions) {
+    progress?.step(`lens-${decision.lens}`, { stage: "lenses", label: decision.lens, state: decision.run ? "pending" : "skipped", note: decision.reason.slice(0, 300) });
+  }
+  progress?.stage("lenses", { state: "running" });
   const selection: LensResult["selection"] = {
     route: served("select", "select"),
     web: options.web("select"),
@@ -1332,6 +1345,8 @@ export async function runLenses(options: LensOptions): Promise<LensResult> {
   });
   const reports = new Map(selected.map((lens, index) => [lens.name, discovery.outputs[index]!]));
   const candidates = [...reports.values()].reduce((sum, report) => sum + report.candidates.length, 0);
+  for (const [lens, report] of reports) progress?.step(`lens-${lens}`, { stage: "lenses", label: lens, counts: { out: report.candidates.length } });
+  progress?.stage("lenses", { state: "done", counts: { in: selected.length, out: candidates } });
   const unexamined = new Map<string, string[]>();
   for (const [lens, report] of reports) for (const file of report.not_checked ?? []) unexamined.set(file, [...unexamined.get(file) ?? [], lens]);
   // Stage 1, code identity, then stage 2, grouping by cause (#194): one session per batch sees the groups formed so far,
@@ -1339,7 +1354,9 @@ export async function runLenses(options: LensOptions): Promise<LensResult> {
   // group whose representative sits on the same line of its file.
   const found: Found[] = [...reports].flatMap(([lens, report]) => report.candidates.map((candidate) => ({ id: `${lens}/${candidate.id}`, lens, candidate })));
   const units = identical(found);
+  progress?.stage("identity", { state: "done", counts: { in: found.length, out: units.length }, note: "findings on the same code joined, by the host" });
   const batches = units.length > 1 ? causeBatches(units) : [];
+  progress?.stage("grouping", batches.length ? { state: "running" } : { state: "skipped", note: "fewer than two distinct findings" });
   const mergePhases = batches.map((_, index) => (batches.length === 1 ? "merge" : `merge-${index + 1}`));
   let causes: Found[][] = batches.length ? [] : units.map((unit) => [...unit]);
   let fellBack = 0;
@@ -1363,9 +1380,11 @@ export async function runLenses(options: LensOptions): Promise<LensResult> {
   }
   causes = causes.map(leadOf);
   const mergeMs = Math.max(0, performance.now() - mergeStarted);
+  if (batches.length) progress?.stage("grouping", { state: "done", counts: { in: units.length, out: causes.length }, ...(fellBack ? { note: `${fellBack} findings grouped by location after a session failed` } : {}) });
   // Stage 3, truth: one check per cause, on its representative, with the other members' claims and evidence beside it.
   const work = probeSlices(causes);
   const probePhases = work.map((slice) => `probe-C${causes.indexOf(slice[0]!) + 1}-C${causes.indexOf(slice.at(-1)!) + 1}`);
+  progress?.stage("truth", work.length ? { state: "running" } : { state: "skipped", note: "no candidates" });
   const probed = await runScheduled(work, options.scheduler, async (slice, index, signal) => {
     const { candidates: entries, text } = truthSlice(slice);
     const submission = zodPhaseSubmission(probeSchema, (value) => truthRows(slice, parseProbe(value, entries, previous)));
@@ -1392,8 +1411,10 @@ export async function runLenses(options: LensOptions): Promise<LensResult> {
   // Stages 4 and 5, the gate: reachability and the consequence of every cause neither disclosed nor a repeat, in one
   // session for both, ten causes a session.
   const { fresh } = sortGroups(rows, same);
+  if (work.length) progress?.stage("truth", { state: "done", counts: { in: causes.length, out: fresh.length } });
   const gateWork = probeSlices(fresh.map((group, index) => ({ group, id: `G${index + 1}` })), LENS_DISCOVERY.gate_slice);
   const gatePhases = gateWork.map((slice) => `gate-${slice[0]!.id}-${slice.at(-1)!.id}`);
+  progress?.stage("gate", gateWork.length ? { state: "running" } : { state: "skipped", note: "no findings left" });
   const gated = await runScheduled(gateWork, options.scheduler, async (slice, index, signal) => {
     const ids = slice.map((item) => item.id);
     const submission = zodPhaseSubmission(gateSchema, (value) => parseGate(value, ids));
@@ -1419,6 +1440,13 @@ export async function runLenses(options: LensOptions): Promise<LensResult> {
   const mergeUsage = usageSummary(options.usage.filter((item) => mergePhases.includes(item.phase))).total;
   const gateUsage = usageSummary(options.usage.filter((item) => gatePhases.includes(item.phase))).total;
   const { withheld } = findings;
+  if (gateWork.length) {
+    progress?.stage("gate", {
+      state: "done",
+      counts: { in: fresh.length, out: fresh.length - withheld.unreachable - withheld.undemonstrated },
+      note: `${withheld.unreachable} not reachable, ${withheld.undemonstrated} without a demonstrated consequence`,
+    });
+  }
   const order = set.lenses.map((lens) => lens.name);
   runs.sort((a, b) => order.indexOf(a.lens) - order.indexOf(b.lens));
   const tokens = (usage: Usage) => usage.input + usage.cachedInput + (usage.cacheWrite ?? 0) + usage.output;
@@ -1584,6 +1612,7 @@ export async function runReview(options: ReviewOptions): Promise<void> {
     // Single discovery launches only the verifier's route (review and verify); the other agents never run.
     const active = discoveryAgents(runtime.discoveryMode);
     const lensMode = runtime.discoveryMode === LENS_DISCOVERY.id;
+    progress.plan(STAGE_PLANS[lensMode ? "lenses" : runtime.discoveryMode === "single" ? "single" : "legs"]!);
     // The agents whose routes and web policy the record shows: the legs and the verifier, or the lenses and the verifier.
     const recorded = lensMode ? active : LEG_PHASES;
     const pick = <T>(record: Record<string, T>) => Object.fromEntries(recorded.map((agent) => [agent, record[agent]!]));
@@ -1740,6 +1769,12 @@ export async function runReview(options: ReviewOptions): Promise<void> {
     });
     const metrics: ToolMetric[] = [];
     const usage: PhaseUsage[] = [];
+    progress.tokens((phase) => {
+      const items = usage.filter((item) => item.phase === phase);
+      if (!items.length) return undefined;
+      const { input, cachedInput, cacheWrite, output } = usageSummary(items).total;
+      return { input, cachedInput: cachedInput + (cacheWrite ?? 0), output };
+    });
     const harnessTools: HarnessToolSummary = {};
     const workItemContext = await loadWorkItemContext(repo, env.LEVERET_WORK_ITEM);
     await audit?.record("repository", "work_item_context", workItemContext);
@@ -1843,7 +1878,16 @@ export async function runReview(options: ReviewOptions): Promise<void> {
     /** Runs a phase as `agent`: on its pool, in the runtime of the member's harness and the agent's web policy, or within container scope `key`. */
     const phaseRun: AgentPhaseRunner = (phase, agent, extra, key) => progress.phase(phase, () => runPhase({
       phase,
-      pool: { pool: pools[agent]!, selector, open: (member: PoolMember) => pool!.member(member, web[agent]!.web, key), maxEffort },
+      pool: {
+        pool: pools[agent]!,
+        selector,
+        open: async (member: PoolMember) => {
+          const opened = await pool!.member(member, web[agent]!.web, key);
+          progress.container(phase, opened.runtime.container.name);
+          return opened;
+        },
+        maxEffort,
+      },
       metrics,
       usage,
       harnessTools,
@@ -1949,6 +1993,7 @@ export async function runReview(options: ReviewOptions): Promise<void> {
         replies: repliesText(prior ? JSON.parse(prior) as ThreadReplies[] : [], previousFindings),
         selectionFacts: facts,
         ...(previousFindings.length ? { previous: previousFindings } : {}),
+        progress,
       });
       // the lenses examined the whole change; files the probe left findings on say so
       reviewOutput = { concerns: [], coverage: { lenses: lenses.coverage, files: lenses.findings.files } };
@@ -2104,6 +2149,9 @@ export async function runReview(options: ReviewOptions): Promise<void> {
     });
     const verificationStartedAt = performance.now();
     // The lenses' findings come from their probe; the verifier still triages the post-walk leads and the prior findings, when there are any.
+    const verifyIn = leadExpectations.length + priorThreadIds.length;
+    if (lensMode && verifyIn === 0) progress.stage("verify", { state: "skipped", note: "no post-walk leads or prior findings to verify" });
+    else if (lensMode) progress.stage("verify", { counts: { in: verifyIn } });
     let verify = lensMode && leadExpectations.length === 0 && priorThreadIds.length === 0
       ? { report: [], verdicts: [], coverage: { lenses: [], files: [] } }
       : await phaseRun("verify", "verifier", {
@@ -2124,6 +2172,7 @@ export async function runReview(options: ReviewOptions): Promise<void> {
       mergedVerify = { ...mergedVerify, report: [...report, ...mergedVerify.report], verdicts: [...verdicts, ...mergedVerify.verdicts], coverage: { ...mergedVerify.coverage, files } };
     }
     verify = mergedVerify;
+    progress.stage("verify", { counts: { out: mergedVerify.report.length } });
     const postWalkAccounting: PostWalkLeadAccounting = accountPostWalkLeads(postWalkLeads, mergedVerify);
     await audit?.record("result", "post_walk_verifier_dispositions", {
       verdicts: mergedVerify.verdicts.filter((verdict) => leadExpectations.some((lead) => lead.id === verdict.id)),

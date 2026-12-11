@@ -595,27 +595,42 @@ head and runs a full review. It requires
 working GitHub access for that PR. A closed PR or expired relay credential makes
 retry unavailable.
 
-**Details** on a review opens its details view (`GET /api/reviews/<review ID>`, operator
-token only). It lists every container the review started, with its role (harness, egress
-proxy, engine, or code intelligence), harness, image, state, exit code, health, and start and
-finish times. The App reads only those fields with `docker inspect`; it never reads a
-container's environment, mounts, or the harness's login. While the review runs, the view
-refreshes every 2.5 seconds and shows what each agent does, from the end of its output
-(the last 300 lines, at most 256 KiB):
+`GET /api/reviews/<review ID>` (operator token only) answers one review's details: its
+pipeline and its containers. The shapes are in `src/app/review-details.ts` (`ReviewDetails`),
+with samples in `test/fixtures/review-details*.json`. The dashboard checks the ID is a UUID and
+asks the instance that owns the review; the instance finds the containers from its own record.
 
-- Claude Code, Codex and Grok write JSON events, and Antigravity writes ACP messages. The view
-  turns them into a transcript: messages, reasoning, tool calls with short arguments, results
-  in a line, and, for Claude Code and Codex, subagent starts and ends with a count.
-- Any other line, such as a harness's stderr, appears as plain text. So does the log of a
-  container that runs its own command, such as an engine or an egress proxy.
+The pipeline is a list of stages, in order: prepare, static analysis, then the runner's stages
+for its discovery mode (lens selection, lenses, code identity, grouping by cause, truth check,
+reachability gate, verifier; or review and verifier), then posting. Each stage has a state
+(pending, running, done, failed, or skipped), times, tokens, counts in and out, and a short note
+written by the host. Its steps are the model sessions and host decisions within it: one per lens,
+each with the reason selection gave when it skipped that lens, its scout, each grouping, truth
+and gate session. Each step has the same fields plus the containers that served it. The runner
+writes these steps to its progress file. They hold names, states, times, counts and notes only,
+never a prompt or model output.
+
+Each container has its role (harness, egress proxy, engine, code intelligence, or project
+command), harness, image, state, exit code, health, and start and finish times. The App reads
+only those fields, with one `docker inspect` call. It never reads a container's environment,
+mounts, or the harness's login. A container the runtime no longer knows is `removed`; when the
+runtime does not answer, its state is `unknown`.
+
+Each container also carries the end of its output: the last 300 lines, at most 256 KiB.
+
+- Claude Code, Codex and Grok write JSON events, and Antigravity writes ACP messages. The App turns
+  them into a transcript: messages, reasoning, tool calls with short arguments, results in a line,
+  and, for Claude Code and Codex, subagent starts and ends with a count.
+- Any other line, such as a harness's stderr, stays plain text. So does the log of a container
+  that runs its own command, such as an engine or an egress proxy.
 
 Each harness process's output is copied, in whole lines, to
 `operator-output/<container>.<harness>.log` in the review's private runner directory (mode
 0600). Past 4 MiB, a file moves to `<file>.1`, so two files bound it. The prompt is never
-copied. The output is removed with the runner directory when the review ends. A finished
-review keeps its outcome and container names; its containers show as removed.
+copied. When the review ends, the App keeps its last progress and the end of each container's
+output before the runner directory goes. The output of the 10 newest finished reviews is kept.
 
-The output is untrusted: the page renders it as text only, and the App never logs it.
+The output is untrusted: the dashboard renders it as text only, and the App never logs it.
 
 The learnings editor shows `.leveret/memory.jsonl` from the last trusted base the
 server observed for that repository. Saving valid JSONL creates a host-owned

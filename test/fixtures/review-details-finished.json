@@ -1,0 +1,662 @@
+{
+  "id": "11111111-1111-4111-8111-111111111111",
+  "repo": "acme/api",
+  "pr": 42,
+  "headSha": "c0ffee42deadbeef0123456789abcdef98765432",
+  "action": "synchronize",
+  "status": "failed",
+  "startedAt": "2026-12-11T09:00:00.000Z",
+  "elapsedMs": 1020000,
+  "phases": [],
+  "canCancel": false,
+  "canRetry": true,
+  "instance": "8090",
+  "stages": [
+    {
+      "id": "prepare",
+      "label": "Prepare",
+      "state": "done",
+      "startedAt": "2026-12-11T09:00:00.000Z",
+      "finishedAt": "2026-12-11T09:00:12.000Z",
+      "durationMs": 12000,
+      "steps": []
+    },
+    {
+      "id": "analysis",
+      "label": "Static analysis",
+      "state": "done",
+      "startedAt": "2026-12-11T09:00:12.000Z",
+      "finishedAt": "2026-12-11T09:00:38.000Z",
+      "durationMs": 26000,
+      "steps": []
+    },
+    {
+      "id": "select",
+      "label": "Lens selection",
+      "state": "done",
+      "startedAt": "2026-12-11T09:00:40.000Z",
+      "finishedAt": "2026-12-11T09:01:35.000Z",
+      "durationMs": 55000,
+      "tokens": {
+        "input": 18200,
+        "cachedInput": 41000,
+        "output": 1350
+      },
+      "counts": {
+        "in": 9,
+        "out": 5
+      },
+      "note": "4 lenses chosen by a session",
+      "steps": [
+        {
+          "id": "select",
+          "stage": "select",
+          "label": "lens selection",
+          "state": "done",
+          "startedAt": "2026-12-11T09:00:40.000Z",
+          "finishedAt": "2026-12-11T09:01:35.000Z",
+          "durationMs": 55000,
+          "tokens": {
+            "input": 18200,
+            "cachedInput": 41000,
+            "output": 1350
+          },
+          "containers": [
+            "leveret-5e1ec7000001"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "lenses",
+      "label": "Lenses",
+      "state": "done",
+      "startedAt": "2026-12-11T09:01:40.000Z",
+      "finishedAt": "2026-12-11T09:10:45.000Z",
+      "durationMs": 545000,
+      "tokens": {
+        "input": 392000,
+        "cachedInput": 2030000,
+        "output": 42200
+      },
+      "counts": {
+        "in": 5,
+        "out": 13
+      },
+      "steps": [
+        {
+          "id": "prewalk-security",
+          "stage": "lenses",
+          "label": "security scout",
+          "parent": "lens-security",
+          "state": "done",
+          "startedAt": "2026-12-11T09:01:40.000Z",
+          "finishedAt": "2026-12-11T09:02:30.000Z",
+          "durationMs": 50000,
+          "tokens": {
+            "input": 9000,
+            "cachedInput": 12000,
+            "output": 800
+          },
+          "containers": [
+            "leveret-0f9d2dbe5944"
+          ]
+        },
+        {
+          "id": "lens-security",
+          "stage": "lenses",
+          "label": "security",
+          "state": "done",
+          "startedAt": "2026-12-11T09:02:32.000Z",
+          "finishedAt": "2026-12-11T09:08:20.000Z",
+          "durationMs": 348000,
+          "tokens": {
+            "input": 64000,
+            "cachedInput": 390000,
+            "output": 7400
+          },
+          "counts": {
+            "out": 4
+          },
+          "containers": [
+            "leveret-0f9d2dbe5944"
+          ]
+        },
+        {
+          "id": "prewalk-local-logic",
+          "stage": "lenses",
+          "label": "local-logic scout",
+          "parent": "lens-local-logic",
+          "state": "done",
+          "startedAt": "2026-12-11T09:01:44.000Z",
+          "finishedAt": "2026-12-11T09:02:34.000Z",
+          "durationMs": 50000,
+          "tokens": {
+            "input": 9000,
+            "cachedInput": 12000,
+            "output": 800
+          },
+          "containers": [
+            "leveret-15781ee5b6b7"
+          ]
+        },
+        {
+          "id": "lens-local-logic",
+          "stage": "lenses",
+          "label": "local-logic",
+          "state": "done",
+          "startedAt": "2026-12-11T09:02:36.000Z",
+          "finishedAt": "2026-12-11T09:08:54.000Z",
+          "durationMs": 378000,
+          "tokens": {
+            "input": 69000,
+            "cachedInput": 390000,
+            "output": 7400
+          },
+          "counts": {
+            "out": 2
+          },
+          "containers": [
+            "leveret-15781ee5b6b7"
+          ]
+        },
+        {
+          "id": "prewalk-contracts",
+          "stage": "lenses",
+          "label": "contracts scout",
+          "parent": "lens-contracts",
+          "state": "done",
+          "startedAt": "2026-12-11T09:01:48.000Z",
+          "finishedAt": "2026-12-11T09:02:38.000Z",
+          "durationMs": 50000,
+          "tokens": {
+            "input": 9000,
+            "cachedInput": 12000,
+            "output": 800
+          },
+          "containers": [
+            "leveret-1190d3762315"
+          ]
+        },
+        {
+          "id": "lens-contracts",
+          "stage": "lenses",
+          "label": "contracts",
+          "state": "done",
+          "startedAt": "2026-12-11T09:02:40.000Z",
+          "finishedAt": "2026-12-11T09:09:28.000Z",
+          "durationMs": 408000,
+          "tokens": {
+            "input": 74000,
+            "cachedInput": 390000,
+            "output": 7400
+          },
+          "counts": {
+            "out": 1
+          },
+          "containers": [
+            "leveret-1190d3762315"
+          ]
+        },
+        {
+          "id": "prewalk-tests",
+          "stage": "lenses",
+          "label": "tests scout",
+          "parent": "lens-tests",
+          "state": "done",
+          "startedAt": "2026-12-11T09:01:52.000Z",
+          "finishedAt": "2026-12-11T09:02:42.000Z",
+          "durationMs": 50000,
+          "tokens": {
+            "input": 9000,
+            "cachedInput": 12000,
+            "output": 800
+          },
+          "containers": [
+            "leveret-09c23c96fbd1"
+          ]
+        },
+        {
+          "id": "lens-tests",
+          "stage": "lenses",
+          "label": "tests",
+          "state": "done",
+          "startedAt": "2026-12-11T09:02:44.000Z",
+          "containers": [
+            "leveret-09c23c96fbd1"
+          ],
+          "finishedAt": "2026-12-11T09:10:40.000Z",
+          "durationMs": 500000,
+          "tokens": {
+            "input": 70000,
+            "cachedInput": 400000,
+            "output": 8000
+          },
+          "counts": {
+            "out": 3
+          }
+        },
+        {
+          "id": "prewalk-claims-vs-code",
+          "stage": "lenses",
+          "label": "claims-vs-code scout",
+          "parent": "lens-claims-vs-code",
+          "state": "done",
+          "startedAt": "2026-12-11T09:01:56.000Z",
+          "finishedAt": "2026-12-11T09:02:46.000Z",
+          "durationMs": 50000,
+          "tokens": {
+            "input": 9000,
+            "cachedInput": 12000,
+            "output": 800
+          },
+          "containers": [
+            "leveret-1b53100d142a"
+          ]
+        },
+        {
+          "id": "lens-claims-vs-code",
+          "stage": "lenses",
+          "label": "claims-vs-code",
+          "state": "done",
+          "startedAt": "2026-12-11T09:02:48.000Z",
+          "containers": [
+            "leveret-1b53100d142a"
+          ],
+          "finishedAt": "2026-12-11T09:10:40.000Z",
+          "durationMs": 500000,
+          "tokens": {
+            "input": 70000,
+            "cachedInput": 400000,
+            "output": 8000
+          },
+          "counts": {
+            "out": 3
+          }
+        },
+        {
+          "id": "lens-project-rules",
+          "stage": "lenses",
+          "label": "project-rules",
+          "state": "skipped",
+          "note": "no rules file changed and none applies to these paths"
+        },
+        {
+          "id": "lens-static-analysis",
+          "stage": "lenses",
+          "label": "static-analysis",
+          "state": "skipped",
+          "note": "the engines made no reports"
+        },
+        {
+          "id": "lens-cleanup",
+          "stage": "lenses",
+          "label": "cleanup",
+          "state": "skipped",
+          "note": "the change adds no dead code or duplicates"
+        },
+        {
+          "id": "lens-concurrency",
+          "stage": "lenses",
+          "label": "concurrency",
+          "state": "skipped",
+          "note": "no shared state, locks or async ordering in the change"
+        }
+      ]
+    },
+    {
+      "id": "identity",
+      "label": "Code identity",
+      "state": "done",
+      "startedAt": "2026-12-11T09:10:46.000Z",
+      "finishedAt": "2026-12-11T09:10:46.000Z",
+      "durationMs": 0,
+      "counts": {
+        "in": 13,
+        "out": 9
+      },
+      "note": "findings on the same code joined, by the host",
+      "steps": []
+    },
+    {
+      "id": "grouping",
+      "label": "Grouping by cause",
+      "state": "done",
+      "startedAt": "2026-12-11T09:10:50.000Z",
+      "finishedAt": "2026-12-11T09:11:40.000Z",
+      "durationMs": 50000,
+      "tokens": {
+        "input": 12000,
+        "cachedInput": 30000,
+        "output": 900
+      },
+      "counts": {
+        "in": 9,
+        "out": 6
+      },
+      "steps": [
+        {
+          "id": "merge",
+          "stage": "grouping",
+          "label": "grouping",
+          "state": "done",
+          "startedAt": "2026-12-11T09:10:50.000Z",
+          "finishedAt": "2026-12-11T09:11:40.000Z",
+          "durationMs": 50000,
+          "tokens": {
+            "input": 12000,
+            "cachedInput": 30000,
+            "output": 900
+          },
+          "containers": [
+            "leveret-6e46e0000001"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "truth",
+      "label": "Truth check",
+      "state": "done",
+      "startedAt": "2026-12-11T09:11:45.000Z",
+      "finishedAt": "2026-12-11T09:14:40.000Z",
+      "durationMs": 175000,
+      "tokens": {
+        "input": 40000,
+        "cachedInput": 120000,
+        "output": 3000
+      },
+      "counts": {
+        "in": 6,
+        "out": 4
+      },
+      "steps": [
+        {
+          "id": "probe-C1-C6",
+          "stage": "truth",
+          "label": "truth C1-C6",
+          "state": "done",
+          "startedAt": "2026-12-11T09:11:45.000Z",
+          "finishedAt": "2026-12-11T09:14:40.000Z",
+          "durationMs": 175000,
+          "tokens": {
+            "input": 40000,
+            "cachedInput": 120000,
+            "output": 3000
+          },
+          "containers": [
+            "leveret-7a0be0000001"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "gate",
+      "label": "Reachability gate",
+      "state": "failed",
+      "startedAt": "2026-12-11T09:14:45.000Z",
+      "finishedAt": "2026-12-11T09:16:50.000Z",
+      "durationMs": 125000,
+      "tokens": {
+        "input": 30000,
+        "cachedInput": 90000,
+        "output": 2100
+      },
+      "steps": [
+        {
+          "id": "gate-G1-G3",
+          "stage": "gate",
+          "label": "gate G1-G3",
+          "state": "done",
+          "startedAt": "2026-12-11T09:14:45.000Z",
+          "finishedAt": "2026-12-11T09:16:50.000Z",
+          "durationMs": 125000,
+          "tokens": {
+            "input": 30000,
+            "cachedInput": 90000,
+            "output": 2100
+          },
+          "containers": [
+            "leveret-9a7e00000001"
+          ]
+        },
+        {
+          "id": "gate-G4-G4",
+          "stage": "gate",
+          "label": "gate G4-G4",
+          "state": "failed",
+          "startedAt": "2026-12-11T09:14:45.000Z",
+          "finishedAt": "2026-12-11T09:15:40.000Z",
+          "durationMs": 55000,
+          "containers": [
+            "leveret-9a7e00000002"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "verify",
+      "label": "Verifier",
+      "state": "skipped",
+      "steps": [],
+      "note": "not reached"
+    },
+    {
+      "id": "publish",
+      "label": "Posting",
+      "state": "skipped",
+      "steps": [],
+      "note": "not reached"
+    }
+  ],
+  "containers": [
+    {
+      "name": "leveret-0f9d2dbe5944",
+      "role": "harness",
+      "harness": "claude",
+      "state": "removed",
+      "image": "leveret-harness:4",
+      "startedAt": "2026-12-11T09:01:40.000Z",
+      "output": {
+        "format": "claude",
+        "entries": [
+          {
+            "kind": "status",
+            "text": "session started · claude-opus-5-5"
+          },
+          {
+            "kind": "thinking",
+            "text": "The change adds a token refresh path; check expiry handling first."
+          },
+          {
+            "kind": "assistant",
+            "text": "Starting with the auth middleware the diff touches, then its callers."
+          },
+          {
+            "kind": "tool",
+            "text": "Read(/home/leveret/work/project/src/auth/middleware.ts)"
+          },
+          {
+            "kind": "result",
+            "text": "3 lines: import { verify } from './token.js';"
+          },
+          {
+            "kind": "subagent",
+            "text": "started Explore: Find every caller of verifyToken"
+          },
+          {
+            "kind": "tool",
+            "text": "Grep(verifyToken\\()",
+            "subagent": true
+          },
+          {
+            "kind": "result",
+            "text": "3 lines: src/auth/middleware.ts:14",
+            "subagent": true
+          },
+          {
+            "kind": "subagent",
+            "text": "finished"
+          },
+          {
+            "kind": "subagent",
+            "text": "started general-purpose: Check the refresh tests cover expiry"
+          },
+          {
+            "kind": "tool",
+            "text": "Bash(npm test -- refresh.spec.ts)",
+            "subagent": true
+          },
+          {
+            "kind": "result",
+            "text": "1 line: FAIL refresh.spec.ts > rejects an expired token",
+            "subagent": true,
+            "error": true
+          },
+          {
+            "kind": "tool",
+            "text": "mcp__leveret__leveret_scan(src/auth)"
+          },
+          {
+            "kind": "result",
+            "text": "1 line: 2 findings: semgrep jwt-none-alg (src/auth/token.ts:22)"
+          },
+          {
+            "kind": "assistant",
+            "text": "The expiry check in token.ts compares with `<` where the refresh path needs `<=`; confirming against the failing test."
+          },
+          {
+            "kind": "text",
+            "text": "<img src=x onerror=alert(1)> untrusted stderr line: rendered as text"
+          }
+        ],
+        "subagents": {
+          "started": 2,
+          "finished": 1
+        }
+      }
+    },
+    {
+      "name": "leveret-09c23c96fbd1",
+      "role": "harness",
+      "harness": "codex",
+      "state": "removed",
+      "image": "leveret-harness:4",
+      "startedAt": "2026-12-11T09:01:52.000Z",
+      "output": {
+        "format": "codex",
+        "entries": [
+          {
+            "kind": "status",
+            "text": "session started"
+          },
+          {
+            "kind": "status",
+            "text": "turn started"
+          },
+          {
+            "kind": "thinking",
+            "text": "List the contracts the change touches."
+          },
+          {
+            "kind": "tool",
+            "text": "shell(bash -lc 'rg -n \"export interface\" src/api')"
+          },
+          {
+            "kind": "result",
+            "text": "exit 0 · 1 line: src/api/session.ts:4:export interface Session {"
+          },
+          {
+            "kind": "subagent",
+            "text": "started: Check every client of Session for the new field"
+          },
+          {
+            "kind": "tool",
+            "text": "leveret.leveret_diff(src/api/session.ts)"
+          }
+        ],
+        "subagents": {
+          "started": 1,
+          "finished": 0
+        }
+      }
+    },
+    {
+      "name": "leveret-09c23c96fbd1-egress",
+      "role": "egress proxy",
+      "state": "removed",
+      "image": "leveret-harness:4",
+      "startedAt": "2026-12-11T09:01:53.000Z",
+      "output": {
+        "format": "text",
+        "entries": [
+          {
+            "kind": "text",
+            "text": "egress proxy listening on 127.0.0.1:3128"
+          },
+          {
+            "kind": "text",
+            "text": "allowed api.openai.com:443"
+          },
+          {
+            "kind": "text",
+            "text": "denied registry.npmjs.org:443"
+          }
+        ]
+      }
+    },
+    {
+      "name": "leveret-engine-5b21e9aa04c7",
+      "role": "engine",
+      "state": "removed"
+    },
+    {
+      "name": "leveret-5e1ec7000001",
+      "role": "harness",
+      "harness": "claude",
+      "state": "removed"
+    },
+    {
+      "name": "leveret-15781ee5b6b7",
+      "role": "harness",
+      "harness": "claude",
+      "state": "removed"
+    },
+    {
+      "name": "leveret-1190d3762315",
+      "role": "harness",
+      "harness": "claude",
+      "state": "removed"
+    },
+    {
+      "name": "leveret-1b53100d142a",
+      "role": "harness",
+      "harness": "claude",
+      "state": "removed"
+    },
+    {
+      "name": "leveret-6e46e0000001",
+      "role": "harness",
+      "harness": "codex",
+      "state": "removed"
+    },
+    {
+      "name": "leveret-7a0be0000001",
+      "role": "harness",
+      "harness": "codex",
+      "state": "removed"
+    },
+    {
+      "name": "leveret-9a7e00000001",
+      "role": "harness",
+      "harness": "codex",
+      "state": "removed"
+    },
+    {
+      "name": "leveret-9a7e00000002",
+      "role": "harness",
+      "harness": "codex",
+      "state": "removed"
+    }
+  ]
+}

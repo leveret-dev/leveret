@@ -103,7 +103,7 @@ interface GrokEvent {
 }
 
 /** `server.tool` for an MCP call (`use_tool` with `server__tool`), a function's name, or `read`/`shell` for `readToolCall`/`shellToolCall`. */
-function toolName(call: Json): string {
+export function grokToolName(call: Json): string {
   const key = Object.keys(call).find((k) => k !== "startedAtMs" && k !== "completedAtMs") ?? "tool";
   if (key !== "function") return key.replace(/ToolCall$/, "");
   const fn = record(call.function);
@@ -116,7 +116,7 @@ function toolName(call: Json): string {
   return typeof fn.name === "string" ? fn.name : "function";
 }
 
-const failed = (call: Json): boolean => Object.values(call).some((body) => {
+export const grokToolFailed = (call: Json): boolean => Object.values(call).some((body) => {
   const result = record(record(body).result);
   return "error" in result || "failure" in result || "spawnError" in result;
 });
@@ -175,11 +175,11 @@ export class GrokHarness implements Harness {
           } else if (event.type === "tool_call" && event.tool_call && event.call_id) {
             let name = started.get(event.call_id);
             if (name === undefined) {
-              name = toolName(event.tool_call);
+              name = grokToolName(event.tool_call);
               started.set(event.call_id, name);
               yield { type: "tool", name, status: "started" };
             }
-            if (event.subtype === "completed") yield { type: "tool", name, status: failed(event.tool_call) ? "failed" : "completed" };
+            if (event.subtype === "completed") yield { type: "tool", name, status: grokToolFailed(event.tool_call) ? "failed" : "completed" };
           }
         }
         drained = true;
