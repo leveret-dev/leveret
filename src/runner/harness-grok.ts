@@ -158,6 +158,7 @@ export class GrokHarness implements Harness {
       child.stdin.end(prompt);
 
       let usage: Usage | undefined;
+      let finished = false;
       let model: string | undefined;
       const errors: string[] = [];
       // Tool names by call id: the completed line may carry other arguments than the started one.
@@ -172,6 +173,7 @@ export class GrokHarness implements Harness {
             model = event.model.slice(0, 160);
           } else if (event.type === "result") {
             // Written once, at the end of a run that finished: the run's totals.
+            finished = true;
             // a result without a usage object reported no counts
             usage = event.usage ? grokUsage(event.usage) : undefined;
             if (event.is_error) errors.push(event.errors?.map(String).join("\n") || `grok ended with ${event.subtype}`);
@@ -207,7 +209,7 @@ export class GrokHarness implements Harness {
       }
       if (exit.error) errors.push(exit.error.message);
       else if (exit.code !== 0) errors.push(exitMessage("grok", exit.code, exit.signal));
-      if (errors.length === 0 && usage) {
+      if (errors.length === 0 && finished) {
         yield { type: "terminal", status: "completed", usage: turnUsage };
         return;
       }
@@ -238,7 +240,7 @@ export class GrokHarness implements Harness {
             // counts from either run are counts reported: the session is unreported only when neither run reported any
             ...(first.usage.unreported && event.usage.unreported ? { unreported: true } : { unreported: undefined }),
             // a reminder run that reported no counts names no model they ran on
-            ...(event.usage.unreported && first.usage.reportedModel ? { reportedModel: first.usage.reportedModel } : {}),
+            ...(event.usage.unreported ? { reportedModel: first.usage.reportedModel } : {}),
           } } : event;
         }
       },

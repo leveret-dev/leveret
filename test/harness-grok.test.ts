@@ -156,10 +156,13 @@ ${result}`);
     expect(terminal).toMatchObject({ usage: { input: 300, reportedModel: "grok-4.7" } });
   });
 
-  it("reports a result without a usage object as unreported", async () => {
+  it("reports a result without a usage object as unreported, completed when it succeeded", async () => {
     const fake = fakeGrok(`out({ type: "result", subtype: "error", is_error: true, errors: ["boom"] });`);
     const [terminal] = await collect((await new GrokHarness(fake.command).open(open)).runTurn("x", never));
     expect(terminal).toMatchObject({ type: "terminal", status: "failed", usage: { unreported: true } });
+    const ok = fakeGrok(`out({ type: "result", subtype: "success", is_error: false, result: "done" });`);
+    const [done] = await collect((await new GrokHarness(ok.command).open(open)).runTurn("x", never));
+    expect(done).toMatchObject({ type: "terminal", status: "completed", usage: { unreported: true } });
   });
 
   it("does not resume a failed turn", async () => {

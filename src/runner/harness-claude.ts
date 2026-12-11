@@ -97,7 +97,7 @@ const tokens = (counts: Counts): number => counts.input + counts.cachedInput + (
 /**
  * Sums `modelUsage` over every model the turn used (subagents and internal calls included), each also kept with its
  * context window and largest prompt. Without it, the main loop's `usage`, on the one model the calls seen ran on; a
- * result with no counts, or zero ones, leaves the calls seen (`observed`). Claude Code writes a `compact_boundary` for
+ * result with no counts, or zero ones when calls with counts were seen, leaves the calls seen (`observed`). Claude Code writes a `compact_boundary` for
  * each compaction, so a turn without one had none.
  */
 function claudeResultUsage(result: ResultMessage, seen: Seen, observed: Usage): Usage {
