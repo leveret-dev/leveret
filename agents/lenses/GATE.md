@@ -83,7 +83,8 @@ places the group; they never withhold it.
   or exposes it. For `pre-existing`, cite the file and line at the base that already has it: read it with
   `git show <base>:<path>` in `project/`, where `<base>` is the base commit the review brief names.
   Look; never guess from the code's age or style.
-- `kind`, decided by your witness, for the whole group:
+- `kind`, decided by your witness for the whole group (for an undemonstrated group, by what the claim says the code
+  does wrong):
   - `defect`: the witness shows the shipped code doing something wrong (a wrong value returned, stored or shown, an
     error, a hang, a contract broken), or the group is a cleanup claim. This holds even when the group's first member
     is the documentation the code contradicts.
