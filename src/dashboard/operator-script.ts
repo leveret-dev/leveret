@@ -282,7 +282,7 @@ export function operatorScript(): string {
     if (!totals) return "";
     const unpriced = Array.isArray(totals.unpriced) ? totals.unpriced : [];
     const cost = totals.cost;
-    const reported = Number(totals.sessions) > (Number(totals.unreported) || 0);
+    const reported = totalsReported(totals);
     if (!reported && !unpriced.length) return "not reported";
     const hasPriced = reported && cost && (Number(cost.min) > 0 || Number(cost.max) > 0 || unpriced.length === 0);
     if (!hasPriced) return "unpriced";
@@ -291,8 +291,14 @@ export function operatorScript(): string {
 
   function formatTotalsCostCompact(totals) {
     const text = formatTotalsCost(totals);
-    if (!text || text === "unpriced" || text === "not reported") return text;
+    if (!text || text === "not reported") return text;
+    if (text === "unpriced") return totals.unreported ? "unpriced + not reported" : text;
     return text + (totals.unpriced?.length ? " + unpriced" : "") + (totals.unreported ? " + not reported" : "");
+  }
+
+  // false when every session of the totals reported no counts
+  function totalsReported(totals) {
+    return Number(totals.sessions) > (Number(totals.unreported) || 0);
   }
 
   function formatSessions(n) {
@@ -2070,10 +2076,11 @@ export function operatorScript(): string {
     const table = makeEl("table", "facts");
     const tbody = makeEl("tbody");
     addFact(tbody, "Sessions", String(totals.sessions ?? 0));
-    addFact(tbody, "Uncached input", formatNumber(totals.input));
-    addFact(tbody, "Cache read", formatNumber(totals.cacheRead));
-    addFact(tbody, "Cache write", formatNumber(totals.cacheWrite));
-    addFact(tbody, "Output", formatOutputTokens(totals.output, totals.reasoning));
+    const reported = totalsReported(totals);
+    addFact(tbody, "Uncached input", reported ? formatNumber(totals.input) : "not reported");
+    addFact(tbody, "Cache read", reported ? formatNumber(totals.cacheRead) : "not reported");
+    addFact(tbody, "Cache write", reported ? formatNumber(totals.cacheWrite) : "not reported");
+    addFact(tbody, "Output", reported ? formatOutputTokens(totals.output, totals.reasoning) : "not reported");
     addFact(tbody, "Estimated cost", formatTotalsCost(totals));
     if (Array.isArray(totals.unpriced) && totals.unpriced.length) {
       addFact(tbody, "Unpriced", totals.unpriced.join(", "));
@@ -2451,10 +2458,11 @@ export function operatorScript(): string {
           addMetric("Unpriced", reviewTotals.unpriced.join(", "));
         }
         addMetric("Sessions", String(reviewTotals.sessions ?? 0));
-        addMetric("Uncached input", formatNumber(reviewTotals.input));
-        addMetric("Cache read", formatNumber(reviewTotals.cacheRead));
-        addMetric("Cache write", formatNumber(reviewTotals.cacheWrite));
-        addMetric("Output", formatOutputTokens(reviewTotals.output, reviewTotals.reasoning));
+        const reported = totalsReported(reviewTotals);
+        addMetric("Uncached input", reported ? formatNumber(reviewTotals.input) : "not reported");
+        addMetric("Cache read", reported ? formatNumber(reviewTotals.cacheRead) : "not reported");
+        addMetric("Cache write", reported ? formatNumber(reviewTotals.cacheWrite) : "not reported");
+        addMetric("Output", reported ? formatOutputTokens(reviewTotals.output, reviewTotals.reasoning) : "not reported");
         if (reviewTotals.unreported) addMetric("Usage not reported", formatSessions(reviewTotals.unreported));
         usageStrip.append(totalsRow);
       }

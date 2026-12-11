@@ -85,9 +85,9 @@ export function modelPrice(model: string, table: PriceTable): ModelPrice | undef
 }
 
 /**
- * One model's tokens at its price. A largest prompt within the threshold, or with none reported a window within it,
- * means the standard prices. Otherwise the cost is the range between the two tiers: a largest prompt above it says
- * only that some calls paid the long-context prices.
+ * One model's tokens at its price. For a model with `longContext` prices, a peak context within the threshold (or, with
+ * none reported, a context window within it) uses the standard prices. Otherwise the cost is the range between the two
+ * tiers: a peak context above the threshold shows only that some calls paid the long-context prices.
  */
 export function modelCost(tokens: ModelTokens, table: PriceTable): { cost: Cost; tier: Tier } | undefined {
   const prices = modelPrice(tokens.model, table);
@@ -102,8 +102,8 @@ export function modelCost(tokens: ModelTokens, table: PriceTable): { cost: Cost;
 }
 
 /**
- * Tokens and their estimated cost, summed over sessions; the models without a price are named, their tokens counted,
- * and the sessions whose harness reported no counts are counted apart.
+ * Tokens and their estimated cost, summed over sessions; models without a price are named with their tokens counted,
+ * and sessions whose harness reported no counts are counted separately.
  */
 export interface UsageTotals {
   sessions: number;

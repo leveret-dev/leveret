@@ -674,8 +674,9 @@ each harness reports:
 | Grok Build | no | no | no | no |
 | Antigravity | when it sends ACP `usage_update` | when it sends ACP `usage_update` | no | no |
 
-A value a harness does not report shows as not reported, never as zero. A session whose harness
-ended without reporting its token counts shows them as not reported, and totals count it apart.
+A value a harness does not report is never shown as zero: it is left out or shown as not
+reported. A session whose harness ended without reporting its token counts shows its tokens,
+context tier and cost as not reported, and totals count such sessions separately.
 
 The App prices each model's tokens from the shipped price table in `src/app/prices.ts` (read
 from each provider's official pricing page on the date in `PRICES_AS_OF`), overridden per model
@@ -686,9 +687,9 @@ come only from the shipped table and the configuration file: they are never fetc
 is never sent anywhere. A model is looked up by its name, then by its name without a trailing
 date or bracketed suffix.
 
-- **Context tier.** For a model with `longContext` prices, a peak context at or below `above`,
-  or with no peak context reported a context window at or below `above`, uses the standard
-  prices. Otherwise the estimate is the range from the standard to the long-context prices: a
+- **Context tier.** For a model with `longContext` prices, a peak context at or below `above`
+  (or, when no peak context is reported, a context window at or below `above`) uses the
+  standard prices. Otherwise the estimate is the range from the standard to the long-context prices: a
   peak context above `above` shows that some calls crossed the threshold, not which.
 - **Unpriced models.** A model missing from the price table, such as `harness default (...)`,
   shows its tokens and `unpriced` instead of a cost; step, stage and review totals list the

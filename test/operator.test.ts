@@ -2499,6 +2499,11 @@ it("renders usage totals, costs, unpriced models, compactions, not-reported fiel
   const merge = finished.stages.flatMap((stage: { steps: Array<{ id: string; usage: unknown[]; totals: { sessions: number; unreported: number } }> }) => stage.steps).find((step: { id: string }) => step.id === "merge");
   merge.usage.push({ harness: "codex", models: [{ model: "gpt-6.2-sol", input: 0, cacheRead: 0, cacheWrite: 0, output: 0 }], unreported: true });
   merge.totals = { ...merge.totals, sessions: merge.totals.sessions + 1, unreported: 1 };
+  // A step whose every session reported no counts
+  const prewalk = finished.stages.flatMap((stage: { steps: Array<{ id: string }> }) => stage.steps).find((step: { id: string }) => step.id === "prewalk-tests");
+  const none = { harness: "codex", models: [{ model: "gpt-6.2-sol", input: 0, cacheRead: 0, cacheWrite: 0, output: 0 }], unreported: true };
+  prewalk.usage = [none, none];
+  prewalk.totals = { sessions: 2, unreported: 2, input: 0, cacheRead: 0, cacheWrite: 0, output: 0, reasoning: 0, cost: { min: 0, max: 0 }, unpriced: [] };
   const script = /<script nonce="[^"]+">([\s\S]*)<\/script>/.exec(operatorPage("fixture"))![1]!;
   const dom = createFakeDom();
 
@@ -2604,4 +2609,10 @@ it("renders usage totals, costs, unpriced models, compactions, not-reported fiel
   expect(factValue("Context tier")).toEqual(["unpriced", "not reported"]);
   expect(factValue("Context window")).toEqual(["not reported", "not reported"]);
   expect(factValue("Uncached input")).toContain("not reported");
+
+  // Step inspector: prewalk-tests (no session reported counts)
+  dom.walk(graph).find((el) => el.tag === "button" && el.dataset.nodeId === "step:prewalk-tests")!.click();
+  expect(factValue("Uncached input")).toEqual(["not reported", "not reported", "not reported"]);
+  expect(factValue("Estimated cost")).toEqual(["not reported", "not reported", "not reported"]);
+  expect(factValue("Usage not reported")).toEqual(["2 sessions"]);
 });
