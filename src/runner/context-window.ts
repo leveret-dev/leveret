@@ -45,11 +45,11 @@ export function fitWindow(harness: HarnessId, model: string | undefined, need: n
 type Side = { exists: boolean; bytes: number | null; type: string };
 
 /**
- * The bytes a lens reads of its target files, whole: the head's file, or the base's for a deleted one. A submodule or
- * symlink side has no file text to read and counts nothing; undefined when a file's size is unknown.
+ * The bytes a lens reads of its target files, whole: the head's file, or the base's for a deleted one. A binary,
+ * submodule or symlink side has no text to read and counts nothing; undefined when a text file's size is unknown.
  */
 export function targetBytes(files: ReadonlyArray<{ new: Side; old: Side }>): number | undefined {
-  const sides = files.map((file) => (file.new.exists ? file.new : file.old)).filter((side) => side.type === "text" || side.type === "binary");
+  const sides = files.map((file) => (file.new.exists ? file.new : file.old)).filter((side) => side.type === "text");
   return sides.some((side) => side.bytes === null) ? undefined : sides.reduce((sum, side) => sum + side.bytes!, 0);
 }
 
