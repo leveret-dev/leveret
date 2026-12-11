@@ -97,8 +97,6 @@ export interface LoadedConfig {
   sha256: string | null;
   /** Whether pull request events may start reviews on this server. */
   autoReview: boolean;
-  /** How many days a dashboard session lasts unused (`dashboard.sessionDays`); unset takes the dashboard's default. */
-  sessionDays?: number;
   /** The LEVERET_* (and PORT) values the file sets, to lay over the process environment. */
   env: Record<string, string>;
   /** The default route's settings the file makes (`review.harness`, `model` and `effort`), handed to the runner as its flags. */
@@ -224,7 +222,24 @@ export async function loadServerConfig(path: string, processEnv: NodeJS.ProcessE
   const webless = active.find((phase) => runtime.web[phase].web === "off" && pools[phase]?.routes.some((route) => route.harness === "antigravity"));
   if (webless) throw new Error(`${path}: ${webless} runs on antigravity, which cannot run without web access`);
   effortCap(effective.LEVERET_MAX_EFFORT);
-  return { path, sha256: createHash("sha256").update(body).digest("hex"), autoReview: config.review?.auto ?? true, ...(config.dashboard?.sessionDays ? { sessionDays: config.dashboard.sessionDays } : {}), env, route, routing };
+  return { path, sha256: createHash("sha256").update(body).digest("hex"), autoReview: config.review?.auto ?? true, env, route, routing };
+}
+
+/**
+ * The dashboard's own setting, read without the App's checks: the dashboard runs without the App's account secrets,
+ * and reads nothing else from the file. A missing file or key is unset.
+ */
+export async function dashboardSessionDays(path: string): Promise<number | undefined> {
+  let body: string;
+  try {
+    body = await readFile(path, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    throw error;
+  }
+  const parsed = configSchema.shape.dashboard.safeParse((parse(body) as { dashboard?: unknown } | null)?.dashboard);
+  if (!parsed.success) throw new Error(`${path}: dashboard: ${z.prettifyError(parsed.error)}`);
+  return parsed.data?.sessionDays;
 }
 
 /** One source for the route: flags in the runner command would silently lose to the file's, or stand in for it. */

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { loadServerConfig } from "../app/config.js";
+import { dashboardSessionDays } from "../app/config.js";
 import { instanceSocketDir } from "../app/instance-api.js";
 import { OperatorLearnings } from "../app/learnings.js";
 import { formatLine } from "../app/log.js";
@@ -14,7 +14,7 @@ import { listenForOperator } from "./operator.js";
 /** The App's configuration file, read once: a change to the session's length takes a restart. */
 async function sessionDays(dataDir: string): Promise<number | undefined> {
   try {
-    return (await loadServerConfig(process.env.LEVERET_CONFIG ?? join(dataDir, "config.yml"), process.env)).sessionDays;
+    return await dashboardSessionDays(process.env.LEVERET_CONFIG ?? join(dataDir, "config.yml"));
   } catch (err) {
     // the dashboard still serves, with the default session length
     process.stderr.write(`${formatLine("warn", "server configuration unreadable; dashboard sessions take the default length", { component: "dashboard" }, { err })}\n`);
@@ -35,6 +35,7 @@ async function main(): Promise<void> {
     token,
     metricsToken: process.env.LEVERET_METRICS_TOKEN,
     sessionDays: await sessionDays(dataDir),
+    signOutFile: join(dataDir, "dashboard-sign-out"),
   });
   process.stdout.write(`${formatLine("info", "dashboard listening", { component: "dashboard", address: "127.0.0.1", port })}\n`);
 }

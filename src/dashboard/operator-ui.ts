@@ -530,7 +530,7 @@ export function operatorPage(nonce: string): string {
       // the session ended (it expired, or the token changed): back to sign-in
       if (response.status === 401 && !token) signedOut();
       const { error } = await response.json().catch(() => ({}));
-      throw new Error(error || "Request failed");
+      throw Object.assign(new Error(error || "Request failed"), { status: response.status });
     }
     return response;
   }
@@ -542,9 +542,11 @@ export function operatorPage(nonce: string): string {
     refreshTimer = setTimeout(follow, 3000);
   }
 
+  // unsaved learnings go too: they belong to the session that ended
   function signedOut() {
     refreshGeneration++;
     clearTimeout(refreshTimer);
+    resetEditor();
     byId("dashboard").hidden = byId("metrics").hidden = byId("sync-meta").hidden = byId("sign-out").hidden = true;
     byId("sign-in").hidden = false;
   }
@@ -776,7 +778,8 @@ export function operatorPage(nonce: string): string {
     // timeout, so one silent instance cannot hide the others' rows
     try { rows = await (await api("/api/activity", { signal: AbortSignal.timeout(20000) })).json(); }
     catch (error) {
-      if (generation !== refreshGeneration) return false;
+      // a 401 ended the session (api() signed out, which also supersedes this refresh): the caller still hears of it
+      if (generation !== refreshGeneration && error.status !== 401) return false;
       throw error;
     }
     if (generation !== refreshGeneration) return false;
@@ -846,24 +849,41 @@ export function operatorPage(nonce: string): string {
       token = "";
       byId("token").value = "";
       byId("login-status").textContent = "";
-      // a newer sign-in superseded this one and reports its own outcome
-      if (!await refresh()) return;
-      signedIn();
     } catch (error) {
       token = "";
       byId("login-status").textContent = error.message;
+      return;
+    }
+    try {
+      // a newer sign-in superseded this one and reports its own outcome
+      if (await refresh()) signedIn();
+    } catch (error) {
+      // the session opened, yet the next request carried no cookie: this browser refuses it on this address
+      if (error.status === 401) byId("login-status").textContent = "This browser did not keep the session cookie. Open the dashboard over HTTPS or at http://127.0.0.1.";
+      else showUnavailable(error);
     }
   });
 
+  // the session may be fine while the instances are not: show the dashboard with the error, and keep polling
+  function showUnavailable(error) {
+    signedIn();
+    byId("activity-status").textContent = error.message;
+    updateSyncMeta(false, error.message);
+  }
+
   byId("sign-out").addEventListener("click", async () => {
     if (!mayDiscard()) return;
-    await fetch("/api/session", { method: "DELETE" }).catch(() => {});
-    resetEditor();
+    try { await api("/api/session", { method: "DELETE" }); }
+    catch (error) {
+      // the cookie may still be there: stay, so the operator can try again
+      byId("activity-status").textContent = "Sign-out failed: " + error.message;
+      return;
+    }
     signedOut();
   });
 
-  // a session from an earlier visit signs in at once; without one, the sign-in form shows
-  refresh().then((rendered) => { if (rendered) signedIn(); }, () => signedOut());
+  // a session from an earlier visit signs in at once; without one (401), api() has shown the sign-in form
+  refresh().then((rendered) => { if (rendered) signedIn(); }, (error) => { if (error.status !== 401) showUnavailable(error); });
 
   byId("load").addEventListener("submit", (event) => { event.preventDefault(); void loadLearnings(); });
   byId("repo").addEventListener("input", () => {

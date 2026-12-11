@@ -1,3 +1,4 @@
+import { createHmac } from "node:crypto";
 import { once } from "node:events";
 import { createServer } from "node:http";
 import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
@@ -83,9 +84,10 @@ it("keeps the operator signed in with a lasting session cookie that holds no tok
   const dir = await mkdtemp(join(tmpdir(), "leveret-operator-session-"));
   const activity = new ReviewActivity();
   const learnings = new OperatorLearnings(dir);
+  const signOutFile = join(dir, "dashboard-sign-out");
   const run = activity.start({ repo: "owner/repo", pr: 7, headSha: "a".repeat(40), action: "opened" });
   const serve = async (token: string, sessionDays?: number) => {
-    const server = createServer(operatorHandler({ activity, learnings, token, metricsToken: "scraper", ...(sessionDays ? { sessionDays } : {}) }));
+    const server = createServer(operatorHandler({ activity, learnings, token, metricsToken: "scraper", signOutFile, ...(sessionDays ? { sessionDays } : {}) }));
     server.listen(0, "127.0.0.1");
     await once(server, "listening");
     return { server, url: `http://127.0.0.1:${(server.address() as { port: number }).port}` };
@@ -93,6 +95,7 @@ it("keeps the operator signed in with a lasting session cookie that holds no tok
   const first = await serve("owner");
   const rotated = await serve("rotated");
   const shorter = await serve("owner", 2);
+  const longer = await serve("owner", 30);
   try {
     expect((await fetch(`${first.url}/api/session`, { method: "POST" })).status).toBe(401);
     expect((await fetch(`${first.url}/api/session`, { method: "POST", headers: { authorization: "Bearer scraper" } })).status).toBe(401);
@@ -100,14 +103,16 @@ it("keeps the operator signed in with a lasting session cookie that holds no tok
     expect(opened.status).toBe(204);
     const setCookie = opened.headers.get("set-cookie")!;
     // persistent (Max-Age), so it outlives the browser: 7 days by default
-    expect(setCookie).toMatch(/^leveret_session=\d+\.[A-Za-z0-9_-]{43}; Max-Age=604800; Path=\/; HttpOnly; Secure; SameSite=Strict$/);
+    expect(setCookie).toMatch(/^__Host-leveret_session=\d+\.[A-Za-z0-9_-]{43}; Max-Age=604800; Path=\/; HttpOnly; Secure; SameSite=Strict$/);
     expect(setCookie).not.toContain("owner");
     const cookie = setCookie.split(";")[0]!;
 
     // the cookie reads without the token, and each use renews it
     const read = await fetch(`${first.url}/api/activity`, { headers: { cookie } });
     expect(await read.json()).toMatchObject([{ id: run.id }]);
-    expect(read.headers.get("set-cookie")).toMatch(/^leveret_session=\d+\.[A-Za-z0-9_-]{43}; Max-Age=604800;/);
+    const renewed = read.headers.get("set-cookie")!.split(";")[0]!;
+    expect(renewed).toMatch(/^__Host-leveret_session=\d+\.[A-Za-z0-9_-]{43}$/);
+    expect(Number(/=(\d+)\./.exec(renewed)![1])).toBeGreaterThanOrEqual(Number(/=(\d+)\./.exec(cookie)![1]));
     expect((await fetch(`${shorter.url}/api/activity`, { headers: { cookie } })).headers.get("set-cookie")).toContain("Max-Age=172800;");
     // a change needs the header a cross-site form cannot send
     expect((await fetch(`${first.url}/api/reviews/${run.id}/cancel`, { method: "POST", headers: { cookie } })).status).toBe(401);
@@ -115,14 +120,31 @@ it("keeps the operator signed in with a lasting session cookie that holds no tok
     expect((await fetch(`${first.url}/api/reviews/${run.id}/cancel`, { method: "POST", headers: { cookie, [SESSION_HEADER]: "1" } })).status).toBe(202);
     // an altered cookie, an expired one, or one from before the token changed opens nothing
     expect((await fetch(`${first.url}/api/activity`, { headers: { cookie: cookie.replace(/.$/, (c) => (c === "A" ? "B" : "A")) } })).status).toBe(401);
-    expect((await fetch(`${first.url}/api/activity`, { headers: { cookie: cookie.replace(/=\d+\./, "=1.") } })).status).toBe(401);
+    // signed by the token, but issued longer ago than a session lasts
+    const issued = Date.now() - 7 * 24 * 60 * 60 * 1000 - 1000;
+    const expired = `__Host-leveret_session=${issued}.${createHmac("sha256", "owner").update(`dashboard-session:${issued}`).digest("base64url")}`;
+    expect((await fetch(`${first.url}/api/activity`, { headers: { cookie: expired } })).status).toBe(401);
+    expect((await fetch(`${longer.url}/api/activity`, { headers: { cookie: expired } })).status).toBe(200);
     expect((await fetch(`${rotated.url}/api/activity`, { headers: { cookie } })).status).toBe(401);
 
-    const closed = await fetch(`${first.url}/api/session`, { method: "DELETE", headers: { cookie } });
+    // a request without a session only clears its own cookie: it signs nobody else out
+    expect((await fetch(`${first.url}/api/session`, { method: "DELETE" })).status).toBe(204);
+    expect((await fetch(`${first.url}/api/activity`, { headers: { cookie } })).status).toBe(200);
+
+    // signing out ends every session issued before it, renewals still in flight included, and survives a restart
+    const closed = await fetch(`${first.url}/api/session`, { method: "DELETE", headers: { cookie: renewed, [SESSION_HEADER]: "1" } });
     expect(closed.status).toBe(204);
-    expect(closed.headers.get("set-cookie")).toBe("leveret_session=; Max-Age=0; Path=/; HttpOnly; Secure; SameSite=Strict");
+    expect(closed.headers.get("set-cookie")).toBe("__Host-leveret_session=; Max-Age=0; Path=/; HttpOnly; Secure; SameSite=Strict");
+    for (const ended of [cookie, renewed]) expect((await fetch(`${first.url}/api/activity`, { headers: { cookie: ended } })).status).toBe(401);
+    expect(await readFile(signOutFile, "utf8")).toMatch(/^\d+$/);
+    const restarted = await serve("owner");
+    expect((await fetch(`${restarted.url}/api/activity`, { headers: { cookie: renewed } })).status).toBe(401);
+    restarted.server.close();
+    // a new sign-in works again
+    const reopened = (await fetch(`${first.url}/api/session`, { method: "POST", headers: { authorization: "Bearer owner" } })).headers.get("set-cookie")!.split(";")[0]!;
+    expect((await fetch(`${first.url}/api/activity`, { headers: { cookie: reopened } })).status).toBe(200);
   } finally {
-    for (const { server } of [first, rotated, shorter]) await new Promise<void>((resolve) => server.close(() => resolve()));
+    for (const { server } of [first, rotated, shorter, longer]) await new Promise<void>((resolve) => server.close(() => resolve()));
     await rm(dir, { recursive: true, force: true });
   }
 });
@@ -134,7 +156,7 @@ it("keeps edited text when a save settles after switching repositories", async (
   const save = Promise.withResolvers<Response>();
   new Script(script).runInNewContext({
     document: dom.document,
-    fetch: firstVisit(async (path: string, options: RequestInit) => options.method === "PUT" ? save.promise : Response.json({ text: path, location: "repository" }, { headers: { etag: '"fixture"' } })),
+    fetch: signedIn(async (path: string, options: RequestInit) => options.method === "PUT" ? save.promise : Response.json({ text: path, location: "repository" }, { headers: { etag: '"fixture"' } })),
     setTimeout: () => 0,
     clearTimeout: () => {},
     AbortSignal,
@@ -245,6 +267,16 @@ function firstVisit<T extends (...args: never[]) => Promise<Response>>(fetch: T)
     if (!first) return fetch(...args);
     first = false;
     return Response.json({ error: "operator credential required" }, { status: 401 });
+  }) as T;
+}
+
+/** The page's first request finds a session from an earlier visit: the dashboard shows. */
+function signedIn<T extends (...args: never[]) => Promise<Response>>(fetch: T): T {
+  let first = true;
+  return (async (...args: Parameters<T>) => {
+    if (!first) return fetch(...args);
+    first = false;
+    return Response.json([]);
   }) as T;
 }
 
@@ -516,7 +548,7 @@ it("asks before discarding unsaved learnings, and keeps them when the operator d
     document: dom.document,
     confirm: (message: string) => { asked.push(message); return answer; },
     AbortSignal,
-    fetch: firstVisit(async (path: string) => Response.json({ text: path, location: "repository" }, { headers: { etag: '"fixture"' } })),
+    fetch: signedIn(async (path: string) => Response.json({ text: path, location: "repository" }, { headers: { etag: '"fixture"' } })),
     setTimeout: () => 0,
     clearTimeout: () => {},
   });
@@ -548,46 +580,98 @@ it("signs in from an earlier visit's session, sends the token only to open one, 
   const { operatorPage } = await import("../src/dashboard/operator-ui.js");
   const script = /<script nonce="[^"]+">([\s\S]*)<\/script>/.exec(operatorPage("fixture"))![1]!;
   const sent: Array<{ path: string; method: string; headers: Record<string, string> }> = [];
-  const visit = (session: boolean) => {
+  // the browser's cookie jar, as the fixture server sets and clears it
+  const visit = (jar: { session: boolean; keeps?: boolean; failing?: string }) => {
     const dom = createFakeDom();
+    const timers: Array<() => Promise<void>> = [];
     new Script(script).runInNewContext({
       document: dom.document,
       AbortSignal,
       confirm: () => true,
       fetch: async (path: string, options: RequestInit = {}) => {
+        const method = options.method ?? "GET";
         const headers = (options.headers ?? {}) as Record<string, string>;
-        sent.push({ path, method: options.method ?? "GET", headers });
-        if (path === "/api/session") return new Response(null, { status: 204 });
-        return session || headers.authorization ? Response.json([]) : Response.json({ error: "operator credential required" }, { status: 401 });
+        sent.push({ path, method, headers });
+        if (jar.failing === `${method} ${path}`) return Response.json({ error: "proxy unavailable" }, { status: 503 });
+        if (path === "/api/session") {
+          jar.session = method === "POST" ? jar.keeps !== false : false;
+          return new Response(null, { status: 204 });
+        }
+        return jar.session ? Response.json([]) : Response.json({ error: "operator credential required" }, { status: 401 });
       },
-      setTimeout: () => 0,
+      setTimeout: (callback: () => Promise<void>) => timers.push(callback),
       clearTimeout: () => {},
     });
-    return dom;
+    return { dom, timers };
   };
+  const shown = (dom: ReturnType<typeof createFakeDom>) => ({ signIn: !dom.getById("sign-in").hidden, dashboard: !dom.getById("dashboard").hidden });
 
   // a session from an earlier visit: no form
-  const returning = visit(true);
-  await vi.waitFor(() => expect(returning.getById("sign-in").hidden).toBe(true));
-  expect(returning.getById("dashboard").hidden).toBe(false);
+  const { dom: returning } = visit({ session: true });
+  await vi.waitFor(() => expect(shown(returning)).toEqual({ signIn: false, dashboard: true }));
   expect(returning.getById("sign-out").hidden).toBe(false);
   expect(sent[0]).toMatchObject({ path: "/api/activity", headers: { "x-leveret-session": "1" } });
   expect(sent[0]!.headers).not.toHaveProperty("authorization");
 
   // none: the form, and the token goes only to open a session
   sent.length = 0;
-  const fresh = visit(false);
-  await vi.waitFor(() => expect(fresh.getById("dashboard").hidden).toBe(true));
-  expect(fresh.getById("sign-in").hidden).toBe(false);
+  const jar = { session: false };
+  const { dom: fresh, timers } = visit(jar);
+  await vi.waitFor(() => expect(shown(fresh)).toEqual({ signIn: true, dashboard: false }));
   fresh.getById("token").value = "operator-token";
   await fresh.listeners.get("login:submit")!({ preventDefault() {} });
   expect(sent.filter((request) => request.headers.authorization).map((request) => [request.method, request.path])).toEqual([["POST", "/api/session"]]);
   expect(fresh.getById("token").value).toBe("");
+  expect(shown(fresh)).toEqual({ signIn: false, dashboard: true });
 
+  // a failed sign-out keeps the dashboard and says so: the cookie may still be there
+  Object.assign(jar, { failing: "DELETE /api/session" });
   await fresh.listeners.get("sign-out:click")!();
-  expect(sent.at(-1)).toMatchObject({ path: "/api/session", method: "DELETE" });
-  expect(fresh.getById("sign-in").hidden).toBe(false);
-  expect(fresh.getById("dashboard").hidden).toBe(true);
+  expect(shown(fresh)).toEqual({ signIn: false, dashboard: true });
+  expect(fresh.getById("activity-status").textContent).toBe("Sign-out failed: proxy unavailable");
+  Object.assign(jar, { failing: undefined });
+  await fresh.listeners.get("sign-out:click")!();
+  expect(sent.at(-1)).toMatchObject({ path: "/api/session", method: "DELETE", headers: { "x-leveret-session": "1" } });
+  expect(jar.session).toBe(false);
+  expect(shown(fresh)).toEqual({ signIn: true, dashboard: false });
+
+  // a session that ends while in use: the form, an empty editor, and no more polling
+  const ending = { session: true };
+  const { dom: lapsed, timers: lapsedTimers } = visit(ending);
+  await vi.waitFor(() => expect(shown(lapsed)).toEqual({ signIn: false, dashboard: true }));
+  lapsed.getById("learnings").value = "unsaved";
+  ending.session = false;
+  const scheduled = lapsedTimers.length;
+  // the next poll
+  await lapsedTimers.at(-1)!();
+  expect(shown(lapsed)).toEqual({ signIn: true, dashboard: false });
+  expect(lapsed.getById("learnings").value).toBe("");
+  expect(lapsedTimers.length).toBe(scheduled);
+  expect(timers.length).toBeGreaterThan(0);
+});
+
+it("tells a session the browser would not keep, and an unreachable server, apart from signing out", async () => {
+  const { operatorPage } = await import("../src/dashboard/operator-ui.js");
+  const script = /<script nonce="[^"]+">([\s\S]*)<\/script>/.exec(operatorPage("fixture"))![1]!;
+  const visit = (fetch: (path: string, options?: RequestInit) => Promise<Response>) => {
+    const dom = createFakeDom();
+    new Script(script).runInNewContext({ document: dom.document, AbortSignal, confirm: () => true, fetch, setTimeout: () => 0, clearTimeout: () => {} });
+    return dom;
+  };
+
+  // the server opens a session but the browser keeps no cookie (plain HTTP on another address)
+  const refused = visit(async (path) => path === "/api/session" ? new Response(null, { status: 204 }) : Response.json({ error: "operator credential required" }, { status: 401 }));
+  await vi.waitFor(() => expect(refused.getById("sign-in").hidden).toBe(false));
+  refused.getById("token").value = "operator-token";
+  await refused.listeners.get("login:submit")!({ preventDefault() {} });
+  expect(refused.getById("sign-in").hidden).toBe(false);
+  expect(refused.getById("login-status").textContent).toContain("did not keep the session cookie");
+
+  // the instances fail at load: the dashboard shows the error, not the sign-in form
+  const down = visit(async () => Response.json({ error: "instances unavailable" }, { status: 503 }));
+  await vi.waitFor(() => expect(down.getById("activity-status").textContent).toBe("instances unavailable"));
+  expect(down.getById("sign-in").hidden).toBe(true);
+  expect(down.getById("dashboard").hidden).toBe(false);
 });
 
 it("does not sign in on a superseded attempt whose own request failed", async () => {

@@ -3,7 +3,7 @@ import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { CONFIG_VARIABLES, configReloader, loadServerConfig, routingOverlay, runnerArgv } from "../src/app/config.js";
+import { CONFIG_VARIABLES, configReloader, dashboardSessionDays, loadServerConfig, routingOverlay, runnerArgv } from "../src/app/config.js";
 import { loadProfile } from "../src/profile.js";
 import { effortCap, loadModelRouting } from "../src/runner/experiment.js";
 
@@ -28,11 +28,20 @@ describe("loadServerConfig", () => {
     await expect(load(`${schema}review: { auto: \"true\" }\n`)).rejects.toThrow("review.auto");
   });
 
-  it("reads how long a dashboard session lasts, in whole days", async () => {
+  it("reads how long a dashboard session lasts, in whole days, without the App's checks", async () => {
     const schema = "schema: leveret.server-config/v1\n";
-    expect((await load(schema)).sessionDays).toBeUndefined();
-    expect((await load(`${schema}dashboard: { sessionDays: 3 }\n`)).sessionDays).toBe(3);
-    await expect(load(`${schema}dashboard: { sessionDays: 0 }\n`)).rejects.toThrow("dashboard.sessionDays");
+    const days = async (body: string) => {
+      await writeFile(path, body);
+      return dashboardSessionDays(path);
+    };
+    expect(await dashboardSessionDays(join(dir, "missing.yml"))).toBeUndefined();
+    expect(await days(schema)).toBeUndefined();
+    // an account whose variable only the App's environment sets: the App's loader refuses it, the dashboard does not care
+    const app = `${schema}accounts: { claude: { env: LEVERET_TEST_UNSET_SECRET } }\n`;
+    await expect(load(app)).rejects.toThrow();
+    expect(await days(`${app}dashboard: { sessionDays: 3 }\n`)).toBe(3);
+    await expect(days(`${schema}dashboard: { sessionDays: 0 }\n`)).rejects.toThrow("sessionDays");
+    expect((await load(`${schema}dashboard: { sessionDays: 3 }\n`)).autoReview).toBe(true);
   });
 
   it("maps each setting onto the variable the App and runner read", async () => {

@@ -1,4 +1,6 @@
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { writeFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type RequestListener, type ServerResponse } from "node:http";
 import type { ControlResult } from "../app/activity.js";
 import { InvalidLearning, MAX_LEARNINGS_BYTES, OperatorLearnings, validLearningRepo } from "../app/learnings.js";
@@ -20,6 +22,8 @@ interface OperatorOptions {
   metricsToken?: string;
   /** How long a dashboard session lasts unused (`dashboard.sessionDays`); each use renews it. */
   sessionDays?: number;
+  /** Where the last sign-out's time is kept, so a restart does not revive the sessions it ended. */
+  signOutFile?: string;
 }
 
 const digest = (value: string): Buffer => createHash("sha256").update(value).digest();
@@ -27,25 +31,39 @@ const contentType = "application/json; charset=utf-8";
 const controls = { accepted: 202, missing: 404, conflict: 409, unavailable: 503 } as const;
 
 /** A dashboard session's default lifetime, renewed on each use. */
-export const SESSION_DAYS = 7;
+const SESSION_DAYS = 7;
 /** What a cookie-authenticated request that changes something must carry: a cross-site form cannot set a header. */
 export const SESSION_HEADER = "x-leveret-session";
+// `__Host-`: no sibling host can set a cookie by this name that shadows the dashboard's
+const SESSION_COOKIE = "__Host-leveret_session";
+const COOKIE_ATTRIBUTES = "Path=/; HttpOnly; Secure; SameSite=Strict";
+const DAY_MS = 24 * 60 * 60 * 1000;
 
-/** `<expiry>.<mac>`: the token keys the MAC, so the cookie holds no token and a new token voids every session. */
-const sessionMac = (token: string, expires: number): string => createHmac("sha256", token).update(`dashboard-session:${expires}`).digest("base64url");
+/** `<issued ms>.<mac>`: the token keys the MAC, so the cookie holds no token and a new token voids every session. */
+const sessionMac = (token: string, issued: number): string => createHmac("sha256", token).update(`dashboard-session:${issued}`).digest("base64url");
 
-function validSession(token: string, cookies: string | undefined): boolean {
-  const value = /(?:^|;\s*)leveret_session=(\d{1,13})\.([A-Za-z0-9_-]{43})(?:;|$)/.exec(cookies ?? "");
-  if (!value || Number(value[1]) * 1000 <= Date.now()) return false;
-  return timingSafeEqual(Buffer.from(value[2]!), Buffer.from(sessionMac(token, Number(value[1]))));
+/** A session is good until `days` after it was issued, unless a sign-out came at or after its issue. */
+function validSession(token: string, cookies: string | undefined, days: number, signedOutAt: number): boolean {
+  const value = /(?:^|;\s*)__Host-leveret_session=(\d{1,15})\.([A-Za-z0-9_-]{43})(?:;|$)/.exec(cookies ?? "");
+  if (!value) return false;
+  const issued = Number(value[1]);
+  if (issued <= signedOutAt || issued + days * DAY_MS <= Date.now()) return false;
+  return timingSafeEqual(Buffer.from(value[2]!), Buffer.from(sessionMac(token, issued)));
 }
 
-/** A persistent cookie, so the session outlives the browser; no token clears it. */
-function sessionCookie(token: string | undefined, days: number): string {
-  if (!token) return "leveret_session=; Max-Age=0; Path=/; HttpOnly; Secure; SameSite=Strict";
-  const seconds = days * 24 * 60 * 60;
-  const expires = Math.floor(Date.now() / 1000) + seconds;
-  return `leveret_session=${expires}.${sessionMac(token, expires)}; Max-Age=${seconds}; Path=/; HttpOnly; Secure; SameSite=Strict`;
+/** A persistent cookie, so the session outlives the browser. */
+const sessionCookie = (token: string, issued: number, days: number): string =>
+  `${SESSION_COOKIE}=${issued}.${sessionMac(token, issued)}; Max-Age=${days * 24 * 60 * 60}; ${COOKIE_ATTRIBUTES}`;
+const CLEARED_SESSION = `${SESSION_COOKIE}=; Max-Age=0; ${COOKIE_ATTRIBUTES}`;
+
+function readSignOut(file: string | undefined): number {
+  if (!file) return 0;
+  try {
+    return Number(readFileSync(file, "utf8")) || 0;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return 0;
+    throw error;
+  }
 }
 
 function send(res: ServerResponse, status: number, body?: unknown, headers: Record<string, string> = {}): void {
@@ -57,8 +75,12 @@ export function operatorHandler(options: OperatorOptions): RequestListener {
   if (options.metricsToken === options.token) throw new Error("dashboard and metrics credentials must be distinct");
   const operator = digest(`Bearer ${options.token}`);
   const scraper = options.metricsToken ? digest(`Bearer ${options.metricsToken}`) : undefined;
+  const days = options.sessionDays ?? SESSION_DAYS;
+  let signedOutAt = readSignOut(options.signOutFile);
 
   const handle = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
+    // a renewal is issued as of the request's arrival, so a sign-out before its slow response still ends it
+    const arrived = Date.now();
     res.setHeader("cache-control", "no-store");
     res.setHeader("x-content-type-options", "nosniff");
     const path = new URL(req.url ?? "/", "http://localhost").pathname;
@@ -71,18 +93,28 @@ export function operatorHandler(options: OperatorOptions): RequestListener {
       }).end(operatorPage(nonce));
       return;
     }
-    const days = options.sessionDays ?? SESSION_DAYS;
-    if (path === "/api/session" && req.method === "DELETE") {
-      send(res, 204, undefined, { "set-cookie": sessionCookie(undefined, days) });
-      return;
-    }
     const supplied = digest(req.headers.authorization ?? "");
     const bearer = timingSafeEqual(supplied, operator);
     // a session cookie reads; a change it asks for also needs the header a cross-site request cannot send
-    const session = !bearer && validSession(options.token, req.headers.cookie) && (req.method === "GET" || req.headers[SESSION_HEADER] === "1");
+    const session = !bearer && validSession(options.token, req.headers.cookie, days, signedOutAt) && (req.method === "GET" || req.headers[SESSION_HEADER] === "1");
     const canOperate = bearer || session;
+    if (path === "/api/session" && req.method === "DELETE") {
+      // signing out ends every session issued until now, in every browser; an unauthenticated request only clears its own cookie
+      if (canOperate) {
+        signedOutAt = Math.max(signedOutAt, Date.now());
+        if (options.signOutFile) await writeFile(options.signOutFile, String(signedOutAt), { mode: 0o600 });
+      }
+      send(res, 204, undefined, { "set-cookie": CLEARED_SESSION });
+      return;
+    }
+    if (path === "/api/session" && req.method === "POST") {
+      // only the token itself opens a session
+      if (!bearer) { send(res, 401, { error: "operator credential required" }, { "www-authenticate": "Bearer" }); return; }
+      send(res, 204, undefined, { "set-cookie": sessionCookie(options.token, arrived, days) });
+      return;
+    }
     // each use renews the session
-    if (session) res.setHeader("set-cookie", sessionCookie(options.token, days));
+    if (session) res.setHeader("set-cookie", sessionCookie(options.token, arrived, days));
     if (path === "/metrics" && req.method === "GET" && (canOperate || (scraper && timingSafeEqual(supplied, scraper)))) {
       const metrics = await activity.metrics();
       res.writeHead(200, { "content-type": "text/plain; version=0.0.4; charset=utf-8" }).end(metrics);
@@ -90,12 +122,6 @@ export function operatorHandler(options: OperatorOptions): RequestListener {
     }
     if (!canOperate) {
       send(res, 401, { error: "operator credential required" }, { "www-authenticate": "Bearer" });
-      return;
-    }
-    if (path === "/api/session" && req.method === "POST") {
-      // only the token itself opens a session
-      if (!bearer) { send(res, 401, { error: "operator credential required" }, { "www-authenticate": "Bearer" }); return; }
-      send(res, 204, undefined, { "set-cookie": sessionCookie(options.token, days) });
       return;
     }
     if (path === "/api/activity" && req.method === "GET") {

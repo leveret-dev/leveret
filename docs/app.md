@@ -566,22 +566,29 @@ it restarts or updates without touching a review. It reads these variables:
 - `LEVERET_DASHBOARD_PORT`: its loopback port (default 9090).
 - `LEVERET_DATA`: the App server's data directory (same default, `~/.leveret-app`).
 - `LEVERET_CONFIG`: the server configuration file, as for the App (default
-  `$LEVERET_DATA/config.yml`), for `dashboard.sessionDays`. A file it cannot read leaves the
-  default.
+  `$LEVERET_DATA/config.yml`). The dashboard reads only its `dashboard` section, so it needs
+  none of the App's account secrets. A file it cannot read leaves the default.
 
 Open `http://127.0.0.1:9090`. For remote use, reach it through an SSH tunnel or an
 authenticated HTTPS reverse proxy.
 
-Signing in with the token opens a session: the dashboard sets a `leveret_session` cookie
-(`HttpOnly; Secure; SameSite=Strict`), so the page never holds the token after sign-in and a
-reload or a new browser window stays signed in. The cookie carries an expiry and a MAC keyed
-by the token, never the token itself. Changing `LEVERET_DASHBOARD_TOKEN` ends every session.
-A session lasts 7 days without use and each use renews it; set `dashboard.sessionDays` in the
-server configuration file (read when the dashboard starts) to change that. A request the
-cookie authenticates must also send the `x-leveret-session` header to change anything, which
-a cross-site form cannot do. Sign out clears the cookie. Browsers accept a `Secure` cookie
-over plain HTTP on `127.0.0.1` and `localhost`; any other plain-HTTP origin cannot keep a
-session.
+Signing in with the token opens a session: the dashboard sets a `__Host-leveret_session`
+cookie (`HttpOnly; Secure; SameSite=Strict; Path=/`), so the page never holds the token after
+sign-in and a reload or a new browser window stays signed in. The cookie carries its issue
+time and a MAC keyed by the token, never the token itself. Changing
+`LEVERET_DASHBOARD_TOKEN` ends every session.
+
+A session lasts 7 days without use, and each use renews it. To change that, set
+`dashboard.sessionDays` in the server configuration file; the dashboard reads it when it
+starts. A request the cookie authenticates must also send the `x-leveret-session` header to
+change anything, which a cross-site form cannot do.
+
+Signing out ends every session issued until then, in every browser. The dashboard records
+the time in `$LEVERET_DATA/dashboard-sign-out`, so a restart keeps those sessions ended.
+
+The cookie needs a secure origin: HTTPS, or plain HTTP on `127.0.0.1` or `localhost` in
+browsers that treat loopback as secure (Chrome and Firefox do). Elsewhere, the sign-in form
+says the browser did not keep the cookie.
 
 Each App server serves its reviews on a unix socket, `$LEVERET_DATA/instances/<port>.sock`
 (mode 0600; access to the file is the credential). The dashboard reads every socket there, so
