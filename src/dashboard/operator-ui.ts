@@ -515,7 +515,7 @@ export function operatorPage(nonce: string): string {
 <script nonce="${nonce}">
   const byId = (id) => document.getElementById(id);
 
-  let token = "", loadedRepo = "", etag = "", activityError = "", savedText = "";
+  let loadedRepo = "", etag = "", activityError = "", savedText = "";
   let editorGeneration = 0;
   let refreshGeneration = 0;
   let refreshTimer;
@@ -525,10 +525,10 @@ export function operatorPage(nonce: string): string {
 
   // the token travels only to open a session; after that the HttpOnly session cookie, which no script can read, does
   async function api(path, options = {}) {
-    const response = await fetch(path, { ...options, headers: { ...options.headers, "x-leveret-session": "1", ...(token ? { authorization: "Bearer " + token } : {}) } });
+    const response = await fetch(path, { ...options, headers: { "x-leveret-session": "1", ...options.headers } });
     if (!response.ok) {
-      // the session ended (it expired, or the token changed): back to sign-in
-      if (response.status === 401 && !token) signedOut();
+      // no session (it expired, the token changed, or a sign-in failed): the sign-in form
+      if (response.status === 401) signedOut();
       const { error } = await response.json().catch(() => ({}));
       throw Object.assign(new Error(error || "Request failed"), { status: response.status });
     }
@@ -843,14 +843,11 @@ export function operatorPage(nonce: string): string {
 
   byId("login").addEventListener("submit", async (event) => {
     event.preventDefault();
-    token = byId("token").value;
     try {
-      await api("/api/session", { method: "POST" });
-      token = "";
+      await api("/api/session", { method: "POST", headers: { authorization: "Bearer " + byId("token").value } });
       byId("token").value = "";
       byId("login-status").textContent = "";
     } catch (error) {
-      token = "";
       byId("login-status").textContent = error.message;
       return;
     }
