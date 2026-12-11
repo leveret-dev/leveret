@@ -1,6 +1,6 @@
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { writeFile } from "node:fs/promises";
+import { rename, writeFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type RequestListener, type ServerResponse } from "node:http";
 import type { ControlResult } from "../app/activity.js";
 import { InvalidLearning, MAX_LEARNINGS_BYTES, OperatorLearnings, validLearningRepo } from "../app/learnings.js";
@@ -58,12 +58,16 @@ const CLEARED_SESSION = `${SESSION_COOKIE}=; Max-Age=0; ${COOKIE_ATTRIBUTES}`;
 
 function readSignOut(file: string | undefined): number {
   if (!file) return 0;
+  let text: string;
   try {
-    return Number(readFileSync(file, "utf8")) || 0;
+    text = readFileSync(file, "utf8");
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return 0;
     throw error;
   }
+  const at = Number(text);
+  // a damaged record ends every session rather than revive the ones it ended
+  return text.trim() !== "" && Number.isSafeInteger(at) && at >= 0 ? at : Date.now();
 }
 
 function send(res: ServerResponse, status: number, body?: unknown, headers: Record<string, string> = {}): void {
@@ -79,8 +83,6 @@ export function operatorHandler(options: OperatorOptions): RequestListener {
   let signedOutAt = readSignOut(options.signOutFile);
 
   const handle = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
-    // a renewal is issued as of the request's arrival, so a sign-out before its slow response still ends it
-    const arrived = Date.now();
     res.setHeader("cache-control", "no-store");
     res.setHeader("x-content-type-options", "nosniff");
     const path = new URL(req.url ?? "/", "http://localhost").pathname;
@@ -101,8 +103,13 @@ export function operatorHandler(options: OperatorOptions): RequestListener {
     if (path === "/api/session" && req.method === "DELETE") {
       // signing out ends every session issued until now, in every browser; an unauthenticated request only clears its own cookie
       if (canOperate) {
-        signedOutAt = Math.max(signedOutAt, Date.now());
-        if (options.signOutFile) await writeFile(options.signOutFile, String(signedOutAt), { mode: 0o600 });
+        const at = Math.max(signedOutAt, Date.now());
+        // recorded before it takes effect: a sign-out that fails to persist changes nothing, and says so
+        if (options.signOutFile) {
+          await writeFile(`${options.signOutFile}.tmp`, String(at), { mode: 0o600 });
+          await rename(`${options.signOutFile}.tmp`, options.signOutFile);
+        }
+        signedOutAt = at;
       }
       send(res, 204, undefined, { "set-cookie": CLEARED_SESSION });
       return;
@@ -110,11 +117,12 @@ export function operatorHandler(options: OperatorOptions): RequestListener {
     if (path === "/api/session" && req.method === "POST") {
       // only the token itself opens a session
       if (!bearer) { send(res, 401, { error: "operator credential required" }, { "www-authenticate": "Bearer" }); return; }
-      send(res, 204, undefined, { "set-cookie": sessionCookie(options.token, arrived, days) });
+      send(res, 204, undefined, { "set-cookie": sessionCookie(options.token, Math.max(Date.now(), signedOutAt + 1), days) });
       return;
     }
     // each use renews the session
-    if (session) res.setHeader("set-cookie", sessionCookie(options.token, arrived, days));
+    // a renewal issued before a sign-out that lands before its slow response is still ended by it
+    if (session) res.setHeader("set-cookie", sessionCookie(options.token, Date.now(), days));
     if (path === "/metrics" && req.method === "GET" && (canOperate || (scraper && timingSafeEqual(supplied, scraper)))) {
       const metrics = await activity.metrics();
       res.writeHead(200, { "content-type": "text/plain; version=0.0.4; charset=utf-8" }).end(metrics);

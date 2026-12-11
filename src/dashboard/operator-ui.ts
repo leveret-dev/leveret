@@ -542,11 +542,9 @@ export function operatorPage(nonce: string): string {
     refreshTimer = setTimeout(follow, 3000);
   }
 
-  // unsaved learnings go too: they belong to the session that ended
   function signedOut() {
     refreshGeneration++;
     clearTimeout(refreshTimer);
-    resetEditor();
     byId("dashboard").hidden = byId("metrics").hidden = byId("sync-meta").hidden = byId("sign-out").hidden = true;
     byId("sign-in").hidden = false;
   }
@@ -876,6 +874,8 @@ export function operatorPage(nonce: string): string {
       byId("activity-status").textContent = "Sign-out failed: " + error.message;
       return;
     }
+    // a session that ends on its own keeps unsaved learnings for the next sign-in; signing out discards them
+    resetEditor();
     signedOut();
   });
 

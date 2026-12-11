@@ -1,7 +1,7 @@
 import { createHmac } from "node:crypto";
 import { once } from "node:events";
 import { createServer } from "node:http";
-import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { Script } from "node:vm";
@@ -131,18 +131,40 @@ it("keeps the operator signed in with a lasting session cookie that holds no tok
     expect((await fetch(`${first.url}/api/session`, { method: "DELETE" })).status).toBe(204);
     expect((await fetch(`${first.url}/api/activity`, { headers: { cookie } })).status).toBe(200);
 
-    // signing out ends every session issued before it, renewals still in flight included, and survives a restart
+    // a sign-out that cannot be recorded changes nothing, and says so
+    const unrecorded = createServer(operatorHandler({ activity, learnings, token: "owner", signOutFile: join(dir, "missing", "sign-out") }));
+    unrecorded.listen(0, "127.0.0.1");
+    await once(unrecorded, "listening");
+    const unrecordedUrl = `http://127.0.0.1:${(unrecorded.address() as { port: number }).port}`;
+    expect((await fetch(`${unrecordedUrl}/api/session`, { method: "DELETE", headers: { cookie, [SESSION_HEADER]: "1" } })).status).toBe(500);
+    expect((await fetch(`${unrecordedUrl}/api/activity`, { headers: { cookie } })).status).toBe(200);
+    unrecorded.close();
+
+    // signing out ends every session issued before it (a renewal still in flight is one), and survives a restart
     const closed = await fetch(`${first.url}/api/session`, { method: "DELETE", headers: { cookie: renewed, [SESSION_HEADER]: "1" } });
     expect(closed.status).toBe(204);
     expect(closed.headers.get("set-cookie")).toBe("__Host-leveret_session=; Max-Age=0; Path=/; HttpOnly; Secure; SameSite=Strict");
     for (const ended of [cookie, renewed]) expect((await fetch(`${first.url}/api/activity`, { headers: { cookie: ended } })).status).toBe(401);
     expect(await readFile(signOutFile, "utf8")).toMatch(/^\d+$/);
+    expect((await stat(signOutFile)).mode & 0o777).toBe(0o600);
     const restarted = await serve("owner");
     expect((await fetch(`${restarted.url}/api/activity`, { headers: { cookie: renewed } })).status).toBe(401);
     restarted.server.close();
     // a new sign-in works again
     const reopened = (await fetch(`${first.url}/api/session`, { method: "POST", headers: { authorization: "Bearer owner" } })).headers.get("set-cookie")!.split(";")[0]!;
     expect((await fetch(`${first.url}/api/activity`, { headers: { cookie: reopened } })).status).toBe(200);
+
+    // a sign-out recorded ahead of this clock (it stepped back) still lets a new sign-in work
+    await writeFile(signOutFile, String(Date.now() + 60_000));
+    const ahead = await serve("owner");
+    const signedIn = (await fetch(`${ahead.url}/api/session`, { method: "POST", headers: { authorization: "Bearer owner" } })).headers.get("set-cookie")!.split(";")[0]!;
+    expect((await fetch(`${ahead.url}/api/activity`, { headers: { cookie: signedIn } })).status).toBe(200);
+    ahead.server.close();
+    // a damaged record ends every earlier session rather than reviving them
+    await writeFile(signOutFile, "garbage");
+    const damaged = await serve("owner");
+    expect((await fetch(`${damaged.url}/api/activity`, { headers: { cookie: reopened } })).status).toBe(401);
+    damaged.server.close();
   } finally {
     for (const { server } of [first, rotated, shorter, longer]) await new Promise<void>((resolve) => server.close(() => resolve()));
     await rm(dir, { recursive: true, force: true });
@@ -630,12 +652,14 @@ it("signs in from an earlier visit's session, sends the token only to open one, 
   expect(shown(fresh)).toEqual({ signIn: false, dashboard: true });
   expect(fresh.getById("activity-status").textContent).toBe("Sign-out failed: proxy unavailable");
   Object.assign(jar, { failing: undefined });
+  fresh.getById("learnings").value = "discarded on sign-out";
   await fresh.listeners.get("sign-out:click")!();
+  expect(fresh.getById("learnings").value).toBe("");
   expect(sent.at(-1)).toMatchObject({ path: "/api/session", method: "DELETE", headers: { "x-leveret-session": "1" } });
   expect(jar.session).toBe(false);
   expect(shown(fresh)).toEqual({ signIn: true, dashboard: false });
 
-  // a session that ends while in use: the form, an empty editor, and no more polling
+  // a session that ends while in use: the form and no more polling; unsaved learnings stay for the next sign-in
   const ending = { session: true };
   const { dom: lapsed, timers: lapsedTimers } = visit(ending);
   await vi.waitFor(() => expect(shown(lapsed)).toEqual({ signIn: false, dashboard: true }));
@@ -645,7 +669,7 @@ it("signs in from an earlier visit's session, sends the token only to open one, 
   // the next poll
   await lapsedTimers.at(-1)!();
   expect(shown(lapsed)).toEqual({ signIn: true, dashboard: false });
-  expect(lapsed.getById("learnings").value).toBe("");
+  expect(lapsed.getById("learnings").value).toBe("unsaved");
   expect(lapsedTimers.length).toBe(scheduled);
   expect(timers.length).toBeGreaterThan(0);
 });
@@ -666,6 +690,18 @@ it("tells a session the browser would not keep, and an unreachable server, apart
   await refused.listeners.get("login:submit")!({ preventDefault() {} });
   expect(refused.getById("sign-in").hidden).toBe(false);
   expect(refused.getById("login-status").textContent).toContain("did not keep the session cookie");
+
+  // signed in, then the instances fail: the dashboard shows the error
+  let opened = false;
+  const failing = visit(async (path) => {
+    if (path === "/api/session") { opened = true; return new Response(null, { status: 204 }); }
+    return opened ? Response.json({ error: "instances unavailable" }, { status: 503 }) : Response.json({ error: "operator credential required" }, { status: 401 });
+  });
+  await vi.waitFor(() => expect(failing.getById("sign-in").hidden).toBe(false));
+  failing.getById("token").value = "operator-token";
+  await failing.listeners.get("login:submit")!({ preventDefault() {} });
+  expect(failing.getById("sign-in").hidden).toBe(true);
+  expect(failing.getById("activity-status").textContent).toBe("instances unavailable");
 
   // the instances fail at load: the dashboard shows the error, not the sign-in form
   const down = visit(async () => Response.json({ error: "instances unavailable" }, { status: 503 }));
