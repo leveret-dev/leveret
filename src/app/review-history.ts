@@ -1,5 +1,5 @@
 import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
-import { chmod, copyFile, mkdir, open, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { chmod, copyFile, lstat, mkdir, open, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
 /**
@@ -42,8 +42,8 @@ const isRow = (value: unknown): value is HistoryRow => {
 };
 
 export class ReviewHistory {
-  /** How far each instance's file was read: a peer appends to its own while this one runs. */
-  private readonly offsets = new Map<string, number>();
+  /** How far each instance's file was read, and which file that was: a peer appends to its own while this one runs. */
+  private readonly offsets = new Map<string, { ino: number; offset: number }>();
 
   constructor(readonly dir: string, readonly instance: string, private readonly days: () => number) {}
 
@@ -60,7 +60,8 @@ export class ReviewHistory {
     let budget = OUTPUT_REVIEW_BYTES;
     for (const name of (await readdir(from).catch(() => [] as string[])).filter((file) => /^[a-z0-9-]+\.[a-z]+\.log(?:\.1)?$/.test(file)).sort()) {
       const source = join(from, name);
-      const info = await stat(source).catch(() => undefined);
+      // only the runner's own files: never a link out of its folder
+      const info = await lstat(source).catch(() => undefined);
       if (!info?.isFile()) continue;
       const keep = Math.min(info.size, OUTPUT_FILE_BYTES, budget);
       budget -= keep;
@@ -103,15 +104,16 @@ export class ReviewHistory {
       const handle = await open(path, "r").catch(() => undefined);
       if (!handle) continue;
       try {
-        const { size } = await handle.stat();
-        // a peer that pruned its file at its start rewrote it: read it again from the top
-        let from = this.offsets.get(name) ?? 0;
-        if (size < from) from = 0;
+        const { size, ino } = await handle.stat();
+        // a peer that pruned its file at its start replaced it (a new inode): read it again from the top
+        const known = this.offsets.get(name);
+        const from = known && known.ino === ino && known.offset <= size ? known.offset : 0;
         const buffer = Buffer.alloc(size - from);
         await handle.read(buffer, 0, buffer.length, from);
         const text = buffer.toString("utf8");
         const end = text.lastIndexOf("\n") + 1;
-        this.offsets.set(name, from + Buffer.byteLength(text.slice(0, end)));
+        // a line still being appended waits for its end
+        this.offsets.set(name, { ino, offset: from + Buffer.byteLength(text.slice(0, end)) });
         for (const line of text.slice(0, end).split("\n")) {
           if (!line) continue;
           try {

@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readdir, readFile, rm, stat, utimes, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rename, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
@@ -188,12 +188,33 @@ describe("review history", () => {
       const after = new ReviewActivity(describe);
       await after.remember(new ReviewHistory(history, "8091", () => 30));
       expect(await after.list()).toMatchObject([{ id: run.id, status: "succeeded", instance: "8090", restored: true, canRetry: false }]);
-      await expect(after.retry(run.id)).resolves.toBe("unavailable");
+      // another instance ran it: this one sends the dashboard on to that one
+      await expect(after.retry(run.id)).resolves.toBe("missing");
+      expect(after.cancel(run.id)).toBe("missing");
       const details = await after.details(run.id);
       expect(JSON.stringify(details!.containers)).toContain("the lens found nothing");
       expect((await stat(history)).mode & 0o777).toBe(0o700);
       expect((await stat(join(history, run.id, "details.json"))).mode & 0o777).toBe(0o600);
       expect((await stat(join(history, run.id, "output", "leveret-0123456789ab.claude.log"))).mode & 0o777).toBe(0o600);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("reads a peer's file as it grows, waits for a line still being written, and starts over when the peer replaces it", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "leveret-history-"));
+    try {
+      const history = new ReviewHistory(dir, "8090", () => 30);
+      const row = (n: number) => JSON.stringify({ id: `00000000-0000-4000-8000-00000000000${n}`, review: pr, startedAt: new Date().toISOString(), finishedAt: new Date().toISOString(), elapsedMs: 1, outcome: "failed", instance: "8091" });
+      const peer = join(dir, "8091.jsonl");
+      await writeFile(peer, `${row(1)}\n${row(2).slice(0, 20)}`);
+      expect(ids(await history.read())).toEqual([JSON.parse(row(1)).id]);
+      await writeFile(peer, `${row(1)}\n${row(2)}\n`);
+      expect(ids(await history.read())).toEqual([JSON.parse(row(2)).id]);
+      // the peer pruned at its start (a new file) and has since written more than this one had read
+      await writeFile(`${peer}.tmp`, `${row(3)}\n${row(4)}\n${row(5)}\n`);
+      await rename(`${peer}.tmp`, peer);
+      expect(ids(await history.read())).toEqual([3, 4, 5].map((n) => JSON.parse(row(n)).id));
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
@@ -222,7 +243,8 @@ describe("review history", () => {
   it("drops reviews and their files older than the configured days, keeping the review when the copy is cut", async () => {
     const dir = await mkdtemp(join(tmpdir(), "leveret-history-"));
     try {
-      const history = new ReviewHistory(dir, "8090", () => 2);
+      let days = 2;
+      const history = new ReviewHistory(dir, "8090", () => days);
       const old = { id: "00000000-0000-4000-8000-000000000001", review: pr, startedAt: "2020-01-01T00:00:00.000Z", finishedAt: "2020-01-01T00:01:00.000Z", elapsedMs: 1, outcome: "failed", instance: "8090" };
       const recent = { ...old, id: "00000000-0000-4000-8000-000000000002", finishedAt: new Date().toISOString() };
       history.save(old, {});
@@ -236,15 +258,23 @@ describe("review history", () => {
       expect(ids(await activity.list())).toEqual([recent.id]);
       expect((await readdir(dir)).sort()).toEqual([recent.id, "8090.jsonl", "8091.jsonl"].sort());
       expect(await readFile(join(dir, "8090.jsonl"), "utf8")).not.toContain(old.id);
+      // a running instance forgets what grows old while it runs
+      days = 0;
+      expect(ids(await activity.list())).toEqual([]);
+      days = 2;
 
       // an output past the bound keeps its newest end, after a marker
       const from = join(dir, "runner");
       await mkdir(from);
       await writeFile(join(from, "leveret-0123456789ab.claude.log"), Buffer.alloc(OUTPUT_FILE_BYTES + 10, "x"));
+      // a link out of the runner's folder is not followed
+      await writeFile(join(dir, "secret"), "not output");
+      await symlink(join(dir, "secret"), join(from, "leveret-0123456789ab.codex.log"));
       await history.keepOutput(recent.id, from);
       const kept = await readFile(join(history.output(recent.id), "leveret-0123456789ab.claude.log"), "utf8");
       expect(kept.startsWith("\t[10 earlier bytes of this output were not kept]\n")).toBe(true);
       expect(kept.length).toBe(OUTPUT_FILE_BYTES + "\t[10 earlier bytes of this output were not kept]\n".length);
+      expect(await readdir(history.output(recent.id))).toEqual(["leveret-0123456789ab.claude.log"]);
     } finally {
       await rm(dir, { recursive: true, force: true });
     }

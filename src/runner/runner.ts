@@ -1497,11 +1497,15 @@ export async function runLenses(options: LensOptions): Promise<LensResult> {
   const failedSuggest = suggested.outputs.filter((rows) => !rows).length;
   const suggestUsage = usageSummary(options.usage.filter((item) => suggestPhases.includes(item.phase))).total;
   if (suggestWork.length) {
+    const notes = [...declined].map(([why, n]) => `${n} ${why}`);
+    if (failedSuggest) notes.push(`${failedSuggest} of ${suggestWork.length} sessions failed`);
     progress?.stage("suggest", {
-      state: "done",
+      state: failedSuggest === suggestWork.length ? "failed" : "done",
       counts: { in: targets.length, out: Object.keys(suggestions).length },
-      ...(declined.size ? { note: [...declined].map(([why, n]) => `${n} ${why}`).join(", ") } : {}),
+      ...(notes.length ? { note: notes.join(", ") } : {}),
     });
+  } else {
+    progress?.stage("suggest", { state: "skipped", note: options.readHead ? "no inline finding to fix" : "fixes not offered" });
   }
   const order = set.lenses.map((lens) => lens.name);
   runs.sort((a, b) => order.indexOf(a.lens) - order.indexOf(b.lens));

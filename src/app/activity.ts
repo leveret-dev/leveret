@@ -109,6 +109,8 @@ export type DescribeContainers = (names: string[], outputDir?: string) => Promis
 type DescribedContainer = { name: string; output?: unknown; startedAt?: string; finishedAt?: string };
 type StoredDetails = { final?: Progress; appStages?: Partial<Record<Stage, StageReport>>; snapshot?: DescribedContainer[] };
 
+const DAY_MS = 24 * 60 * 60 * 1000;
+
 export class ReviewActivity {
   constructor(private readonly describe: DescribeContainers = async (names) => names.map((name) => ({ name }))) {}
 
@@ -120,8 +122,10 @@ export class ReviewActivity {
 
   /** Keeps finished reviews on disk from now on, and shows those every instance kept, after pruning old ones. */
   async remember(history: ReviewHistory): Promise<void> {
-    this.history = history;
     await history.prune();
+    this.history = history;
+    // a long-running instance drops old reviews from the disk too, not only at its start
+    setInterval(() => void history.prune().catch(() => {}), DAY_MS).unref();
     await this.restore();
   }
 
@@ -286,7 +290,8 @@ export class ReviewActivity {
 
   cancel(id: string): ControlResult {
     const record = this.records.get(id);
-    if (!record) return "missing";
+    // another instance ran a restored review: the dashboard asks that one
+    if (!record || record.restored) return "missing";
     if (!this.canCancel(record)) return "conflict";
     record.abort.abort(new Error("cancelled by the instance operator"));
     return "accepted";
@@ -294,7 +299,7 @@ export class ReviewActivity {
 
   async retry(id: string): Promise<ControlResult> {
     const record = this.records.get(id);
-    if (!record) return "missing";
+    if (!record || record.restored) return "missing";
     const key = prKey(record.review);
     if (!record.result || this.prBusy(record.review)) return "conflict";
     if (!record.retry || record.result.outcome === "skipped") return "unavailable";

@@ -806,6 +806,18 @@ describe("fix suggestions (#206)", () => {
     expect(written.steps.find((step) => step.id === "suggest-1")).toMatchObject({ stage: "suggest", label: "fixes 1" });
   });
 
+  it("shows failed and idle suggestion stages as such", async () => {
+    const path = join(mkdtempSync(join(tmpdir(), "leveret-suggest-progress-")), "operator-progress.json");
+    const failing = operatorProgress(path);
+    await review(() => { throw new Error("session crashed"); }, async () => head, false, "src/a.ts", failing);
+    failing.close();
+    expect(JSON.parse(readFileSync(path, "utf8")).stages.suggest).toMatchObject({ state: "failed", note: "1 of 1 sessions failed" });
+    const idle = operatorProgress(path);
+    await review(() => { throw new Error("not asked"); }, undefined, false, "src/a.ts", idle);
+    idle.close();
+    expect(JSON.parse(readFileSync(path, "utf8")).stages.suggest).toMatchObject({ state: "skipped", note: "fixes not offered" });
+  });
+
   it("costs a failed session its suggestions, never the review", async () => {
     const result = await review(() => { throw new Error("session crashed"); }, async () => head);
     expect(result.findings.report).toHaveLength(2);

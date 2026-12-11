@@ -171,7 +171,8 @@ it("lists a review both instances know once, as the instance that ran it", async
   const green = new ReviewActivity();
   await blue.remember(new ReviewHistory(join(data, "review-history"), "8091", () => 30));
   await green.remember(new ReviewHistory(join(data, "review-history"), "8090", () => 30));
-  const run = blue.start(review("owner/repo", 1));
+  let retried = 0;
+  const run = blue.start(review("owner/repo", 1), async () => { retried++; return true; });
   run.finish("succeeded");
   await listenForInstance(data, 8091, blue);
   await listenForInstance(data, 8090, green);
@@ -180,6 +181,9 @@ it("lists a review both instances know once, as the instance that ran it", async
 
   expect(await instances.list()).toEqual([expect.objectContaining({ id: run.id, instance: "8091", status: "succeeded" })]);
   expect((await instances.list())[0]).not.toHaveProperty("restored");
+  // a control goes to the instance that ran it, past the other's restored copy
+  expect(await instances.retry(run.id)).toBe("accepted");
+  expect(retried).toBe(1);
   // the instance that ran it gone, the other still shows it, under the instance that ran it
   await rm(join(instanceSocketDir(data), "8091.sock"));
   expect(await instances.list()).toEqual([expect.objectContaining({ id: run.id, instance: "8091", restored: true, canRetry: false })]);
