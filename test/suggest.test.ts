@@ -38,6 +38,7 @@ describe("fix suggestions (#206)", () => {
     expect(await rejected({ start_line: 4, end_line: 4 })).toBe("range outside the finding's lines");
     expect(await rejected({ start_line: 3, end_line: 4 })).toBe("range outside the finding's lines");
     expect(await rejected({ start_line: 1, end_line: 3 })).toBe("range outside the finding's lines");
+    expect(await rejected({ start_line: 4, end_line: 3 })).toBe("range outside the finding's lines");
     // a deletion is a change even of one blank line
     expect(await checkSuggestion({ ...target, line: 2 }, { ...fix, start_line: 2, end_line: 2, replacement: "" }, "a;\n\nb;\n", new Map([["src/a.ts", [[2, 2]] as const]]))).toEqual({ start_line: 2, line: 2, code: "" });
     // a CRLF replacement lands as LF lines

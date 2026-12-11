@@ -121,7 +121,7 @@ export async function checkSuggestion(target: SuggestTarget, row: SuggestRow, co
   if (content.includes("\r") || content.includes("\uFFFD")) return { rejected: "file not LF-terminated UTF-8" };
   const { start_line: start, end_line: end } = row;
   const range = replaceable(hunks, target);
-  if (!range || start < range[0] || end !== range[1]) return { rejected: "range outside the finding's lines" };
+  if (!range || start < range[0] || start > end || end !== range[1]) return { rejected: "range outside the finding's lines" };
   const lines = content.split("\n");
   if (end > lines.length) return { rejected: "range outside the file" };
   // the file is LF-terminated, and so is what lands in it
