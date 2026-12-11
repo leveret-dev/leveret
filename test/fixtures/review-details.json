@@ -147,11 +147,6 @@
       "startedAt": "2026-12-11T09:00:40.000Z",
       "finishedAt": "2026-12-11T09:01:35.000Z",
       "durationMs": 55000,
-      "tokens": {
-        "input": 18200,
-        "cachedInput": 41000,
-        "output": 1350
-      },
       "counts": {
         "in": 9,
         "out": 5
@@ -166,11 +161,6 @@
           "startedAt": "2026-12-11T09:00:40.000Z",
           "finishedAt": "2026-12-11T09:01:35.000Z",
           "durationMs": 55000,
-          "tokens": {
-            "input": 18200,
-            "cachedInput": 41000,
-            "output": 1350
-          },
           "containers": [
             "leveret-5e1ec7000001"
           ],
@@ -180,7 +170,48 @@
             "effort": "high",
             "effectiveEffort": "high"
           },
-          "sessions": 1
+          "sessions": 1,
+          "usage": [
+            {
+              "harness": "claude",
+              "models": [
+                {
+                  "model": "claude-opus-5-5",
+                  "input": 18200,
+                  "cacheRead": 36900,
+                  "cacheWrite": 4100,
+                  "output": 1350,
+                  "reasoning": 405,
+                  "contextWindow": 1000000,
+                  "peakContext": 14800,
+                  "cost": {
+                    "min": 0.13998,
+                    "max": 0.13998
+                  },
+                  "tier": "standard"
+                }
+              ],
+              "account": "max",
+              "compactions": [],
+              "weeklyQuota": {
+                "start": 0.621,
+                "end": 0.623
+              }
+            }
+          ],
+          "totals": {
+            "sessions": 1,
+            "input": 18200,
+            "cacheRead": 36900,
+            "cacheWrite": 4100,
+            "output": 1350,
+            "reasoning": 405,
+            "cost": {
+              "min": 0.13998,
+              "max": 0.13998
+            },
+            "unpriced": []
+          }
         }
       ],
       "details": [
@@ -234,18 +265,26 @@
             }
           ]
         }
-      ]
+      ],
+      "totals": {
+        "sessions": 1,
+        "input": 18200,
+        "cacheRead": 36900,
+        "cacheWrite": 4100,
+        "output": 1350,
+        "reasoning": 405,
+        "cost": {
+          "min": 0.13998,
+          "max": 0.13998
+        },
+        "unpriced": []
+      }
     },
     {
       "id": "lenses",
       "label": "Lenses",
       "state": "running",
       "startedAt": "2026-12-11T09:01:40.000Z",
-      "tokens": {
-        "input": 252000,
-        "cachedInput": 1230000,
-        "output": 26200
-      },
       "steps": [
         {
           "id": "prewalk-security",
@@ -256,11 +295,6 @@
           "startedAt": "2026-12-11T09:01:40.000Z",
           "finishedAt": "2026-12-11T09:02:30.000Z",
           "durationMs": 50000,
-          "tokens": {
-            "input": 9000,
-            "cachedInput": 12000,
-            "output": 800
-          },
           "containers": [
             "leveret-0f9d2dbe5944"
           ],
@@ -270,7 +304,48 @@
             "effort": "medium",
             "effectiveEffort": "medium"
           },
-          "sessions": 1
+          "sessions": 1,
+          "usage": [
+            {
+              "harness": "claude",
+              "models": [
+                {
+                  "model": "claude-sonnet-5-5",
+                  "input": 9000,
+                  "cacheRead": 10800,
+                  "cacheWrite": 1200,
+                  "output": 800,
+                  "reasoning": 240,
+                  "contextWindow": 1000000,
+                  "peakContext": 5250,
+                  "cost": {
+                    "min": 0.03188,
+                    "max": 0.03188
+                  },
+                  "tier": "standard"
+                }
+              ],
+              "account": "max",
+              "compactions": [],
+              "weeklyQuota": {
+                "start": 0.622,
+                "end": 0.624
+              }
+            }
+          ],
+          "totals": {
+            "sessions": 1,
+            "input": 9000,
+            "cacheRead": 10800,
+            "cacheWrite": 1200,
+            "output": 800,
+            "reasoning": 240,
+            "cost": {
+              "min": 0.03188,
+              "max": 0.03188
+            },
+            "unpriced": []
+          }
         },
         {
           "id": "lens-security",
@@ -280,11 +355,6 @@
           "startedAt": "2026-12-11T09:02:32.000Z",
           "finishedAt": "2026-12-11T09:08:20.000Z",
           "durationMs": 348000,
-          "tokens": {
-            "input": 64000,
-            "cachedInput": 390000,
-            "output": 7400
-          },
           "counts": {
             "out": 4
           },
@@ -297,7 +367,48 @@
             "effort": "high",
             "effectiveEffort": "high"
           },
-          "sessions": 1
+          "sessions": 1,
+          "usage": [
+            {
+              "harness": "claude",
+              "models": [
+                {
+                  "model": "claude-opus-5-5",
+                  "input": 64000,
+                  "cacheRead": 351000,
+                  "cacheWrite": 39000,
+                  "output": 7400,
+                  "reasoning": 2220,
+                  "contextWindow": 1000000,
+                  "peakContext": 113500,
+                  "cost": {
+                    "min": 0.7862,
+                    "max": 0.7862
+                  },
+                  "tier": "standard"
+                }
+              ],
+              "account": "max",
+              "compactions": [],
+              "weeklyQuota": {
+                "start": 0.623,
+                "end": 0.625
+              }
+            }
+          ],
+          "totals": {
+            "sessions": 1,
+            "input": 64000,
+            "cacheRead": 351000,
+            "cacheWrite": 39000,
+            "output": 7400,
+            "reasoning": 2220,
+            "cost": {
+              "min": 0.7862,
+              "max": 0.7862
+            },
+            "unpriced": []
+          }
         },
         {
           "id": "prewalk-local-logic",
@@ -308,11 +419,6 @@
           "startedAt": "2026-12-11T09:01:44.000Z",
           "finishedAt": "2026-12-11T09:02:34.000Z",
           "durationMs": 50000,
-          "tokens": {
-            "input": 9000,
-            "cachedInput": 12000,
-            "output": 800
-          },
           "containers": [
             "leveret-15781ee5b6b7"
           ],
@@ -322,7 +428,48 @@
             "effort": "medium",
             "effectiveEffort": "medium"
           },
-          "sessions": 1
+          "sessions": 1,
+          "usage": [
+            {
+              "harness": "claude",
+              "models": [
+                {
+                  "model": "claude-sonnet-5-5",
+                  "input": 9000,
+                  "cacheRead": 10800,
+                  "cacheWrite": 1200,
+                  "output": 800,
+                  "reasoning": 240,
+                  "contextWindow": 1000000,
+                  "peakContext": 5250,
+                  "cost": {
+                    "min": 0.03188,
+                    "max": 0.03188
+                  },
+                  "tier": "standard"
+                }
+              ],
+              "account": "max",
+              "compactions": [],
+              "weeklyQuota": {
+                "start": 0.624,
+                "end": 0.626
+              }
+            }
+          ],
+          "totals": {
+            "sessions": 1,
+            "input": 9000,
+            "cacheRead": 10800,
+            "cacheWrite": 1200,
+            "output": 800,
+            "reasoning": 240,
+            "cost": {
+              "min": 0.03188,
+              "max": 0.03188
+            },
+            "unpriced": []
+          }
         },
         {
           "id": "lens-local-logic",
@@ -332,11 +479,6 @@
           "startedAt": "2026-12-11T09:02:36.000Z",
           "finishedAt": "2026-12-11T09:08:54.000Z",
           "durationMs": 378000,
-          "tokens": {
-            "input": 69000,
-            "cachedInput": 390000,
-            "output": 7400
-          },
           "counts": {
             "out": 2
           },
@@ -349,7 +491,48 @@
             "effort": "high",
             "effectiveEffort": "high"
           },
-          "sessions": 1
+          "sessions": 1,
+          "usage": [
+            {
+              "harness": "claude",
+              "models": [
+                {
+                  "model": "claude-opus-5-5",
+                  "input": 69000,
+                  "cacheRead": 351000,
+                  "cacheWrite": 39000,
+                  "output": 7400,
+                  "reasoning": 2220,
+                  "contextWindow": 1000000,
+                  "peakContext": 114750,
+                  "cost": {
+                    "min": 0.8062,
+                    "max": 0.8062
+                  },
+                  "tier": "standard"
+                }
+              ],
+              "account": "max",
+              "compactions": [],
+              "weeklyQuota": {
+                "start": 0.625,
+                "end": 0.627
+              }
+            }
+          ],
+          "totals": {
+            "sessions": 1,
+            "input": 69000,
+            "cacheRead": 351000,
+            "cacheWrite": 39000,
+            "output": 7400,
+            "reasoning": 2220,
+            "cost": {
+              "min": 0.8062,
+              "max": 0.8062
+            },
+            "unpriced": []
+          }
         },
         {
           "id": "prewalk-contracts",
@@ -360,11 +543,6 @@
           "startedAt": "2026-12-11T09:01:48.000Z",
           "finishedAt": "2026-12-11T09:02:38.000Z",
           "durationMs": 50000,
-          "tokens": {
-            "input": 9000,
-            "cachedInput": 12000,
-            "output": 800
-          },
           "containers": [
             "leveret-1190d3762315"
           ],
@@ -374,7 +552,48 @@
             "effort": "medium",
             "effectiveEffort": "medium"
           },
-          "sessions": 1
+          "sessions": 1,
+          "usage": [
+            {
+              "harness": "claude",
+              "models": [
+                {
+                  "model": "claude-sonnet-5-5",
+                  "input": 9000,
+                  "cacheRead": 10800,
+                  "cacheWrite": 1200,
+                  "output": 800,
+                  "reasoning": 240,
+                  "contextWindow": 1000000,
+                  "peakContext": 5250,
+                  "cost": {
+                    "min": 0.03188,
+                    "max": 0.03188
+                  },
+                  "tier": "standard"
+                }
+              ],
+              "account": "max",
+              "compactions": [],
+              "weeklyQuota": {
+                "start": 0.626,
+                "end": 0.628
+              }
+            }
+          ],
+          "totals": {
+            "sessions": 1,
+            "input": 9000,
+            "cacheRead": 10800,
+            "cacheWrite": 1200,
+            "output": 800,
+            "reasoning": 240,
+            "cost": {
+              "min": 0.03188,
+              "max": 0.03188
+            },
+            "unpriced": []
+          }
         },
         {
           "id": "lens-contracts",
@@ -384,11 +603,6 @@
           "startedAt": "2026-12-11T09:02:40.000Z",
           "finishedAt": "2026-12-11T09:09:28.000Z",
           "durationMs": 408000,
-          "tokens": {
-            "input": 74000,
-            "cachedInput": 390000,
-            "output": 7400
-          },
           "counts": {
             "out": 1
           },
@@ -401,7 +615,50 @@
             "effort": "high",
             "effectiveEffort": "high"
           },
-          "sessions": 1
+          "sessions": 1,
+          "usage": [
+            {
+              "harness": "claude",
+              "models": [
+                {
+                  "model": "claude-opus-5-5",
+                  "input": 74000,
+                  "cacheRead": 351000,
+                  "cacheWrite": 39000,
+                  "output": 7400,
+                  "reasoning": 2220,
+                  "contextWindow": 1000000,
+                  "peakContext": 116000,
+                  "cost": {
+                    "min": 0.8262,
+                    "max": 0.8262
+                  },
+                  "tier": "standard"
+                }
+              ],
+              "account": "max",
+              "compactions": [
+                612400
+              ],
+              "weeklyQuota": {
+                "start": 0.627,
+                "end": 0.629
+              }
+            }
+          ],
+          "totals": {
+            "sessions": 1,
+            "input": 74000,
+            "cacheRead": 351000,
+            "cacheWrite": 39000,
+            "output": 7400,
+            "reasoning": 2220,
+            "cost": {
+              "min": 0.8262,
+              "max": 0.8262
+            },
+            "unpriced": []
+          }
         },
         {
           "id": "prewalk-tests",
@@ -412,11 +669,6 @@
           "startedAt": "2026-12-11T09:01:52.000Z",
           "finishedAt": "2026-12-11T09:02:42.000Z",
           "durationMs": 50000,
-          "tokens": {
-            "input": 9000,
-            "cachedInput": 12000,
-            "output": 800
-          },
           "containers": [
             "leveret-09c23c96fbd1"
           ],
@@ -426,7 +678,48 @@
             "effort": "medium",
             "effectiveEffort": "medium"
           },
-          "sessions": 1
+          "sessions": 1,
+          "usage": [
+            {
+              "harness": "claude",
+              "models": [
+                {
+                  "model": "claude-sonnet-5-5",
+                  "input": 9000,
+                  "cacheRead": 10800,
+                  "cacheWrite": 1200,
+                  "output": 800,
+                  "reasoning": 240,
+                  "contextWindow": 1000000,
+                  "peakContext": 5250,
+                  "cost": {
+                    "min": 0.03188,
+                    "max": 0.03188
+                  },
+                  "tier": "standard"
+                }
+              ],
+              "account": "max",
+              "compactions": [],
+              "weeklyQuota": {
+                "start": 0.628,
+                "end": 0.63
+              }
+            }
+          ],
+          "totals": {
+            "sessions": 1,
+            "input": 9000,
+            "cacheRead": 10800,
+            "cacheWrite": 1200,
+            "output": 800,
+            "reasoning": 240,
+            "cost": {
+              "min": 0.03188,
+              "max": 0.03188
+            },
+            "unpriced": []
+          }
         },
         {
           "id": "lens-tests",
@@ -454,11 +747,6 @@
           "startedAt": "2026-12-11T09:01:56.000Z",
           "finishedAt": "2026-12-11T09:02:46.000Z",
           "durationMs": 50000,
-          "tokens": {
-            "input": 9000,
-            "cachedInput": 12000,
-            "output": 800
-          },
           "containers": [
             "leveret-1b53100d142a"
           ],
@@ -468,7 +756,48 @@
             "effort": "medium",
             "effectiveEffort": "medium"
           },
-          "sessions": 1
+          "sessions": 1,
+          "usage": [
+            {
+              "harness": "claude",
+              "models": [
+                {
+                  "model": "claude-sonnet-5-5",
+                  "input": 9000,
+                  "cacheRead": 10800,
+                  "cacheWrite": 1200,
+                  "output": 800,
+                  "reasoning": 240,
+                  "contextWindow": 1000000,
+                  "peakContext": 5250,
+                  "cost": {
+                    "min": 0.03188,
+                    "max": 0.03188
+                  },
+                  "tier": "standard"
+                }
+              ],
+              "account": "max",
+              "compactions": [],
+              "weeklyQuota": {
+                "start": 0.629,
+                "end": 0.631
+              }
+            }
+          ],
+          "totals": {
+            "sessions": 1,
+            "input": 9000,
+            "cacheRead": 10800,
+            "cacheWrite": 1200,
+            "output": 800,
+            "reasoning": 240,
+            "cost": {
+              "min": 0.03188,
+              "max": 0.03188
+            },
+            "unpriced": []
+          }
         },
         {
           "id": "lens-claims-vs-code",
@@ -515,7 +844,20 @@
           "state": "skipped",
           "note": "no shared state, locks or async ordering in the change"
         }
-      ]
+      ],
+      "totals": {
+        "sessions": 8,
+        "input": 252000,
+        "cacheRead": 1107000,
+        "cacheWrite": 123000,
+        "output": 26200,
+        "reasoning": 7860,
+        "cost": {
+          "min": 2.5780000000000003,
+          "max": 2.5780000000000003
+        },
+        "unpriced": []
+      }
     },
     {
       "id": "identity",
@@ -865,6 +1207,26 @@
         "effort": "high",
         "effectiveEffort": "high"
       }
+    }
+  ],
+  "totals": {
+    "sessions": 9,
+    "input": 270200,
+    "cacheRead": 1143900,
+    "cacheWrite": 127100,
+    "output": 27550,
+    "reasoning": 8265,
+    "cost": {
+      "min": 2.7179800000000003,
+      "max": 2.7179800000000003
+    },
+    "unpriced": []
+  },
+  "quota": [
+    {
+      "account": "max",
+      "start": 0.621,
+      "end": 0.631
     }
   ]
 }
