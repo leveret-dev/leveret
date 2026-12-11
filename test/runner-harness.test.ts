@@ -1450,7 +1450,7 @@ describe("runReview with a scripted harness", () => {
         stages.push("gate");
         stageModels.set("gate", `${turn.options.model} web ${turn.options.web ?? "on"}`);
         gatePrompt = turn.prompt;
-        const reply = await turn.call("leveret_submit_phase", { rows: [{ group: "G1", verdict: "demonstrated", impact: "High", evidence: "a list of three totals 1, not 3" }] });
+        const reply = await turn.call("leveret_submit_phase", { rows: [{ group: "G1", verdict: "demonstrated", impact: "High", evidence: "a list of three totals 1, not 3", introduced: "change", kind: "defect", origin: "src/sum.ts:3 adds the loop" }] });
         if (reply.isError) throw new Error(reply.text);
       } else if (turn.prompt.includes("## New findings\n")) {
         stages.push("merge");

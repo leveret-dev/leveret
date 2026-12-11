@@ -338,7 +338,9 @@ The pieces, top to bottom:
   tests whether a single scenario both reaches the code and causes the consequence,
   reading the deployment in the checkout and weighing what people replied in Leveret's
   threads. An unreachable cause is withheld; a cause whose consequence the gate cannot
-  demonstrate goes to the summary list, as do Low ones. Each cause is published once,
+  demonstrate goes to the summary list, as do Low ones. For every reachable cause it also records whether the change introduced it or the
+  base already had it, citing the diff hunk or the base line, and whether it is a
+  defect, a test gap or a documentation finding. Each cause is published once,
   with every location and lens, ranked by impact and then reach. The coverage line of
   each stage counts the causes it withheld.
   Without a `merge` or `probe` pool, that step runs on the verifier's pool. The
@@ -354,14 +356,15 @@ The pieces, top to bottom:
   cannot select modes, schedules, routes, prompts, or tools. The private audit
   trace records exact routes, hashes, per-worker duration, wall time, summed worker
   compute, lead/overflow accounting, capabilities, and tool metrics.
-- **The review.** Actionable in-diff findings (critical, major, minor) become inline
-  comments, most severe first, each headed by its tier (`🟠 **Major** — title`) and
+- **The review.** Actionable in-diff defects the change introduced (critical, major,
+  minor) become inline comments, most severe first, each headed by its tier (`🟠 **Major** — title`) and
   ending with the lenses that reported it (set by code from the findings' sources, not model prose) as a collapsed `Found by N lenses` block and a hidden
   `<!-- leveret:lenses=… -->` marker that later pushes read. The summary comment (`## 🐇 Leveret review`) states the reviewed range and scope,
   counts the actionable findings by tier, out-of-diff ones included, without repeating
   them (it lists the in-diff ones, with evidence, only when GitHub rejects the inline
   comments), shows the previously raised ones, and collapses the
-  rest into `<details>` blocks: out-of-diff findings, nits (never posted inline),
+  rest into `<details>` blocks: out-of-diff findings, pre-existing defects, test gaps,
+  documentation findings, nits (never posted inline),
   pre-existing reminders, and the review details (per-file verdicts, static checks,
   warnings, filtered items, and the run environment with the lens outcomes). Each
   finding appears in one place only. Later pushes still read comments in the earlier
