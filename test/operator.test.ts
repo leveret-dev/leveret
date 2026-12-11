@@ -244,10 +244,10 @@ it("keeps edited text when a save settles after switching repositories", async (
   const save = Promise.withResolvers<Response>();
   new Script(script).runInNewContext({
     document: dom.document,
-    fetch: signedIn(async (path: string, options: RequestInit) => options.method === "PUT" ? save.promise : Response.json({ text: path, location: "repository" }, { headers: { etag: '"fixture"' } })),
+    AbortSignal,
     setTimeout: () => 0,
     clearTimeout: () => {},
-    AbortSignal,
+    fetch: signedIn(async (path: string, options?: RequestInit) => options?.method === "PUT" ? save.promise : Response.json({ text: path, location: "repository" }, { headers: { etag: '"fixture"' } })),
   });
   const submit = dom.listeners.get("load:submit")! as (event: { preventDefault(): void }) => void;
   const editor = dom.getById("learnings");
@@ -335,6 +335,12 @@ interface FakeNode {
   rel: string;
   title: string;
   type: string;
+  scrollTop: number;
+  scrollHeight: number;
+  clientHeight: number;
+  scrollLeft: number;
+  scrollWidth: number;
+  clientWidth: number;
   textContent: string;
   append(...items: Array<FakeNode | string>): void;
   replaceChildren(...items: Array<FakeNode | string>): void;
@@ -348,32 +354,52 @@ interface FakeNode {
   querySelectorAll(selector: string): FakeNode[];
 }
 
-/** The page's first request finds no session from an earlier visit: the sign-in form shows. */
-function firstVisit<T extends (...args: never[]) => Promise<Response>>(fetch: T): T {
+/** The page's first request finds no session from an earlier visit; POST /api/session opens one. */
+function firstVisit(handler: (path: string, options?: RequestInit) => Promise<Response>) {
   let first = true;
-  return (async (...args: Parameters<T>) => {
-    if (!first) return fetch(...args);
-    first = false;
-    return Response.json({ error: "operator credential required" }, { status: 401 });
-  }) as T;
+  return async (path: string, options?: RequestInit) => {
+    if (first) {
+      first = false;
+      return Response.json({ error: "operator credential required" }, { status: 401 });
+    }
+    if (path === "/api/session" && options?.method === "POST") return new Response(null, { status: 204 });
+    return handler(path, options);
+  };
 }
 
 /** The page's first request finds a session from an earlier visit: the dashboard shows. */
-function signedIn<T extends (...args: never[]) => Promise<Response>>(fetch: T): T {
+function signedIn(handler: (path: string, options?: RequestInit) => Promise<Response>) {
   let first = true;
-  return (async (...args: Parameters<T>) => {
-    if (!first) return fetch(...args);
-    first = false;
-    return Response.json([]);
-  }) as T;
+  return async (path: string, options?: RequestInit) => {
+    if (first) {
+      first = false;
+      return Response.json([]);
+    }
+    return handler(path, options);
+  };
 }
 
 function createFakeDom() {
   const listeners = new Map<string, (event?: unknown) => void>();
   const elements = new Map<string, FakeNode>();
 
+  const walk = (node: FakeNode, out: FakeNode[] = []): FakeNode[] => {
+    out.push(node);
+    for (const child of node.children) walk(child, out);
+    return out;
+  };
+
+  const doc = {
+    documentElement: null as unknown as FakeNode,
+    activeElement: null as FakeNode | null,
+    getElementById: (id: string) => getById(id),
+    createElement: (tag: string) => makeNode(tag),
+    createTextNode: (text: string) => { const n = makeNode("#text"); n.text = String(text); return n; },
+  };
+
   const makeNode = (tag: string, id?: string): FakeNode => {
     const nodeListeners = new Map<string, (event?: unknown) => void>();
+    let explicitScrollHeight: number | undefined;
     const node: FakeNode = {
       tag,
       text: "",
@@ -389,6 +415,17 @@ function createFakeDom() {
       rel: "",
       title: "",
       type: "",
+      scrollTop: 0,
+      get scrollHeight(): number {
+        return explicitScrollHeight ?? this.children.length * 40;
+      },
+      set scrollHeight(v: number) {
+        explicitScrollHeight = v;
+      },
+      clientHeight: 0,
+      scrollLeft: 0,
+      scrollWidth: 0,
+      clientWidth: 0,
       get textContent(): string {
         if (this.children.length) return this.children.map((c) => c.textContent).join("");
         return this.text;
@@ -404,6 +441,7 @@ function createFakeDom() {
         }
       },
       replaceChildren(...items) {
+        if (doc.activeElement && this.contains(doc.activeElement)) doc.activeElement = null;
         this.children = [];
         this.text = "";
         this.append(...items);
@@ -426,9 +464,13 @@ function createFakeDom() {
         if (id) listeners.set(`${id}:${event}`, fn);
       },
       click() { return nodeListeners.get("click")?.(); },
-      focus() {},
-      contains() { return false; },
-      querySelectorAll() { return []; },
+      focus() { doc.activeElement = this; },
+      contains(target) { return walk(this).includes(target as FakeNode); },
+      querySelectorAll(selector) {
+        if (selector === "[data-transcript-key]") return walk(this).filter((n) => Boolean(n.dataset.transcriptKey));
+        if (selector === "[data-focus]") return walk(this).filter((n) => Boolean(n.dataset.focus));
+        return [];
+      },
     };
     return node;
   };
@@ -438,23 +480,28 @@ function createFakeDom() {
     return elements.get(id)!;
   };
 
-  const walk = (node: FakeNode, out: FakeNode[] = []): FakeNode[] => {
-    out.push(node);
-    for (const child of node.children) walk(child, out);
-    return out;
-  };
+  doc.documentElement = makeNode("html");
+  for (const hiddenId of ["login-wrap", "sign-in", "dashboard", "details", "sync-meta", "sign-out", "back-to-list"]) {
+    getById(hiddenId).hidden = true;
+  }
+  // Wire the container hierarchies that focus restoration traverses via contains() / querySelectorAll().
+  getById("dashboard").append(getById("active-runs"), getById("runs"));
+  getById("pipeline-scroll").append(getById("pipeline-graph"));
+  getById("pipeline-scroll-wrap").append(getById("pipeline-scroll"));
+  getById("details").append(
+    getById("details-title-group"),
+    getById("details-actions"),
+    getById("details-header-meta"),
+    getById("pipeline-scroll-wrap"),
+    getById("details-containers"),
+    getById("node-panel"),
+  );
 
   return {
     listeners,
     getById,
     walk,
-    document: {
-      documentElement: makeNode("html"),
-      activeElement: null,
-      getElementById: getById,
-      createElement: (tag: string) => makeNode(tag),
-      createTextNode: (text: string) => { const n = makeNode("#text"); n.text = String(text); return n; },
-    },
+    document: doc,
   };
 }
 
@@ -634,11 +681,11 @@ it("asks before discarding unsaved learnings, and keeps them when the operator d
   const asked: string[] = [];
   new Script(script).runInNewContext({
     document: dom.document,
-    confirm: (message: string) => { asked.push(message); return answer; },
     AbortSignal,
-    fetch: signedIn(async (path: string) => Response.json({ text: path, location: "repository" }, { headers: { etag: '"fixture"' } })),
     setTimeout: () => 0,
     clearTimeout: () => {},
+    confirm: (message: string) => { asked.push(message); return answer; },
+    fetch: signedIn(async (path: string) => Response.json({ text: path, location: "repository" }, { headers: { etag: '"fixture"' } })),
   });
   const editor = dom.getById("learnings");
   const repo = dom.getById("repo");
@@ -664,118 +711,6 @@ it("asks before discarding unsaved learnings, and keeps them when the operator d
   expect(editor.value).toBe("");
 });
 
-it("signs in from an earlier visit's session, sends the token only to open one, and signs out", async () => {
-  const { operatorPage } = await import("../src/dashboard/operator-ui.js");
-  const script = /<script nonce="[^"]+">([\s\S]*)<\/script>/.exec(operatorPage("fixture"))![1]!;
-  const sent: Array<{ path: string; method: string; headers: Record<string, string> }> = [];
-  // the browser's cookie jar, as the fixture server sets and clears it
-  const visit = (jar: { session: boolean; keeps?: boolean; failing?: string }) => {
-    const dom = createFakeDom();
-    const timers: Array<() => Promise<void>> = [];
-    new Script(script).runInNewContext({
-      document: dom.document,
-      AbortSignal,
-      confirm: () => true,
-      fetch: async (path: string, options: RequestInit = {}) => {
-        const method = options.method ?? "GET";
-        const headers = (options.headers ?? {}) as Record<string, string>;
-        sent.push({ path, method, headers });
-        if (jar.failing === `${method} ${path}`) return Response.json({ error: "proxy unavailable" }, { status: 503 });
-        if (path === "/api/session") {
-          jar.session = method === "POST" ? jar.keeps !== false : false;
-          return new Response(null, { status: 204 });
-        }
-        return jar.session ? Response.json([]) : Response.json({ error: "operator credential required" }, { status: 401 });
-      },
-      setTimeout: (callback: () => Promise<void>) => timers.push(callback),
-      clearTimeout: () => {},
-    });
-    return { dom, timers };
-  };
-  const shown = (dom: ReturnType<typeof createFakeDom>) => ({ signIn: !dom.getById("sign-in").hidden, dashboard: !dom.getById("dashboard").hidden });
-
-  // a session from an earlier visit: no form
-  const { dom: returning } = visit({ session: true });
-  await vi.waitFor(() => expect(shown(returning)).toEqual({ signIn: false, dashboard: true }));
-  expect(returning.getById("sign-out").hidden).toBe(false);
-  expect(sent[0]).toMatchObject({ path: "/api/activity", headers: { "x-leveret-session": "1" } });
-  expect(sent[0]!.headers).not.toHaveProperty("authorization");
-
-  // none: the form, and the token goes only to open a session
-  sent.length = 0;
-  const jar = { session: false };
-  const { dom: fresh, timers } = visit(jar);
-  await vi.waitFor(() => expect(shown(fresh)).toEqual({ signIn: true, dashboard: false }));
-  fresh.getById("token").value = "operator-token";
-  await fresh.listeners.get("login:submit")!({ preventDefault() {} });
-  expect(sent.filter((request) => request.headers.authorization).map((request) => [request.method, request.path])).toEqual([["POST", "/api/session"]]);
-  expect(fresh.getById("token").value).toBe("");
-  expect(shown(fresh)).toEqual({ signIn: false, dashboard: true });
-
-  // a failed sign-out keeps the dashboard and says so: the cookie may still be there
-  Object.assign(jar, { failing: "DELETE /api/session" });
-  await fresh.listeners.get("sign-out:click")!();
-  expect(shown(fresh)).toEqual({ signIn: false, dashboard: true });
-  expect(fresh.getById("activity-status").textContent).toBe("Sign-out failed: proxy unavailable");
-  Object.assign(jar, { failing: undefined });
-  fresh.getById("learnings").value = "discarded on sign-out";
-  await fresh.listeners.get("sign-out:click")!();
-  expect(fresh.getById("learnings").value).toBe("");
-  expect(sent.at(-1)).toMatchObject({ path: "/api/session", method: "DELETE", headers: { "x-leveret-session": "1" } });
-  expect(jar.session).toBe(false);
-  expect(shown(fresh)).toEqual({ signIn: true, dashboard: false });
-
-  // a session that ends while in use: the form and no more polling; unsaved learnings stay for the next sign-in
-  const ending = { session: true };
-  const { dom: lapsed, timers: lapsedTimers } = visit(ending);
-  await vi.waitFor(() => expect(shown(lapsed)).toEqual({ signIn: false, dashboard: true }));
-  lapsed.getById("learnings").value = "unsaved";
-  ending.session = false;
-  const scheduled = lapsedTimers.length;
-  // the next poll
-  await lapsedTimers.at(-1)!();
-  expect(shown(lapsed)).toEqual({ signIn: true, dashboard: false });
-  expect(lapsed.getById("learnings").value).toBe("unsaved");
-  expect(lapsedTimers.length).toBe(scheduled);
-  expect(timers.length).toBeGreaterThan(0);
-});
-
-it("tells a session the browser would not keep, and an unreachable server, apart from signing out", async () => {
-  const { operatorPage } = await import("../src/dashboard/operator-ui.js");
-  const script = /<script nonce="[^"]+">([\s\S]*)<\/script>/.exec(operatorPage("fixture"))![1]!;
-  const visit = (fetch: (path: string, options?: RequestInit) => Promise<Response>) => {
-    const dom = createFakeDom();
-    new Script(script).runInNewContext({ document: dom.document, AbortSignal, confirm: () => true, fetch, setTimeout: () => 0, clearTimeout: () => {} });
-    return dom;
-  };
-
-  // the server opens a session but the browser keeps no cookie (plain HTTP on another address)
-  const refused = visit(async (path) => path === "/api/session" ? new Response(null, { status: 204 }) : Response.json({ error: "operator credential required" }, { status: 401 }));
-  await vi.waitFor(() => expect(refused.getById("sign-in").hidden).toBe(false));
-  refused.getById("token").value = "operator-token";
-  await refused.listeners.get("login:submit")!({ preventDefault() {} });
-  expect(refused.getById("sign-in").hidden).toBe(false);
-  expect(refused.getById("login-status").textContent).toContain("did not keep the session cookie");
-
-  // signed in, then the instances fail: the dashboard shows the error
-  let opened = false;
-  const failing = visit(async (path) => {
-    if (path === "/api/session") { opened = true; return new Response(null, { status: 204 }); }
-    return opened ? Response.json({ error: "instances unavailable" }, { status: 503 }) : Response.json({ error: "operator credential required" }, { status: 401 });
-  });
-  await vi.waitFor(() => expect(failing.getById("sign-in").hidden).toBe(false));
-  failing.getById("token").value = "operator-token";
-  await failing.listeners.get("login:submit")!({ preventDefault() {} });
-  expect(failing.getById("sign-in").hidden).toBe(true);
-  expect(failing.getById("activity-status").textContent).toBe("instances unavailable");
-
-  // the instances fail at load: the dashboard shows the error, not the sign-in form
-  const down = visit(async () => Response.json({ error: "instances unavailable" }, { status: 503 }));
-  await vi.waitFor(() => expect(down.getById("activity-status").textContent).toBe("instances unavailable"));
-  expect(down.getById("sign-in").hidden).toBe(true);
-  expect(down.getById("dashboard").hidden).toBe(false);
-});
-
 it("does not sign in on a superseded attempt whose own request failed", async () => {
   const { operatorPage } = await import("../src/dashboard/operator-ui.js");
   const script = /<script nonce="[^"]+">([\s\S]*)<\/script>/.exec(operatorPage("fixture"))![1]!;
@@ -785,10 +720,14 @@ it("does not sign in on a superseded attempt whose own request failed", async ()
   new Script(script).runInNewContext({
     document: dom.document,
     AbortSignal,
-    fetch: firstVisit(async () => ++calls === 1 ? first.promise : Response.json({ error: "bad token" }, { status: 401 })),
+    fetch: async (path: string) => {
+      if (path === "/api/activity") return Response.json({ error: "operator credential required" }, { status: 401 });
+      return ++calls === 1 ? first.promise : Response.json({ error: "bad token" }, { status: 401 });
+    },
     setTimeout: () => 0,
     clearTimeout: () => {},
   });
+  await vi.waitFor(() => expect(dom.getById("sign-in").hidden).toBe(false));
   const submit = dom.listeners.get("login:submit")! as (event: { preventDefault(): void }) => Promise<void>;
   dom.getById("token").value = "wrong";
   const slow = submit({ preventDefault() {} });
@@ -809,10 +748,11 @@ it("keeps a newer successful sign-in when an earlier rejected one answers late",
   new Script(script).runInNewContext({
     document: dom.document,
     AbortSignal,
-    fetch: firstVisit(async (path: string, options?: RequestInit) => {
+    // its own fetch: firstVisit answers every sign-in itself, and this one must reach the page late
+    fetch: async (path: string) => {
       if (path === "/api/session") return ++sessions === 1 ? first.promise : new Response(null, { status: 204 });
-      return Response.json([]);
-    }),
+      return sessions ? Response.json([]) : Response.json({ error: "operator credential required" }, { status: 401 });
+    },
     setTimeout: () => 0,
     clearTimeout: () => {},
   });
@@ -919,4 +859,1156 @@ it("marks the live dot as error on failed refresh and ignores stale overlapping 
   await cancelBtn2.click();
   expect(dom.getById("live-dot").className).toBe("live-dot error");
   expect(dom.getById("activity-status").textContent).toBe("backend unreachable");
+});
+
+it("removes the Metrics button and keeps the page free of innerHTML", async () => {
+  const { operatorPage } = await import("../src/dashboard/operator-ui.js");
+  const html = operatorPage("fixture");
+  expect(html).not.toContain('id="metrics"');
+  expect(html).not.toContain('id="metric-output"');
+  expect(html).not.toContain("/metrics");
+  expect(html).not.toContain("innerHTML");
+  expect(html).not.toContain("outerHTML");
+  expect(html).not.toContain("insertAdjacentHTML");
+  expect(html).not.toContain("document.write");
+});
+
+it("renders the pipeline graph, node inspector, containers, transcripts, and hostile output safely from fixtures", async () => {
+  const { operatorPage } = await import("../src/dashboard/operator-ui.js");
+  const runningFixture = JSON.parse(await readFile(resolve("test/fixtures/review-details.json"), "utf8"));
+  const finishedFixture = JSON.parse(await readFile(resolve("test/fixtures/review-details-finished.json"), "utf8"));
+  const script = /<script nonce="[^"]+">([\s\S]*)<\/script>/.exec(operatorPage("fixture"))![1]!;
+  const dom = createFakeDom();
+  const scheduled: Array<{ fn: () => Promise<void>; ms: number }> = [];
+
+  const listRows = [
+    {
+      id: runningFixture.id,
+      repo: runningFixture.repo,
+      pr: runningFixture.pr,
+      headSha: runningFixture.headSha,
+      action: runningFixture.action,
+      status: runningFixture.status,
+      startedAt: runningFixture.startedAt,
+      elapsedMs: runningFixture.elapsedMs,
+      phases: runningFixture.phases,
+      containers: ["leveret-09c23c96fbd1"],
+      canCancel: runningFixture.canCancel,
+      canRetry: runningFixture.canRetry,
+      instance: runningFixture.instance,
+    },
+  ];
+
+  // Inject an extra <script> payload into a transcript entry to verify both <img> and <script> stay inert
+  const runningWithScript = structuredClone(runningFixture);
+  runningWithScript.containers[0].output.entries.push({
+    kind: "text",
+    text: "<script>window.__pwned=1</script>",
+  });
+
+  let detailsPayload = runningWithScript;
+  let detailsRequests = 0;
+
+  new Script(script).runInNewContext({
+    document: dom.document,
+    AbortSignal,
+    fetch: firstVisit(async (path: string) => {
+      if (path === "/api/activity") return Response.json(listRows);
+      if (path === `/api/reviews/${runningFixture.id}`) {
+        detailsRequests++;
+        return Response.json(detailsPayload);
+      }
+      return Response.json({ error: "not found" }, { status: 404 });
+    }),
+    setTimeout: (fn: () => Promise<void>, ms: number) => {
+      scheduled.push({ fn, ms });
+      return scheduled.length;
+    },
+    clearTimeout: () => {},
+  });
+
+  dom.getById("token").value = "operator-token";
+  await dom.listeners.get("login:submit")!({ preventDefault() {} });
+
+  // Open details from the running card
+  const detailsBtn = dom.walk(dom.getById("active-runs")).find((n) => n.tag === "button" && n.textContent === "Details")!;
+  detailsBtn.click();
+  await vi.waitFor(() => expect(dom.getById("details-poll-status").textContent).toBe("Live · 2.5s"));
+  expect(detailsRequests).toBe(1);
+
+  // Verify stages render left-to-right in order
+  const stageCols = dom.walk(dom.getById("pipeline-graph")).filter((n) => n.tag === "section" && n.dataset.stageId);
+  expect(stageCols.map((c) => c.dataset.stageId)).toEqual([
+    "prepare", "analysis", "select", "lenses", "identity", "grouping", "truth", "gate", "verify", "publish",
+  ]);
+
+  // Verify lens nodes, attached scout, and skipped lens reason
+  const graphText = dom.getById("pipeline-graph").textContent;
+  expect(graphText).toContain("security");
+  expect(graphText).toContain("security scout");
+  expect(graphText).toContain("the engines made no reports");
+
+  // Click lens-security node -> opens panel with its container & transcript
+  const securityNode = dom.walk(dom.getById("pipeline-graph")).find((n) => n.tag === "button" && n.dataset.nodeId === "step:lens-security")!;
+  securityNode.click();
+
+  const panel = dom.getById("node-panel");
+  expect(panel.hidden).toBe(false);
+  expect(panel.textContent).toContain("leveret-0f9d2dbe5944");
+  expect(panel.textContent).toContain("leveret-harness:4");
+  expect(panel.textContent).toContain("Subagents: 2 started · 1 finished (1 active)");
+  expect(panel.textContent).toContain("Starting with the auth middleware");
+  expect(panel.textContent).toContain("<img src=x onerror=alert(1)>");
+  expect(panel.textContent).toContain("<script>window.__pwned=1</script>");
+
+  // Hostile transcript entries must never create img or script elements
+  const panelNodes = dom.walk(panel);
+  expect(panelNodes.some((n) => ["img", "script"].includes(n.tag))).toBe(false);
+  expect(panelNodes.some((n) => n.className.includes("is-subagent"))).toBe(true);
+  expect(panelNodes.some((n) => n.className.includes("is-error"))).toBe(true);
+
+  // Polling scheduled at 2500ms while running
+  const detailsPolls = scheduled.filter((t) => t.ms === 2500);
+  expect(detailsPolls).toHaveLength(1);
+
+  // Simulate user scrolled mid-way in transcript, then refresh transitions to finished fixture
+  const transcriptEl = panel.querySelectorAll("[data-transcript-key]")[0]!;
+  transcriptEl.scrollTop = 120;
+  transcriptEl.scrollHeight = 600;
+  transcriptEl.clientHeight = 200;
+
+  detailsPayload = finishedFixture;
+  scheduled.length = 0;
+  detailsPolls[0]!.fn();
+  await vi.waitFor(() => expect(dom.getById("details-poll-status").textContent).toBe("Final state"));
+
+  // Selection kept across refresh, scroll position preserved, removed container indicated, polling stopped
+  expect(panel.hidden).toBe(false);
+  expect(panel.textContent).toContain("Container removed");
+  const updatedTranscript = panel.querySelectorAll("[data-transcript-key]")[0]!;
+  expect(updatedTranscript.scrollTop).toBe(120);
+  expect(scheduled.filter((t) => t.ms === 2500)).toHaveLength(0);
+  expect(dom.getById("details-poll-status").textContent).toBe("Final state");
+
+  // Clicking a stage with no steps (identity) shows its counts and host note
+  const identityBtn = dom.walk(dom.getById("pipeline-graph")).find((n) => n.tag === "button" && n.dataset.nodeId === "stage:identity")!;
+  identityBtn.click();
+  expect(panel.textContent).toContain("13 → 9");
+  expect(panel.textContent).toContain("findings on the same code joined, by the host");
+});
+
+it("preserves keyboard focus in details view across 2.5s poll re-renders", async () => {
+  const { operatorPage } = await import("../src/dashboard/operator-ui.js");
+  const runningFixture = JSON.parse(await readFile(resolve("test/fixtures/review-details.json"), "utf8"));
+  const script = /<script nonce="[^"]+">([\s\S]*)<\/script>/.exec(operatorPage("fixture"))![1]!;
+  const dom = createFakeDom();
+  const scheduled: Array<{ fn: () => Promise<void>; ms: number }> = [];
+
+  new Script(script).runInNewContext({
+    document: dom.document,
+    AbortSignal,
+    fetch: firstVisit(async (path: string) => {
+      if (path === "/api/activity") return Response.json([{ ...runningFixture, containers: [] }]);
+      if (path === `/api/reviews/${runningFixture.id}`) return Response.json(runningFixture);
+      return Response.json({ error: "not found" }, { status: 404 });
+    }),
+    setTimeout: (fn: () => Promise<void>, ms: number) => {
+      scheduled.push({ fn, ms });
+      return scheduled.length;
+    },
+    clearTimeout: () => {},
+  });
+
+  dom.getById("token").value = "operator-token";
+  await dom.listeners.get("login:submit")!({ preventDefault() {} });
+  dom.walk(dom.getById("active-runs")).find((n) => n.tag === "button" && n.textContent === "Details")!.click();
+  await vi.waitFor(() => expect(scheduled.filter((t) => t.ms === 2500)).toHaveLength(1));
+
+  // Open inspector so the close button is present too
+  dom.walk(dom.getById("pipeline-graph")).find((n) => n.tag === "button" && n.dataset.nodeId === "step:lens-security")!.click();
+
+  const keysToTest = [
+    "step:lens-security",
+    "step:prewalk-security",
+    "container:leveret-0f9d2dbe5944",
+    "inspector:close",
+  ];
+
+  for (const key of keysToTest) {
+    const before = dom.getById("details").querySelectorAll("[data-focus]").find((n) => n.dataset.focus === key)!;
+    expect(before).toBeDefined();
+    before.focus();
+    expect(dom.document.activeElement).toBe(before);
+
+    const polls = scheduled.filter((t) => t.ms === 2500);
+    const expectedPolls = polls.length + 1;
+    polls[polls.length - 1]!.fn();
+    await vi.waitFor(() => expect(scheduled.filter((t) => t.ms === 2500)).toHaveLength(expectedPolls));
+
+    const after = dom.document.activeElement;
+    expect(after).not.toBeNull();
+    expect(after).not.toBe(before);
+    expect(after!.dataset.focus).toBe(key);
+    expect(dom.getById("details").contains(after)).toBe(true);
+  }
+});
+
+it("opens transcripts at the newest line and follows new lines only while at the bottom", async () => {
+  const { operatorPage } = await import("../src/dashboard/operator-ui.js");
+  const runningFixture = JSON.parse(await readFile(resolve("test/fixtures/review-details.json"), "utf8"));
+  const script = /<script nonce="[^"]+">([\s\S]*)<\/script>/.exec(operatorPage("fixture"))![1]!;
+  const dom = createFakeDom();
+  const scheduled: Array<{ fn: () => Promise<void>; ms: number }> = [];
+  let detailsPayload = structuredClone(runningFixture);
+
+  new Script(script).runInNewContext({
+    document: dom.document,
+    AbortSignal,
+    fetch: firstVisit(async (path: string) => {
+      if (path === "/api/activity") return Response.json([{ ...runningFixture, containers: [] }]);
+      if (path === `/api/reviews/${runningFixture.id}`) return Response.json(detailsPayload);
+      return Response.json({ error: "not found" }, { status: 404 });
+    }),
+    setTimeout: (fn: () => Promise<void>, ms: number) => {
+      scheduled.push({ fn, ms });
+      return scheduled.length;
+    },
+    clearTimeout: () => {},
+  });
+
+  dom.getById("token").value = "operator-token";
+  await dom.listeners.get("login:submit")!({ preventDefault() {} });
+  dom.walk(dom.getById("active-runs")).find((n) => n.tag === "button" && n.textContent === "Details")!.click();
+  await vi.waitFor(() => expect(scheduled.filter((t) => t.ms === 2500)).toHaveLength(1));
+
+  // First open: transcript starts at the bottom (newest line)
+  dom.walk(dom.getById("pipeline-graph")).find((n) => n.tag === "button" && n.dataset.nodeId === "step:lens-security")!.click();
+  const tr1 = dom.getById("node-panel").querySelectorAll("[data-transcript-key]")[0]!;
+  expect(tr1.scrollHeight).toBeGreaterThan(0);
+  expect(tr1.scrollTop).toBe(tr1.scrollHeight);
+
+  // User stays at bottom; poll arrives with a new line -> follows to new bottom
+  tr1.clientHeight = 200;
+  tr1.scrollTop = tr1.scrollHeight - tr1.clientHeight;
+  detailsPayload = structuredClone(runningFixture);
+  detailsPayload.containers[0].output.entries.push({ kind: "assistant", text: "Newest line" });
+  scheduled.filter((t) => t.ms === 2500).pop()!.fn();
+  await vi.waitFor(() => expect(scheduled.filter((t) => t.ms === 2500)).toHaveLength(2));
+
+  const tr2 = dom.getById("node-panel").querySelectorAll("[data-transcript-key]")[0]!;
+  expect(tr2.scrollHeight).toBeGreaterThan(tr1.scrollHeight);
+  expect(tr2.scrollTop).toBe(tr2.scrollHeight);
+
+  // User scrolls up; next poll preserves their scrollTop
+  tr2.clientHeight = 200;
+  tr2.scrollTop = 80;
+  scheduled.filter((t) => t.ms === 2500).pop()!.fn();
+  await vi.waitFor(() => expect(scheduled.filter((t) => t.ms === 2500)).toHaveLength(3));
+  const tr3 = dom.getById("node-panel").querySelectorAll("[data-transcript-key]")[0]!;
+  expect(tr3.scrollTop).toBe(80);
+});
+
+it("shows 'not reported' without inventing role or removed state for missing containers", async () => {
+  const { operatorPage } = await import("../src/dashboard/operator-ui.js");
+  const script = /<script nonce="[^"]+">([\s\S]*)<\/script>/.exec(operatorPage("fixture"))![1]!;
+  const dom = createFakeDom();
+  const details = {
+    id: "44444444-4444-4444-8444-444444444444",
+    repo: "acme/api",
+    pr: 5,
+    headSha: "1".repeat(40),
+    action: "opened",
+    status: "succeeded",
+    startedAt: new Date(Date.now() - 60_000).toISOString(),
+    elapsedMs: 10_000,
+    phases: [],
+    canCancel: false,
+    canRetry: false,
+    stages: [
+      {
+        id: "lenses",
+        label: "Lenses",
+        state: "done",
+        steps: [
+          {
+            id: "lens-security",
+            stage: "lenses",
+            label: "security",
+            state: "done",
+            containers: ["leveret-missing-abc123"],
+          },
+        ],
+      },
+    ],
+    containers: [],
+  };
+
+  new Script(script).runInNewContext({
+    document: dom.document,
+    AbortSignal,
+    fetch: firstVisit(async (path: string) => {
+      if (path === "/api/activity") return Response.json([{ ...details, containers: [] }]);
+      if (path === `/api/reviews/${details.id}`) return Response.json(details);
+      return Response.json({ error: "not found" }, { status: 404 });
+    }),
+    setTimeout: () => 0,
+    clearTimeout: () => {},
+  });
+
+  dom.getById("token").value = "operator-token";
+  await dom.listeners.get("login:submit")!({ preventDefault() {} });
+  dom.walk(dom.getById("runs")).find((n) => n.tag === "button" && n.textContent === "Details")!.click();
+  await vi.waitFor(() => expect(dom.getById("details-poll-status").textContent).toBe("Final state"));
+
+  dom.walk(dom.getById("pipeline-graph")).find((n) => n.tag === "button" && n.dataset.nodeId === "step:lens-security")!.click();
+  const panelText = dom.getById("node-panel").textContent;
+  expect(panelText).toContain("leveret-missing-abc123");
+  expect(panelText).toContain("not reported");
+  expect(panelText).not.toContain("harness");
+  expect(panelText).not.toContain("removed");
+});
+
+it("opens the #review/<id> hash only after sign-in and never skips sign-in", async () => {
+  const { operatorPage } = await import("../src/dashboard/operator-ui.js");
+  const script = /<script nonce="[^"]+">([\s\S]*)<\/script>/.exec(operatorPage("fixture"))![1]!;
+  const dom = createFakeDom();
+  const reviewId = "55555555-5555-4555-8555-555555555555";
+  const fetched: string[] = [];
+  const fakeWindow = {
+    location: { hash: `#review/${reviewId}` },
+    history: { replaceState: (_s: unknown, _t: string, url: string) => { fakeWindow.location.hash = url; } },
+    addEventListener: () => {},
+  };
+
+  new Script(script).runInNewContext({
+    document: dom.document,
+    window: fakeWindow,
+    AbortSignal,
+    fetch: firstVisit(async (path: string) => {
+      fetched.push(path);
+      if (path === "/api/activity") return Response.json([]);
+      if (path === `/api/reviews/${reviewId}`) {
+        return Response.json({
+          id: reviewId,
+          repo: "acme/api",
+          pr: 88,
+          headSha: "2".repeat(40),
+          action: "opened",
+          status: "succeeded",
+          startedAt: new Date(Date.now() - 120_000).toISOString(),
+          elapsedMs: 15_000,
+          phases: [],
+          canCancel: false,
+          canRetry: false,
+          stages: [],
+          containers: [],
+        });
+      }
+      return Response.json({ error: "not found" }, { status: 404 });
+    }),
+    setTimeout: () => 0,
+    clearTimeout: () => {},
+  });
+
+  // Before sign-in, initial /api/activity 401 shows the sign-in form and hash must not fetch /api/reviews/<id>
+  await vi.waitFor(() => expect(dom.getById("sign-in").hidden).toBe(false));
+  expect(fetched).toEqual([]);
+
+  dom.getById("token").value = "operator-token";
+  await dom.listeners.get("login:submit")!({ preventDefault() {} });
+  await vi.waitFor(() => expect(dom.getById("details-poll-status").textContent).toBe("Final state"));
+
+  expect(fetched).toContain(`/api/reviews/${reviewId}`);
+  expect(dom.getById("details").hidden).toBe(false);
+  expect(dom.getById("dashboard").hidden).toBe(true);
+  expect(dom.getById("details-title-group").textContent).toContain("acme/api #88");
+});
+
+it("renders skipped review reasons stripped of backticks as text only and never offers Retry on skipped reviews", async () => {
+  const { operatorPage } = await import("../src/dashboard/operator-ui.js");
+  const script = /<script nonce="[^"]+">([\s\S]*)<\/script>/.exec(operatorPage("fixture"))![1]!;
+  const dom = createFakeDom();
+  const skipped = {
+    id: "66666666-6666-4666-8666-666666666666",
+    repo: "acme/docs",
+    pr: 31,
+    headSha: "3".repeat(40),
+    action: "opened",
+    status: "skipped",
+    reason: "only `README.md` changed <img src=x onerror=alert(1)>",
+    startedAt: new Date(Date.now() - 180_000).toISOString(),
+    elapsedMs: 2_000,
+    phases: [],
+    containers: [],
+    canCancel: false,
+    canRetry: true,
+    instance: "8090",
+    stages: [],
+  };
+
+  new Script(script).runInNewContext({
+    document: dom.document,
+    AbortSignal,
+    fetch: firstVisit(async (path: string) => {
+      if (path === "/api/activity") return Response.json([skipped]);
+      if (path === `/api/reviews/${skipped.id}`) return Response.json(skipped);
+      return Response.json({ error: "not found" }, { status: 404 });
+    }),
+    setTimeout: () => 0,
+    clearTimeout: () => {},
+  });
+
+  dom.getById("token").value = "operator-token";
+  await dom.listeners.get("login:submit")!({ preventDefault() {} });
+
+  // Recent table: shows reason without backticks, no injected elements, and no Retry button despite canRetry: true
+  const recentNodes = dom.walk(dom.getById("runs"));
+  expect(recentNodes.some((n) => n.tag === "img")).toBe(false);
+  expect(dom.getById("runs").textContent).toContain("skipped");
+  expect(dom.getById("runs").textContent).toContain("only README.md changed <img src=x onerror=alert(1)>");
+  expect(dom.getById("runs").textContent).not.toContain("`");
+  expect(recentNodes.some((n) => n.tag === "button" && n.textContent === "Retry")).toBe(false);
+
+  // Details view: shows reason without backticks in header, no injected elements, and no Retry button
+  recentNodes.find((n) => n.tag === "button" && n.textContent === "Details")!.click();
+  await vi.waitFor(() => expect(dom.getById("details-poll-status").textContent).toBe("Final state"));
+
+  const titleGroup = dom.getById("details-title-group");
+  expect(dom.walk(titleGroup).some((n) => n.tag === "img")).toBe(false);
+  expect(titleGroup.textContent).toContain("skipped");
+  expect(titleGroup.textContent).toContain("only README.md changed <img src=x onerror=alert(1)>");
+  expect(titleGroup.textContent).not.toContain("`");
+  expect(dom.walk(dom.getById("details-actions")).some((n) => n.tag === "button" && n.textContent === "Retry")).toBe(false);
+});
+
+it("formats future timestamps as 'in <unit>' rather than collapsing them to 'just now'", async () => {
+  const { operatorPage } = await import("../src/dashboard/operator-ui.js");
+  const script = /<script nonce="[^"]+">([\s\S]*)<\/script>/.exec(operatorPage("fixture"))![1]!;
+  const dom = createFakeDom();
+  const startedAt = new Date(Date.now() + 2 * 60_000).toISOString();
+  const finishedAt = new Date(Date.now() + 8 * 60_000).toISOString();
+  const details = {
+    id: "77777777-7777-4777-8777-777777777777",
+    repo: "acme/api",
+    pr: 12,
+    headSha: "4".repeat(40),
+    action: "opened",
+    status: "succeeded",
+    startedAt,
+    elapsedMs: 360_000,
+    phases: [],
+    containers: [],
+    canCancel: false,
+    canRetry: false,
+    stages: [
+      { id: "prepare", label: "Prepare", state: "done", startedAt, finishedAt, durationMs: 360_000, steps: [] },
+    ],
+  };
+
+  new Script(script).runInNewContext({
+    document: dom.document,
+    AbortSignal,
+    fetch: firstVisit(async (path: string) => {
+      if (path === "/api/activity") return Response.json([details]);
+      if (path === `/api/reviews/${details.id}`) return Response.json(details);
+      return Response.json({ error: "not found" }, { status: 404 });
+    }),
+    setTimeout: () => 0,
+    clearTimeout: () => {},
+  });
+
+  dom.getById("token").value = "operator-token";
+  await dom.listeners.get("login:submit")!({ preventDefault() {} });
+  dom.walk(dom.getById("runs")).find((n) => n.tag === "button" && n.textContent === "Details")!.click();
+  await vi.waitFor(() => expect(dom.getById("details-poll-status").textContent).toBe("Final state"));
+
+  dom.walk(dom.getById("pipeline-graph")).find((n) => n.tag === "button" && n.dataset.nodeId === "stage:prepare")!.click();
+  const times = dom.walk(dom.getById("node-panel")).filter((n) => n.tag === "time").map((n) => n.textContent);
+  expect(times).toEqual(["in 2m", "in 8m"]);
+});
+
+it("signs in through a session cookie, sends the token only to POST /api/session, and handles sign-out and mid-use 401", async () => {
+  const { operatorPage } = await import("../src/dashboard/operator-ui.js");
+  const script = /<script nonce="[^"]+">([\s\S]*)<\/script>/.exec(operatorPage("fixture"))![1]!;
+  expect(script).not.toMatch(/\blet\s+token\b/);
+
+  const sent: Array<{ path: string; method: string; headers: Record<string, string> }> = [];
+  const visit = (jar: { session: boolean; keeps?: boolean; failing?: string }) => {
+    const dom = createFakeDom();
+    const timers: Array<{ fn: () => Promise<void>; ms: number }> = [];
+    new Script(script).runInNewContext({
+      document: dom.document,
+      AbortSignal,
+      confirm: () => true,
+      fetch: async (path: string, options: RequestInit = {}) => {
+        const method = options.method ?? "GET";
+        const headers = (options.headers ?? {}) as Record<string, string>;
+        sent.push({ path, method, headers });
+        if (jar.failing === `${method} ${path}`) return Response.json({ error: "proxy unavailable" }, { status: 503 });
+        if (path === "/api/session") {
+          jar.session = method === "POST" ? jar.keeps !== false : false;
+          return new Response(null, { status: 204 });
+        }
+        return jar.session ? Response.json([]) : Response.json({ error: "operator credential required" }, { status: 401 });
+      },
+      setTimeout: (fn: () => Promise<void>, ms: number) => {
+        timers.push({ fn, ms });
+        return timers.length;
+      },
+      clearTimeout: () => {},
+    });
+    return { dom, timers };
+  };
+  const shown = (dom: ReturnType<typeof createFakeDom>) => ({
+    signIn: !dom.getById("sign-in").hidden && !dom.getById("login-wrap").hidden,
+    dashboard: !dom.getById("dashboard").hidden,
+    signOut: !dom.getById("sign-out").hidden,
+  });
+
+  // Returning visit with an existing session cookie: signs in with no token and no form
+  const { dom: returning } = visit({ session: true });
+  await vi.waitFor(() => expect(shown(returning)).toEqual({ signIn: false, dashboard: true, signOut: true }));
+  expect(sent[0]).toMatchObject({ path: "/api/activity", headers: { "x-leveret-session": "1" } });
+  expect(sent[0]!.headers).not.toHaveProperty("authorization");
+
+  // First visit: 401 shows the form; token goes only to POST /api/session and input is cleared
+  sent.length = 0;
+  const jar = { session: false };
+  const { dom: fresh, timers } = visit(jar);
+  await vi.waitFor(() => expect(shown(fresh)).toEqual({ signIn: true, dashboard: false, signOut: false }));
+  fresh.getById("token").value = "operator-token";
+  await fresh.listeners.get("login:submit")!({ preventDefault() {} });
+  expect(sent.filter((r) => r.headers.authorization).map((r) => [r.method, r.path])).toEqual([["POST", "/api/session"]]);
+  expect(sent.every((r) => r.headers["x-leveret-session"] === "1")).toBe(true);
+  expect(fresh.getById("token").value).toBe("");
+  expect(shown(fresh)).toEqual({ signIn: false, dashboard: true, signOut: true });
+  expect(timers.length).toBeGreaterThan(0);
+
+  // Failed sign-out stays signed in and reports the error
+  Object.assign(jar, { failing: "DELETE /api/session" });
+  await fresh.listeners.get("sign-out:click")!();
+  expect(shown(fresh)).toEqual({ signIn: false, dashboard: true, signOut: true });
+  expect(fresh.getById("activity-status").textContent).toBe("Sign-out failed: proxy unavailable");
+
+  // Successful sign-out clears the session, discards unsaved learnings, and returns to the form
+  Object.assign(jar, { failing: undefined });
+  fresh.getById("learnings").value = "discarded on sign-out";
+  await fresh.listeners.get("sign-out:click")!();
+  expect(fresh.getById("learnings").value).toBe("");
+  expect(sent.at(-1)).toMatchObject({ path: "/api/session", method: "DELETE", headers: { "x-leveret-session": "1" } });
+  expect(jar.session).toBe(false);
+  expect(shown(fresh)).toEqual({ signIn: true, dashboard: false, signOut: false });
+
+  // Mid-use 401 returns to the form and stops polling; unsaved learnings stay for the next sign-in
+  const ending = { session: true };
+  const { dom: lapsed, timers: lapsedTimers } = visit(ending);
+  await vi.waitFor(() => expect(shown(lapsed)).toEqual({ signIn: false, dashboard: true, signOut: true }));
+  lapsed.getById("learnings").disabled = false;
+  lapsed.getById("learnings").value = "unsaved edits";
+  ending.session = false;
+  const scheduledBefore = lapsedTimers.length;
+  await lapsedTimers.at(-1)!.fn();
+  expect(shown(lapsed)).toEqual({ signIn: true, dashboard: false, signOut: false });
+  expect(lapsed.getById("learnings").value).toBe("unsaved edits");
+  expect(lapsedTimers.length).toBe(scheduledBefore);
+  expect(lapsed.getById("login-status").textContent).toContain("session ended");
+  expect(lapsed.getById("login-status").textContent).toContain("unsaved learnings are still here");
+  expect(lapsed.getById("login-status").dataset.tone).toBe("notice");
+  expect(lapsed.document.activeElement).toBe(lapsed.getById("token"));
+
+  // Clicking Sign out when the server session already lapsed (401) still discards confirmed unsaved learnings
+  const { dom: stale401 } = (() => {
+    const dom = createFakeDom();
+    new Script(script).runInNewContext({
+      document: dom.document,
+      AbortSignal,
+      confirm: () => true,
+      fetch: async (path: string, options: RequestInit = {}) => {
+        if (path === "/api/session" && options.method === "DELETE") {
+          return Response.json({ error: "operator credential required" }, { status: 401 });
+        }
+        return Response.json([]);
+      },
+      setTimeout: () => 0,
+      clearTimeout: () => {},
+    });
+    return { dom };
+  })();
+  await vi.waitFor(() => expect(shown(stale401)).toEqual({ signIn: false, dashboard: true, signOut: true }));
+  stale401.getById("learnings").disabled = false;
+  stale401.getById("learnings").value = "discard even on 401";
+  await stale401.listeners.get("sign-out:click")!();
+  expect(shown(stale401)).toEqual({ signIn: true, dashboard: false, signOut: false });
+  expect(stale401.getById("learnings").value).toBe("");
+});
+
+it("distinguishes a rejected session cookie and a 503 outage at load from a missing session", async () => {
+  const { operatorPage } = await import("../src/dashboard/operator-ui.js");
+  const script = /<script nonce="[^"]+">([\s\S]*)<\/script>/.exec(operatorPage("fixture"))![1]!;
+  const visit = (fetch: (path: string, options?: RequestInit) => Promise<Response>) => {
+    const dom = createFakeDom();
+    const timers: Array<() => Promise<void>> = [];
+    new Script(script).runInNewContext({
+      document: dom.document,
+      AbortSignal,
+      confirm: () => true,
+      fetch,
+      setTimeout: (fn: () => Promise<void>) => { timers.push(fn); return timers.length; },
+      clearTimeout: () => {},
+    });
+    return { dom, timers };
+  };
+
+  // Cookie rejected by browser after POST /api/session 204
+  const { dom: refused } = visit(async (path) =>
+    path === "/api/session"
+      ? new Response(null, { status: 204 })
+      : Response.json({ error: "operator credential required" }, { status: 401 }),
+  );
+  await vi.waitFor(() => expect(refused.getById("sign-in").hidden).toBe(false));
+  refused.getById("token").value = "operator-token";
+  await refused.listeners.get("login:submit")!({ preventDefault() {} });
+  expect(refused.getById("sign-in").hidden).toBe(false);
+  expect(refused.getById("login-status").textContent).toBe(
+    "This browser did not keep the session cookie. Open the dashboard over HTTPS or at http://127.0.0.1.",
+  );
+  expect(refused.getById("login-status").dataset.tone).toBeUndefined();
+
+  // Wrong token translates generic 401 into a clear operator error and disables submit while in flight
+  const gate = Promise.withResolvers<Response>();
+  const { dom: wrongToken } = visit(async (path, options) =>
+    path === "/api/session" && options?.method === "POST"
+      ? gate.promise
+      : Response.json({ error: "operator credential required" }, { status: 401 }),
+  );
+  await vi.waitFor(() => expect(wrongToken.getById("sign-in").hidden).toBe(false));
+  wrongToken.getById("token").value = "wrong-token";
+  // submitting moves focus off the field
+  wrongToken.getById("login-submit").focus();
+  const pendingLogin = wrongToken.listeners.get("login:submit")!({ preventDefault() {} });
+  expect(wrongToken.getById("login-submit").disabled).toBe(true);
+  expect(wrongToken.getById("login-submit").textContent).toBe("Signing in…");
+  gate.resolve(Response.json({ error: "operator credential required" }, { status: 401 }));
+  await pendingLogin;
+  expect(wrongToken.getById("login-submit").disabled).toBe(false);
+  expect(wrongToken.getById("login-submit").textContent).toBe("Sign in");
+  expect(wrongToken.getById("login-status").textContent).toBe("Invalid dashboard token.");
+  expect(wrongToken.document.activeElement).toBe(wrongToken.getById("token"));
+  expect(wrongToken.getById("login-status").dataset.tone).toBeUndefined();
+
+  // a sign-in that opens a session, then finds the instances down: the dashboard shows the outage
+  let opened = false;
+  const { dom: downAfter } = visit(async (path, options) => {
+    if (path === "/api/session" && options?.method === "POST") { opened = true; return new Response(null, { status: 204 }); }
+    return opened
+      ? Response.json({ error: "instances unavailable" }, { status: 503 })
+      : Response.json({ error: "operator credential required" }, { status: 401 });
+  });
+  await vi.waitFor(() => expect(downAfter.getById("sign-in").hidden).toBe(false));
+  downAfter.getById("token").value = "operator-token";
+  await downAfter.listeners.get("login:submit")!({ preventDefault() {} });
+  expect(downAfter.getById("activity-status").textContent).toBe("instances unavailable");
+  expect(downAfter.getById("dashboard").hidden).toBe(false);
+
+  // Non-401 error on initial load shows dashboard error state and keeps polling
+  const { dom: down, timers: downTimers } = visit(async () =>
+    Response.json({ error: "instances unavailable" }, { status: 503 }),
+  );
+  await vi.waitFor(() => expect(down.getById("activity-status").textContent).toBe("instances unavailable"));
+  expect(down.getById("sign-in").hidden).toBe(true);
+  expect(down.getById("dashboard").hidden).toBe(false);
+  expect(downTimers.length).toBeGreaterThan(0);
+});
+
+it("renders restored history rows with their instance and never offers Retry", async () => {
+  const { operatorPage } = await import("../src/dashboard/operator-ui.js");
+  const script = /<script nonce="[^"]+">([\s\S]*)<\/script>/.exec(operatorPage("fixture"))![1]!;
+  const dom = createFakeDom();
+  const startedAt = new Date(Date.now() - 45 * 60_000).toISOString();
+  const rows = [
+    {
+      id: "88888888-8888-4888-8888-888888888888",
+      repo: "acme/history",
+      pr: 210,
+      headSha: "deadbeef1234567890abcdef1234567890abcdef",
+      action: "opened",
+      status: "failed",
+      startedAt,
+      elapsedMs: 120_000,
+      phases: [],
+      containers: [],
+      canCancel: false,
+      canRetry: false,
+      restored: true,
+      instance: "8090",
+    },
+    {
+      id: "99999999-9999-4999-8999-999999999999",
+      repo: "acme/history",
+      pr: 211,
+      headSha: "beefdead1234567890abcdef1234567890abcdef",
+      action: "synchronize",
+      status: "failed",
+      startedAt,
+      elapsedMs: 90_000,
+      phases: [],
+      containers: [],
+      canCancel: false,
+      canRetry: true,
+      restored: true,
+      instance: "8091",
+    },
+  ];
+
+  new Script(script).runInNewContext({
+    document: dom.document,
+    AbortSignal,
+    fetch: async () => Response.json(rows),
+    setTimeout: () => 0,
+    clearTimeout: () => {},
+  });
+
+  await vi.waitFor(() => expect(dom.getById("runs").children).toHaveLength(2));
+  const recentRows = dom.getById("runs").children;
+  expect(recentRows[0]!.textContent).toContain("blue :8090");
+  expect(recentRows[0]!.textContent).toContain("restored");
+  expect(recentRows[1]!.textContent).toContain("green :8091");
+  expect(recentRows[1]!.textContent).toContain("restored");
+  expect(dom.walk(dom.getById("runs")).some((n) => n.tag === "button" && n.textContent === "Retry")).toBe(false);
+});
+
+it("filters shared container transcripts by selected step and shows all entries when inspecting the container", async () => {
+  const { operatorPage } = await import("../src/dashboard/operator-ui.js");
+  const script = /<script nonce="[^"]+">([\s\S]*)<\/script>/.exec(operatorPage("fixture"))![1]!;
+  const dom = createFakeDom();
+  const details = {
+    id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+    repo: "acme/api",
+    pr: 55,
+    headSha: "5".repeat(40),
+    action: "opened",
+    status: "running",
+    startedAt: new Date(Date.now() - 120_000).toISOString(),
+    elapsedMs: 120_000,
+    phases: ["lens-security", "lens-contracts"],
+    canCancel: true,
+    canRetry: false,
+    instance: "8090",
+    stages: [
+      {
+        id: "lenses",
+        label: "Lenses",
+        state: "running",
+        steps: [
+          { id: "lens-security", stage: "lenses", label: "security", state: "running", containers: ["leveret-shared-1"] },
+          { id: "lens-contracts", stage: "lenses", label: "contracts", state: "done", containers: ["leveret-shared-1"] },
+          { id: "lens-tests", stage: "lenses", label: "tests", state: "running", containers: ["leveret-shared-1"] },
+        ],
+      },
+    ],
+    containers: [
+      {
+        name: "leveret-shared-1",
+        role: "harness",
+        harness: "claude",
+        state: "running",
+        startedAt: new Date(Date.now() - 110_000).toISOString(),
+        output: {
+          format: "claude",
+          entries: [
+            { kind: "assistant", text: "Security step checking JWT validation", step: "lens-security" },
+            { kind: "tool", text: "Read(src/api/contracts.ts)", step: "lens-contracts" },
+            { kind: "assistant", text: "Contracts step verified schema", step: "lens-contracts" },
+          ],
+        },
+      },
+    ],
+  };
+
+  new Script(script).runInNewContext({
+    document: dom.document,
+    AbortSignal,
+    fetch: async (path: string) => {
+      if (path === "/api/activity") return Response.json([{ ...details, containers: [] }]);
+      if (path === `/api/reviews/${details.id}`) return Response.json(details);
+      return Response.json({ error: "not found" }, { status: 404 });
+    },
+    setTimeout: () => 0,
+    clearTimeout: () => {},
+  });
+
+  await vi.waitFor(() => expect(dom.getById("active-runs").children).toHaveLength(1));
+  dom.walk(dom.getById("active-runs")).find((n) => n.tag === "button" && n.textContent === "Details")!.click();
+  await vi.waitFor(() => expect(dom.getById("details-poll-status").textContent).toBe("Live · 2.5s"));
+
+  // Selecting lens-security shows only lens-security entries
+  dom.walk(dom.getById("pipeline-graph")).find((n) => n.tag === "button" && n.dataset.nodeId === "step:lens-security")!.click();
+  const panel = dom.getById("node-panel");
+  expect(panel.textContent).toContain("Security step checking JWT validation");
+  expect(panel.textContent).not.toContain("Contracts step verified schema");
+  expect(panel.textContent).not.toContain("Read(src/api/contracts.ts)");
+
+  // Selecting lens-contracts shows only lens-contracts entries
+  dom.walk(dom.getById("pipeline-graph")).find((n) => n.tag === "button" && n.dataset.nodeId === "step:lens-contracts")!.click();
+  expect(panel.textContent).toContain("Contracts step verified schema");
+  expect(panel.textContent).toContain("Read(src/api/contracts.ts)");
+  expect(panel.textContent).not.toContain("Security step checking JWT validation");
+
+  // Selecting lens-tests (no matching entries in shared container) shows empty-step notice and no other step's entries
+  dom.walk(dom.getById("pipeline-graph")).find((n) => n.tag === "button" && n.dataset.nodeId === "step:lens-tests")!.click();
+  expect(panel.textContent).toContain("No output for this step");
+  expect(panel.textContent).not.toContain("Security step checking JWT validation");
+  expect(panel.textContent).not.toContain("Contracts step verified schema");
+
+  // Selecting the container directly shows all entries with their step tags
+  dom.walk(dom.getById("details-containers")).find((n) => n.tag === "button" && n.dataset.nodeId === "container:leveret-shared-1")!.click();
+  expect(panel.textContent).toContain("Security step checking JWT validation");
+  expect(panel.textContent).toContain("Contracts step verified schema");
+  expect(panel.textContent).toContain("lens-security");
+  expect(panel.textContent).toContain("lens-contracts");
+});
+
+it("shows startedAt and finishedAt times on removed containers", async () => {
+  const { operatorPage } = await import("../src/dashboard/operator-ui.js");
+  const script = /<script nonce="[^"]+">([\s\S]*)<\/script>/.exec(operatorPage("fixture"))![1]!;
+  const dom = createFakeDom();
+  const startedAt = new Date(Date.now() - 10 * 60_000).toISOString();
+  const finishedAt = new Date(Date.now() - 4 * 60_000).toISOString();
+  const details = {
+    id: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+    repo: "acme/api",
+    pr: 77,
+    headSha: "6".repeat(40),
+    action: "opened",
+    status: "succeeded",
+    startedAt,
+    elapsedMs: 360_000,
+    phases: [],
+    canCancel: false,
+    canRetry: false,
+    stages: [
+      {
+        id: "lenses",
+        label: "Lenses",
+        state: "done",
+        steps: [{ id: "lens-security", stage: "lenses", label: "security", state: "done", containers: ["leveret-gone-1"] }],
+      },
+    ],
+    containers: [
+      {
+        name: "leveret-gone-1",
+        role: "harness",
+        harness: "claude",
+        state: "removed",
+        startedAt,
+        finishedAt,
+        output: { format: "claude", entries: [{ kind: "status", text: "turn ended: success", step: "lens-security" }] },
+      },
+    ],
+  };
+
+  new Script(script).runInNewContext({
+    document: dom.document,
+    AbortSignal,
+    fetch: async (path: string) => {
+      if (path === "/api/activity") return Response.json([{ ...details, containers: [] }]);
+      if (path === `/api/reviews/${details.id}`) return Response.json(details);
+      return Response.json({ error: "not found" }, { status: 404 });
+    },
+    setTimeout: () => 0,
+    clearTimeout: () => {},
+  });
+
+  await vi.waitFor(() => expect(dom.getById("runs").children).toHaveLength(1));
+  dom.walk(dom.getById("runs")).find((n) => n.tag === "button" && n.textContent === "Details")!.click();
+  await vi.waitFor(() => expect(dom.getById("details-poll-status").textContent).toBe("Final state"));
+
+  dom.walk(dom.getById("details-containers")).find((n) => n.tag === "button" && n.dataset.nodeId === "container:leveret-gone-1")!.click();
+  const panel = dom.getById("node-panel");
+  expect(panel.textContent).toContain("removed");
+  expect(panel.textContent).toContain("started 10m ago");
+  expect(panel.textContent).toContain("finished 4m ago");
+  const times = dom.walk(panel).filter((n) => n.tag === "time");
+  expect(times.map((t) => t.attrs.datetime)).toEqual([startedAt, finishedAt]);
+});
+
+/** Timers the page can cancel, unlike the no-op stubs: what is still pending is what would fire. */
+function timerTable() {
+  let next = 0;
+  const live = new Map<number, { fn: () => unknown; ms: number }>();
+  return {
+    setTimeout: (fn: () => unknown, ms: number) => { live.set(++next, { fn, ms }); return next; },
+    clearTimeout: (id: number) => { live.delete(id); },
+    pending: (ms: number) => [...live.values()].filter((timer) => timer.ms === ms).length,
+    take: (ms: number) => {
+      const [id, timer] = [...live.entries()].find(([, item]) => item.ms === ms)!;
+      live.delete(id);
+      return timer.fn;
+    },
+  };
+}
+
+it("keeps one details poll at a time and stops it when the view, the review or the session ends", async () => {
+  const { operatorPage } = await import("../src/dashboard/operator-ui.js");
+  const running = JSON.parse(await readFile(resolve("test/fixtures/review-details.json"), "utf8"));
+  const script = /<script nonce="[^"]+">([\s\S]*)<\/script>/.exec(operatorPage("fixture"))![1]!;
+  const dom = createFakeDom();
+  const timers = timerTable();
+  let details = 0;
+  let gate: PromiseWithResolvers<Response> | undefined;
+  let refuse = 0;
+  new Script(script).runInNewContext({
+    document: dom.document,
+    AbortSignal,
+    confirm: () => true,
+    fetch: firstVisit(async (path: string) => {
+      if (path === "/api/activity") return Response.json([{ ...running, containers: [] }]);
+      if (path === "/api/session") return new Response(null, { status: 204 });
+      if (path.endsWith("/cancel")) return new Response(null, { status: 202 });
+      if (path === `/api/reviews/${running.id}`) {
+        details++;
+        if (refuse) return Response.json({ error: "invalid review ID" }, { status: refuse });
+        return gate ? gate.promise : Response.json(running);
+      }
+      return Response.json({ error: "not found" }, { status: 404 });
+    }),
+    setTimeout: timers.setTimeout,
+    clearTimeout: timers.clearTimeout,
+  });
+  dom.getById("token").value = "operator-token";
+  await dom.listeners.get("login:submit")!({ preventDefault() {} });
+  const open = async () => {
+    const before = details;
+    dom.walk(dom.getById("active-runs")).find((n) => n.tag === "button" && n.textContent === "Details")!.click();
+    await vi.waitFor(() => expect(details).toBe(before + 1));
+    // let the load settle
+    await new Promise((settle) => setImmediate(settle));
+  };
+  await open();
+  expect(timers.pending(2500)).toBe(1);
+
+  // Cancel reloads the details at once: the earlier poll gives way, it does not run alongside
+  await dom.walk(dom.getById("details-actions")).find((n) => n.tag === "button" && n.textContent === "Cancel")!.click();
+  await vi.waitFor(() => expect(details).toBe(2));
+  await new Promise((settle) => setImmediate(settle));
+  expect(timers.pending(2500)).toBe(1);
+
+  // a poll still out when Cancel reloads answers late: its older state is not drawn
+  gate = Promise.withResolvers<Response>();
+  timers.take(2500)();
+  const older = gate;
+  gate = undefined;
+  await dom.walk(dom.getById("details-actions")).find((n) => n.tag === "button" && n.textContent === "Cancel")!.click();
+  await vi.waitFor(() => expect(details).toBe(4));
+  await new Promise((settle) => setImmediate(settle));
+  const fresh = dom.getById("details-title-group").textContent;
+  older.resolve(Response.json({ ...running, status: "failed", instance: "green" }));
+  // the timer callback hands back nothing to await: let the late answer run through
+  for (let turn = 0; turn < 5; turn++) await new Promise((settle) => setImmediate(settle));
+  expect(dom.getById("details-title-group").textContent).toBe(fresh);
+  expect(timers.pending(2500)).toBe(1);
+
+  // Back stops it
+  dom.listeners.get("back-to-list:click")!();
+  expect(timers.pending(2500)).toBe(0);
+
+  // a response that lands after Back renders nothing and schedules nothing
+  gate = Promise.withResolvers<Response>();
+  const opening = open();
+  dom.listeners.get("back-to-list:click")!();
+  gate.resolve(Response.json(running));
+  await opening;
+  gate = undefined;
+  expect(timers.pending(2500)).toBe(0);
+  expect(dom.getById("details").hidden).toBe(true);
+
+  // an ID the server refuses stops polling instead of retrying it forever
+  refuse = 400;
+  await open();
+  expect(dom.getById("details-poll-status").textContent).toBe("Stopped (400)");
+  expect(timers.pending(2500)).toBe(0);
+  refuse = 0;
+
+  // signing out stops it, and nothing of the session stays rendered
+  await open();
+  expect(timers.pending(2500)).toBe(1);
+  await dom.listeners.get("sign-out:click")!();
+  expect(timers.pending(2500)).toBe(0);
+  expect(timers.pending(3000)).toBe(0);
+  expect(dom.walk(dom.getById("active-runs")).filter((n) => n.tag === "button")).toHaveLength(0);
+  expect(dom.walk(dom.getById("pipeline-graph"))).toHaveLength(1);
+});
+
+it("tells a failed update of a final review apart from a retry, and schedules nothing", async () => {
+  const { operatorPage } = await import("../src/dashboard/operator-ui.js");
+  const finished = JSON.parse(await readFile(resolve("test/fixtures/review-details-finished.json"), "utf8"));
+  const script = /<script nonce="[^"]+">([\s\S]*)<\/script>/.exec(operatorPage("fixture"))![1]!;
+  const dom = createFakeDom();
+  const timers = timerTable();
+  let down = false;
+  new Script(script).runInNewContext({
+    document: dom.document,
+    AbortSignal,
+    confirm: () => true,
+    fetch: firstVisit(async (path: string) => {
+      if (path === "/api/activity") return Response.json([{ ...finished, containers: [] }]);
+      if (path.endsWith("/retry")) return new Response(null, { status: 202 });
+      if (path === `/api/reviews/${finished.id}`) {
+        return down ? Response.json({ error: "instances unavailable" }, { status: 503 }) : Response.json(finished);
+      }
+      return Response.json({ error: "not found" }, { status: 404 });
+    }),
+    setTimeout: timers.setTimeout,
+    clearTimeout: timers.clearTimeout,
+  });
+  dom.getById("token").value = "operator-token";
+  await dom.listeners.get("login:submit")!({ preventDefault() {} });
+  dom.walk(dom.getById("runs")).find((n) => n.tag === "button" && n.textContent === "Details")!.click();
+  await vi.waitFor(() => expect(dom.getById("details-poll-status").textContent).toBe("Final state"));
+  expect(timers.pending(2500)).toBe(0);
+
+  down = true;
+  await dom.walk(dom.getById("details-actions")).find((n) => n.tag === "button" && n.textContent === "Retry")!.click();
+  await vi.waitFor(() => expect(dom.getById("details-poll-status").textContent).toBe("Update failed"));
+  expect(timers.pending(2500)).toBe(0);
+});
+
+it("does not re-arm an earlier session's poll, and holds a sign-in until a sign-out settles", async () => {
+  const { operatorPage } = await import("../src/dashboard/operator-ui.js");
+  const script = /<script nonce="[^"]+">([\s\S]*)<\/script>/.exec(operatorPage("fixture"))![1]!;
+  const dom = createFakeDom();
+  const timers = timerTable();
+  let slow: PromiseWithResolvers<Response> | undefined;
+  let leaving: PromiseWithResolvers<Response> | undefined;
+  const posts: string[] = [];
+  new Script(script).runInNewContext({
+    document: dom.document,
+    AbortSignal,
+    confirm: () => true,
+    fetch: async (path: string, options?: RequestInit) => {
+      if (path === "/api/session" && options?.method === "DELETE") return leaving ? leaving.promise : new Response(null, { status: 204 });
+      if (path === "/api/session") { posts.push(path); return new Response(null, { status: 204 }); }
+      // the first visit finds no session
+      if (!posts.length) return Response.json({ error: "operator credential required" }, { status: 401 });
+      return slow ? slow.promise : Response.json([]);
+    },
+    setTimeout: timers.setTimeout,
+    clearTimeout: timers.clearTimeout,
+  });
+  const signIn = () => {
+    dom.getById("token").value = "operator-token";
+    return dom.listeners.get("login:submit")!({ preventDefault() {} });
+  };
+  await signIn();
+  expect(posts).toHaveLength(1);
+  expect(timers.pending(3000)).toBe(1);
+
+  // a poll is out when the operator signs out and in again; it answers late
+  slow = Promise.withResolvers<Response>();
+  const late = timers.take(3000)();
+  const pending = slow;
+  slow = undefined;
+  await dom.listeners.get("sign-out:click")!();
+  await signIn();
+  pending.resolve(Response.json([]));
+  await late;
+  expect(timers.pending(3000)).toBe(1);
+
+  // one that the earlier session's end refused answers late too: the new session shows no error
+  slow = Promise.withResolvers<Response>();
+  const refusedLate = timers.take(3000)();
+  const refused = slow;
+  slow = undefined;
+  await dom.listeners.get("sign-out:click")!();
+  await signIn();
+  refused.resolve(Response.json({ error: "operator credential required" }, { status: 401 }));
+  await refusedLate;
+  expect(dom.getById("activity-status").textContent).toBe("");
+  expect(dom.getById("sync-text").textContent).not.toContain("operator credential required");
+  expect(timers.pending(3000)).toBe(1);
+
+  // a sign-in while the sign-out is still out would lose its cookie to it: it waits
+  leaving = Promise.withResolvers<Response>();
+  const out = dom.listeners.get("sign-out:click")!();
+  const before = posts.length;
+  await signIn();
+  expect(posts).toHaveLength(before);
+  expect(dom.getById("login-status").textContent).toContain("Signing out");
+  leaving.resolve(new Response(null, { status: 204 }));
+  await out;
+  await signIn();
+  expect(posts).toHaveLength(before + 1);
+});
+
+it("returns focus to the node that opened the inspector, ignores a hash that is no review ID, and marks a failed exit", async () => {
+  const { operatorPage } = await import("../src/dashboard/operator-ui.js");
+  const running = JSON.parse(await readFile(resolve("test/fixtures/review-details.json"), "utf8"));
+  running.containers[0] = { ...running.containers[0], state: "exited", exitCode: 1 };
+  running.containers[4] = { ...running.containers[4], state: "dead" };
+  const script = /<script nonce="[^"]+">([\s\S]*)<\/script>/.exec(operatorPage("fixture"))![1]!;
+  const dom = createFakeDom();
+  const fetched: string[] = [];
+  const location = { hash: "#review/%2e%2e" };
+  const windowListeners = new Map<string, () => void>();
+  let selection: { isCollapsed: boolean; anchorNode: unknown } | null = null;
+  new Script(script).runInNewContext({
+    document: dom.document,
+    window: { location, history: { replaceState: () => {} }, addEventListener: (type: string, fn: () => void) => windowListeners.set(type, fn) },
+    getSelection: () => selection,
+    AbortSignal,
+    fetch: firstVisit(async (path: string) => {
+      fetched.push(path);
+      if (path === "/api/activity") return Response.json([{ ...running, containers: [] }]);
+      if (path === "/api/session") return new Response(null, { status: 204 });
+      return Response.json(running);
+    }),
+    setTimeout: () => 0,
+    clearTimeout: () => {},
+  });
+  dom.getById("token").value = "operator-token";
+  await dom.listeners.get("login:submit")!({ preventDefault() {} });
+  expect(fetched.filter((path) => path.startsWith("/api/reviews/"))).toEqual([]);
+
+  dom.walk(dom.getById("active-runs")).find((n) => n.tag === "button" && n.textContent === "Details")!.click();
+  await vi.waitFor(() => expect(dom.walk(dom.getById("details-containers")).some((n) => n.dataset.nodeId === "container:leveret-0f9d2dbe5944")).toBe(true));
+  // the details view takes focus when it opens
+  expect(dom.document.activeElement).toBe(dom.getById("details"));
+  const pill = dom.walk(dom.getById("details-containers")).find((n) => n.dataset.nodeId === "container:leveret-0f9d2dbe5944")!;
+  expect(dom.walk(pill).some((n) => n.dataset.state === "failed")).toBe(true);
+  const deadPill = dom.walk(dom.getById("details-containers")).find((n) => n.dataset.nodeId === "container:leveret-5e1ec7000001")!;
+  expect(dom.walk(deadPill).some((n) => n.dataset.state === "failed")).toBe(true);
+
+  dom.walk(dom.getById("pipeline-graph")).find((n) => n.tag === "button" && n.dataset.nodeId === "step:lens-security")!.click();
+
+  // text selected in the panel survives a poll that redraws the same node
+  const panel = dom.getById("node-panel");
+  const kept = panel.children[0];
+  selection = { isCollapsed: false, anchorNode: kept };
+  const reloads = fetched.length;
+  dom.walk(dom.getById("details-actions")).find((n) => n.tag === "button" && n.textContent === "Cancel")!.click();
+  await vi.waitFor(() => expect(fetched.filter((path) => path.startsWith("/api/reviews/")).length).toBeGreaterThan(1));
+  await new Promise((settle) => setImmediate(settle));
+  expect(fetched.length).toBeGreaterThan(reloads);
+  expect(panel.children[0]).toBe(kept);
+  selection = null;
+
+  dom.walk(dom.getById("node-panel")).find((n) => n.dataset.focus === "inspector:close")!.click();
+  expect(dom.getById("node-panel").hidden).toBe(true);
+  expect(dom.document.activeElement?.dataset.nodeId).toBe("step:lens-security");
+
+  // a panel opened from a container pill hands focus back to that pill
+  pill.click();
+  dom.walk(dom.getById("node-panel")).find((n) => n.dataset.focus === "inspector:close")!.click();
+  expect(dom.document.activeElement?.dataset.nodeId).toBe("container:leveret-0f9d2dbe5944");
+
+  // Back returns focus to the row's Details button
+  dom.listeners.get("back-to-list:click")!();
+  expect(dom.document.activeElement?.dataset.focus).toBe(running.id + ":details");
+
+  // a pasted review ID opens that review
+  const opens = fetched.filter((path) => path.startsWith("/api/reviews/")).length;
+  location.hash = "#review/" + running.id;
+  windowListeners.get("hashchange")!();
+  await vi.waitFor(() => expect(fetched.filter((path) => path.startsWith("/api/reviews/")).length).toBe(opens + 1));
+  await vi.waitFor(() => expect(dom.getById("details").hidden).toBe(false));
 });
