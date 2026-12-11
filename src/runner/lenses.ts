@@ -427,7 +427,8 @@ const gateRowSchema = z.object({
   introduced: z.enum(["change", "pre-existing"]).optional(),
   kind: z.enum(["defect", "test-gap", "docs"]).optional(),
   /** The diff hunk or the base-branch line that shows `introduced`. */
-  origin: text.optional(),
+  // a blank citation is none
+  origin: z.string().trim().min(1).optional(),
 }).strict().superRefine((row, ctx) => {
   if (row.verdict === "demonstrated" && !row.impact) ctx.addIssue({ code: "custom", path: ["impact"], message: "demonstrated rows need an impact" });
   // an unreachable group is withheld, so where it came from decides nothing

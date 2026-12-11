@@ -331,8 +331,10 @@ describe("probe and combine", () => {
     const row = (group: string, verdict = "unreachable") => ({ group, verdict, evidence: "e", ...(verdict === "unreachable" ? {} : { introduced: "change", kind: "defect", origin: "o" }) });
     expect(parseGate({ rows: [row("G1"), row("G2", "undemonstrated")] }, ["G1", "G2"])).toHaveLength(2);
     // a reachable group needs where it came from, with the evidence, and what it is
-    for (const field of ["introduced", "kind", "origin"]) {
-      expect(() => parseGate({ rows: [{ ...row("G1", "undemonstrated"), [field]: undefined }] }, ["G1"])).toThrow(field);
+    for (const reachable of [row("G1", "undemonstrated"), { ...row("G1", "demonstrated"), impact: "Low" }]) {
+      for (const field of ["introduced", "kind", "origin"]) expect(() => parseGate({ rows: [{ ...reachable, [field]: undefined }] }, ["G1"])).toThrow(field);
+      // a blank citation is none
+      expect(() => parseGate({ rows: [{ ...reachable, origin: "  " }] }, ["G1"])).toThrow("origin");
     }
     expect(() => parseGate({ rows: [row("G1", "demonstrated")] }, ["G1"])).toThrow("impact");
     expect(() => parseGate({ rows: [row("G1")] }, ["G1", "G2"])).toThrow("no row for G2");

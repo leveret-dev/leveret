@@ -80,7 +80,8 @@ places the group; they never withhold it.
   - `pre-existing`: the base branch already has the same problem on a path the change does not alter. Code the change
     only moves, reformats or renames without changing what it does is still `pre-existing`.
 - `origin`: the evidence for `introduced`. For `change`, cite the diff hunk (its file and head lines) that introduces
-  or exposes it. For `pre-existing`, cite the base-branch file and line that already has it (`git show base:<path>`).
+  or exposes it. For `pre-existing`, cite the file and line at the base that already has it: read it with
+  `git show <base>:<path>` in `project/`, where `<base>` is the base commit the review brief names.
   Look; never guess from the code's age or style.
 - `kind`:
   - `defect`: wrong behaviour of the shipped code, or a cleanup claim.
