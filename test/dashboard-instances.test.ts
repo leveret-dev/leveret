@@ -101,6 +101,10 @@ it("merges every reachable instance, routes controls to the owner, labels metric
   expect(await instances.retry(done.id)).toBe("accepted");
   expect(retried).toBe(true);
   expect(await instances.cancel("00000000-0000-4000-8000-000000000000")).toBe("missing");
+  // a review's details come from the instance that owns it
+  expect(await instances.details(draining.id)).toMatchObject({ id: draining.id, repo: "owner/old", instance: "8090", containers: [] });
+  expect(await instances.details(done.id)).toMatchObject({ id: done.id, status: "succeeded", instance: "8091" });
+  expect(await instances.details("00000000-0000-4000-8000-000000000000")).toBeUndefined();
 
   const metrics = await instances.metrics();
   expect(metrics).toContain('leveret_reviews_active{server="8090"} 1\n');
@@ -113,6 +117,7 @@ it("lists nothing before any instance has started", async () => {
   const instances = new Instances(join(tmpdir(), "leveret-no-such-dir", "instances"));
   expect(await instances.list()).toEqual([]);
   expect(await instances.cancel("00000000-0000-4000-8000-000000000000")).toBe("missing");
+  expect(await instances.details("00000000-0000-4000-8000-000000000000")).toBeUndefined();
 });
 
 it("labels each instance's samples and keeps HELP and TYPE once, each family together", () => {

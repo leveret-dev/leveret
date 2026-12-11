@@ -12,6 +12,8 @@ export interface Activity {
   list(): Promise<unknown[]>;
   cancel(id: string): ControlResult | Promise<ControlResult>;
   retry(id: string): Promise<ControlResult>;
+  /** One review and its containers, or undefined when no instance knows it. */
+  details(id: string): Promise<unknown>;
   metrics(): Promise<string>;
 }
 
@@ -28,6 +30,7 @@ interface OperatorOptions {
 
 const digest = (value: string): Buffer => createHash("sha256").update(value).digest();
 const contentType = "application/json; charset=utf-8";
+const REVIEW_ID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const controls = { accepted: 202, missing: 404, conflict: 409, unavailable: 503 } as const;
 
 /** A dashboard session's default lifetime, renewed on each use. */
@@ -142,6 +145,15 @@ export function operatorHandler(options: OperatorOptions): RequestListener {
     }
     if (path === "/api/activity" && req.method === "GET") {
       send(res, 200, await activity.list());
+      return;
+    }
+    const details = /^\/api\/reviews\/([^/]+)$/.exec(path);
+    if (details && req.method === "GET") {
+      // only a review ID reaches an instance: it finds the containers itself, from its own record of the review
+      if (!REVIEW_ID.test(details[1]!)) { send(res, 400, { error: "invalid review ID" }); return; }
+      const found = await activity.details(details[1]!);
+      if (found === undefined) send(res, 404, { error: "review not found" });
+      else send(res, 200, found);
       return;
     }
     const review = /^\/api\/reviews\/([a-f0-9-]+)\/(cancel|retry)$/.exec(path);

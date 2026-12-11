@@ -63,6 +63,49 @@ it("keeps controls and learnings behind the operator credential and supports a m
   }
 });
 
+it("serves one review's details by review ID to the operator credential only", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "leveret-operator-details-"));
+  const describe = vi.fn(async (names: string[], outputDir?: string) => names.map((name) => ({ name, outputDir })));
+  const activity = new ReviewActivity(describe);
+  const run = activity.start({ repo: "owner/repo", pr: 7, headSha: "a".repeat(40), action: "opened" });
+  const progress = join(dir, "operator-progress.json");
+  await writeFile(progress, JSON.stringify({ phases: ["review"], containers: ["leveret-0123456789ab"] }));
+  run.trackProgress(progress);
+  // an engine container already removed stays in the review's details
+  run.trackContainer("leveret-engine-aaaaaaaaaaaa")();
+  const server = createServer(operatorHandler({ activity, learnings: new OperatorLearnings(dir), token: "owner", metricsToken: "scraper" }));
+  try {
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    const port = (server.address() as { port: number }).port;
+    const get = (path: string, token?: string) => fetch(`http://127.0.0.1:${port}${path}`, token ? { headers: { authorization: `Bearer ${token}` } } : {});
+    expect((await get(`/api/reviews/${run.id}`)).status).toBe(401);
+    expect((await get(`/api/reviews/${run.id}`, "scraper")).status).toBe(401);
+    for (const id of ["not-a-review", "..%2F..%2Fetc", "leveret-0123456789ab", `${run.id}0`]) expect((await get(`/api/reviews/${id}`, "owner")).status).toBe(400);
+    expect((await get("/api/reviews/00000000-0000-4000-8000-000000000000", "owner")).status).toBe(404);
+    expect(describe).not.toHaveBeenCalled();
+
+    const running = await get(`/api/reviews/${run.id}`, "owner");
+    expect(running.status).toBe(200);
+    expect(await running.json()).toMatchObject({
+      id: run.id, repo: "owner/repo", status: "running", phases: ["review"],
+      containers: [{ name: "leveret-engine-aaaaaaaaaaaa", outputDir: join(dir, "operator-output") }, { name: "leveret-0123456789ab", outputDir: join(dir, "operator-output") }],
+    });
+    // finished, it answers with what was kept before the runner's folder went: no runtime call, the containers gone
+    await run.settle();
+    run.finish("succeeded");
+    const calls = describe.mock.calls.length;
+    expect(await (await get(`/api/reviews/${run.id}`, "owner")).json()).toMatchObject({
+      status: "succeeded", phases: [],
+      containers: [{ name: "leveret-engine-aaaaaaaaaaaa", state: "removed", outputDir: join(dir, "operator-output") }, { name: "leveret-0123456789ab", state: "removed" }],
+    });
+    expect(describe.mock.calls.length).toBe(calls);
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 it("interrupts a running child on cancellation", async () => {
   const abort = new AbortController();
   const result = await runStreaming(process.execPath, ["-e", 'console.log("ready"); setInterval(() => {}, 60_000);'], process.cwd(), {

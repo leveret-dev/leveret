@@ -397,7 +397,18 @@ export function containerLauncher(spec: Pick<ContainerSpec, "runtime" | "name" |
   };
 }
 
-const live = new Map<string, ContainerRuntime>();
+const startListeners = new Set<(name: string) => void>();
+/** Hears of each container as it is tracked, however briefly it lives; returns the unsubscription. */
+export function onContainerStarted(listener: (name: string) => void): () => void {
+  startListeners.add(listener);
+  return () => startListeners.delete(listener);
+}
+const live = new class extends Map<string, ContainerRuntime> {
+  override set(name: string, runtime: ContainerRuntime): this {
+    for (const listener of startListeners) listener(name);
+    return super.set(name, runtime);
+  }
+}();
 export const liveContainerNames = (): string[] => [...live.keys()];
 /** Signals the process handles itself (the App server drains on SIGTERM and reloads on SIGHUP): they remove no container. */
 const ownedSignals = new Set<NodeJS.Signals>();

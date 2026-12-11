@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { z } from "zod";
+import { MAX_STEPS, operatorOutputDir, stageReported, STAGES, type ContainerLifetime, type Stage, type StageReport } from "../runner/operator-progress.js";
+import { NAME, pipeline } from "./review-details.js";
 
 const outcomes = ["succeeded", "failed", "cancelled", "skipped"] as const;
 export type ReviewOutcome = typeof outcomes[number];
@@ -21,16 +23,50 @@ export interface ActiveReview {
   beginPublication(): void;
   /** Why the review is skipped: the reason a later `finish("skipped")` records. */
   skipBecause(reason: string): void;
+  /** Reports a stage the App runs itself: preparing the checkout, the static analysis, posting. */
+  stage(stage: Stage, report: StageReport): void;
+  /** Keeps the runner's last progress and its containers' output before the runner's folder goes. */
+  settle(): Promise<void>;
   finish(outcome: ReviewOutcome): void;
 }
 
+const containerName = z.string().regex(NAME);
+const phaseId = z.string().regex(/^[A-Za-z0-9/._-]{1,160}$/);
+const state = z.enum(["pending", "running", "done", "failed", "skipped"]);
+const count = z.number().int().min(0).max(1e12);
+const counts = z.object({ in: count.optional(), out: count.optional() }).strict();
+const time = z.string().datetime();
+const note = z.string().max(300);
+const stageReport = z.object({ state: state.optional(), counts: counts.optional(), note: note.optional(), startedAt: time.optional(), finishedAt: time.optional() }).strict();
+const step = z.object({
+  id: phaseId,
+  stage: z.enum(STAGES),
+  label: z.string().max(160),
+  state,
+  parent: z.string().max(160).optional(),
+  startedAt: time.optional(),
+  finishedAt: time.optional(),
+  durationMs: count.optional(),
+  tokens: z.object({ input: count, cachedInput: count, output: count }).strict().optional(),
+  counts: counts.optional(),
+  note: note.optional(),
+  containers: z.array(containerName).max(20).optional(),
+}).strict();
+
+// what the runner publishes (src/runner/operator-progress.ts): names, states, times and counts, never content
 const progressSchema = z.object({
-  phases: z.array(z.string().regex(/^[a-z0-9/-]{1,100}$/)).max(100),
-  containers: z.array(z.string().regex(/^leveret-[a-z0-9-]{1,100}$/)).max(100),
+  phases: z.array(phaseId).max(MAX_STEPS),
+  containers: z.array(containerName).max(100),
+  seen: z.array(z.object({ name: containerName, startedAt: time.optional(), finishedAt: time.optional() }).strict()).max(MAX_STEPS).default([]),
+  plan: z.array(z.enum(STAGES)).max(STAGES.length).default([]),
+  stages: z.partialRecord(z.enum(STAGES), stageReport).default({}),
+  steps: z.array(step).max(MAX_STEPS).default([]),
 });
 
 type Progress = z.infer<typeof progressSchema>;
-const emptyProgress: Progress = { phases: [], containers: [] };
+const emptyProgress: Progress = { phases: [], containers: [], seen: [], plan: [], stages: {}, steps: [] };
+/** Finished reviews whose containers' last output is kept, newest first: each is bounded (`TAIL_BYTES` a container). */
+const KEPT_OUTPUTS = 10;
 
 interface ReviewRecord {
   id: string;
@@ -41,7 +77,15 @@ interface ReviewRecord {
   retry: (() => Promise<boolean>) | undefined;
   progressFile?: string;
   containers: Set<string>;
+  /** Every container the review started, removed ones included, for its details view. */
+  seen: Map<string, ContainerLifetime>;
   publishing: boolean;
+  /** The stages the App runs itself. */
+  appStages: Partial<Record<Stage, StageReport>>;
+  /** The runner's last progress, kept by `settle` once its folder is about to go. */
+  final?: Progress;
+  /** Its containers as `settle` last saw them, output included. */
+  snapshot?: DescribedContainer[];
   result?: { outcome: ReviewOutcome; elapsedMs: number; reason?: string };
 }
 
@@ -57,7 +101,13 @@ async function progress(path?: string): Promise<Progress> {
 
 const prKey = ({ repo, pr }: ReviewIdentity): string => `${repo.toLowerCase()}#${pr}`;
 
+/** Describes a review's containers for its details view (src/app/review-details.ts `describeContainers`). */
+export type DescribeContainers = (names: string[], outputDir?: string) => Promise<DescribedContainer[]>;
+type DescribedContainer = { name: string; output?: unknown; startedAt?: string; finishedAt?: string };
+
 export class ReviewActivity {
+  constructor(private readonly describe: DescribeContainers = async (names) => names.map((name) => ({ name }))) {}
+
   private readonly records = new Map<string, ReviewRecord>();
   private readonly retrying = new Set<string>();
   private readonly totals = { succeeded: 0, failed: 0, cancelled: 0, skipped: 0 };
@@ -68,7 +118,7 @@ export class ReviewActivity {
     const abort = new AbortController();
     const record: ReviewRecord = {
       id, review: { repo, pr, headSha, action }, startedAt: new Date().toISOString(), start: performance.now(),
-      abort, retry, containers: new Set(), publishing: false,
+      abort, retry, containers: new Set(), seen: new Map(), publishing: false, appStages: {},
     };
     this.records.set(id, record);
     let skipReason: string | undefined;
@@ -77,12 +127,32 @@ export class ReviewActivity {
       signal: abort.signal,
       skipBecause: (reason) => { skipReason = reason; },
       trackProgress: (path) => { record.progressFile = path; },
-      trackContainer: (name) => { record.containers.add(name); return () => { record.containers.delete(name); }; },
+      trackContainer: (name) => {
+        record.containers.add(name);
+        record.seen.set(name, { startedAt: new Date().toISOString() });
+        return () => {
+          record.containers.delete(name);
+          record.seen.get(name)!.finishedAt = new Date().toISOString();
+        };
+      },
       beginPublication: () => { abort.signal.throwIfAborted(); record.publishing = true; },
+      stage: (stage, report) => { record.appStages[stage] = stageReported(record.appStages[stage], report); },
+      settle: async () => {
+        if (!record.progressFile || record.final) return;
+        record.final = await this.current(record);
+        record.snapshot = await this.containers(record, operatorOutputDir(record.progressFile));
+        // only the newest finished reviews keep their output
+        const kept = [...this.records.values()].filter((item) => item.snapshot && item !== record);
+        for (const old of kept.slice(0, 1 - KEPT_OUTPUTS)) old.snapshot = old.snapshot!.map(({ output: _output, ...rest }) => rest);
+      },
       finish: (outcome) => {
         if (record.result) return;
         const elapsedMs = performance.now() - record.start;
         record.result = { outcome, elapsedMs, ...(outcome === "skipped" && skipReason ? { reason: skipReason } : {}) };
+        // a skip is decided while preparing: that stage ended, it did not fail
+        if (outcome === "skipped" && record.appStages.prepare?.state === "running") {
+          record.appStages.prepare = stageReported(record.appStages.prepare, { state: "done", note: `review skipped${skipReason ? `: ${skipReason}` : ""}`.slice(0, 300) });
+        }
         this.totals[outcome]++;
         this.durationMs += elapsedMs;
         this.records.delete(id);
@@ -105,22 +175,54 @@ export class ReviewActivity {
     return [...this.records.values()].some((record) => !record.result && prKey(record.review) === prKey(review));
   }
 
+  /** The runner's progress, and every container it names joins the review's. */
+  private async current(record: ReviewRecord): Promise<Progress> {
+    if (record.final) return record.final;
+    const current = await progress(record.result ? undefined : record.progressFile);
+    for (const { name, ...lifetime } of current.seen) record.seen.set(name, { ...record.seen.get(name), ...lifetime });
+    for (const name of current.containers) if (!record.seen.has(name)) record.seen.set(name, {});
+    return current;
+  }
+
+  /** The review's containers as the runtime describes them; a removed one keeps the times its review saw it. */
+  private async containers(record: ReviewRecord, outputDir?: string): Promise<DescribedContainer[]> {
+    return (await this.describe([...record.seen.keys()], outputDir)).map((item) => ({ ...record.seen.get(item.name), ...item }));
+  }
+
+  private async view(record: ReviewRecord, read?: Progress) {
+    const current = record.result ? emptyProgress : read ?? await this.current(record);
+    return {
+      id: record.id,
+      ...record.review,
+      status: record.result?.outcome ?? (record.abort.signal.aborted ? "cancelling" : "running"),
+      ...(record.result?.reason ? { reason: record.result.reason } : {}),
+      startedAt: record.startedAt,
+      elapsedMs: Math.round(record.result?.elapsedMs ?? performance.now() - record.start),
+      phases: current.phases,
+      containers: [...record.containers, ...current.containers],
+      canCancel: this.canCancel(record),
+      canRetry: Boolean(record.result && record.result.outcome !== "skipped" && record.retry && !this.prBusy(record.review)),
+    };
+  }
+
   async list() {
-    return Promise.all([...this.records.values()].reverse().map(async (record) => {
-      const current = await progress(record.result ? undefined : record.progressFile);
-      return {
-        id: record.id,
-        ...record.review,
-        status: record.result?.outcome ?? (record.abort.signal.aborted ? "cancelling" : "running"),
-        ...(record.result?.reason ? { reason: record.result.reason } : {}),
-        startedAt: record.startedAt,
-        elapsedMs: Math.round(record.result?.elapsedMs ?? performance.now() - record.start),
-        phases: current.phases,
-        containers: [...record.containers, ...current.containers],
-        canCancel: this.canCancel(record),
-        canRetry: Boolean(record.result && record.result.outcome !== "skipped" && record.retry && !this.prBusy(record.review)),
-      };
-    }));
+    return Promise.all([...this.records.values()].reverse().map((record) => this.view(record)));
+  }
+
+  /**
+   * One review: its pipeline's stages and steps, and every container it started with its state and output. A finished
+   * review shows what `settle` kept; its containers are gone (each is started with --rm).
+   */
+  async details(id: string) {
+    const record = this.records.get(id);
+    if (!record) return undefined;
+    const current = await this.current(record);
+    const view = await this.view(record, current);
+    const stages = pipeline({ plan: current.plan, stages: { ...current.stages, ...record.appStages }, steps: current.steps, finished: Boolean(record.result) });
+    const containers = record.result && record.snapshot
+      ? record.snapshot.map((item) => ({ ...item, state: "removed" }))
+      : await this.containers(record, record.result || !record.progressFile ? undefined : operatorOutputDir(record.progressFile));
+    return { ...view, stages, containers };
   }
 
   cancel(id: string): ControlResult {
@@ -152,7 +254,7 @@ export class ReviewActivity {
   async metrics(): Promise<string> {
     const active = [...this.records.values()].filter((record) => !record.result);
     const running = await Promise.all(active.map(async (record) => {
-      const current = await progress(record.progressFile);
+      const current = await this.current(record);
       return { phases: current.phases.length, containers: record.containers.size + current.containers.length };
     }));
     const count = outcomes.reduce((sum, outcome) => sum + this.totals[outcome], 0);

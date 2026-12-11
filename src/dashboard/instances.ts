@@ -6,6 +6,9 @@ import type { Activity } from "./operator.js";
 
 export interface Reply { instance: string; body: string }
 
+/** A socket nothing listens on: its instance is gone. */
+const gone = (error: unknown): boolean => ["ECONNREFUSED", "ENOENT"].includes((error as NodeJS.ErrnoException).code ?? "");
+
 function call(socketPath: string, method: string, path: string): Promise<string> {
   return new Promise((resolve, reject) => {
     const req = request({ socketPath, method, path, timeout: 10_000 }, (res) => {
@@ -13,7 +16,7 @@ function call(socketPath: string, method: string, path: string): Promise<string>
       res.setEncoding("utf8");
       res.on("data", (chunk: string) => { body += chunk; });
       res.on("error", reject);
-      res.on("end", () => res.statusCode === 200 ? resolve(body) : reject(new Error(`instance answered ${res.statusCode}`)));
+      res.on("end", () => res.statusCode === 200 ? resolve(body) : reject(Object.assign(new Error(`instance answered ${res.statusCode}`), { status: res.statusCode })));
     });
     req.on("timeout", () => req.destroy(new Error("instance did not answer")));
     req.on("error", reject);
@@ -95,10 +98,25 @@ export class Instances implements Activity {
         if (result !== "missing") return result;
       } catch (error) {
         // a refused or vanished socket is a gone instance's; any other failure may hide the owner
-        if (!["ECONNREFUSED", "ENOENT"].includes((error as NodeJS.ErrnoException).code ?? "")) unreachable = true;
+        if (!gone(error)) unreachable = true;
       }
     }
     return unreachable ? "unavailable" : "missing";
+  }
+
+  /** The first instance that knows the review answers; undefined when none does. */
+  async details(id: string): Promise<unknown> {
+    let failure: unknown;
+    for (const name of await this.sockets()) {
+      try {
+        return { ...JSON.parse(await call(join(this.dir, name), "GET", `/api/reviews/${id}`)) as object, instance: name.slice(0, -".sock".length) };
+      } catch (error) {
+        // as in `control`: a gone instance's socket hides no review, any other failure may
+        if ((error as { status?: number }).status !== 404 && !gone(error)) failure = error;
+      }
+    }
+    if (failure) throw failure;
+    return undefined;
   }
 
   cancel(id: string): Promise<ControlResult> { return this.control(id, "cancel"); }
