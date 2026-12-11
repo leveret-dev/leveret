@@ -2083,10 +2083,10 @@ it("expands truncated entries on demand, caches per ref across polls, pretty-pri
       fetched.push(path);
       if (path === "/api/activity") return Response.json([{ ...running, containers: [] }]);
       if (path === `/api/reviews/${running.id}`) return Response.json(running);
-      if (path === `/api/reviews/${running.id}/entries/leveret-0f9d2dbe5944/${encodeURIComponent("1234567.52011.0")}`) {
+      if (path === `/api/reviews/${running.id}/entries/leveret-0f9d2dbe5944/${encodeURIComponent("52011.a3e9b0c4d7f21865.0")}`) {
         return Response.json({ text: fullToolText });
       }
-      if (path === `/api/reviews/${running.id}/entries/leveret-0f9d2dbe5944/${encodeURIComponent("1234567.40960.0")}`) {
+      if (path === `/api/reviews/${running.id}/entries/leveret-0f9d2dbe5944/${encodeURIComponent("40960.5f1c0a9e3b7d2c48.0")}`) {
         return missingRef
           ? Response.json({ error: "not found" }, { status: 404 })
           : Response.json({ text: fullAssistantText });
@@ -2109,10 +2109,10 @@ it("expands truncated entries on demand, caches per ref across polls, pretty-pri
   expect(dom.getById("node-panel").textContent).toContain('"accepted": "phase result"');
 
   // Click Expand on the tool call entry -> fetches encoded URL and pretty-prints its JSON argument
-  const toolExpandBtn = dom.walk(dom.getById("node-panel")).find((n) => n.tag === "button" && n.dataset.expandRef === "1234567.52011.0")!;
+  const toolExpandBtn = dom.walk(dom.getById("node-panel")).find((n) => n.tag === "button" && n.dataset.expandRef === "52011.a3e9b0c4d7f21865.0")!;
   toolExpandBtn.click();
   await vi.waitFor(() => expect(dom.getById("node-panel").textContent).toContain('"file": "src/auth/refresh.ts"'));
-  expect(fetched).toContain(`/api/reviews/${running.id}/entries/leveret-0f9d2dbe5944/1234567.52011.0`);
+  expect(fetched).toContain(`/api/reviews/${running.id}/entries/leveret-0f9d2dbe5944/52011.a3e9b0c4d7f21865.0`);
   expect(dom.getById("node-panel").textContent).toContain('mcp__leveret__leveret_submit_phase({\n  "candidates"');
 
   // Survives a 2.5s poll without collapsing or re-fetching
@@ -2123,15 +2123,15 @@ it("expands truncated entries on demand, caches per ref across polls, pretty-pri
   expect(fetched.filter((p) => p.includes("/entries/")).length).toBe(entryFetchesBeforePoll);
 
   // Collapse and re-expand uses the cache without another fetch
-  dom.walk(dom.getById("node-panel")).find((n) => n.tag === "button" && n.dataset.expandRef === "1234567.52011.0")!.click();
+  dom.walk(dom.getById("node-panel")).find((n) => n.tag === "button" && n.dataset.expandRef === "52011.a3e9b0c4d7f21865.0")!.click();
   expect(dom.getById("node-panel").textContent).not.toContain('"line": 88');
-  dom.walk(dom.getById("node-panel")).find((n) => n.tag === "button" && n.dataset.expandRef === "1234567.52011.0")!.click();
+  dom.walk(dom.getById("node-panel")).find((n) => n.tag === "button" && n.dataset.expandRef === "52011.a3e9b0c4d7f21865.0")!.click();
   expect(dom.getById("node-panel").textContent).toContain('"line": 88');
   expect(fetched.filter((p) => p.includes("/entries/")).length).toBe(entryFetchesBeforePoll);
 
   // 404 explains the output moved/rotated and suggests reloading
   missingRef = true;
-  dom.walk(dom.getById("node-panel")).find((n) => n.tag === "button" && n.dataset.expandRef === "1234567.40960.0")!.click();
+  dom.walk(dom.getById("node-panel")).find((n) => n.tag === "button" && n.dataset.expandRef === "40960.5f1c0a9e3b7d2c48.0")!.click();
   await vi.waitFor(() => expect(dom.getById("node-panel").textContent).toContain("Reload"));
 });
 

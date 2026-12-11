@@ -13,7 +13,7 @@ it("serves a whole entry and a step's sessions to the operator credential only, 
   const asked: unknown[] = [];
   const activity = {
     list: async () => [], cancel: () => "missing" as const, retry: async () => "missing" as const, details: async () => undefined, metrics: async () => "",
-    entry: async (...args: unknown[]) => { asked.push(["entry", ...args]); return args[2] === "1.0.0" ? { text: "whole" } : undefined; },
+    entry: async (...args: unknown[]) => { asked.push(["entry", ...args]); return args[2] === "1.0123456789abcdef.0" ? { text: "whole" } : undefined; },
     sessions: async (...args: unknown[]) => { asked.push(["sessions", ...args]); return args[1] === "probe-C1/C2" ? { sessions: [] } : undefined; },
   };
   const server = createServer(operatorHandler({ activity, learnings: new OperatorLearnings(dir), token: "owner", metricsToken: "scraper" }));
@@ -22,7 +22,7 @@ it("serves a whole entry and a step's sessions to the operator credential only, 
     await once(server, "listening");
     const port = (server.address() as { port: number }).port;
     const get = (path: string, token?: string) => fetch(`http://127.0.0.1:${port}${path}`, token ? { headers: { authorization: `Bearer ${token}` } } : {});
-    const entry = `/api/reviews/${id}/entries/leveret-0123456789ab/1.0.0`;
+    const entry = `/api/reviews/${id}/entries/leveret-0123456789ab/1.0123456789abcdef.0`;
     const sessions = `/api/reviews/${id}/sessions/probe-C1%2FC2`;
     for (const path of [entry, sessions]) {
       expect((await get(path)).status).toBe(401);
@@ -31,13 +31,13 @@ it("serves a whole entry and a step's sessions to the operator credential only, 
     expect(asked).toEqual([]);
     expect(await (await get(entry, "owner")).json()).toEqual({ text: "whole" });
     expect(await (await get(sessions, "owner")).json()).toEqual({ sessions: [] });
-    expect((await get(`/api/reviews/${id}/entries/leveret-0123456789ab/2.0.0`, "owner")).status).toBe(404);
+    expect((await get(`/api/reviews/${id}/entries/leveret-0123456789ab/2.0123456789abcdef.0`, "owner")).status).toBe(404);
     expect((await get(`/api/reviews/${id}/sessions/lens-x`, "owner")).status).toBe(404);
     const calls = asked.length;
     for (const path of [
-      `/api/reviews/not-a-review/sessions/lens-x`, `/api/reviews/${id}/sessions/..%2F..%2F%00`, `/api/reviews/${id}/sessions/%E0%A4%A`,
+      `/api/reviews/not-a-review/sessions/lens-x`, `/api/reviews/not-a-review/entries/leveret-0123456789ab/1.0123456789abcdef.0`, `/api/reviews/${id}/sessions/..%2F..%2F%00`, `/api/reviews/${id}/sessions/%E0%A4%A`,
     ]) expect((await get(path, "owner")).status).toBe(400);
-    for (const path of [`/api/reviews/${id}/entries/..%2Fetc/1.0.0`, `/api/reviews/${id}/entries/leveret-0123456789ab/..`]) expect((await get(path, "owner")).status).toBe(404);
+    for (const path of [`/api/reviews/${id}/entries/..%2Fetc/1.0123456789abcdef.0`, `/api/reviews/${id}/entries/leveret-0123456789ab/..`]) expect((await get(path, "owner")).status).toBe(404);
     expect(asked.length).toBe(calls);
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));

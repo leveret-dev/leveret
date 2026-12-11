@@ -900,13 +900,13 @@
             "kind": "assistant",
             "text": "The refresh path re-reads the token store on every request. The refresh path re-reads the token store on every request. The refresh path re-reads the token store on every request. The refresh path re-reads the token store on every request. The refresh path re-reads the token store on every request. The refresh path re-reads the token store on every request. The refresh path re-reads the token store on every request. The refresh path re-reads the token store on every request. The refresh path re-reads the token store on every request. The refresh path re-reads the token store on every request. The refresh path re-reads the token store on every request. The refresh path re-reads the token store on every request. The refresh path re-reads the token store on every request. The refresh path re-reads the token store on every request. The refresh path re-reads the token store on every request. \u2026",
             "step": "lens-security",
-            "ref": "1234567.40960.0"
+            "ref": "40960.5f1c0a9e3b7d2c48.0"
           },
           {
             "kind": "tool",
             "text": "mcp__leveret__leveret_submit_phase({\"candidates\":[{\"id\":\"C1\",\"file\":\"src/auth/refresh.ts\",\"line\":88,\"reach\":\"\u2026",
             "step": "lens-security",
-            "ref": "1234567.52011.0"
+            "ref": "52011.a3e9b0c4d7f21865.0"
           },
           {
             "kind": "result",

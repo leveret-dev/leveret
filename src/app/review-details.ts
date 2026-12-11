@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
 import { constants } from "node:fs";
 import { open, readdir } from "node:fs/promises";
 import { join } from "node:path";
@@ -189,7 +190,10 @@ function summarize(content: unknown): string {
   return `${lines.length} line${lines.length === 1 ? "" : "s"}: ${brief(lines[0]!)}`;
 }
 
-/** One line of a harness's output file, with where it starts: `<inode>.<byte offset>`, which a rotation keeps. */
+/**
+ * One line of a harness's output file, with where it starts and what it holds: `<byte offset>.<hash>`. A rotation keeps
+ * both, and the hash tells the line from another that later starts at the same offset.
+ */
 export interface TailLine { text: string; at?: string }
 
 /** A whole entry's text at most, in characters (`fullEntry`). */
@@ -386,35 +390,52 @@ export function transcript(harness: string | undefined, lines: readonly (string 
   };
 }
 
+/** Each line of `buffer`, read from byte `start` of its file, with where it starts: the last one may be partial. */
+function splitLines(buffer: Buffer, start: number): Array<{ offset: number; bytes: Buffer }> {
+  const lines: Array<{ offset: number; bytes: Buffer }> = [];
+  for (let from = 0; from < buffer.length;) {
+    const end = buffer.indexOf(0x0a, from);
+    const stop = end < 0 ? buffer.length : end;
+    lines.push({ offset: start + from, bytes: buffer.subarray(from, stop) });
+    from = stop + 1;
+  }
+  return lines;
+}
+
+const tailLine = ({ offset, bytes }: { offset: number; bytes: Buffer }): TailLine =>
+  ({ text: bytes.toString("utf8"), at: `${offset}.${createHash("sha256").update(bytes).digest("hex").slice(0, 16)}` });
+
+/** Opens a file the runner wrote: never a link, FIFO or device; only the runner writes there, but a read must not follow or block. */
+const openOutput = (file: string) => open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK).catch(() => undefined);
+
 /**
  * The last `TAIL_LINES` whole lines of `path` and the file it rotated to (`<path>.1`), from at most `READ_BYTES`, each
  * with where it starts (`TailLine.at`).
  */
 export async function readTail(path: string): Promise<TailLine[] | undefined> {
-  const parts: Array<{ ino: number; start: number; buffer: Buffer }> = [];
-  const inodes = new Set<number>();
+  const parts: Array<{ start: number; buffer: Buffer }> = [];
+  const inodes = new Set<bigint>();
   let left = READ_BYTES;
   let cutLine = false;
   for (const file of [path, `${path}.1`]) {
     if (left <= 0) break;
-    // never a link, FIFO or device: only the runner writes there, but a read must not follow or block
-    const handle = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK).catch(() => undefined);
+    const handle = await openOutput(file);
     if (!handle) continue;
     let whole = true;
     try {
-      const stats = await handle.stat();
+      const stats = await handle.stat({ bigint: true });
       if (!stats.isFile()) continue;
-      const { size, ino } = stats;
+      const size = Number(stats.size);
       // a rotation between the two opens shows the same file under both names
-      if (inodes.has(ino)) break;
-      inodes.add(ino);
+      if (inodes.has(stats.ino)) break;
+      inodes.add(stats.ino);
       const length = Math.min(size, left);
       const start = size - length;
       whole = start === 0;
       // one byte more than kept: whether the read begins at a line's start
       const buffer = Buffer.alloc(whole ? length : length + 1);
       await handle.read(buffer, 0, buffer.length, whole ? 0 : start - 1);
-      parts.unshift({ ino, start, buffer: whole ? buffer : buffer.subarray(1) });
+      parts.unshift({ start, buffer: whole ? buffer : buffer.subarray(1) });
       cutLine = !whole && buffer[0] !== 0x0a;
       left -= length;
     } finally {
@@ -423,67 +444,60 @@ export async function readTail(path: string): Promise<TailLine[] | undefined> {
     if (!whole) break;
   }
   if (!inodes.size) return undefined;
-  const lines: TailLine[] = [];
-  for (const { ino, start, buffer } of parts) {
-    let from = 0;
-    while (from <= buffer.length) {
-      const end = buffer.indexOf(0x0a, from);
-      const stop = end < 0 ? buffer.length : end;
-      lines.push({ text: buffer.subarray(from, stop).toString("utf8"), at: `${ino}.${start + from}` });
-      from = stop + 1;
-    }
-    // the file's last newline leaves an empty line after it
-    if (lines.at(-1)?.text === "") lines.pop();
-  }
+  const lines = parts.flatMap(({ start, buffer }) => splitLines(buffer, start));
   // a read that began inside a line drops that line's end
   if (cutLine) lines.shift();
-  return lines.slice(-TAIL_LINES);
+  return lines.slice(-TAIL_LINES).map(tailLine);
 }
 
-/** A whole entry's ref: `<inode>.<byte offset of its line>.<its place among that line's entries>`. */
-export const ENTRY_REF = /^(\d{1,20})\.(\d{1,15})\.(\d{1,4})$/;
-/** How much of a file `fullEntry` reads from the entry's line on: the line itself, and the chunks an ACP message joins. */
+/** A whole entry's ref: `<byte offset of its line>.<the line's hash>.<its place among that line's entries>`. */
+export const ENTRY_REF = /^(\d{1,15})\.([a-f0-9]{16})\.(\d{1,4})$/;
+/** How much `fullEntry` reads from the entry's line on: the line itself, and the chunks an ACP message joins. */
 const FULL_READ_BYTES = 4 << 20;
 
 /**
+ * The whole lines of `file` from byte `start` on, within `max` bytes; with `aligned`, only when a line starts there.
+ * The first line is kept even when the read cuts it: the runner writes no line past `MAX_LINE_CHARS`, within `max`.
+ */
+async function linesFrom(file: string, start: number, max: number, aligned: boolean): Promise<Array<{ offset: number; bytes: Buffer }> | undefined> {
+  const handle = await openOutput(file);
+  if (!handle) return undefined;
+  try {
+    const stats = await handle.stat();
+    if (!stats.isFile() || start >= stats.size || max <= 0) return undefined;
+    const before = aligned && start > 0 ? 1 : 0;
+    const buffer = Buffer.alloc(Math.min(max, stats.size - start) + before);
+    const read = (await handle.read(buffer, 0, buffer.length, start - before)).bytesRead;
+    if (before && buffer[0] !== 0x0a) return undefined;
+    const lines = splitLines(buffer.subarray(before, read), start);
+    // the read's last line may be cut: only whole lines, but always the first
+    if (lines.length > 1 && start + read - before < stats.size && buffer[read - 1] !== 0x0a) lines.pop();
+    return lines;
+  } finally {
+    await handle.close();
+  }
+}
+
+/**
  * The whole text of the entry `ref` names in the output file `path` or the file it rotated to, read again from its
- * line on and bounded at `FULL_CHARS`; undefined when neither file holds that line any more (the review's output moved
- * to the history, or rotated out).
+ * line on and bounded at `FULL_CHARS`; undefined when neither file holds that line any more (it rotated out, or the
+ * history kept a cut copy).
  */
 export async function fullEntry(path: string, harness: string | undefined, ref: string): Promise<string | undefined> {
   const match = ENTRY_REF.exec(ref);
   if (!match) return undefined;
-  const [, ino, offset] = match as unknown as [string, string, string];
+  const [, offset, hash] = match as unknown as [string, string, string];
   for (const file of [path, `${path}.1`]) {
-    const handle = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK).catch(() => undefined);
-    if (!handle) continue;
-    try {
-      const stats = await handle.stat({ bigint: true });
-      if (!stats.isFile() || String(stats.ino) !== ino) continue;
-      const start = Number(offset);
-      if (start >= Number(stats.size)) return undefined;
-      const buffer = Buffer.alloc(Math.min(FULL_READ_BYTES, Number(stats.size) - start + 1));
-      // the byte before: the entry's line must start where the ref says
-      const read = (await handle.read(buffer, 0, start === 0 ? buffer.length - 1 : buffer.length, start === 0 ? 0 : start - 1)).bytesRead;
-      const text = start === 0 ? buffer.subarray(0, read) : buffer.subarray(1, read);
-      if (start > 0 && buffer[0] !== 0x0a) return undefined;
-      const lines: TailLine[] = [];
-      let from = 0;
-      while (from < text.length) {
-        const end = text.indexOf(0x0a, from);
-        // the read's last line may be cut: only whole lines, but always the entry's own
-        if (end < 0 && from > 0) break;
-        const stop = end < 0 ? text.length : end;
-        lines.push({ text: text.subarray(from, stop).toString("utf8"), at: `${ino}.${start + from}` });
-        from = stop + 1;
-      }
-      const out = new Builder(true);
-      parseLines(harness, lines, true, out);
-      for (const [entry, origin] of out.origins) if (origin === ref) return entry.text;
-      return undefined;
-    } finally {
-      await handle.close();
-    }
+    const found = await linesFrom(file, Number(offset), FULL_READ_BYTES, true);
+    const first = found?.[0] && tailLine(found[0]);
+    if (!found || first?.at !== `${offset}.${hash}`) continue;
+    const used = found.reduce((sum, line) => sum + line.bytes.length + 1, 0);
+    // an ACP message's chunks go on in the file written after the rotation
+    const after = file === path ? [] : await linesFrom(path, 0, FULL_READ_BYTES - used, false) ?? [];
+    const out = new Builder(true);
+    parseLines(harness, [first, ...found.slice(1).map(tailLine), ...after.map(tailLine)], true, out);
+    for (const [entry, origin] of out.origins) if (origin === ref) return entry.text;
+    return undefined;
   }
   return undefined;
 }

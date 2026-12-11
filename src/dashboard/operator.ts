@@ -166,7 +166,7 @@ export function operatorHandler(options: OperatorOptions): RequestListener {
       return;
     }
     // reviewed-checkout content, read on demand: only names the instance checks again reach it
-    const entry = /^\/api\/reviews\/([^/]+)\/entries\/(leveret-[a-z0-9-]{1,100})\/(\d{1,20}\.\d{1,15}\.\d{1,4})$/.exec(path);
+    const entry = /^\/api\/reviews\/([^/]+)\/entries\/(leveret-[a-z0-9-]{1,100})\/(\d{1,15}\.[a-f0-9]{16}\.\d{1,4})$/.exec(path);
     const sessions = /^\/api\/reviews\/([^/]+)\/sessions\/([^/]+)$/.exec(path);
     if ((entry || sessions) && req.method === "GET") {
       const id = (entry ?? sessions)![1]!;

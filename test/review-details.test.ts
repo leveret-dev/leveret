@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { copyFile, link, mkdir, mkdtemp, readFile, rename, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -10,6 +11,7 @@ import { localLauncher } from "../src/runner/harness.js";
 import { progressSchema } from "../src/app/activity.js";
 import { MAX_DETAILS, MAX_ITEMS, MAX_STEPS, observedLauncher, operatorOutputPath, operatorPhase, operatorProgress, SESSION_BYTES, SESSION_FILE, sessionFile, sessionText, STAGES, type SessionRecord, type Step } from "../src/runner/operator-progress.js";
 
+const at = (offset: number, text: string): string => `${offset}.${createHash("sha256").update(text).digest("hex").slice(0, 16)}`;
 const progressSchemaOf = (written: unknown): boolean => progressSchema.safeParse(written).success;
 
 let dir: string;
@@ -260,19 +262,33 @@ describe("whole entries", () => {
     const entries = transcript("claude", (await readTail(path))!, true).entries;
     expect(entries.map((entry) => [entry.kind, Boolean(entry.ref)])).toEqual([["assistant", false], ["assistant", true], ["tool", true], ["result", true], ["tool", false]]);
     expect(entries[1]!.text).toHaveLength(1_000);
-    // renamed aside, the file keeps its inode and so its refs
+    // renamed aside, the file keeps its lines and so its refs
     await rename(path, `${path}.1`);
     await writeFile(path, "");
     expect(await fullEntry(path, "claude", entries[1]!.ref!)).toBe(long);
     expect(await fullEntry(path, "claude", entries[2]!.ref!)).toBe(`Bash(${JSON.stringify(input)})`);
     expect(await fullEntry(path, "claude", entries[3]!.ref!)).toBe("first\nsecond\nthird");
-    // a copy (the history's) is another file: its own transcript gives its own refs
+    // a whole copy (the history's) holds the same lines where they were
     await copyFile(`${path}.1`, join(dir, "copy.log"));
-    expect(await fullEntry(join(dir, "copy.log"), "claude", entries[1]!.ref!)).toBeUndefined();
+    expect(await fullEntry(join(dir, "copy.log"), "claude", entries[1]!.ref!)).toBe(long);
+    // another line where the entry's was (the files rotated on): not the entry
+    const [offset, hash] = entries[1]!.ref!.split(".");
+    const other = JSON.stringify({ type: "assistant", message: { content: [{ type: "text", text: "short" }, { type: "text", text: "b".repeat(3_000) }] } });
+    await writeFile(`${path}.1`, `${(await readFile(`${path}.1`, "utf8")).slice(0, Number(offset))}lens-security\t${other}\n`);
+    expect(await fullEntry(path, "claude", entries[1]!.ref!)).toBeUndefined();
     // a ref must name a line's start
-    const [ino, offset] = entries[1]!.ref!.split(".");
-    expect(await fullEntry(path, "claude", `${ino}.${Number(offset) + 3}.0`)).toBeUndefined();
+    expect(await fullEntry(join(dir, "copy.log"), "claude", `${Number(offset) + 3}.${hash}.1`)).toBeUndefined();
     expect(await fullEntry(path, "claude", "../etc")).toBeUndefined();
+  });
+
+  it("finds an entry's line by its bytes, after multi-byte text", async () => {
+    const path = join(dir, "leveret-0123456789ab.claude.log");
+    const long = "é🙂".repeat(1_000);
+    const line = (text: string) => `lens-security\t${JSON.stringify({ type: "assistant", message: { content: [{ type: "text", text }] } })}\n`;
+    await writeFile(path, line("漢字".repeat(10)) + line(long));
+    const [, entry] = transcript("claude", (await readTail(path))!, true).entries;
+    expect(Number(entry!.ref!.split(".")[0])).toBe(Buffer.byteLength(line("漢字".repeat(10))));
+    expect(await fullEntry(path, "claude", entry!.ref!)).toBe(long);
   });
 
   it("joins an ACP message's chunks again for its whole text", async () => {
@@ -282,6 +298,10 @@ describe("whole entries", () => {
     const [entry] = transcript("antigravity", (await readTail(path))!, true).entries;
     expect(entry!.ref).toBeDefined();
     expect(await fullEntry(path, "antigravity", entry!.ref!)).toBe(`${"b".repeat(900)}${"c".repeat(900)}`);
+    // rotated between two chunks: the message goes on in the new file
+    await rename(path, `${path}.1`);
+    await writeFile(path, chunk("d".repeat(900)));
+    expect(await fullEntry(path, "antigravity", entry!.ref!)).toBe(`${"b".repeat(900)}${"c".repeat(900)}${"d".repeat(900)}`);
   });
 });
 
@@ -296,7 +316,7 @@ describe("readTail's guards", () => {
     const path = join(dir, "same.log");
     await writeFile(path, "only once\n");
     await link(path, `${path}.1`);
-    expect(await readTail(path)).toEqual([{ text: "only once", at: `${(await stat(path)).ino}.0` }]);
+    expect(await readTail(path)).toEqual([{ text: "only once", at: at(0, "only once") }]);
   });
 });
 
@@ -306,9 +326,8 @@ describe("readTail at the read's edge", () => {
     const line = "z".repeat((512 << 10) - 1);
     await writeFile(path, `older\n${line}\n${line}\n`);
     const tail = (await readTail(path))!;
-    // each line says where it starts, in bytes
-    const { ino } = await stat(path);
-    expect(tail).toEqual([{ text: line, at: `${ino}.6` }, { text: line, at: `${ino}.${6 + line.length + 1}` }]);
+    // each line says where it starts, in bytes, and what it holds
+    expect(tail).toEqual([{ text: line, at: at(6, line) }, { text: line, at: at(6 + line.length + 1, line) }]);
   });
 });
 

@@ -222,10 +222,9 @@ it("serves a whole transcript entry and a step's sessions on demand, live and fr
   await run.settle();
   run.finish("succeeded");
   await rm(join(data, "runner"), { recursive: true });
-  // the history's copy is another file: the live ref is gone, the copy's own refs work
-  expect(await instances.entry(run.id, "leveret-0123456789ab", ref)).toBeUndefined();
+  // the history's whole copy holds the same lines: a page loaded while the review ran still expands its entries
   const details = await instances.details(run.id) as { containers: Array<{ output?: { entries: Array<{ ref?: string }> } }> };
-  const kept = details.containers.find((item) => item.output)!.output!.entries[0]!.ref!;
-  expect(await instances.entry(run.id, "leveret-0123456789ab", kept)).toEqual({ text: long });
+  expect(details.containers.find((item) => item.output)!.output!.entries[0]!.ref).toBe(ref);
+  expect(await instances.entry(run.id, "leveret-0123456789ab", ref)).toEqual({ text: long });
   expect(await instances.sessions(run.id, record.step)).toEqual({ sessions: [record] });
 });
