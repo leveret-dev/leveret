@@ -2073,7 +2073,8 @@ it("expands truncated entries on demand, caches per ref across polls, pretty-pri
   const fetched: string[] = [];
 
   const fullToolText = 'mcp__leveret__leveret_submit_phase({"candidates":[{"id":"C1","file":"src/auth/refresh.ts","line":88}]})';
-  const fullAssistantText = "Full expanded assistant analysis without truncation.";
+  // a number past double precision: JSON.parse would change it, so the text stays as written
+  const fullAssistantText = '{\n  "id": 9007199254740993,\n  "name": "x"\n}';
   let missingRef = false;
 
   new Script(script).runInNewContext({
@@ -2122,17 +2123,66 @@ it("expands truncated entries on demand, caches per ref across polls, pretty-pri
   expect(dom.getById("node-panel").textContent).toContain('"file": "src/auth/refresh.ts"');
   expect(fetched.filter((p) => p.includes("/entries/")).length).toBe(entryFetchesBeforePoll);
 
-  // Collapse and re-expand uses the cache without another fetch
+  // Collapse and re-expand reads the entry again: a streamed one can have grown
   dom.walk(dom.getById("node-panel")).find((n) => n.tag === "button" && n.dataset.expandRef === "52011.a3e9b0c4d7f21865.0")!.click();
   expect(dom.getById("node-panel").textContent).not.toContain('"line": 88');
   dom.walk(dom.getById("node-panel")).find((n) => n.tag === "button" && n.dataset.expandRef === "52011.a3e9b0c4d7f21865.0")!.click();
-  expect(dom.getById("node-panel").textContent).toContain('"line": 88');
-  expect(fetched.filter((p) => p.includes("/entries/")).length).toBe(entryFetchesBeforePoll);
+  await vi.waitFor(() => expect(dom.getById("node-panel").textContent).toContain('"line": 88'));
+  expect(fetched.filter((p) => p.includes("/entries/")).length).toBe(entryFetchesBeforePoll + 1);
+
+  // JSON that would not read back as written is shown as it came
+  const assistantExpand = () => dom.walk(dom.getById("node-panel")).find((n) => n.tag === "button" && n.dataset.expandRef === "40960.5f1c0a9e3b7d2c48.0")!;
+  assistantExpand().click();
+  await vi.waitFor(() => expect(dom.getById("node-panel").textContent).toContain("9007199254740993"));
+  assistantExpand().click();
 
   // 404 explains the output moved/rotated and suggests reloading
   missingRef = true;
-  dom.walk(dom.getById("node-panel")).find((n) => n.tag === "button" && n.dataset.expandRef === "40960.5f1c0a9e3b7d2c48.0")!.click();
+  assistantExpand().click();
   await vi.waitFor(() => expect(dom.getById("node-panel").textContent).toContain("Reload"));
+});
+
+it("says a running step's attempt has not submitted yet, and reads the sessions again once the review finished", async () => {
+  const { operatorPage } = await import("../src/dashboard/operator-ui.js");
+  const running = JSON.parse(await readFile(resolve("test/fixtures/review-details.json"), "utf8"));
+  const finished = JSON.parse(await readFile(resolve("test/fixtures/review-details-finished.json"), "utf8"));
+  const script = /<script nonce="[^"]+">([\s\S]*)<\/script>/.exec(operatorPage("fixture"))![1]!;
+  const dom = createFakeDom();
+  const timers = timerTable();
+  let details = running;
+  const record = { step: "lens-tests", attempt: 1, container: "leveret-09c23c96fbd1", route: { harness: "codex" }, startedAt: "2026-12-11T09:02:44.000Z", prompt: "p", files: [], schema: {} };
+  running.stages.find((stage: { id: string }) => stage.id === "lenses").steps.find((step: { id: string }) => step.id === "lens-tests").state = "running";
+  let session: object = record;
+  new Script(script).runInNewContext({
+    document: dom.document,
+    AbortSignal,
+    fetch: firstVisit(async (path: string) => {
+      if (path === "/api/activity") return Response.json([{ ...running, containers: [] }]);
+      if (path === `/api/reviews/${running.id}`) return Response.json(details);
+      if (path === `/api/reviews/${running.id}/sessions/lens-tests`) return Response.json({ sessions: [session] });
+      return Response.json({ error: "not found" }, { status: 404 });
+    }),
+    setTimeout: timers.setTimeout,
+    clearTimeout: timers.clearTimeout,
+  });
+  dom.getById("token").value = "operator-token";
+  await dom.listeners.get("login:submit")!({ preventDefault() {} });
+  dom.walk(dom.getById("active-runs")).find((n) => n.tag === "button" && n.textContent === "Details")!.click();
+  await vi.waitFor(() => expect(dom.getById("details-poll-status").textContent).toBe("Live · 2.5s"));
+  dom.walk(dom.getById("pipeline-graph")).find((n) => n.tag === "button" && n.dataset.nodeId === "step:lens-tests")!.click();
+  dom.walk(dom.getById("node-panel")).find((n) => n.tag === "button" && n.dataset.sectionToggle === "output:lens-tests")!.click();
+  await vi.waitFor(() => expect(dom.getById("node-panel").textContent).toContain("No result submitted yet."));
+  // the step ends while live; then the review ends with the step's state and count unchanged, and the history's copy differs
+  const done = structuredClone(running);
+  done.stages.find((stage: { id: string }) => stage.id === "lenses").steps.find((step: { id: string }) => step.id === "lens-tests").state = "done";
+  details = done;
+  await timers.take(2500)();
+  await vi.waitFor(() => expect(dom.getById("node-panel").textContent).toContain("No result submitted for this attempt."));
+  details = { ...finished, id: running.id };
+  session = { ...record, result: { candidates: [], report: "nothing found" } };
+  await timers.take(2500)();
+  await vi.waitFor(() => expect(dom.getById("details-poll-status").textContent).toBe("Final state"));
+  await vi.waitFor(() => expect(dom.getById("node-panel").textContent).toContain("nothing found"));
 });
 
 it("lazily fetches session inputs on open and renders Leveret-native views for every structured output shape with Raw JSON toggle", async () => {

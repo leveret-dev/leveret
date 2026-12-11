@@ -193,7 +193,9 @@ export function operatorScript(): string {
     if (!trimmed || (trimmed[0] !== "{" && trimmed[0] !== "[")) return null;
     try {
       const parsed = JSON.parse(trimmed);
-      if (parsed && typeof parsed === "object") return JSON.stringify(parsed, null, 2);
+      // only JSON that reads back as written: a number past double precision or a repeated key stays as it came
+      const compact = trimmed.replace(/("(?:[^"\\]|\\.)*")|\s+/g, "$1");
+      if (parsed && typeof parsed === "object" && JSON.stringify(parsed) === compact) return JSON.stringify(parsed, null, 2);
     } catch {
       // plain text
     }
@@ -210,7 +212,7 @@ export function operatorScript(): string {
       if (openIdx > 0 && trimmed.endsWith(")")) {
         const fnName = trimmed.slice(0, openIdx);
         const inner = trimmed.slice(openIdx + 1, -1);
-        if (fnName && !/\s/.test(fnName)) {
+        if (fnName && !fnName.includes("\n")) {
           const prettyInner = tryPrettyJson(inner);
           if (prettyInner !== null) return { text: fnName + "(" + prettyInner + ")", isJson: true };
         }
@@ -659,6 +661,8 @@ export function operatorScript(): string {
     }
     if (generation !== detailsGeneration || load !== detailsLoad || openReviewId !== reviewId) return;
 
+    // a finished review's sessions come from the history's copy, which may hold fewer: read them again
+    if (currentDetails && isActive(currentDetails) && !isActive(data)) sessionCache.clear();
     currentDetails = data;
     byId("details-error").textContent = "";
     renderDetails(data);
@@ -831,6 +835,8 @@ export function operatorScript(): string {
     const key = entryKey(containerName, ref);
     if (expandedEntries.has(key)) {
       expandedEntries.delete(key);
+      // a streamed entry can grow while live: opening it again reads it again
+      entryCache.delete(key);
       if (currentDetails) renderDetails(currentDetails);
       return;
     }
@@ -1631,9 +1637,9 @@ export function operatorScript(): string {
     const outputOpen = openOutputSteps.has(stepId);
     const cached = sessionCache.get(stepId);
 
-    // If either section is open during a live poll and the step advanced, refresh session data in the background.
-    if ((inputsOpen || outputOpen) && cached && cached.status === "loaded"
-      && (cached.fetchedState !== step.state || cached.fetchedCount !== count)) {
+    // If either section is open and the step advanced (or the review finished), refresh session data in the background.
+    if ((inputsOpen || outputOpen) && (!cached || (cached.status === "loaded"
+      && (cached.fetchedState !== step.state || cached.fetchedCount !== count)))) {
       void ensureStepSessions(step, true);
     }
 
@@ -1784,7 +1790,9 @@ export function operatorScript(): string {
           att.append(attHead);
 
           if (!rendered) {
-            att.append(makeEl("div", "quiet", "No result submitted for this attempt."));
+            // a running step's last attempt can still submit
+            const pending = step.state === "running" && sess === cached.sessions.at(-1);
+            att.append(makeEl("div", "quiet", pending ? "No result submitted yet." : "No result submitted for this attempt."));
           } else {
             att.append(rendered.node);
           }
