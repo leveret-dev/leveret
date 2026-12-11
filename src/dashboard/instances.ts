@@ -111,18 +111,23 @@ export class Instances implements Activity {
     return unreachable ? "unavailable" : "missing";
   }
 
-  /** The first instance that knows the review answers; undefined when none does. */
+  /** The instance that ran the review answers, else one that restored it; undefined when none does. */
   async details(id: string): Promise<unknown> {
     let failure: unknown;
+    let restored: object | undefined;
     for (const name of await this.sockets()) {
       try {
         // a review read back from the history names the instance that ran it
-        return { instance: name.slice(0, -".sock".length), ...JSON.parse(await call(join(this.dir, name), "GET", `/api/reviews/${id}`)) as object };
+        const details = { instance: name.slice(0, -".sock".length), ...JSON.parse(await call(join(this.dir, name), "GET", `/api/reviews/${id}`)) as object };
+        // as in `list`: the instance that still holds the review live answers for it, a restored copy only without one
+        if (!(details as { restored?: boolean }).restored) return details;
+        restored ??= details;
       } catch (error) {
         // as in `control`: a gone instance's socket hides no review, any other failure may
         if ((error as { status?: number }).status !== 404 && !gone(error)) failure = error;
       }
     }
+    if (restored) return restored;
     if (failure) throw failure;
     return undefined;
   }

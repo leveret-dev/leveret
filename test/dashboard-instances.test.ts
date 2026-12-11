@@ -181,6 +181,9 @@ it("lists a review both instances know once, as the instance that ran it", async
 
   expect(await instances.list()).toEqual([expect.objectContaining({ id: run.id, instance: "8091", status: "succeeded" })]);
   expect((await instances.list())[0]).not.toHaveProperty("restored");
+  // so do its details: the owner's live copy, still retryable, not the restored one
+  expect(await instances.details(run.id)).toMatchObject({ id: run.id, instance: "8091", canRetry: true });
+  expect(await instances.details(run.id)).not.toHaveProperty("restored");
   // a control goes to the instance that ran it, past the other's restored copy
   expect(await instances.retry(run.id)).toBe("accepted");
   expect(retried).toBe(1);
