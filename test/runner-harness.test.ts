@@ -326,6 +326,41 @@ describe("runPhase through a harness", () => {
     expect(windows).toEqual([500_000, undefined]);
   });
 
+  it("raises the window, not the member, when a two-member pool's first turn overflows before any event, and keeps the ordinary retry", async () => {
+    const seen: Array<[string | undefined, number | undefined]> = [];
+    let turns = 0;
+    const inner = scripted(async (turn) => { await turn.call("leveret_submit_phase", { ids: ["R1", "R2"] }); });
+    const harness: Harness = {
+      id: "codex",
+      async open(openOpts) {
+        seen.push([openOpts.model, openOpts.contextWindow]);
+        const session = await inner.open(openOpts);
+        return {
+          async *runTurn(prompt, signal) {
+            turns++;
+            // the first turn overflows; the second ends without a submission; the third submits
+            if (turns === 1) {
+              yield { type: "terminal", status: "failed", error: "Codex ran out of room in the model's context window.", usage: { input: 0, cachedInput: 0, output: 0 } };
+              return;
+            }
+            if (turns === 2) {
+              yield { type: "message", text: "no submission" };
+              yield { type: "terminal", status: "completed", usage: { input: 0, cachedInput: 0, output: 0 } };
+              return;
+            }
+            yield* session.runTurn(prompt, signal);
+          },
+          close: () => session.close(),
+        };
+      },
+    };
+    const runtime = await scriptedRuntime(harness);
+    const pool: RoutePool = { strategy: "failover", routes: [{ harness: "codex", model: "gpt-6.2-sol", effort: "medium" }, { harness: "codex", model: "gpt-6-luna", effort: "medium" }] };
+    const options = phaseOptions(runtime, { pool: { pool, selector: new PoolSelector(), open: async () => ({ runtime, env: runtime.env }) }, evidenceBytes: 4_000 });
+    await expect(runPhase(options)).resolves.toEqual({ ids: ["R1", "R2"] });
+    expect(seen).toEqual([["gpt-6.2-sol", 272_000], ["gpt-6.2-sol", 500_000], ["gpt-6.2-sol", 500_000]]);
+  });
+
   it("retries a turn that ends without a submission once, then fails and keeps the assistant text in the audit", async () => {
     const data = scratch("leveret-runner-audit-");
     const audit = (await createAuditRun(auditConfig(data, { LEVERET_TRACE_ROOT: join(data, "traces"), LEVERET_TRACE_SINKS: "private" }), "run-missing"))!;

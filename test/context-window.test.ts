@@ -2,9 +2,10 @@ import { describe, expect, it } from "vitest";
 import { contextNeed, fitWindow, isContextOverflow, TOOL_MARGIN_TOKENS } from "../src/runner/context-window.js";
 
 describe("contextNeed", () => {
-  it("counts the prompt, the standing instructions and the scoped evidence at four bytes a token, plus the tool margin", () => {
-    expect(contextNeed({ promptBytes: 4_000, evidenceBytes: 400_000 })).toBe(1_000 + 100_000 + TOOL_MARGIN_TOKENS);
-    expect(contextNeed({ promptBytes: 1 })).toBe(1 + TOOL_MARGIN_TOKENS);
+  it("counts the prompt and the scoped evidence at three bytes a token, plus a 64K-token tool margin", () => {
+    expect(TOOL_MARGIN_TOKENS).toBe(64_000);
+    expect(contextNeed({ promptBytes: 3_000, evidenceBytes: 300_000 })).toBe(1_000 + 100_000 + 64_000);
+    expect(contextNeed({ promptBytes: 1 })).toBe(1 + 64_000);
   });
 });
 
@@ -27,6 +28,7 @@ describe("fitWindow", () => {
     expect(fitWindow("claude", "claude-opus-5-5", 1_000)).toBeUndefined();
     expect(fitWindow("codex", undefined, 1_000)).toBeUndefined();
     expect(fitWindow("codex", "gpt-unknown", 1_000)).toBeUndefined();
+    expect(fitWindow("codex", "constructor", 1_000)).toBeUndefined();
   });
 });
 

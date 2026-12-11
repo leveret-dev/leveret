@@ -23,8 +23,8 @@ const COMPACT_AT = 0.9;
 /** What a session reads beyond its prompt and its scoped files: the harness's system prompt, tool schemas and other tool output. */
 export const TOOL_MARGIN_TOKENS = 64_000;
 
-/** Tokens a text of `bytes` takes, as the runner estimates tool output. */
-const tokens = (bytes: number): number => Math.ceil(bytes / 4);
+/** Tokens a text of `bytes` takes: three bytes a token, since source code packs more tokens per byte than prose. */
+const tokens = (bytes: number): number => Math.ceil(bytes / 3);
 
 /** A session's estimated context: its turn prompt and standing instructions, the scoped files it reads, and the tool margin. */
 export function contextNeed(o: { promptBytes: number; evidenceBytes?: number }): number {
@@ -36,7 +36,8 @@ export function contextNeed(o: { promptBytes: number; evidenceBytes?: number }):
  * and only windows above `above` (a window a session ran out of). Undefined leaves the window to the harness.
  */
 export function fitWindow(harness: HarnessId, model: string | undefined, need: number, above = 0): number | undefined {
-  const windows = (model ? WINDOWS[harness]?.[model] : undefined)?.filter((window) => window > above);
+  const models = WINDOWS[harness];
+  const windows = (model && models && Object.hasOwn(models, model) ? models[model] : undefined)?.filter((window) => window > above);
   if (!windows?.length) return undefined;
   return windows.find((window) => need <= window * COMPACT_AT) ?? windows.at(-1);
 }
