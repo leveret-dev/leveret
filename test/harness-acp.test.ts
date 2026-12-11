@@ -203,6 +203,19 @@ handlers["session/set_config_option"] = (m) => reply(m.id, { configOptions: m.pa
     }
   });
 
+  it("reads the context window and the most context in use from ACP's usage_update", async () => {
+    const fake = fakeAgent(`handlers["session/prompt"] = (m) => {
+      notify({ sessionUpdate: "usage_update", used: 120000, size: 1000000 });
+      notify({ sessionUpdate: "usage_update", used: 90000, size: 1000000 });
+      reply(m.id, { stopReason: "end_turn", usage: { inputTokens: 4, cachedReadTokens: 6, outputTokens: 2 } });
+    };`);
+    const session = await new AntigravityHarness(fake.command).open(open);
+    expect(await collect(session.runTurn("x", never))).toEqual([
+      { type: "terminal", status: "completed", usage: { input: 4, cachedInput: 6, cacheWrite: 0, output: 2, reasoning: 0, contextWindow: 1000000, peakContext: 120000 } },
+    ]);
+    await session.close();
+  });
+
   it("reads usage from the prompt response, where inputTokens excludes the cached tokens", async () => {
     const fake = fakeAgent(`handlers["session/prompt"] = (m) => reply(m.id, { stopReason: "end_turn", usage: { totalTokens: 1200, inputTokens: 400, cachedReadTokens: 600, outputTokens: 200, thoughtTokens: 150 } });`);
     const session = await new AntigravityHarness(fake.command).open(open);

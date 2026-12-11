@@ -94,7 +94,7 @@ describe("GrokHarness", () => {
 
   it("maps assistant messages, tool calls (MCP calls by server and tool) and the result's usage, whose inputTokens excludes the cache", async () => {
     const fake = fakeGrok(`
-out({ type: "system", subtype: "init", permissionMode: "default" });
+out({ type: "system", subtype: "init", permissionMode: "default", model: "grok-4.7" });
 out({ type: "user", message: { role: "user", content: [{ type: "text", text: "x" }] } });
 out({ type: "thinking", subtype: "delta", text: "hmm" });
 out({ type: "assistant", message: { role: "assistant", content: [{ type: "text", text: "Look" }, { type: "text", text: "ing." }] } });
@@ -119,7 +119,7 @@ ${result}`);
       { type: "tool", name: "shell", status: "started" },
       { type: "tool", name: "shell", status: "failed" },
       { type: "message", text: "Done." },
-      { type: "terminal", status: "completed", usage: { input: 300, cachedInput: 600, cacheWrite: 100, output: 50, reasoning: 20 } },
+      { type: "terminal", status: "completed", usage: { input: 300, cachedInput: 600, cacheWrite: 100, output: 50, reasoning: 20, model: "grok-4.7" } },
     ]);
   });
 

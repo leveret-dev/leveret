@@ -1,7 +1,7 @@
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { HARNESS_SETTINGS_DIR } from "./harness-env.js";
-import { appendTail, exitMessage, graceKill, isRateLimitError, localLauncher, STOP_HOOK, stopHookEnv, type Harness, type HarnessEvent, type HarnessOpenOptions, type HarnessSession, type ProcessLauncher, type Usage } from "./harness.js";
+import { appendTail, exitMessage, graceKill, isRateLimitError, localLauncher, STOP_HOOK, stopHookEnv, type Counts, type Harness, type HarnessEvent, type HarnessOpenOptions, type HarnessSession, type ModelUsage as ModelCounts, type ProcessLauncher, type Usage } from "./harness.js";
 
 const CLAUDE_WEB_TOOLS = ["WebFetch", "WebSearch"];
 
@@ -60,7 +60,7 @@ export function claudeEnv(o: HarnessOpenOptions): Record<string, string> {
   };
 }
 
-const ZERO: Usage = { input: 0, cachedInput: 0, cacheWrite: 0, output: 0 };
+const ZERO: Counts = { input: 0, cachedInput: 0, cacheWrite: 0, output: 0 };
 
 interface ApiUsage {
   input_tokens?: number | null;
@@ -69,12 +69,12 @@ interface ApiUsage {
   output_tokens?: number | null;
 }
 
-interface ModelUsage { inputTokens: number; cacheReadInputTokens: number; cacheCreationInputTokens: number; outputTokens: number; thinkingTokens?: number }
+interface ModelUsage { inputTokens: number; cacheReadInputTokens: number; cacheCreationInputTokens: number; outputTokens: number; thinkingTokens?: number; contextWindow?: number }
 
 /** The stream-json `result` event, the last line of a `claude -p` run. */
 interface ResultMessage { type: "result"; subtype: string; is_error: boolean; api_error_status?: number | null; result?: string; errors?: string[]; usage?: ApiUsage; modelUsage?: Record<string, ModelUsage> }
 
-function apiUsage(usage: ApiUsage): Usage {
+function apiUsage(usage: ApiUsage): Counts {
   return {
     input: usage.input_tokens ?? 0,
     cachedInput: usage.cache_read_input_tokens ?? 0,
@@ -83,27 +83,41 @@ function apiUsage(usage: ApiUsage): Usage {
   };
 }
 
-function addUsage(a: Usage, b: Usage): Usage {
-  const sum: Usage = { input: a.input + b.input, cachedInput: a.cachedInput + b.cachedInput, cacheWrite: (a.cacheWrite ?? 0) + (b.cacheWrite ?? 0), output: a.output + b.output };
+function addUsage(a: Counts, b: Counts): Counts {
+  const sum: Counts = { input: a.input + b.input, cachedInput: a.cachedInput + b.cachedInput, cacheWrite: (a.cacheWrite ?? 0) + (b.cacheWrite ?? 0), output: a.output + b.output };
   if (a.reasoning !== undefined || b.reasoning !== undefined) sum.reasoning = (a.reasoning ?? 0) + (b.reasoning ?? 0);
   return sum;
 }
 
-/** Sums `modelUsage` over every model the turn used (subagents and internal calls included); falls back to the main loop's `usage`. */
-export function claudeResultUsage(result: ResultMessage): Usage {
-  const models = Object.values(result.modelUsage ?? {});
-  if (models.length === 0) return apiUsage(result.usage ?? {});
-  return models.reduce<Usage>((sum, m) => addUsage(sum, {
+/** What the stream reported beside the counts: the largest prompt per model, the compactions and the weekly quota. */
+interface Seen { peaks: Map<string, number>; compactions: number[]; quota?: { start: number; end: number } }
+
+/**
+ * Sums `modelUsage` over every model the turn used (subagents and internal calls included), each also kept with its
+ * context window and largest prompt; falls back to the main loop's `usage`. Claude Code writes a `compact_boundary`
+ * for each compaction, so a turn without one had none.
+ */
+export function claudeResultUsage(result: ResultMessage, seen: Seen = { peaks: new Map(), compactions: [] }): Usage {
+  const entries = Object.entries(result.modelUsage ?? {});
+  const facts = { compactions: seen.compactions, ...(seen.quota ? { weeklyQuota: seen.quota } : {}) };
+  if (entries.length === 0) return { ...apiUsage(result.usage ?? {}), ...facts };
+  const models: ModelCounts[] = entries.map(([model, m]) => ({
+    model,
     input: m.inputTokens,
     cachedInput: m.cacheReadInputTokens,
     cacheWrite: m.cacheCreationInputTokens,
     output: m.outputTokens,
     ...(m.thinkingTokens !== undefined ? { reasoning: m.thinkingTokens } : {}),
-  }), { ...ZERO });
+    ...(m.contextWindow ? { contextWindow: m.contextWindow } : {}),
+    ...(seen.peaks.has(model) ? { peakContext: seen.peaks.get(model) } : {}),
+  }));
+  const sum = models.reduce<Counts>((total, { input, cachedInput, cacheWrite, output, reasoning }) =>
+    addUsage(total, { input, cachedInput, cacheWrite, output, ...(reasoning !== undefined ? { reasoning } : {}) }), { ...ZERO });
+  return { ...sum, models, ...facts };
 }
 
-function resultEvent(result: ResultMessage, aborted: boolean, rateLimitRejected?: string): HarnessEvent {
-  const usage = claudeResultUsage(result);
+function resultEvent(result: ResultMessage, aborted: boolean, seen: Seen, rateLimitRejected?: string): HarnessEvent {
+  const usage = claudeResultUsage(result, seen);
   const resultError = result.subtype === "success"
     ? (result.is_error ? result.result || "error" : undefined)
     : [result.subtype, ...(result.errors ?? [])].filter(Boolean).join(": ");
@@ -119,11 +133,11 @@ function resultEvent(result: ResultMessage, aborted: boolean, rateLimitRejected?
 
 interface Block { type: string; id?: string; name?: string; text?: string; tool_use_id?: string; is_error?: boolean }
 type StreamMessage =
-  | { type: "assistant"; message?: { id: string; content?: Block[]; usage?: ApiUsage } }
+  | { type: "assistant"; message?: { id: string; model?: string; content?: Block[]; usage?: ApiUsage } }
   | { type: "user"; message?: { content?: string | Block[] } }
-  | { type: "rate_limit_event"; rate_limit_info?: { status?: string; rateLimitType?: string; resetsAt?: number } }
+  | { type: "rate_limit_event"; rate_limit_info?: { status?: string; rateLimitType?: string; resetsAt?: number; unifiedWindows?: { seven_day?: { utilization?: number } } } }
   | ResultMessage
-  | { type: "system" };
+  | { type: "system"; subtype?: string; compact_metadata?: { pre_tokens?: number } };
 
 export class ClaudeHarness implements Harness {
   readonly id = "claude" as const;
@@ -155,7 +169,8 @@ export class ClaudeHarness implements Harness {
 
         const toolNames = new Map<string, string>();
         // Per API call, keyed by message id: streamed assistant messages repeat it once per content block.
-        const callUsage = new Map<string, Usage>();
+        const callUsage = new Map<string, Counts>();
+        const seen: Seen = { peaks: new Map(), compactions: [] };
         let result: ResultMessage | undefined;
         let rateLimitRejected: string | undefined;
         let drained = false;
@@ -166,7 +181,13 @@ export class ClaudeHarness implements Harness {
             try { message = JSON.parse(line) as StreamMessage; } catch { continue; }
             if (typeof message !== "object" || message === null) continue;
             if (message.type === "assistant") {
-              if (message.message?.usage) callUsage.set(message.message.id, apiUsage(message.message.usage));
+              if (message.message?.usage) {
+                const call = apiUsage(message.message.usage);
+                callUsage.set(message.message.id, call);
+                const model = message.message.model;
+                const prompt = call.input + call.cachedInput + (call.cacheWrite ?? 0);
+                if (model && prompt > (seen.peaks.get(model) ?? 0)) seen.peaks.set(model, prompt);
+              }
               const text: string[] = [];
               for (const block of message.message?.content ?? []) {
                 if (block.type === "text" && block.text) text.push(block.text);
@@ -182,9 +203,16 @@ export class ClaudeHarness implements Harness {
                 const name = toolNames.get(block.tool_use_id);
                 if (name) yield { type: "tool", name, status: block.is_error ? "failed" : "completed" };
               }
-            } else if (message.type === "rate_limit_event" && message.rate_limit_info?.status === "rejected") {
-              const kind = message.rate_limit_info.rateLimitType;
-              rateLimitRejected ??= `Claude API rate limit rejected${kind ? ` (${kind})` : ""}`;
+            } else if (message.type === "rate_limit_event") {
+              const utilization = message.rate_limit_info?.unifiedWindows?.seven_day?.utilization;
+              if (typeof utilization === "number" && Number.isFinite(utilization)) seen.quota = { start: seen.quota?.start ?? utilization, end: utilization };
+              if (message.rate_limit_info?.status === "rejected") {
+                const kind = message.rate_limit_info.rateLimitType;
+                rateLimitRejected ??= `Claude API rate limit rejected${kind ? ` (${kind})` : ""}`;
+              }
+            } else if (message.type === "system" && message.subtype === "compact_boundary") {
+              const tokens = message.compact_metadata?.pre_tokens;
+              if (typeof tokens === "number" && seen.compactions.length < 100) seen.compactions.push(tokens);
             } else if (message.type === "result") {
               result = message;
             }
@@ -200,11 +228,11 @@ export class ClaudeHarness implements Harness {
         }
 
         if (result) {
-          yield resultEvent(result, stopped, rateLimitRejected);
+          yield resultEvent(result, stopped, seen, rateLimitRejected);
           return;
         }
         // No result arrives on abort or crash, so usage falls back to the API calls seen so far.
-        const usage = [...callUsage.values()].reduce(addUsage, { ...ZERO });
+        const usage: Usage = { ...[...callUsage.values()].reduce(addUsage, { ...ZERO }), compactions: seen.compactions, ...(seen.quota ? { weeklyQuota: seen.quota } : {}) };
         const stderrRateLimited = isRateLimitError(stderr);
         if (rateLimitRejected || stderrRateLimited) {
           const failure = exit.error?.message ?? (exit.code !== 0 ? exitMessage("claude", exit.code, exit.signal) : undefined);

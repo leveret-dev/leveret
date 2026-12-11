@@ -169,6 +169,9 @@ interface Turn {
   error?: string;
   /** Tool names by call id: updates often leave out the kind and input. */
   started: Map<string, string>;
+  /** ACP's `usage_update`: the session's context window and the most context it reported in use. */
+  contextWindow?: number;
+  peakContext?: number;
 }
 
 /**
@@ -216,6 +219,11 @@ export class AcpHarness implements Harness {
         case "agent_message_chunk": {
           const content = record(update.content);
           if (content.type === "text" && typeof content.text === "string") current.text += content.text;
+          break;
+        }
+        case "usage_update": {
+          if (typeof update.size === "number" && update.size > 0) current.contextWindow = update.size;
+          if (typeof update.used === "number" && update.used > (current.peakContext ?? 0)) current.peakContext = update.used;
           break;
         }
         case "tool_call":
@@ -322,7 +330,11 @@ export class AcpHarness implements Harness {
         if (turn === current) turn = undefined;
       }
       flushText(current);
-      const usage = responseUsage ?? { ...ZERO_USAGE };
+      const usage: Usage = {
+        ...responseUsage ?? ZERO_USAGE,
+        ...(current.contextWindow ? { contextWindow: current.contextWindow } : {}),
+        ...(current.peakContext ? { peakContext: current.peakContext } : {}),
+      };
       const providerError = [current.error, error?.message].filter(Boolean).join("\n");
       // Structured turnError is authoritative; transport/exit errors still fall back to stderr.
       const rateLimited = current.error

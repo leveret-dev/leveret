@@ -94,6 +94,8 @@ const record = (value: unknown): Json => (value && typeof value === "object" ? v
 interface GrokEvent {
   type: string;
   subtype?: string;
+  /** `system`/`init`: the model the run uses, `unknown` when grok knows none. */
+  model?: string;
   call_id?: string;
   tool_call?: Json;
   message?: { content?: Array<{ type?: string; text?: string }> };
@@ -156,6 +158,7 @@ export class GrokHarness implements Harness {
       child.stdin.end(prompt);
 
       let usage: Usage | undefined;
+      let model: string | undefined;
       const errors: string[] = [];
       // Tool names by call id: the completed line may carry other arguments than the started one.
       const started = new Map<string, string>();
@@ -165,7 +168,9 @@ export class GrokHarness implements Harness {
         for await (const line of createInterface({ input: child.stdout, crlfDelay: Infinity })) {
           let event: GrokEvent;
           try { event = JSON.parse(line) as GrokEvent; } catch { continue; }
-          if (event.type === "result") {
+          if (event.type === "system" && event.subtype === "init" && typeof event.model === "string" && event.model !== "unknown") {
+            model = event.model.slice(0, 160);
+          } else if (event.type === "result") {
             // Written once, at the end of a run that finished: the run's totals.
             usage = grokUsage(event.usage ?? {});
             if (event.is_error) errors.push(event.errors?.map(String).join("\n") || `grok ended with ${event.subtype}`);
@@ -192,7 +197,8 @@ export class GrokHarness implements Harness {
         running.delete(kill);
       }
 
-      const turnUsage = usage ?? { ...ZERO_USAGE };
+      if (usage && model) usage.model = model;
+      const turnUsage = usage ?? { ...ZERO_USAGE, ...(model ? { model } : {}) };
       const providerError = errors.join("\n");
       const rateLimited = providerError ? isRateLimitError(providerError) : isRateLimitError(stderr);
       if (stopped && !rateLimited) {
@@ -227,7 +233,7 @@ export class GrokHarness implements Harness {
           return;
         }
         for await (const event of run(options.reminder.prompt, ["--resume", session], signal)) {
-          yield event.type === "terminal" ? { ...event, usage: addUsage(first.usage, event.usage) } : event;
+          yield event.type === "terminal" ? { ...event, usage: { ...first.usage, ...event.usage, ...addUsage(first.usage, event.usage) } } : event;
         }
       },
       async close() {
