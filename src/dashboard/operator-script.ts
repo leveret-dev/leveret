@@ -483,7 +483,7 @@ export function operatorScript(): string {
     const focus = root.contains(activeEl) ? activeEl.dataset.focus : "";
     renderActive(rows);
     renderRecent(rows);
-    if (focus) [...root.querySelectorAll("[data-focus]")].find((item) => item.dataset.focus === focus)?.focus();
+    if (focus) [...root.querySelectorAll("[data-focus]")].find((item) => item.dataset.focus === focus)?.focus({ preventScroll: true });
     byId("activity-status").textContent = activityError;
     updateSyncMeta(true);
     return true;
@@ -492,7 +492,8 @@ export function operatorScript(): string {
   async function follow() {
     try { await refresh(); }
     catch (error) {
-      if (isSignedIn) {
+      // a 401 either signed this session out or belongs to an earlier one: neither is this session's error
+      if (isSignedIn && error.status !== 401) {
         byId("activity-status").textContent = error.message;
         updateSyncMeta(false, error.message);
       }
@@ -1115,7 +1116,7 @@ export function operatorScript(): string {
     renderContainersStrip(details);
     renderInspector(details);
 
-    if (focus) [...root.querySelectorAll("[data-focus]")].find((item) => item.dataset.focus === focus)?.focus();
+    if (focus) [...root.querySelectorAll("[data-focus]")].find((item) => item.dataset.focus === focus)?.focus({ preventScroll: true });
   }
 
   /* ==================== Learnings Editor ==================== */

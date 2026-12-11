@@ -1865,6 +1865,19 @@ it("does not re-arm an earlier session's poll, and holds a sign-in until a sign-
   await late;
   expect(timers.pending(3000)).toBe(1);
 
+  // one that the earlier session's end refused answers late too: the new session shows no error
+  slow = Promise.withResolvers<Response>();
+  const refusedLate = timers.take(3000)();
+  const refused = slow;
+  slow = undefined;
+  await dom.listeners.get("sign-out:click")!();
+  await signIn();
+  refused.resolve(Response.json({ error: "operator credential required" }, { status: 401 }));
+  await refusedLate;
+  expect(dom.getById("activity-status").textContent).toBe("");
+  expect(dom.getById("sync-text").textContent).not.toContain("operator credential required");
+  expect(timers.pending(3000)).toBe(1);
+
   // a sign-in while the sign-out is still out would lose its cookie to it: it waits
   leaving = Promise.withResolvers<Response>();
   const out = dom.listeners.get("sign-out:click")!();
