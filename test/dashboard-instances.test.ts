@@ -7,6 +7,8 @@ import { afterEach, expect, it } from "vitest";
 import { ReviewActivity } from "../src/app/activity.js";
 import { instanceSocketDir, listenForInstance } from "../src/app/instance-api.js";
 import { ReviewHistory } from "../src/app/review-history.js";
+import { describeContainers } from "../src/app/review-details.js";
+import { sessionFile } from "../src/runner/operator-progress.js";
 import { Instances, mergeMetrics } from "../src/dashboard/instances.js";
 import { runStreaming } from "../src/exec.js";
 
@@ -191,4 +193,39 @@ it("lists a review both instances know once, as the instance that ran it", async
   await rm(join(instanceSocketDir(data), "8091.sock"));
   expect(await instances.list()).toEqual([expect.objectContaining({ id: run.id, instance: "8091", restored: true, canRetry: false })]);
   expect(await instances.details(run.id)).toMatchObject({ id: run.id, instance: "8091", status: "succeeded" });
+});
+
+it("serves a whole transcript entry and a step's sessions on demand, live and from the history once the review ended", async () => {
+  const data = await mkdtemp(join(tmpdir(), "leveret-instances-"));
+  dirs.push(data);
+  const activity = new ReviewActivity((names, outputDir) => describeContainers(undefined, names, outputDir));
+  await activity.remember(new ReviewHistory(join(data, "review-history"), "8090", () => 30));
+  const run = activity.start(review("owner/repo", 9));
+  const progress = join(data, "runner", "operator-progress.json");
+  await mkdir(join(data, "runner", "operator-output"), { recursive: true });
+  await writeFile(progress, JSON.stringify({ phases: [], containers: ["leveret-0123456789ab"] }));
+  run.trackProgress(progress);
+  const long = "w".repeat(2_000);
+  await writeFile(join(data, "runner", "operator-output", "leveret-0123456789ab.claude.log"), `lens-x\t${JSON.stringify({ type: "assistant", message: { content: [{ type: "text", text: long }] } })}\n`);
+  const record = { step: "probe-C1/C2", attempt: 1, container: "leveret-0123456789ab", route: { harness: "claude" }, startedAt: "2026-12-11T09:00:00.000Z", prompt: "p", files: [], schema: {}, result: { rows: [] } };
+  await writeFile(join(data, "runner", "operator-output", sessionFile(record.step, 1)), JSON.stringify(record));
+  await listenForInstance(data, 8090, activity);
+  const instances = new Instances(instanceSocketDir(data));
+
+  const ref = (await describeContainers(undefined, ["leveret-0123456789ab"], join(data, "runner", "operator-output")))[0]!.output!.entries[0]!.ref!;
+  expect(await instances.entry(run.id, "leveret-0123456789ab", ref)).toEqual({ text: long });
+  expect(await instances.sessions(run.id, record.step)).toEqual({ sessions: [record] });
+  expect(await instances.sessions(run.id, "lens-y")).toBeUndefined();
+  expect(await instances.entry(run.id, "leveret-ffffffffffff", ref)).toBeUndefined();
+  expect(await instances.entry("00000000-0000-4000-8000-000000000000", "leveret-0123456789ab", ref)).toBeUndefined();
+
+  await run.settle();
+  run.finish("succeeded");
+  await rm(join(data, "runner"), { recursive: true });
+  // the history's copy is another file: the live ref is gone, the copy's own refs work
+  expect(await instances.entry(run.id, "leveret-0123456789ab", ref)).toBeUndefined();
+  const details = await instances.details(run.id) as { containers: Array<{ output?: { entries: Array<{ ref?: string }> } }> };
+  const kept = details.containers.find((item) => item.output)!.output!.entries[0]!.ref!;
+  expect(await instances.entry(run.id, "leveret-0123456789ab", kept)).toEqual({ text: long });
+  expect(await instances.sessions(run.id, record.step)).toEqual({ sessions: [record] });
 });

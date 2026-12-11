@@ -1,12 +1,12 @@
-import { link, mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { copyFile, link, mkdir, mkdtemp, readFile, rename, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { describeContainers, inspectContainers, pipeline, readTail, shortArgs, TAIL_BYTES, TAIL_LINES, transcript, type ReviewDetails } from "../src/app/review-details.js";
+import { analysisView, describeContainers, ENTRY_REF, fullEntry, inspectContainers, linkContainers, pipeline, readTail, shortArgs, TAIL_BYTES, TAIL_LINES, transcript, type ReviewDetails } from "../src/app/review-details.js";
 import { trackContainer } from "../src/runner/container.js";
 import { localLauncher } from "../src/runner/harness.js";
-import { MAX_STEPS, observedLauncher, operatorOutputPath, operatorPhase, operatorProgress, STAGES, type Step } from "../src/runner/operator-progress.js";
+import { MAX_STEPS, observedLauncher, operatorOutputPath, operatorPhase, operatorProgress, SESSION_FILE, sessionFile, STAGES, type SessionRecord, type Step } from "../src/runner/operator-progress.js";
 
 let dir: string;
 beforeEach(async () => { dir = await mkdtemp(join(tmpdir(), "leveret-details-")); });
@@ -223,7 +223,7 @@ describe("readTail", () => {
     const path = join(dir, "out.log");
     await writeFile(`${path}.1`, Array.from({ length: 200 }, (_, i) => `old ${i}`).join("\n") + "\n");
     await writeFile(path, Array.from({ length: 200 }, (_, i) => `new ${i}`).join("\n") + "\n");
-    const tail = (await readTail(path))!;
+    const tail = (await readTail(path))!.map((line) => line.text);
     expect(tail).toHaveLength(TAIL_LINES);
     expect(tail[0]).toBe("old 100");
     expect(tail.at(-1)).toBe("new 199");
@@ -234,10 +234,50 @@ describe("readTail", () => {
     const path = join(dir, "big.log");
     // 3 MiB of 64 KiB lines: only about 16 fit the read
     await writeFile(path, Array.from({ length: 48 }, (_, i) => `${i}:${"y".repeat(64 << 10)}`).join("\n") + "\n");
-    const tail = (await readTail(path))!;
+    const tail = (await readTail(path))!.map((line) => line.text);
     expect(tail.length).toBeLessThanOrEqual(16);
     expect(tail.at(-1)!.startsWith("47:")).toBe(true);
     expect(tail.every((line) => /^\d+:y+$/.test(line) && line.length > 64 << 10)).toBe(true);
+  });
+});
+
+describe("whole entries", () => {
+  it("gives every shortened entry a ref that reads its whole text back, across a rotation", async () => {
+    const path = join(dir, "leveret-0123456789ab.claude.log");
+    const long = "a".repeat(3_000);
+    const input = { command: "grep", extra: "x".repeat(400) };
+    const lines = [
+      { type: "assistant", message: { content: [{ type: "text", text: "short" }, { type: "text", text: long }] } },
+      { type: "assistant", message: { content: [{ type: "tool_use", id: "t1", name: "Bash", input }] } },
+      { type: "user", message: { content: [{ type: "tool_result", tool_use_id: "t1", content: "first\nsecond\nthird" }] } },
+      { type: "assistant", message: { content: [{ type: "tool_use", id: "t2", name: "Read", input: { file_path: "a.ts" } }] } },
+    ];
+    await writeFile(path, lines.map((line) => `lens-security\t${JSON.stringify(line)}\n`).join(""));
+    const entries = transcript("claude", (await readTail(path))!, true).entries;
+    expect(entries.map((entry) => [entry.kind, Boolean(entry.ref)])).toEqual([["assistant", false], ["assistant", true], ["tool", true], ["result", true], ["tool", false]]);
+    expect(entries[1]!.text).toHaveLength(1_000);
+    // renamed aside, the file keeps its inode and so its refs
+    await rename(path, `${path}.1`);
+    await writeFile(path, "");
+    expect(await fullEntry(path, "claude", entries[1]!.ref!)).toBe(long);
+    expect(await fullEntry(path, "claude", entries[2]!.ref!)).toBe(`Bash(${JSON.stringify(input)})`);
+    expect(await fullEntry(path, "claude", entries[3]!.ref!)).toBe("first\nsecond\nthird");
+    // a copy (the history's) is another file: its own transcript gives its own refs
+    await copyFile(`${path}.1`, join(dir, "copy.log"));
+    expect(await fullEntry(join(dir, "copy.log"), "claude", entries[1]!.ref!)).toBeUndefined();
+    // a ref must name a line's start
+    const [ino, offset] = entries[1]!.ref!.split(".");
+    expect(await fullEntry(path, "claude", `${ino}.${Number(offset) + 3}.0`)).toBeUndefined();
+    expect(await fullEntry(path, "claude", "../etc")).toBeUndefined();
+  });
+
+  it("joins an ACP message's chunks again for its whole text", async () => {
+    const path = join(dir, "leveret-0123456789ab.antigravity.log");
+    const chunk = (text: string) => `lens-x\t${JSON.stringify({ jsonrpc: "2.0", method: "session/update", params: { update: { sessionUpdate: "agent_message_chunk", content: { text } } } })}\n`;
+    await writeFile(path, chunk("b".repeat(900)) + chunk("c".repeat(900)));
+    const [entry] = transcript("antigravity", (await readTail(path))!, true).entries;
+    expect(entry!.ref).toBeDefined();
+    expect(await fullEntry(path, "antigravity", entry!.ref!)).toBe(`${"b".repeat(900)}${"c".repeat(900)}`);
   });
 });
 
@@ -252,7 +292,7 @@ describe("readTail's guards", () => {
     const path = join(dir, "same.log");
     await writeFile(path, "only once\n");
     await link(path, `${path}.1`);
-    expect(await readTail(path)).toEqual(["only once"]);
+    expect(await readTail(path)).toEqual([{ text: "only once", at: `${(await stat(path)).ino}.0` }]);
   });
 });
 
@@ -262,7 +302,9 @@ describe("readTail at the read's edge", () => {
     const line = "z".repeat((512 << 10) - 1);
     await writeFile(path, `older\n${line}\n${line}\n`);
     const tail = (await readTail(path))!;
-    expect(tail).toEqual([line, line]);
+    // each line says where it starts, in bytes
+    const { ino } = await stat(path);
+    expect(tail).toEqual([{ text: line, at: `${ino}.6` }, { text: line, at: `${ino}.${6 + line.length + 1}` }]);
   });
 });
 
@@ -328,6 +370,58 @@ describe("operatorProgress steps", () => {
     ]);
     // the error's text never reaches the file
     expect(JSON.stringify(written)).not.toContain("quota");
+  });
+});
+
+describe("operatorProgress sessions", () => {
+  it("puts a session's route on its step and its record beside the output, bounded and private", async () => {
+    const path = join(dir, "operator-progress.json");
+    const progress = operatorProgress(path);
+    const record = { step: "probe-C1/C2", attempt: 2, container: "leveret-0123456789ab", route: { harness: "codex", model: "gpt-test", effort: "xhigh", effectiveEffort: "high" }, startedAt: "2026-12-11T09:00:00.000Z", prompt: "p".repeat((1 << 20) + 5), files: [{ path: "~/work/AGENTS.md", text: "standing" }], schema: { type: "object" } };
+    await progress.phase("probe-C1/C2", async () => {
+      progress.session(record);
+      progress.session({ ...record, result: { rows: [] } });
+    });
+    progress.close();
+    const steps = (JSON.parse(await readFile(path, "utf8")) as { steps: Step[] }).steps;
+    expect(steps[0]).toMatchObject({ id: "probe-C1/C2", route: record.route, sessions: 2 });
+    const file = join(dir, "operator-output", sessionFile("probe-C1/C2", 2));
+    expect(SESSION_FILE.test(sessionFile("probe-C1/C2", 2))).toBe(true);
+    expect((await stat(file)).mode & 0o777).toBe(0o600);
+    const kept = JSON.parse(await readFile(file, "utf8")) as SessionRecord;
+    expect(kept).toMatchObject({ step: "probe-C1/C2", attempt: 2, files: record.files, schema: record.schema, result: { rows: [] } });
+    expect(kept.prompt).toBe(`${"p".repeat(1 << 20)}\n[5 more characters were not kept]`);
+  });
+
+  it("names the containers a phase starts as serving its step", async () => {
+    const path = join(dir, "operator-progress.json");
+    const progress = operatorProgress(path);
+    await progress.phase("lens-security", () => operatorPhase.run("lens-security", async () => {
+      const remove = trackContainer("leveret-serena-aabbccddeeff", "docker");
+      await remove();
+    }));
+    progress.close();
+    const steps = (JSON.parse(await readFile(path, "utf8")) as { steps: Step[] }).steps;
+    expect(steps[0]!.containers).toEqual(["leveret-serena-aabbccddeeff"]);
+  });
+});
+
+describe("linkContainers", () => {
+  it("names the steps and stages each container served, its egress proxy's too, an engine's analysis, and a harness's route", () => {
+    const route = { harness: "codex", model: "gpt-test", effort: "xhigh", effectiveEffort: "high" };
+    const stages = pipeline({ plan: ["truth", "gate"], stages: {}, finished: false, steps: [
+      { id: "probe-C1-C2", stage: "truth", label: "truth", state: "done", containers: ["leveret-0123456789ab", "leveret-serena-aaaaaaaaaaaa"], route: { harness: "codex" } },
+      { id: "gate-G1-G1", stage: "gate", label: "gate", state: "running", containers: ["leveret-0123456789ab"], route },
+    ] });
+    const names = ["leveret-0123456789ab", "leveret-0123456789ab-egress", "leveret-serena-aaaaaaaaaaaa", "leveret-engine-bbbbbbbbbbbb", "leveret-engine-bbbbbbbbbbbb-egress", "leveret-cccccccccccc"];
+    expect(linkContainers(names.map((name) => ({ name })), stages)).toEqual([
+      { name: "leveret-0123456789ab", route, steps: ["probe-C1-C2", "gate-G1-G1"], stages: ["truth", "gate"] },
+      { name: "leveret-0123456789ab-egress", steps: ["probe-C1-C2", "gate-G1-G1"], stages: ["truth", "gate"] },
+      { name: "leveret-serena-aaaaaaaaaaaa", steps: ["probe-C1-C2"], stages: ["truth"] },
+      { name: "leveret-engine-bbbbbbbbbbbb", stages: ["analysis"] },
+      { name: "leveret-engine-bbbbbbbbbbbb-egress", stages: ["analysis"] },
+      { name: "leveret-cccccccccccc" },
+    ]);
   });
 });
 
@@ -414,7 +508,38 @@ describe("the data contract's fixtures", () => {
     const rebuilt = pipeline({ plan, stages: Object.fromEntries(fixture.stages.map(({ id, state, counts, note, startedAt, finishedAt }) => [id, { state, ...(counts ? { counts } : {}), ...(note ? { note } : {}), ...(startedAt ? { startedAt } : {}), ...(finishedAt ? { finishedAt } : {}) }])), steps: fixture.stages.flatMap((stage) => stage.steps), finished: fixture.status !== "running" && fixture.status !== "cancelling" });
     expect(rebuilt.map(({ id, state }) => [id, state])).toEqual(fixture.stages.map(({ id, state }) => [id, state]));
     for (const container of fixture.containers) {
-      for (const entry of container.output?.entries ?? []) expect(["assistant", "thinking", "tool", "result", "subagent", "status", "text"]).toContain(entry.kind);
+      for (const entry of container.output?.entries ?? []) {
+        expect(["assistant", "thinking", "tool", "result", "subagent", "status", "text"]).toContain(entry.kind);
+        if (entry.ref) expect(entry.ref).toMatch(ENTRY_REF);
+      }
     }
+  });
+});
+
+describe("analysisView", () => {
+  it("makes a step of each engine and says what the filters dropped and which cards the host chose", () => {
+    const scan = {
+      findings: [], preExisting: 3, reminders: [{} as never], suppressed: [{ rule: "go/unchecked", count: 2, reason: "generated code" }],
+      baseErrors: [{ engine: "semgrep", status: "error" as const, detail: "exit 2" }],
+      engines: [
+        { engine: "semgrep", status: "findings" as const, found: 5, kept: 2, selectedFiles: ["a.ts", "b.ts"], durationMs: 81 },
+        { engine: "ruff", status: "not-applicable" as const, selectedFiles: [], durationMs: 1 },
+        { engine: "gitleaks", status: "error" as const, detail: "exit 1", selectedFiles: ["a.ts"] },
+      ],
+    };
+    const view = analysisView(scan, false, ["card-1"]);
+    expect(view.steps).toEqual([
+      { id: "engine-semgrep", stage: "analysis", label: "semgrep", state: "done", durationMs: 81, counts: { in: 5, out: 2 }, note: "findings · 2 files" },
+      { id: "engine-ruff", stage: "analysis", label: "ruff", state: "skipped", durationMs: 1, counts: {}, note: "not-applicable" },
+      { id: "engine-gitleaks", stage: "analysis", label: "gitleaks", state: "failed", counts: {}, note: "error · 1 file · exit 1" },
+    ]);
+    expect(view.details.map((detail) => detail.title)).toEqual(["Engines", "Filters", "Caveat cards chosen"]);
+    expect(view.details[1]!.items).toEqual([
+      { name: "already at the base", counts: { out: 3 } },
+      { name: "suppressed: go/unchecked", counts: { out: 2 }, note: "generated code" },
+      { name: "reminders near the change", state: "kept", counts: { out: 1 } },
+      { name: "base pass: semgrep", state: "failed", note: "error · exit 2" },
+    ]);
+    expect(analysisView(scan, true, []).steps[0]!.note).toBe("cached · findings · 2 files");
   });
 });

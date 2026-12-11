@@ -3,9 +3,10 @@ import { constants } from "node:fs";
 import { open, readdir } from "node:fs/promises";
 import { join } from "node:path";
 import { promisify } from "node:util";
+import type { EngineReport, ScanResult } from "../findings.js";
 import type { ContainerRuntime } from "../runner/container.js";
 import { grokToolFailed, grokToolName } from "../runner/harness-grok.js";
-import { STAGES, type Counts, type Stage, type StageReport, type Step, type StepState, type Tokens } from "../runner/operator-progress.js";
+import { SESSION_FILE, STAGES, type Counts, type Detail, type Route, type SessionRecord, type Stage, type StageReport, type Step, type StepState, type Tokens } from "../runner/operator-progress.js";
 
 // The operator dashboard's details of one review (docs/app.md, "Operator dashboard"): its pipeline's stages and
 // steps, its containers' state from the container runtime, and a readable tail of what each harness writes
@@ -26,8 +27,12 @@ const BRIEF_CHARS = 160;
 const RUNTIME_TIMEOUT_MS = 4_000;
 
 export type EntryKind = "assistant" | "thinking" | "tool" | "result" | "subagent" | "status" | "text";
-/** `step` names the pipeline step (a phase) whose session wrote the entry: parallel sessions can share a container. */
-export interface Entry { kind: EntryKind; text: string; error?: boolean; subagent?: boolean; step?: string }
+/**
+ * `step` names the pipeline step (a phase) whose session wrote the entry: parallel sessions can share a container.
+ * `ref` is set when `text` is shortened (a long message, a tool call's arguments, a result's first line): the entry's
+ * whole text comes from `GET /api/reviews/<id>/entries/<container>/<ref>` (`fullEntry`).
+ */
+export interface Entry { kind: EntryKind; text: string; error?: boolean; subagent?: boolean; step?: string; ref?: string }
 export interface Transcript {
   format: "claude" | "codex" | "grok" | "antigravity" | "text";
   entries: Entry[];
@@ -47,6 +52,11 @@ export interface ContainerDetail {
   startedAt?: string;
   finishedAt?: string;
   output?: Transcript;
+  /** A harness container's route, from the steps it served. */
+  route?: Route;
+  /** The steps it served, and their stages: a support container (engine, egress proxy, code intelligence, project command) serves those of the steps or stage that started it. */
+  steps?: string[];
+  stages?: Stage[];
 }
 
 /** One stage of the review's pipeline, with its steps: the graph's columns and their nodes. */
@@ -60,6 +70,7 @@ export interface StageView {
   tokens?: Tokens;
   counts?: Counts;
   note?: string;
+  details?: Detail[];
   steps: Step[];
 }
 
@@ -137,6 +148,7 @@ export function pipeline(input: { plan: readonly Stage[]; stages: Partial<Record
       } : {}),
       ...(report.counts ? { counts: report.counts } : {}),
       ...(report.note ? { note: report.note } : {}),
+      ...(report.details ? { details: report.details } : {}),
       steps,
     };
     return input.finished ? ended(view) : view;
@@ -163,28 +175,62 @@ export function shortArgs(input: unknown): string {
   return json === "{}" ? "" : cut(json, BRIEF_CHARS);
 }
 
+/** A tool result's whole text. */
+const contentText = (content: unknown): string => (typeof content === "string" ? content
+  : Array.isArray(content) ? content.map((block) => str(record(block).text)).join("\n") : JSON.stringify(content ?? ""));
+/** A tool call's whole arguments. */
+const json = (input: unknown): string => (typeof input === "string" ? input : JSON.stringify(input ?? {}));
+
 /** A tool result in a line: its size and first line. */
 function summarize(content: unknown): string {
-  const text = typeof content === "string" ? content
-    : Array.isArray(content) ? content.map((block) => str(record(block).text)).join("\n") : JSON.stringify(content ?? "");
+  const text = contentText(content);
   const lines = text.split("\n").filter((line) => line.trim());
   if (!lines.length) return "(empty)";
   return `${lines.length} line${lines.length === 1 ? "" : "s"}: ${brief(lines[0]!)}`;
 }
 
+/** One line of a harness's output file, with where it starts: `<inode>.<byte offset>`, which a rotation keeps. */
+export interface TailLine { text: string; at?: string }
+
+/** A whole entry's text at most, in characters (`fullEntry`). */
+export const FULL_CHARS = 256 << 10;
+
 class Builder {
   readonly entries: Entry[] = [];
+  /** Each entry's source line and its place among that line's entries: its `ref`, and what `fullEntry` looks for. */
+  readonly origins = new Map<Entry, string>();
+  /** Each entry's whole length, when it is longer than shown. */
+  private readonly lengths = new Map<Entry, number>();
   started = 0;
   finished = 0;
   step = "";
-  add(kind: EntryKind, text: string, extra: Omit<Entry, "kind" | "text"> = {}): void {
-    if (text) this.entries.push({ kind, text: cut(text), ...extra, ...(this.step ? { step: this.step } : {}) });
+  at = "";
+  part = 0;
+  /** `full`: entries keep their whole text (up to `FULL_CHARS`), for `fullEntry`. */
+  constructor(readonly full = false) {}
+  private max(): number { return this.full ? FULL_CHARS : ENTRY_CHARS; }
+  /** `whole` is the entry's whole text where `text` shortens it (a tool's arguments, a result's first line). */
+  add(kind: EntryKind, text: string, extra: Omit<Entry, "kind" | "text"> = {}, whole = text): void {
+    if (!text) return;
+    const shown = this.full ? whole : text;
+    const entry: Entry = { kind, text: cut(shown, this.max()), ...extra, ...(this.step ? { step: this.step } : {}) };
+    this.entries.push(entry);
+    if (this.at) this.origins.set(entry, `${this.at}.${this.part++}`);
+    // a shortened form gets a ref when its whole says more than one short line could
+    if (!this.full && (text.length > ENTRY_CHARS || (whole !== text && (whole.length > BRIEF_CHARS || whole.trim().includes("\n"))))) this.lengths.set(entry, whole.length);
   }
   /** Streamed chunks (ACP) join the entry before them. */
   append(kind: EntryKind, text: string): void {
     const last = this.entries.at(-1);
-    if (last?.kind === kind && (last.step ?? "") === this.step) last.text = cut(last.text + text);
-    else this.add(kind, text);
+    if (last?.kind === kind && (last.step ?? "") === this.step) {
+      const length = (this.lengths.get(last) ?? last.text.length) + text.length;
+      last.text = cut(last.text + text, this.max());
+      if (!this.full && length > ENTRY_CHARS) this.lengths.set(last, length);
+    } else this.add(kind, text);
+  }
+  /** The entries, each shortened one with its `ref`. */
+  done(): Entry[] {
+    return this.entries.map((entry) => (this.lengths.has(entry) && this.origins.has(entry) ? { ...entry, ref: this.origins.get(entry)! } : entry));
   }
 }
 
@@ -206,8 +252,8 @@ const claudeLine: Parser = (out, event, subagents) => {
         subagents.add(str(block.id));
         out.started++;
         const input = record(block.input);
-        out.add("subagent", `started ${str(input.subagent_type) || "subagent"}: ${brief(str(input.description) || str(input.prompt))}`, subagent);
-      } else if (block.type === "tool_use") out.add("tool", `${str(block.name)}(${shortArgs(block.input)})`, subagent);
+        out.add("subagent", `started ${str(input.subagent_type) || "subagent"}: ${brief(str(input.description) || str(input.prompt))}`, subagent, `started ${str(input.subagent_type) || "subagent"}: ${json(block.input)}`);
+      } else if (block.type === "tool_use") out.add("tool", `${str(block.name)}(${shortArgs(block.input)})`, subagent, `${str(block.name)}(${json(block.input)})`);
     }
   } else if (event.type === "user") {
     for (const block of blocks(message.content)) {
@@ -216,7 +262,7 @@ const claudeLine: Parser = (out, event, subagents) => {
       if (subagents.delete(str(block.tool_use_id))) {
         out.finished++;
         out.add("subagent", `finished${error.error ? " with an error" : ""}`, { ...subagent, ...error });
-      } else out.add("result", summarize(block.content), { ...subagent, ...error });
+      } else out.add("result", summarize(block.content), { ...subagent, ...error }, contentText(block.content));
     }
   } else if (event.type === "result") {
     const failed = event.is_error === true || event.subtype !== "success";
@@ -240,18 +286,18 @@ const codexLine: Parser = (out, event) => {
   else if (item.type === "agent_message") { if (done) out.add("assistant", str(item.text)); }
   else if (item.type === "reasoning") { if (done) out.add("thinking", str(item.text)); }
   else if (item.type === "command_execution") {
-    if (!done) out.add("tool", `shell(${brief(str(item.command))})`);
-    else out.add("result", `exit ${String(item.exit_code ?? "?")} · ${summarize(item.aggregated_output)}`, item.status === "failed" ? { error: true } : {});
+    if (!done) out.add("tool", `shell(${brief(str(item.command))})`, {}, `shell(${str(item.command)})`);
+    else out.add("result", `exit ${String(item.exit_code ?? "?")} · ${summarize(item.aggregated_output)}`, item.status === "failed" ? { error: true } : {}, contentText(item.aggregated_output));
   } else if (item.type === "mcp_tool_call") {
-    if (!done) out.add("tool", `${str(item.server)}.${str(item.tool)}(${shortArgs(item.arguments)})`);
-    else if (item.error) out.add("result", `error: ${brief(str(record(item.error).message) || JSON.stringify(item.error))}`, { error: true });
-    else out.add("result", summarize(record(item.result).content));
+    if (!done) out.add("tool", `${str(item.server)}.${str(item.tool)}(${shortArgs(item.arguments)})`, {}, `${str(item.server)}.${str(item.tool)}(${json(item.arguments)})`);
+    else if (item.error) out.add("result", `error: ${brief(str(record(item.error).message) || JSON.stringify(item.error))}`, { error: true }, `error: ${str(record(item.error).message) || JSON.stringify(item.error)}`);
+    else out.add("result", summarize(record(item.result).content), {}, contentText(record(item.result).content));
   } else if (item.type === "web_search") { if (!done) out.add("tool", `web_search(${brief(str(item.query))})`); }
   else if (item.type === "file_change") { if (done) out.add("tool", `file_change(${blocks(item.changes).map((change) => str(change.path)).join(", ")})`); }
   else if (item.type === "collab_tool_call") {
     // spawn_agent starts a subagent and close_agent ends it; wait and send_input talk to a running one
     const failed = item.status === "failed" || Boolean(item.error);
-    if (item.tool === "spawn_agent" && done && !failed) { out.started++; out.add("subagent", `started: ${brief(str(item.prompt))}`); }
+    if (item.tool === "spawn_agent" && done && !failed) { out.started++; out.add("subagent", `started: ${brief(str(item.prompt))}`, {}, `started: ${str(item.prompt)}`); }
     else if (item.tool === "close_agent" && done && !failed) { out.finished++; out.add("subagent", "finished"); }
     else if (done && failed) out.add("result", `${str(item.tool)} failed`, { error: true });
     else if (!done) out.add("tool", `${str(item.tool)}()`);
@@ -270,7 +316,8 @@ const grokLine: Parser = (out, event) => {
       const body = record(call[key]);
       let use: Json = {};
       try { use = body.name === "use_tool" ? record(JSON.parse(str(body.arguments))) : {}; } catch { /* its own name */ }
-      out.add("tool", `${grokToolName(call)}(${shortArgs(use.tool_name ? use.tool_input : key === "function" ? body.arguments : body.args)})`);
+      const args = use.tool_name ? use.tool_input : key === "function" ? body.arguments : body.args;
+      out.add("tool", `${grokToolName(call)}(${shortArgs(args)})`, {}, `${grokToolName(call)}(${json(args)})`);
     } else if (event.subtype === "completed") {
       if (grokToolFailed(call)) out.add("result", `${grokToolName(call)} failed`, { error: true });
       else out.add("result", `${grokToolName(call)} done`);
@@ -289,7 +336,7 @@ const acpLine: Parser = (out, message) => {
     if (kind === "agent_message_chunk") out.append("assistant", str(record(update.content).text));
     else if (kind === "agent_thought_chunk") out.append("thinking", str(record(update.content).text));
     else if (kind === "plan") out.add("status", `plan: ${Array.isArray(update.entries) ? update.entries.length : 0} steps`);
-    if (kind === "tool_call") out.add("tool", `${str(update.title) || str(update.kind) || "tool"}(${shortArgs(update.rawInput)})`);
+    if (kind === "tool_call") out.add("tool", `${str(update.title) || str(update.kind) || "tool"}(${shortArgs(update.rawInput)})`, {}, `${str(update.title) || str(update.kind) || "tool"}(${json(update.rawInput)})`);
     // either form can carry the call's end, as src/runner/harness-acp.ts reads it
     if ((kind === "tool_call" || kind === "tool_call_update") && (update.status === "completed" || update.status === "failed")) {
       out.add("result", update.status, update.status === "failed" ? { error: true } : {});
@@ -301,17 +348,14 @@ const acpLine: Parser = (out, message) => {
 
 const PARSERS: Record<Exclude<Transcript["format"], "text">, Parser> = { claude: claudeLine, codex: codexLine, grok: grokLine, antigravity: acpLine };
 
-/**
- * A readable transcript of a harness's output lines: messages, tool calls with short arguments, results in a line,
- * subagent starts and ends. A line that is not one of the harness's events (its stderr, a JSON log line) stays text.
- * The answer is bounded: at most `TAIL_LINES` entries and `TAIL_BYTES` of JSON, the oldest going first.
- */
-/** `tagged` lines are the runner's copy, `<phase>\t<line>`; the runtime's logs are not. */
-export function transcript(harness: string | undefined, lines: readonly string[], tagged = false): Transcript {
-  const out = new Builder();
+/** Parses output lines into a builder: `tagged` lines are the runner's copy, `<phase>\t<line>`; the runtime's logs are not. */
+function parseLines(harness: string | undefined, lines: readonly (string | TailLine)[], tagged: boolean, out: Builder): Parser | undefined {
   const parse = harness && harness in PARSERS ? PARSERS[harness as keyof typeof PARSERS] : undefined;
   const subagents = new Set<string>();
-  for (const raw of lines) {
+  for (const item of lines) {
+    const raw = typeof item === "string" ? item : item.text;
+    out.at = typeof item === "string" ? "" : item.at ?? "";
+    out.part = 0;
     const tab = tagged ? raw.indexOf("\t") : -1;
     out.step = tab < 0 ? "" : raw.slice(0, Math.min(tab, BRIEF_CHARS));
     const line = tab < 0 ? raw : raw.slice(tab + 1);
@@ -320,7 +364,19 @@ export function transcript(harness: string | undefined, lines: readonly string[]
     try { event = parse && line.startsWith("{") ? JSON.parse(line) : undefined; } catch { /* plain text */ }
     if (!(event && typeof event === "object" && !Array.isArray(event) && parse!(out, event as Json, subagents))) out.add("text", line);
   }
-  const entries = out.entries.slice(-TAIL_LINES);
+  return parse;
+}
+
+/**
+ * A readable transcript of a harness's output lines: messages, tool calls with short arguments, results in a line,
+ * subagent starts and ends. A line that is not one of the harness's events (its stderr, a JSON log line) stays text.
+ * An entry shortened here carries a `ref` to its whole text when its line says where it starts (`TailLine.at`). The
+ * answer is bounded: at most `TAIL_LINES` entries and `TAIL_BYTES` of JSON, the oldest going first.
+ */
+export function transcript(harness: string | undefined, lines: readonly (string | TailLine)[], tagged = false): Transcript {
+  const out = new Builder();
+  const parse = parseLines(harness, lines, tagged, out);
+  const entries = out.done().slice(-TAIL_LINES);
   let bytes = entries.reduce((sum, entry) => sum + Buffer.byteLength(JSON.stringify(entry)) + 1, 0);
   while (bytes > TAIL_BYTES) bytes -= Buffer.byteLength(JSON.stringify(entries.shift()!)) + 1;
   return {
@@ -330,9 +386,12 @@ export function transcript(harness: string | undefined, lines: readonly string[]
   };
 }
 
-/** The last `TAIL_LINES` whole lines of `path` and the file it rotated to (`<path>.1`), from at most `READ_BYTES`. */
-export async function readTail(path: string): Promise<string[] | undefined> {
-  const parts: string[] = [];
+/**
+ * The last `TAIL_LINES` whole lines of `path` and the file it rotated to (`<path>.1`), from at most `READ_BYTES`, each
+ * with where it starts (`TailLine.at`).
+ */
+export async function readTail(path: string): Promise<TailLine[] | undefined> {
+  const parts: Array<{ ino: number; start: number; buffer: Buffer }> = [];
   const inodes = new Set<number>();
   let left = READ_BYTES;
   let cutLine = false;
@@ -355,9 +414,8 @@ export async function readTail(path: string): Promise<string[] | undefined> {
       // one byte more than kept: whether the read begins at a line's start
       const buffer = Buffer.alloc(whole ? length : length + 1);
       await handle.read(buffer, 0, buffer.length, whole ? 0 : start - 1);
-      const text = buffer.toString("utf8");
-      parts.unshift(whole ? text : text.slice(1));
-      cutLine = !whole && !text.startsWith("\n");
+      parts.unshift({ ino, start, buffer: whole ? buffer : buffer.subarray(1) });
+      cutLine = !whole && buffer[0] !== 0x0a;
       left -= length;
     } finally {
       await handle.close();
@@ -365,11 +423,89 @@ export async function readTail(path: string): Promise<string[] | undefined> {
     if (!whole) break;
   }
   if (!inodes.size) return undefined;
-  const lines = parts.join("").split("\n");
+  const lines: TailLine[] = [];
+  for (const { ino, start, buffer } of parts) {
+    let from = 0;
+    while (from <= buffer.length) {
+      const end = buffer.indexOf(0x0a, from);
+      const stop = end < 0 ? buffer.length : end;
+      lines.push({ text: buffer.subarray(from, stop).toString("utf8"), at: `${ino}.${start + from}` });
+      from = stop + 1;
+    }
+    // the file's last newline leaves an empty line after it
+    if (lines.at(-1)?.text === "") lines.pop();
+  }
   // a read that began inside a line drops that line's end
   if (cutLine) lines.shift();
-  if (lines.at(-1) === "") lines.pop();
   return lines.slice(-TAIL_LINES);
+}
+
+/** A whole entry's ref: `<inode>.<byte offset of its line>.<its place among that line's entries>`. */
+export const ENTRY_REF = /^(\d{1,20})\.(\d{1,15})\.(\d{1,4})$/;
+/** How much of a file `fullEntry` reads from the entry's line on: the line itself, and the chunks an ACP message joins. */
+const FULL_READ_BYTES = 4 << 20;
+
+/**
+ * The whole text of the entry `ref` names in the output file `path` or the file it rotated to, read again from its
+ * line on and bounded at `FULL_CHARS`; undefined when neither file holds that line any more (the review's output moved
+ * to the history, or rotated out).
+ */
+export async function fullEntry(path: string, harness: string | undefined, ref: string): Promise<string | undefined> {
+  const match = ENTRY_REF.exec(ref);
+  if (!match) return undefined;
+  const [, ino, offset] = match as unknown as [string, string, string];
+  for (const file of [path, `${path}.1`]) {
+    const handle = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK).catch(() => undefined);
+    if (!handle) continue;
+    try {
+      const stats = await handle.stat({ bigint: true });
+      if (!stats.isFile() || String(stats.ino) !== ino) continue;
+      const start = Number(offset);
+      if (start >= Number(stats.size)) return undefined;
+      const buffer = Buffer.alloc(Math.min(FULL_READ_BYTES, Number(stats.size) - start + 1));
+      // the byte before: the entry's line must start where the ref says
+      const read = (await handle.read(buffer, 0, start === 0 ? buffer.length - 1 : buffer.length, start === 0 ? 0 : start - 1)).bytesRead;
+      const text = start === 0 ? buffer.subarray(0, read) : buffer.subarray(1, read);
+      if (start > 0 && buffer[0] !== 0x0a) return undefined;
+      const lines: TailLine[] = [];
+      let from = 0;
+      while (from < text.length) {
+        const end = text.indexOf(0x0a, from);
+        // the read's last line may be cut: only whole lines, but always the entry's own
+        if (end < 0 && from > 0) break;
+        const stop = end < 0 ? text.length : end;
+        lines.push({ text: text.subarray(from, stop).toString("utf8"), at: `${ino}.${start + from}` });
+        from = stop + 1;
+      }
+      const out = new Builder(true);
+      parseLines(harness, lines, true, out);
+      for (const [entry, origin] of out.origins) if (origin === ref) return entry.text;
+      return undefined;
+    } finally {
+      await handle.close();
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Each container with the steps it served and their stages, and a harness's route from them: an egress proxy serves
+ * what its container serves, an engine the static analysis.
+ */
+export function linkContainers<T extends { name: string }>(containers: T[], stages: readonly StageView[]): Array<T & Pick<ContainerDetail, "route" | "steps" | "stages">> {
+  const steps = stages.flatMap((stage) => stage.steps);
+  return containers.map((container) => {
+    const base = container.name.endsWith("-egress") ? container.name.slice(0, -"-egress".length) : container.name;
+    const mine = steps.filter((step) => step.containers?.includes(container.name) || step.containers?.includes(base));
+    const route = role(container.name) === "harness" ? mine.findLast((step) => step.route)?.route : undefined;
+    const served = mine.length ? [...new Set(mine.map((step) => step.stage))] : base.startsWith("leveret-engine-") ? ["analysis" as const] : [];
+    return {
+      ...container,
+      ...(route ? { route } : {}),
+      ...(mine.length ? { steps: mine.map((step) => step.id) } : {}),
+      ...(served.length ? { stages: STAGES.filter((stage) => served.includes(stage)) } : {}),
+    };
+  });
 }
 
 const run = promisify(execFile);
@@ -446,6 +582,34 @@ function outputFile(files: readonly string[], name: string): { file: string; har
   return undefined;
 }
 
+/** The whole text of entry `ref` in container `name`'s output under `outputDir`: undefined when it is not there. */
+export async function containerEntry(outputDir: string, name: string, ref: string): Promise<string | undefined> {
+  if (!NAME.test(name) || !ENTRY_REF.test(ref)) return undefined;
+  const output = outputFile(await readdir(outputDir).catch(() => [] as string[]), name);
+  return output ? fullEntry(join(outputDir, output.file), output.harness, ref) : undefined;
+}
+
+/** A step's sessions as the runner recorded them under `outputDir` (`SessionRecord`), by attempt; undefined when none was kept. */
+export async function stepSessions(outputDir: string, step: string): Promise<SessionRecord[] | undefined> {
+  const prefix = `session.${encodeURIComponent(step)}.`;
+  const files = (await readdir(outputDir).catch(() => [] as string[])).filter((file) => file.startsWith(prefix) && SESSION_FILE.test(file) && /^\d+\.json$/.test(file.slice(prefix.length)));
+  const sessions: SessionRecord[] = [];
+  for (const file of files) {
+    const handle = await open(join(outputDir, file), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK).catch(() => undefined);
+    if (!handle) continue;
+    try {
+      if (!(await handle.stat()).isFile()) continue;
+      const record = JSON.parse(await handle.readFile("utf8")) as SessionRecord;
+      if (record && typeof record === "object" && record.step === step) sessions.push(record);
+    } catch {
+      // one being written, or damaged: the others still show
+    } finally {
+      await handle.close();
+    }
+  }
+  return sessions.length ? sessions.sort((a, b) => a.attempt - b.attempt) : undefined;
+}
+
 /**
  * The details of a review's containers: `names` as the App recorded them, `outputDir` the runner's output folder
  * (`OPERATOR_OUTPUT_DIR`) while it exists.
@@ -466,4 +630,37 @@ export async function describeContainers(runtime: ContainerRuntime | undefined, 
       ...(lines?.length ? { output: transcript(output?.harness, lines, output !== undefined) } : {}),
     };
   }));
+}
+
+/** Where an engine's status puts its step: it ran, failed, or did not run. */
+const ENGINE_STATE: Record<EngineReport["status"], Step["state"]> = { findings: "done", clean: "done", filtered: "done", "not-applicable": "skipped", missing: "skipped", error: "failed" };
+
+/**
+ * The static analysis as the dashboard shows it: one step per engine (what it scanned, found and kept, how long it
+ * took, why it did not run), and the stage's details: the engines, what the filters dropped, and the caveat cards the
+ * host's rules chose. Engine details are the host's own text, never a finding's.
+ */
+export function analysisView(scan: ScanResult, cached: boolean, cards: readonly string[]): { steps: Array<Pick<Step, "id" | "stage" | "label" | "state" | "durationMs" | "counts" | "note">>; details: Detail[] } {
+  const files = (report: EngineReport): string => (report.selectedFiles?.length ? `${report.selectedFiles.length} file${report.selectedFiles.length === 1 ? "" : "s"}` : "");
+  const note = (report: EngineReport): string => [cached ? "cached" : "", report.status, files(report), report.detail ?? ""].filter(Boolean).join(" · ").slice(0, 300);
+  /** Findings in, as the engine reported them; out, those the filters kept. */
+  const counts = (report: EngineReport): Counts => ({ ...(report.found !== undefined ? { in: report.found } : {}), ...(report.kept !== undefined ? { out: report.kept } : {}) });
+  const steps = scan.engines.map((report) => ({
+    id: `engine-${report.engine}`, stage: "analysis" as const, label: report.engine, state: ENGINE_STATE[report.status],
+    ...(report.durationMs !== undefined ? { durationMs: report.durationMs } : {}), counts: counts(report), note: note(report),
+  }));
+  const filters = [
+    ...(scan.preExisting ? [{ name: "already at the base", counts: { out: scan.preExisting } }] : []),
+    ...scan.suppressed.map((item) => ({ name: `suppressed: ${item.rule}`, counts: { out: item.count }, note: item.reason })),
+    ...(scan.reminders.length ? [{ name: "reminders near the change", state: "kept" as const, counts: { out: scan.reminders.length } }] : []),
+    ...scan.baseErrors.map((report) => ({ name: `base pass: ${report.engine}`, state: "failed" as const, note: note(report) })),
+  ];
+  return {
+    steps,
+    details: [
+      { title: "Engines", items: scan.engines.map((report) => ({ name: report.engine, state: report.status === "error" ? "failed" as const : ENGINE_STATE[report.status] === "skipped" ? "skipped" as const : "done" as const, note: note(report), ...(report.durationMs !== undefined ? { durationMs: report.durationMs } : {}), counts: counts(report) })) },
+      ...(filters.length ? [{ title: "Filters", items: filters }] : []),
+      ...(cards.length ? [{ title: "Caveat cards chosen", items: cards.map((id) => ({ name: id, state: "chosen" as const })) }] : []),
+    ],
+  };
 }

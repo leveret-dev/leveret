@@ -28,8 +28,20 @@ export function operatorScript(): string {
   let detailsTimer;
   let currentDetails = null;
   let selectedNodeKey = "";
+  let focusedContainerName = "";
+  let inspectorOpenerKey = "";
+  let pendingScrollToSelected = false;
   let detailsAutoScrolled = false;
   let themeMode = "auto";
+  // Per-review caches and UI expansion state: cleared in resetDetailsState() when leaving a review or signing out.
+  let entryCache = new Map();
+  let expandedEntries = new Set();
+  let sessionCache = new Map();
+  let openInputsSteps = new Set();
+  let openOutputSteps = new Set();
+  let closedOutputSteps = new Set();
+  let rawOutputKeys = new Set();
+  let openStageContainers = new Set();
 
   const isActive = (run) => run && (run.status === "running" || run.status === "cancelling");
   const repoPath = (repo) => String(repo ?? "").split("/").map(encodeURIComponent).join("/");
@@ -76,7 +88,18 @@ export function operatorScript(): string {
     openReviewId = "";
     currentDetails = null;
     selectedNodeKey = "";
+    focusedContainerName = "";
+    inspectorOpenerKey = "";
+    pendingScrollToSelected = false;
     detailsAutoScrolled = false;
+    entryCache = new Map();
+    expandedEntries = new Set();
+    sessionCache = new Map();
+    openInputsSteps = new Set();
+    openOutputSteps = new Set();
+    closedOutputSteps = new Set();
+    rawOutputKeys = new Set();
+    openStageContainers = new Set();
   }
 
   function signedIn() {
@@ -146,6 +169,65 @@ export function operatorScript(): string {
     return hours > 0 ? hours + "h " + minutes + "m" : minutes + "m " + (total % 60) + "s";
   }
 
+  function formatDetailDuration(ms) {
+    if (ms === undefined || ms === null || !Number.isFinite(Number(ms))) return "";
+    const n = Math.max(0, Number(ms));
+    if (n < 1000) return Math.round(n) + "ms";
+    if (n < 60_000) return (n / 1000).toFixed(1).replace(/\.0$/, "") + "s";
+    return formatDuration(n);
+  }
+
+  function formatRoute(route) {
+    if (!route || !route.harness) return "";
+    const parts = [String(route.harness), route.model ? String(route.model) : "default model"];
+    if (route.effort && route.effectiveEffort && route.effectiveEffort !== route.effort) {
+      parts.push(String(route.effort) + " → " + String(route.effectiveEffort));
+    } else if (route.effectiveEffort || route.effort) {
+      parts.push(String(route.effectiveEffort || route.effort));
+    }
+    return parts.join(" · ");
+  }
+
+  function tryPrettyJson(text) {
+    const trimmed = String(text ?? "").trim();
+    if (!trimmed || (trimmed[0] !== "{" && trimmed[0] !== "[")) return null;
+    try {
+      const parsed = JSON.parse(trimmed);
+      if (parsed && typeof parsed === "object") return JSON.stringify(parsed, null, 2);
+    } catch {
+      // plain text
+    }
+    return null;
+  }
+
+  function formatEntryText(text, kind) {
+    const raw = String(text ?? "");
+    const direct = tryPrettyJson(raw);
+    if (direct !== null) return { text: direct, isJson: true };
+    if (kind === "tool") {
+      const trimmed = raw.trim();
+      const openIdx = trimmed.indexOf("(");
+      if (openIdx > 0 && trimmed.endsWith(")")) {
+        const fnName = trimmed.slice(0, openIdx);
+        const inner = trimmed.slice(openIdx + 1, -1);
+        if (fnName && !/\s/.test(fnName)) {
+          const prettyInner = tryPrettyJson(inner);
+          if (prettyInner !== null) return { text: fnName + "(" + prettyInner + ")", isJson: true };
+        }
+      }
+    }
+    return { text: raw, isJson: false };
+  }
+
+  function formatJsonValue(value) {
+    if (typeof value === "string") return tryPrettyJson(value) ?? value;
+    try {
+      return JSON.stringify(value, null, 2) ?? "null";
+    } catch {
+      return String(value ?? "");
+    }
+  }
+
   function formatNumber(n) {
     const num = Number(n);
     if (!Number.isFinite(num)) return "0";
@@ -213,11 +295,11 @@ export function operatorScript(): string {
     return el;
   }
 
-  function makeStatusBadge(status) {
+  function makeStatusBadge(status, labelOverride) {
     const badge = makeEl("span", "badge state");
-    badge.dataset.status = String(status ?? "");
+    badge.dataset.status = String(status ?? "").toLowerCase();
     if (status === "running") badge.append(makeEl("span", "pulse"));
-    badge.append(document.createTextNode(String(status ?? "unknown")));
+    badge.append(document.createTextNode(String(labelOverride ?? status ?? "unknown")));
     return badge;
   }
 
@@ -601,8 +683,242 @@ export function operatorScript(): string {
     else td.append(value);
   }
 
+  function entryKey(containerName, ref) {
+    return String(containerName ?? "") + "\0" + String(ref ?? "");
+  }
+
+  function containersForStep(details, step) {
+    const all = Array.isArray(details.containers) ? details.containers : [];
+    const byName = new Map(all.map((c) => [c.name, c]));
+    const list = [];
+    const seen = new Set();
+    for (const name of Array.isArray(step.containers) ? step.containers : []) {
+      if (seen.has(name)) continue;
+      seen.add(name);
+      list.push({ name, container: byName.get(name) || null });
+    }
+    for (const c of all) {
+      if (seen.has(c.name)) continue;
+      if (Array.isArray(c.steps) && c.steps.includes(step.id)) {
+        seen.add(c.name);
+        list.push({ name: c.name, container: c });
+      }
+    }
+    return list;
+  }
+
+  function containersForStage(details, stage) {
+    const all = Array.isArray(details.containers) ? details.containers : [];
+    const byName = new Map(all.map((c) => [c.name, c]));
+    const list = [];
+    const seen = new Set();
+    const steps = Array.isArray(stage.steps) ? stage.steps : [];
+    for (const c of all) {
+      if (Array.isArray(c.stages) && c.stages.includes(stage.id)) {
+        seen.add(c.name);
+        list.push({ name: c.name, container: c });
+      }
+    }
+    for (const step of steps) {
+      for (const item of containersForStep(details, step)) {
+        if (seen.has(item.name)) continue;
+        seen.add(item.name);
+        list.push(item);
+      }
+    }
+    return list;
+  }
+
+  function linkedContainerNames(details, key) {
+    const linked = new Set();
+    const sel = findSelection(details, key);
+    if (!sel) return linked;
+    if (sel.type === "step") {
+      for (const item of containersForStep(details, sel.step)) linked.add(item.name);
+    } else if (sel.type === "stage") {
+      for (const item of containersForStage(details, sel.stage)) linked.add(item.name);
+    } else if (sel.type === "container") {
+      linked.add(sel.container.name);
+    }
+    return linked;
+  }
+
+  function resolveContainerTarget(details, containerName) {
+    const stages = Array.isArray(details.stages) ? details.stages : [];
+    const containers = Array.isArray(details.containers) ? details.containers : [];
+    const container = containers.find((c) => c.name === containerName);
+
+    const stepMap = new Map();
+    for (const stage of stages) {
+      for (const step of Array.isArray(stage.steps) ? stage.steps : []) {
+        stepMap.set(step.id, { step, stage });
+      }
+    }
+
+    const candidateSteps = [];
+    const seenSteps = new Set();
+    const addStepId = (id) => {
+      if (seenSteps.has(id)) return;
+      const found = stepMap.get(id);
+      if (found) {
+        seenSteps.add(id);
+        candidateSteps.push(found);
+      }
+    };
+    if (container && Array.isArray(container.steps)) {
+      for (const id of container.steps) addStepId(id);
+    }
+    for (const stage of stages) {
+      for (const step of Array.isArray(stage.steps) ? stage.steps : []) {
+        if (Array.isArray(step.containers) && step.containers.includes(containerName)) addStepId(step.id);
+      }
+    }
+    if (candidateSteps.length) {
+      const primary = candidateSteps.find((item) => !item.step.parent) || candidateSteps[0];
+      return "step:" + String(primary.step.id);
+    }
+
+    if (container && Array.isArray(container.stages)) {
+      for (const stageId of container.stages) {
+        if (stages.some((s) => s.id === stageId)) return "stage:" + String(stageId);
+      }
+    }
+    return "container:" + String(containerName);
+  }
+
   function selectNode(key) {
     selectedNodeKey = key;
+    focusedContainerName = "";
+    inspectorOpenerKey = key;
+    pendingScrollToSelected = false;
+    if (currentDetails) renderDetails(currentDetails);
+  }
+
+  function selectContainer(name) {
+    if (!currentDetails) return;
+    selectedNodeKey = resolveContainerTarget(currentDetails, name);
+    focusedContainerName = name;
+    inspectorOpenerKey = "container:" + String(name);
+    pendingScrollToSelected = true;
+    renderDetails(currentDetails);
+  }
+
+  async function fetchFullEntry(containerName, ref) {
+    const reviewId = openReviewId;
+    const generation = detailsGeneration;
+    if (!reviewId || !containerName || !ref) return;
+    const key = entryKey(containerName, ref);
+    entryCache.set(key, { status: "loading" });
+    if (currentDetails) renderDetails(currentDetails);
+    try {
+      const sig = timeoutSignal(15000);
+      const path = "/api/reviews/" + encodeURIComponent(reviewId)
+        + "/entries/" + encodeURIComponent(String(containerName))
+        + "/" + encodeURIComponent(String(ref));
+      const body = await (await api(path, sig ? { signal: sig } : {})).json();
+      if (generation !== detailsGeneration || openReviewId !== reviewId) return;
+      entryCache.set(key, { status: "loaded", text: String(body.text ?? "") });
+    } catch (error) {
+      if (generation !== detailsGeneration || openReviewId !== reviewId) return;
+      const message = error.status === 404
+        ? "Full output is no longer available (the review finished or the log rotated). Reload the review to refresh."
+        : (error.message || "Failed to load full entry.");
+      entryCache.set(key, { status: "error", error: message });
+    }
+    if (currentDetails) renderDetails(currentDetails);
+  }
+
+  function toggleEntryExpand(containerName, ref) {
+    const key = entryKey(containerName, ref);
+    if (expandedEntries.has(key)) {
+      expandedEntries.delete(key);
+      if (currentDetails) renderDetails(currentDetails);
+      return;
+    }
+    expandedEntries.add(key);
+    const cached = entryCache.get(key);
+    if (!cached || cached.status === "error") {
+      void fetchFullEntry(containerName, ref);
+    } else if (currentDetails) {
+      renderDetails(currentDetails);
+    }
+  }
+
+  async function ensureStepSessions(step, silent) {
+    const reviewId = openReviewId;
+    const generation = detailsGeneration;
+    const stepId = String(step.id);
+    if (!reviewId || !stepId) return;
+    const existing = sessionCache.get(stepId);
+    const wantedCount = Number(step.sessions) || 0;
+    if (existing && existing.status === "loading") return;
+    if (existing && existing.status === "loaded" && existing.fetchedState === step.state && existing.fetchedCount === wantedCount) return;
+
+    sessionCache.set(stepId, {
+      status: "loading",
+      sessions: existing && existing.sessions ? existing.sessions : undefined,
+      fetchedState: step.state,
+      fetchedCount: wantedCount,
+    });
+    if (!silent && currentDetails) renderDetails(currentDetails);
+    try {
+      const sig = timeoutSignal(15000);
+      const path = "/api/reviews/" + encodeURIComponent(reviewId) + "/sessions/" + encodeURIComponent(stepId);
+      const body = await (await api(path, sig ? { signal: sig } : {})).json();
+      if (generation !== detailsGeneration || openReviewId !== reviewId) return;
+      sessionCache.set(stepId, {
+        status: "loaded",
+        sessions: Array.isArray(body.sessions) ? body.sessions : [],
+        notKept: false,
+        fetchedState: step.state,
+        fetchedCount: wantedCount,
+      });
+    } catch (error) {
+      if (generation !== detailsGeneration || openReviewId !== reviewId) return;
+      if (error.status === 404) {
+        sessionCache.set(stepId, {
+          status: "loaded",
+          sessions: [],
+          notKept: true,
+          fetchedState: step.state,
+          fetchedCount: wantedCount,
+        });
+      } else {
+        sessionCache.set(stepId, {
+          status: "error",
+          error: error.message || "Failed to load session data.",
+          fetchedState: step.state,
+          fetchedCount: wantedCount,
+        });
+      }
+    }
+    if (currentDetails) renderDetails(currentDetails);
+  }
+
+  function toggleStepInputs(step) {
+    const stepId = String(step.id);
+    if (openInputsSteps.has(stepId)) {
+      openInputsSteps.delete(stepId);
+      if (currentDetails) renderDetails(currentDetails);
+      return;
+    }
+    openInputsSteps.add(stepId);
+    if (!closedOutputSteps.has(stepId)) openOutputSteps.add(stepId);
+    void ensureStepSessions(step, false);
+    if (currentDetails) renderDetails(currentDetails);
+  }
+
+  function toggleStepOutput(step) {
+    const stepId = String(step.id);
+    if (openOutputSteps.has(stepId)) {
+      openOutputSteps.delete(stepId);
+      closedOutputSteps.add(stepId);
+      if (currentDetails) renderDetails(currentDetails);
+      return;
+    }
+    openOutputSteps.add(stepId);
+    closedOutputSteps.delete(stepId);
+    void ensureStepSessions(step, false);
     if (currentDetails) renderDetails(currentDetails);
   }
 
@@ -627,6 +943,11 @@ export function operatorScript(): string {
     }
     btn.append(top);
 
+    const routeText = formatRoute(step.route);
+    if (routeText) {
+      btn.append(makeEl("div", "graph-node-route", routeText));
+    }
+
     const countsText = formatCounts(step.counts);
     const tokensText = formatTokensCompact(step.tokens);
     if (countsText || tokensText) {
@@ -649,11 +970,17 @@ export function operatorScript(): string {
       sub.dataset.focus = childKey;
       sub.setAttribute("aria-pressed", selectedNodeKey === childKey ? "true" : "false");
       sub.addEventListener("click", () => selectNode(childKey));
+      const subTop = makeEl("div", "graph-subnode-top");
       const left = makeEl("span", "graph-subnode-left");
       left.append(makeStateDot(child.state), document.createTextNode(String(child.label ?? child.id)));
-      sub.append(left);
+      subTop.append(left);
       if (child.durationMs !== undefined) {
-        sub.append(makeEl("span", "num", formatDuration(child.durationMs)));
+        subTop.append(makeEl("span", "num", formatDuration(child.durationMs)));
+      }
+      sub.append(subTop);
+      const childRoute = formatRoute(child.route);
+      if (childRoute) {
+        sub.append(makeEl("div", "graph-subnode-route", childRoute));
       }
       group.append(sub);
     }
@@ -686,6 +1013,7 @@ export function operatorScript(): string {
     }
 
     let autoFocusCol = null;
+    let selectedCol = null;
 
     for (let i = 0; i < stages.length; i++) {
       const stage = stages[i];
@@ -706,6 +1034,7 @@ export function operatorScript(): string {
       col.dataset.stageId = String(stage.id ?? "");
       col.dataset.state = String(stage.state ?? "pending");
       if (!autoFocusCol && (stage.state === "running" || stage.state === "failed")) autoFocusCol = col;
+      if (selectedNodeKey === stageKey || steps.some((s) => "step:" + String(s.id) === selectedNodeKey)) selectedCol = col;
 
       if (isSingle) {
         const btn = makeEl("button", "stage-single-btn");
@@ -779,7 +1108,14 @@ export function operatorScript(): string {
       graph.append(col);
     }
 
-    if (!detailsAutoScrolled) {
+    if (pendingScrollToSelected && selectedCol) {
+      pendingScrollToSelected = false;
+      if (scrollEl && Number(scrollEl.clientWidth) > 0 && selectedCol.offsetLeft !== undefined) {
+        const target = Number(selectedCol.offsetLeft) - Math.max(0, (Number(scrollEl.clientWidth) - Number(selectedCol.offsetWidth || 0)) / 2);
+        scrollEl.scrollLeft = Math.max(0, Math.round(target));
+      }
+      selectedCol.scrollIntoView?.({ behavior: "smooth", block: "nearest", inline: "center" });
+    } else if (!detailsAutoScrolled) {
       detailsAutoScrolled = true;
       if (autoFocusCol && scrollEl && Number(scrollEl.clientWidth) > 0) {
         const target = Number(autoFocusCol.offsetLeft) - Math.max(0, (Number(scrollEl.clientWidth) - Number(autoFocusCol.offsetWidth)) / 2);
@@ -790,6 +1126,14 @@ export function operatorScript(): string {
     }
     updatePipelineScrollCues();
   }
+
+  const CONTAINER_ROLES = [
+    { role: "harness", label: "Harness" },
+    { role: "egress proxy", label: "Egress proxy" },
+    { role: "engine", label: "Engine" },
+    { role: "code intelligence", label: "Code intelligence" },
+    { role: "project command", label: "Project command" },
+  ];
 
   function renderContainersStrip(details) {
     const wrap = byId("details-containers");
@@ -807,26 +1151,64 @@ export function operatorScript(): string {
       return;
     }
 
-    const list = makeEl("div", "container-pill-list");
+    const linked = linkedContainerNames(details, selectedNodeKey);
+    const byRole = new Map();
     for (const c of containers) {
-      const key = "container:" + String(c.name);
-      const pill = makeEl("button", "container-pill" + (selectedNodeKey === key ? " is-selected" : ""));
-      pill.type = "button";
-      pill.dataset.nodeId = key;
-      pill.dataset.focus = key;
-      pill.setAttribute("aria-pressed", selectedNodeKey === key ? "true" : "false");
-      pill.addEventListener("click", () => selectNode(key));
-      const dotState = c.state === "running" ? "running"
-        : c.state === "dead" || (c.state === "exited" && c.exitCode !== undefined && c.exitCode !== 0) ? "failed"
-        : c.state === "exited" ? "done" : "pending";
-      pill.append(
-        makeStateDot(dotState),
-        document.createTextNode(String(c.name)),
-        makeEl("span", "container-role-tag", String(c.role ?? "") + (c.harness ? " · " + c.harness : "") + " · " + String(c.state ?? "unknown")),
-      );
-      list.append(pill);
+      const roleKey = String(c.role ?? "other");
+      const list = byRole.get(roleKey) || [];
+      list.push(c);
+      byRole.set(roleKey, list);
     }
-    wrap.append(list);
+
+    const orderedGroups = [];
+    for (const def of CONTAINER_ROLES) {
+      const items = byRole.get(def.role);
+      if (items && items.length) {
+        orderedGroups.push({ role: def.role, label: def.label, items });
+        byRole.delete(def.role);
+      }
+    }
+    for (const [role, items] of byRole) {
+      orderedGroups.push({ role, label: role, items });
+    }
+
+    const groupsWrap = makeEl("div", "container-groups");
+    for (const grp of orderedGroups) {
+      const row = makeEl("div", "container-group");
+      row.dataset.role = grp.role;
+      row.append(makeEl("span", "container-group-label", grp.label));
+
+      const list = makeEl("div", "container-pill-list");
+      for (const c of grp.items) {
+        const key = "container:" + String(c.name);
+        const isFocused = focusedContainerName === c.name || selectedNodeKey === key;
+        const isLinked = linked.has(c.name);
+        const cls = "container-pill" + (isFocused ? " is-selected" : isLinked ? " is-linked" : "");
+        const pill = makeEl("button", cls);
+        pill.type = "button";
+        pill.dataset.nodeId = key;
+        pill.dataset.focus = key;
+        if (isLinked || isFocused) pill.dataset.linked = "true";
+        pill.setAttribute("aria-pressed", isFocused ? "true" : "false");
+        pill.addEventListener("click", () => selectContainer(c.name));
+        const dotState = c.state === "running" ? "running"
+          : c.state === "dead" || (c.state === "exited" && c.exitCode !== undefined && c.exitCode !== 0) ? "failed"
+          : c.state === "exited" ? "done" : "pending";
+        const routeOrHarness = formatRoute(c.route) || (c.harness ? String(c.harness) : "");
+        const tagParts = [];
+        if (routeOrHarness) tagParts.push(routeOrHarness);
+        tagParts.push(String(c.state ?? "unknown"));
+        pill.append(
+          makeStateDot(dotState),
+          document.createTextNode(String(c.name)),
+          makeEl("span", "container-role-tag", tagParts.join(" · ")),
+        );
+        list.append(pill);
+      }
+      row.append(list);
+      groupsWrap.append(row);
+    }
+    wrap.append(groupsWrap);
   }
 
   function renderMissingContainerCard(name) {
@@ -840,8 +1222,11 @@ export function operatorScript(): string {
     return card;
   }
 
-  function renderContainerCard(container, stepId) {
-    const card = makeEl("article", "container-card");
+  function renderContainerCard(container, stepId, opts = {}) {
+    const isFocused = Boolean(opts.isFocused);
+    const showAllEntries = Boolean(opts.showAllEntries);
+    const card = makeEl("article", "container-card" + (isFocused ? " is-focused" : ""));
+    card.dataset.containerName = String(container.name ?? "");
 
     const head = makeEl("div", "container-card-head");
     const top = makeEl("div", "container-card-top");
@@ -850,7 +1235,9 @@ export function operatorScript(): string {
 
     const meta = makeEl("div", "container-card-meta");
     if (container.role) meta.append(makeEl("span", "", String(container.role)));
-    if (container.harness) meta.append(makeEl("span", "node-pill", String(container.harness)));
+    const routeText = formatRoute(container.route);
+    if (routeText) meta.append(makeEl("span", "route-tag", routeText));
+    else if (container.harness) meta.append(makeEl("span", "node-pill", String(container.harness)));
     if (container.image) meta.append(makeEl("span", "", String(container.image)));
     if (container.exitCode !== undefined) meta.append(makeEl("span", "num", "exit " + String(container.exitCode)));
     if (container.health) meta.append(makeEl("span", "", "health: " + String(container.health)));
@@ -876,14 +1263,15 @@ export function operatorScript(): string {
 
     const allEntries = container.output && Array.isArray(container.output.entries) ? container.output.entries : [];
     const hasStepTags = allEntries.some((e) => Boolean(e.step));
-    const entries = stepId && hasStepTags
-      ? allEntries.filter((e) => e.step === stepId)
+    const filterStep = showAllEntries ? "" : (stepId || "");
+    const entries = filterStep && hasStepTags
+      ? allEntries.filter((e) => e.step === filterStep)
       : allEntries;
 
     if (container.state === "removed") {
       const msg = entries.length
         ? "Container removed — showing saved output tail."
-        : allEntries.length && stepId && hasStepTags
+        : allEntries.length && filterStep && hasStepTags
           ? "Container removed — no output for this step in the saved tail."
           : "Container removed.";
       card.append(makeEl("div", "removed-banner", msg));
@@ -893,7 +1281,7 @@ export function operatorScript(): string {
 
     if (entries.length) {
       const tr = makeEl("div", "transcript");
-      tr.dataset.transcriptKey = String(container.name ?? "") + (stepId ? ":" + String(stepId) : "");
+      tr.dataset.transcriptKey = String(container.name ?? "") + (filterStep ? ":" + String(filterStep) : "");
       for (const entry of entries) {
         const cls = "tr-entry"
           + (entry.subagent ? " is-subagent" : "")
@@ -903,23 +1291,702 @@ export function operatorScript(): string {
 
         const entryHead = makeEl("div", "tr-entry-head");
         entryHead.append(makeEl("span", "tr-kind", String(entry.kind ?? "text")));
-        if (!stepId && entry.step) entryHead.append(makeEl("span", "tr-step-tag", String(entry.step)));
+        if (!filterStep && entry.step) entryHead.append(makeEl("span", "tr-step-tag", String(entry.step)));
         if (entry.subagent) entryHead.append(makeEl("span", "tr-sub-tag", "subagent"));
         if (entry.error) entryHead.append(makeEl("span", "tr-err-tag", "error"));
+
+        let displayText = String(entry.text ?? "");
+        let expandedLoaded = false;
+        let expandError = "";
+
+        if (entry.ref) {
+          const eKey = entryKey(container.name, entry.ref);
+          const isExpanded = expandedEntries.has(eKey);
+          const cached = entryCache.get(eKey);
+          const isLoading = isExpanded && cached && cached.status === "loading";
+          if (isExpanded && cached && cached.status === "loaded") {
+            displayText = cached.text;
+            expandedLoaded = true;
+          } else if (isExpanded && cached && cached.status === "error") {
+            expandError = cached.error;
+          }
+
+          const expandBtn = makeEl("button", "tr-expand-btn", isLoading ? "Loading…" : isExpanded ? "Collapse" : "Expand");
+          expandBtn.type = "button";
+          expandBtn.disabled = Boolean(isLoading);
+          expandBtn.dataset.focus = "entry:" + String(container.name ?? "") + ":" + String(entry.ref);
+          expandBtn.dataset.expandRef = String(entry.ref);
+          expandBtn.setAttribute("aria-expanded", isExpanded ? "true" : "false");
+          expandBtn.addEventListener("click", () => toggleEntryExpand(container.name, entry.ref));
+          entryHead.append(expandBtn);
+        }
+
         row.append(entryHead);
 
-        row.append(makeEl("div", "tr-text", String(entry.text ?? "")));
+        const formatted = formatEntryText(displayText, entry.kind);
+        const textCls = "tr-text"
+          + (formatted.isJson ? " is-json" : "")
+          + (expandedLoaded ? " is-expanded" : "");
+        row.append(makeEl("div", textCls, formatted.text));
+
+        if (expandError) {
+          const errBar = makeEl("div", "tr-expand-err");
+          errBar.append(
+            makeEl("span", "", expandError),
+            makeButton("Retry", "btn-sm", () => void fetchFullEntry(container.name, entry.ref)),
+          );
+          row.append(errBar);
+        }
         tr.append(row);
       }
       card.append(tr);
     } else if (container.state !== "removed") {
-      const emptyMsg = allEntries.length && stepId && hasStepTags
+      const emptyMsg = allEntries.length && filterStep && hasStepTags
         ? "No output for this step yet."
         : "No output captured yet.";
       card.append(makeEl("div", "removed-banner", emptyMsg));
     }
 
     return card;
+  }
+
+  /* ==================== Leveret-Native Structured Output Views ==================== */
+
+  function makeStructuredTable(headers, rows) {
+    const wrap = makeEl("div", "structured-table-wrap");
+    const table = makeEl("table", "structured-table");
+    const thead = makeEl("thead");
+    const headRow = makeEl("tr");
+    for (const h of headers) headRow.append(makeEl("th", "", h));
+    thead.append(headRow);
+    table.append(thead);
+    const tbody = makeEl("tbody");
+    for (const cells of rows) {
+      const tr = tbody.insertRow();
+      for (const cellVal of cells) {
+        const td = tr.insertCell();
+        if (typeof cellVal === "string") td.textContent = cellVal;
+        else if (cellVal !== null && cellVal !== undefined) td.append(cellVal);
+      }
+    }
+    table.append(tbody);
+    wrap.append(table);
+    return wrap;
+  }
+
+  function makeSummaryBar(chips) {
+    const bar = makeEl("div", "summary-bar");
+    for (const text of chips) {
+      if (text) bar.append(makeEl("span", "summary-chip", text));
+    }
+    return bar;
+  }
+
+  function renderStructuredOutput(stepId, result, rawMode) {
+    const id = String(stepId ?? "");
+    const obj = result && typeof result === "object" && !Array.isArray(result) ? result : null;
+    const rawPre = () => makeEl("pre", "code-block", formatJsonValue(result));
+
+    if (!obj) return { hasNative: false, node: rawPre() };
+
+    // 1. select: { lenses: [{ lens, decision: "run"|"skip", reason? }] }
+    if (id === "select" && Array.isArray(obj.lenses)) {
+      if (rawMode) return { hasNative: true, node: rawPre() };
+      const wrap = makeEl("div", "attempt-block");
+      let chosen = 0, skipped = 0;
+      for (const item of obj.lenses) {
+        if (item && item.decision === "run") chosen++;
+        else if (item && item.decision === "skip") skipped++;
+      }
+      wrap.append(makeSummaryBar([chosen + " chosen", skipped + " skipped"]));
+      const rows = obj.lenses.map((item) => {
+        const rec = item && typeof item === "object" ? item : {};
+        const dec = String(rec.decision ?? "");
+        const badgeState = dec === "run" ? "chosen" : dec === "skip" ? "skipped" : dec;
+        const badgeLabel = dec === "run" ? "chosen" : dec === "skip" ? "skipped" : dec || "—";
+        return [
+          makeEl("span", "cell-mono", String(rec.lens ?? "")),
+          makeStatusBadge(badgeState, badgeLabel),
+          rec.reason ? String(rec.reason) : "—",
+        ];
+      });
+      wrap.append(makeStructuredTable(["Lens", "Decision", "Reason"], rows));
+      return { hasNative: true, node: wrap };
+    }
+
+    // 2. prewalk-*: { list: markdown }
+    if (id.startsWith("prewalk-") && typeof obj.list === "string") {
+      if (rawMode) return { hasNative: true, node: rawPre() };
+      return { hasNative: true, node: makeEl("pre", "code-block", obj.list) };
+    }
+
+    // 3. lens-*: { candidates, report, not_checked?, previous? }
+    if (id.startsWith("lens-") && (Array.isArray(obj.candidates) || typeof obj.report === "string")) {
+      if (rawMode) return { hasNative: true, node: rawPre() };
+      const wrap = makeEl("div", "attempt-block");
+      const candidates = Array.isArray(obj.candidates) ? obj.candidates : [];
+      const notChecked = Array.isArray(obj.not_checked) ? obj.not_checked : [];
+      const previous = Array.isArray(obj.previous) ? obj.previous : [];
+      const chips = [candidates.length + (candidates.length === 1 ? " candidate" : " candidates")];
+      if (previous.length) chips.push(previous.length + " previous");
+      if (notChecked.length) chips.push(notChecked.length + " not checked");
+      wrap.append(makeSummaryBar(chips));
+
+      if (candidates.length) {
+        const list = makeEl("div", "cand-list");
+        for (const cand of candidates) {
+          const rec = cand && typeof cand === "object" ? cand : {};
+          const card = makeEl("div", "cand-card");
+          const head = makeEl("div", "cand-head");
+          const idRow = makeEl("div", "cand-id-row");
+          if (rec.id !== undefined) idRow.append(makeEl("span", "cand-id", String(rec.id)));
+          const loc = rec.file ? String(rec.file) + (rec.line !== undefined ? ":" + String(rec.line) : "") : "";
+          if (loc) idRow.append(makeEl("span", "cand-loc", loc));
+          head.append(idRow);
+
+          const pills = makeEl("div", "cand-pills");
+          if (rec.confidence) pills.append(makeStatusBadge(String(rec.confidence)));
+          if (rec.reach) pills.append(makeStatusBadge(String(rec.reach)));
+          if (pills.children.length) head.append(pills);
+          card.append(head);
+
+          for (const [label, val] of [
+            ["Scenario", rec.scenario],
+            ["Consequence", rec.consequence],
+            ["Reasoning", rec.reasoning],
+            ["To settle", rec.settle],
+          ]) {
+            if (!val) continue;
+            const field = makeEl("div", "cand-field");
+            field.append(makeEl("span", "cand-field-label", label), document.createTextNode(String(val)));
+            card.append(field);
+          }
+          list.append(card);
+        }
+        wrap.append(list);
+      } else {
+        wrap.append(makeEl("div", "quiet", "No candidates reported."));
+      }
+
+      if (previous.length) {
+        wrap.append(makeEl("div", "sub-section-label", "Previous findings"));
+        const prevRows = previous.map((p) => {
+          const rec = p && typeof p === "object" ? p : {};
+          return [
+            makeEl("span", "cell-mono", String(rec.id ?? "")),
+            makeStatusBadge(String(rec.verdict ?? "unknown")),
+            String(rec.evidence ?? ""),
+          ];
+        });
+        wrap.append(makeStructuredTable(["ID", "Verdict", "Evidence"], prevRows));
+      }
+
+      if (notChecked.length) {
+        wrap.append(makeEl("div", "sub-section-label", "Not checked"));
+        const pills = makeEl("div", "finding-pills");
+        for (const item of notChecked) pills.append(makeEl("span", "finding-pill", String(item)));
+        wrap.append(pills);
+      }
+
+      if (typeof obj.report === "string" && obj.report) {
+        wrap.append(makeEl("div", "sub-section-label", "Report"));
+        wrap.append(makeEl("pre", "code-block", obj.report));
+      }
+      return { hasNative: true, node: wrap };
+    }
+
+    // 4. merge*: { groups: [{ group?: "G1", findings: [1, 2] }] }
+    if ((id === "merge" || id.startsWith("merge")) && Array.isArray(obj.groups)) {
+      if (rawMode) return { hasNative: true, node: rawPre() };
+      const wrap = makeEl("div", "attempt-block");
+      const totalFindings = obj.groups.reduce((sum, g) => sum + (g && Array.isArray(g.findings) ? g.findings.length : 0), 0);
+      wrap.append(makeSummaryBar([
+        obj.groups.length + (obj.groups.length === 1 ? " group" : " groups"),
+        totalFindings + (totalFindings === 1 ? " finding" : " findings"),
+      ]));
+      const list = makeEl("div", "group-list");
+      obj.groups.forEach((g, idx) => {
+        const rec = g && typeof g === "object" ? g : {};
+        const row = makeEl("div", "group-row");
+        row.append(makeEl("span", "group-name", rec.group ? String(rec.group) : "Group " + String(idx + 1)));
+        const pills = makeEl("div", "finding-pills");
+        for (const f of Array.isArray(rec.findings) ? rec.findings : []) {
+          pills.append(makeEl("span", "finding-pill", "#" + String(f)));
+        }
+        row.append(pills);
+        list.append(row);
+      });
+      wrap.append(list);
+      return { hasNative: true, node: wrap };
+    }
+
+    // 5. probe-*: { rows: [{ id, verdict, evidence, file?, line?, title?, same_as?, reopened? }] }
+    if (id.startsWith("probe-") && Array.isArray(obj.rows)) {
+      if (rawMode) return { hasNative: true, node: rawPre() };
+      const wrap = makeEl("div", "attempt-block");
+      const tally = new Map();
+      for (const r of obj.rows) {
+        const v = r && r.verdict ? String(r.verdict) : "unknown";
+        tally.set(v, (tally.get(v) || 0) + 1);
+      }
+      wrap.append(makeSummaryBar([...tally.entries()].map(([v, count]) => count + " " + v)));
+      const rows = obj.rows.map((r) => {
+        const rec = r && typeof r === "object" ? r : {};
+        const idCell = makeEl("div");
+        idCell.append(makeEl("span", "cell-mono", String(rec.id ?? "")));
+        if (rec.file) {
+          idCell.append(makeEl("span", "cell-sub cell-mono", String(rec.file) + (rec.line !== undefined ? ":" + String(rec.line) : "")));
+        }
+        if (rec.same_as) idCell.append(makeEl("span", "cell-sub", "same as " + String(rec.same_as)));
+        if (rec.reopened) idCell.append(makeEl("span", "cell-sub", "reopened"));
+
+        const evCell = makeEl("div");
+        if (rec.title) evCell.append(makeEl("span", "cell-title", String(rec.title)));
+        evCell.append(document.createTextNode(String(rec.evidence ?? "")));
+        return [idCell, makeStatusBadge(String(rec.verdict ?? "unknown")), evCell];
+      });
+      wrap.append(makeStructuredTable(["ID", "Verdict", "Evidence"], rows));
+      return { hasNative: true, node: wrap };
+    }
+
+    // 6. gate-*: { rows: [{ group, verdict, impact?, evidence, introduced?, kind?, origin? }] }
+    if (id.startsWith("gate-") && Array.isArray(obj.rows)) {
+      if (rawMode) return { hasNative: true, node: rawPre() };
+      const wrap = makeEl("div", "attempt-block");
+      const tally = new Map();
+      for (const r of obj.rows) {
+        const v = r && r.verdict ? String(r.verdict) : "unknown";
+        tally.set(v, (tally.get(v) || 0) + 1);
+      }
+      wrap.append(makeSummaryBar([...tally.entries()].map(([v, count]) => count + " " + v)));
+      const rows = obj.rows.map((r) => {
+        const rec = r && typeof r === "object" ? r : {};
+        const grpCell = makeEl("div");
+        grpCell.append(makeEl("span", "cell-mono", String(rec.group ?? "")));
+        const tags = [];
+        if (rec.kind) tags.push(String(rec.kind));
+        if (rec.introduced) tags.push(String(rec.introduced));
+        if (tags.length) grpCell.append(makeEl("span", "cell-sub", tags.join(" · ")));
+
+        const verdCell = makeEl("div", "cand-pills");
+        verdCell.append(makeStatusBadge(String(rec.verdict ?? "unknown")));
+        if (rec.impact) verdCell.append(makeStatusBadge(String(rec.impact).toLowerCase(), String(rec.impact)));
+
+        const detCell = makeEl("div");
+        detCell.append(document.createTextNode(String(rec.evidence ?? "")));
+        if (rec.origin) detCell.append(makeEl("span", "cell-origin", String(rec.origin)));
+        return [grpCell, verdCell, detCell];
+      });
+      wrap.append(makeStructuredTable(["Group", "Verdict", "Details"], rows));
+      return { hasNative: true, node: wrap };
+    }
+
+    // 7. suggest-*: { rows: [{ id, start_line, end_line, replacement } | { id, none: reason }] }
+    if (id.startsWith("suggest-") && Array.isArray(obj.rows)) {
+      if (rawMode) return { hasNative: true, node: rawPre() };
+      const wrap = makeEl("div", "attempt-block");
+      let fixes = 0, declined = 0;
+      for (const r of obj.rows) {
+        if (r && r.none) declined++;
+        else fixes++;
+      }
+      wrap.append(makeSummaryBar([fixes + (fixes === 1 ? " fix" : " fixes"), declined + " declined"]));
+      const list = makeEl("div", "fix-list");
+      for (const r of obj.rows) {
+        const rec = r && typeof r === "object" ? r : {};
+        const card = makeEl("div", "fix-card");
+        const head = makeEl("div", "fix-card-head");
+        const left = makeEl("div", "cand-id-row");
+        left.append(makeEl("span", "cand-id", String(rec.id ?? "")));
+        if (rec.none) {
+          left.append(makeStatusBadge("declined"));
+          head.append(left);
+          card.append(head);
+          card.append(makeEl("div", "fix-card-body", String(rec.none)));
+        } else {
+          left.append(makeStatusBadge("fix"));
+          head.append(left);
+          if (rec.start_line !== undefined) {
+            const range = rec.end_line !== undefined && rec.end_line !== rec.start_line
+              ? "L" + String(rec.start_line) + "–L" + String(rec.end_line)
+              : "L" + String(rec.start_line);
+            head.append(makeEl("span", "node-pill num", range));
+          }
+          card.append(head);
+          card.append(makeEl("pre", "code-block", String(rec.replacement ?? "")));
+        }
+        list.append(card);
+      }
+      wrap.append(list);
+      return { hasNative: true, node: wrap };
+    }
+
+    return { hasNative: false, node: rawPre() };
+  }
+
+  function renderStepSessions(step) {
+    const count = Number(step.sessions) || 0;
+    if (count <= 0) return [];
+    const stepId = String(step.id);
+    const inputsOpen = openInputsSteps.has(stepId);
+    const outputOpen = openOutputSteps.has(stepId);
+    const cached = sessionCache.get(stepId);
+
+    // If either section is open during a live poll and the step advanced, refresh session data in the background.
+    if ((inputsOpen || outputOpen) && cached && cached.status === "loaded"
+      && (cached.fetchedState !== step.state || cached.fetchedCount !== count)) {
+      void ensureStepSessions(step, true);
+    }
+
+    const attemptsLabel = count > 1 ? count + " attempts" : "1 attempt";
+    const blocks = [];
+
+    // 1. Session Inputs collapsible box
+    const inputsBox = makeEl("section", "session-box");
+    inputsBox.dataset.sessionSection = "inputs";
+    const inputsBtn = makeEl("button", "session-toggle");
+    inputsBtn.type = "button";
+    inputsBtn.dataset.focus = "inputs:" + stepId;
+    inputsBtn.dataset.sectionToggle = "inputs:" + stepId;
+    inputsBtn.setAttribute("aria-expanded", inputsOpen ? "true" : "false");
+    inputsBtn.addEventListener("click", () => toggleStepInputs(step));
+    const inputsLeft = makeEl("span", "session-toggle-left");
+    inputsLeft.append(makeEl("span", "session-caret", inputsOpen ? "▾" : "▸"), document.createTextNode("Inputs"));
+    inputsBtn.append(inputsLeft, makeEl("span", "session-toggle-meta", "Prompt, files, schema · " + attemptsLabel));
+    inputsBox.append(inputsBtn);
+
+    if (inputsOpen) {
+      const body = makeEl("div", "session-body");
+      if (!cached || cached.status === "loading") {
+        body.append(makeEl("div", "quiet", "Loading session inputs…"));
+      } else if (cached.status === "error") {
+        const errWrap = makeEl("div", "tr-expand-err");
+        errWrap.append(
+          makeEl("span", "", cached.error),
+          makeButton("Retry", "btn-sm", () => void ensureStepSessions(step, false)),
+        );
+        body.append(errWrap);
+      } else if (cached.notKept || !cached.sessions || !cached.sessions.length) {
+        body.append(makeEl("div", "quiet", "No session inputs were kept for this step."));
+      } else {
+        for (const sess of cached.sessions) {
+          const att = makeEl("div", "attempt-block");
+          const attHead = makeEl("div", "attempt-head");
+          const attTitle = cached.sessions.length > 1 ? "Attempt " + String(sess.attempt ?? "") : "Session";
+          attHead.append(makeEl("span", "attempt-title", attTitle));
+          const attMetaParts = [];
+          const rText = formatRoute(sess.route);
+          if (rText) attMetaParts.push(rText);
+          if (sess.container) attMetaParts.push(String(sess.container));
+          if (attMetaParts.length) attHead.append(makeEl("span", "cell-mono", attMetaParts.join(" · ")));
+          if (sess.startedAt) attHead.append(makeTimeElement(sess.startedAt));
+          att.append(attHead);
+
+          // Prompt
+          const promptHead = makeEl("div", "sub-section-head");
+          promptHead.append(makeEl("span", "sub-section-label", "Prompt"));
+          att.append(promptHead, makeEl("pre", "code-block", String(sess.prompt ?? "")));
+
+          // Placed files
+          const files = Array.isArray(sess.files) ? sess.files : [];
+          const filesHead = makeEl("div", "sub-section-head");
+          filesHead.append(
+            makeEl("span", "sub-section-label", "Placed files"),
+            makeEl("span", "count-pill", String(files.length)),
+          );
+          att.append(filesHead);
+          if (files.length) {
+            const fileList = makeEl("div", "file-list");
+            for (const f of files) {
+              const card = makeEl("div", "file-card");
+              const fPath = String(f.path ?? "");
+              const fText = String(f.text ?? "");
+              const isDir = fPath.endsWith("/");
+              const isEmpty = !isDir && fText === "";
+              const fHead = makeEl("div", "file-card-head");
+              fHead.append(makeEl("span", "", fPath));
+              if (isDir) fHead.append(makeEl("span", "file-empty-tag", "empty directory"));
+              else if (isEmpty) fHead.append(makeEl("span", "file-empty-tag", "empty"));
+              card.append(fHead);
+              if (!isDir && !isEmpty) {
+                card.append(makeEl("pre", "code-block", fText));
+              }
+              fileList.append(card);
+            }
+            att.append(fileList);
+          } else {
+            att.append(makeEl("div", "quiet", "No files placed."));
+          }
+
+          // Output schema
+          if (sess.schema !== undefined) {
+            const schemaHead = makeEl("div", "sub-section-head");
+            schemaHead.append(makeEl("span", "sub-section-label", "Output schema"));
+            att.append(schemaHead, makeEl("pre", "code-block", formatJsonValue(sess.schema)));
+          }
+
+          body.append(att);
+        }
+      }
+      inputsBox.append(body);
+    }
+    blocks.push(inputsBox);
+
+    // 2. Session Output collapsible box
+    const outputBox = makeEl("section", "session-box");
+    outputBox.dataset.sessionSection = "output";
+    const outputBtn = makeEl("button", "session-toggle");
+    outputBtn.type = "button";
+    outputBtn.dataset.focus = "output:" + stepId;
+    outputBtn.dataset.sectionToggle = "output:" + stepId;
+    outputBtn.setAttribute("aria-expanded", outputOpen ? "true" : "false");
+    outputBtn.addEventListener("click", () => toggleStepOutput(step));
+    const outputLeft = makeEl("span", "session-toggle-left");
+    outputLeft.append(makeEl("span", "session-caret", outputOpen ? "▾" : "▸"), document.createTextNode("Output"));
+    outputBtn.append(outputLeft, makeEl("span", "session-toggle-meta", "Submitted result · " + attemptsLabel));
+    outputBox.append(outputBtn);
+
+    if (outputOpen) {
+      const body = makeEl("div", "session-body");
+      if (!cached || cached.status === "loading") {
+        body.append(makeEl("div", "quiet", "Loading submitted output…"));
+      } else if (cached.status === "error") {
+        const errWrap = makeEl("div", "tr-expand-err");
+        errWrap.append(
+          makeEl("span", "", cached.error),
+          makeButton("Retry", "btn-sm", () => void ensureStepSessions(step, false)),
+        );
+        body.append(errWrap);
+      } else if (cached.notKept || !cached.sessions || !cached.sessions.length) {
+        body.append(makeEl("div", "quiet", "No session output was kept for this step."));
+      } else {
+        for (const sess of cached.sessions) {
+          const att = makeEl("div", "attempt-block");
+          const rawKey = stepId + ":" + String(sess.attempt ?? 1);
+          const isRaw = rawOutputKeys.has(rawKey);
+          const rendered = sess.result === undefined ? null : renderStructuredOutput(stepId, sess.result, isRaw);
+
+          const attHead = makeEl("div", "attempt-head");
+          const titleText = cached.sessions.length > 1 ? "Attempt " + String(sess.attempt ?? "") : "Submitted result";
+          attHead.append(makeEl("span", "attempt-title", titleText));
+          if (rendered && rendered.hasNative) {
+            const rawBtn = makeEl("button", "view-toggle-btn", isRaw ? "Formatted" : "Raw JSON");
+            rawBtn.type = "button";
+            rawBtn.dataset.focus = "raw:" + rawKey;
+            rawBtn.dataset.rawToggle = rawKey;
+            rawBtn.setAttribute("aria-pressed", isRaw ? "true" : "false");
+            rawBtn.addEventListener("click", () => {
+              if (rawOutputKeys.has(rawKey)) rawOutputKeys.delete(rawKey);
+              else rawOutputKeys.add(rawKey);
+              if (currentDetails) renderDetails(currentDetails);
+            });
+            attHead.append(rawBtn);
+          }
+          att.append(attHead);
+
+          if (!rendered) {
+            att.append(makeEl("div", "quiet", "No result submitted for this attempt."));
+          } else {
+            att.append(rendered.node);
+          }
+          body.append(att);
+        }
+      }
+      outputBox.append(body);
+    }
+    blocks.push(outputBox);
+
+    return blocks;
+  }
+
+  /* ==================== Host Details & Stage Summaries ==================== */
+
+  function renderDetailsBlocks(detailsList) {
+    if (!Array.isArray(detailsList) || !detailsList.length) return [];
+    const blocks = [];
+    for (const detail of detailsList) {
+      const items = Array.isArray(detail.items) ? detail.items : [];
+      const sec = makeEl("section", "detail-block");
+      const head = makeEl("div", "detail-head");
+      head.append(
+        makeEl("span", "detail-title", String(detail.title ?? "Details")),
+        makeEl("span", "count-pill", String(items.length)),
+      );
+      sec.append(head);
+
+      if (!items.length) {
+        sec.append(makeEl("div", "quiet", "None."));
+        blocks.push(sec);
+        continue;
+      }
+
+      const hasState = items.some((it) => Boolean(it.state));
+      const hasCounts = items.some((it) => Boolean(formatCounts(it.counts)));
+      const hasDur = items.some((it) => it.durationMs !== undefined);
+      const hasExit = items.some((it) => it.exitCode !== undefined);
+      const hasNote = items.some((it) => Boolean(it.note));
+
+      const headers = ["Item"];
+      if (hasState) headers.push("State");
+      if (hasCounts) headers.push("Counts");
+      if (hasDur) headers.push("Duration");
+      if (hasExit) headers.push("Exit");
+      if (hasNote) headers.push("Note");
+
+      const rows = items.map((it) => {
+        const row = [makeEl("span", "cell-mono", String(it.name ?? ""))];
+        if (hasState) row.push(it.state ? makeStatusBadge(String(it.state)) : "—");
+        if (hasCounts) row.push(makeEl("span", "num", formatCounts(it.counts) || "—"));
+        if (hasDur) row.push(makeEl("span", "num", it.durationMs !== undefined ? formatDetailDuration(it.durationMs) : "—"));
+        if (hasExit) {
+          if (it.exitCode !== undefined) {
+            const cls = Number(it.exitCode) === 0 ? "num" : "num note error";
+            row.push(makeEl("span", cls, "exit " + String(it.exitCode)));
+          } else {
+            row.push("—");
+          }
+        }
+        if (hasNote) row.push(it.note ? String(it.note) : "—");
+        return row;
+      });
+      sec.append(makeStructuredTable(headers, rows));
+      blocks.push(sec);
+    }
+    return blocks;
+  }
+
+  function buildStageSummaryChips(stage) {
+    const chips = [];
+    const steps = Array.isArray(stage.steps) ? stage.steps : [];
+    const details = Array.isArray(stage.details) ? stage.details : [];
+    const cText = formatCounts(stage.counts);
+    if (cText) chips.push("flow: " + cText);
+
+    if (stage.id === "lenses" && steps.length) {
+      const topLenses = steps.filter((s) => !s.parent);
+      const chosen = topLenses.filter((s) => s.state !== "skipped");
+      const skipped = topLenses.filter((s) => s.state === "skipped");
+      const candidates = topLenses.reduce((sum, s) => sum + (s.counts && typeof s.counts.out === "number" ? s.counts.out : 0), 0);
+      chips.push(chosen.length + " chosen", skipped.length + " skipped");
+      if (candidates > 0 || stage.state === "done") chips.push(candidates + (candidates === 1 ? " candidate" : " candidates"));
+      const running = chosen.filter((s) => s.state === "running").length;
+      const failed = chosen.filter((s) => s.state === "failed").length;
+      if (running) chips.push(running + " running");
+      if (failed) chips.push(failed + " failed");
+      return chips;
+    }
+
+    // Tally item states or numeric counts from the first structured detail section (e.g. select, analysis, truth, gate, publish)
+    for (const detail of details) {
+      const items = Array.isArray(detail.items) ? detail.items : [];
+      const stateCounts = new Map();
+      for (const it of items) {
+        if (it.state) stateCounts.set(String(it.state), (stateCounts.get(String(it.state)) || 0) + 1);
+      }
+      if (stateCounts.size) {
+        for (const [st, n] of stateCounts) chips.push(n + " " + st);
+        break;
+      }
+      const namedCounts = items.filter((it) => it.counts && typeof it.counts.out === "number");
+      if (namedCounts.length && namedCounts.length <= 6) {
+        for (const it of namedCounts) chips.push(String(it.counts.out) + " " + String(it.name));
+        break;
+      }
+    }
+
+    if (!chips.length && steps.length) {
+      const stepStates = new Map();
+      for (const s of steps) {
+        const st = String(s.state ?? "pending");
+        stepStates.set(st, (stepStates.get(st) || 0) + 1);
+      }
+      for (const [st, n] of stepStates) chips.push(n + " " + st);
+    }
+    return chips;
+  }
+
+  function renderLensesSummary(stage) {
+    const steps = Array.isArray(stage.steps) ? stage.steps : [];
+    const scoutsByParent = new Map();
+    const lenses = [];
+    for (const s of steps) {
+      if (s.parent) scoutsByParent.set(s.parent, s);
+      else lenses.push(s);
+    }
+    if (!lenses.length) return null;
+
+    const sec = makeEl("section", "detail-block");
+    const head = makeEl("div", "detail-head");
+    head.append(makeEl("span", "detail-title", "Lenses"), makeEl("span", "count-pill", String(lenses.length)));
+    sec.append(head);
+
+    const rows = lenses.map((lens) => {
+      const nameCell = makeEl("div");
+      const jump = makeButton(String(lens.label ?? lens.id), "link-btn cell-mono", () => selectNode("step:" + String(lens.id)), "stage-step:" + String(lens.id));
+      nameCell.append(jump);
+      const rText = formatRoute(lens.route);
+      if (rText) nameCell.append(makeEl("span", "cell-sub cell-mono", rText));
+      const tText = formatTokensCompact(lens.tokens);
+      if (tText) nameCell.append(makeEl("span", "cell-sub num", tText));
+      const scout = scoutsByParent.get(lens.id);
+      if (scout) {
+        const scoutMeta = ["scout: " + String(scout.state ?? "pending")];
+        if (scout.durationMs !== undefined) scoutMeta.push(formatDuration(scout.durationMs));
+        nameCell.append(makeEl("span", "cell-sub", scoutMeta.join(" · ")));
+      }
+      if (lens.note) nameCell.append(makeEl("span", "cell-sub", String(lens.note)));
+
+      const stateCell = makeEl("div", "cand-pills");
+      if (lens.state === "skipped") {
+        stateCell.append(makeStatusBadge("skipped"));
+      } else {
+        stateCell.append(makeStatusBadge("chosen"), makeStatusBadge(String(lens.state ?? "pending")));
+      }
+
+      const candText = lens.counts && lens.counts.out !== undefined ? String(lens.counts.out) : "—";
+      const durText = lens.durationMs !== undefined ? formatDuration(lens.durationMs) : "—";
+      return [nameCell, stateCell, makeEl("span", "num", candText), makeEl("span", "num", durText)];
+    });
+
+    sec.append(makeStructuredTable(["Lens", "State", "Cand.", "Dur."], rows));
+    return sec;
+  }
+
+  function renderStageStepsList(stage) {
+    const steps = Array.isArray(stage.steps) ? stage.steps : [];
+    if (!steps.length) return null;
+    const sec = makeEl("section", "detail-block");
+    const head = makeEl("div", "detail-head");
+    head.append(makeEl("span", "detail-title", "Steps"), makeEl("span", "count-pill", String(steps.length)));
+    sec.append(head);
+
+    const list = makeEl("div", "stage-step-list");
+    for (const step of steps) {
+      const btn = makeEl("button", "stage-step-btn");
+      btn.type = "button";
+      btn.dataset.focus = "stage-step:" + String(step.id);
+      btn.addEventListener("click", () => selectNode("step:" + String(step.id)));
+
+      const top = makeEl("div", "stage-step-top");
+      const left = makeEl("span", "graph-node-label");
+      left.append(makeStateDot(step.state), document.createTextNode(String(step.label ?? step.id)));
+      top.append(left, makeStatusBadge(step.state));
+      btn.append(top);
+
+      const meta = makeEl("div", "stage-step-meta");
+      const rText = formatRoute(step.route);
+      if (rText) meta.append(makeEl("span", "cell-mono", rText));
+      if (step.durationMs !== undefined) meta.append(makeEl("span", "num", formatDuration(step.durationMs)));
+      const cText = formatCounts(step.counts);
+      if (cText) meta.append(makeEl("span", "node-pill", cText));
+      const tText = formatTokensCompact(step.tokens);
+      if (tText) meta.append(makeEl("span", "node-pill", tText));
+      if (meta.children.length) btn.append(meta);
+      if (step.note) btn.append(makeEl("div", "graph-node-note", step.note));
+      list.append(btn);
+    }
+    sec.append(list);
+    return sec;
   }
 
   function findSelection(details, key) {
@@ -988,14 +2055,13 @@ export function operatorScript(): string {
     closeBtn.dataset.focus = "inspector:close";
     closeBtn.setAttribute("aria-label", "Close task details");
     closeBtn.addEventListener("click", () => {
-      // focus goes back to the node that opened the panel
-      const opener = selectedNodeKey;
+      // focus goes back to the node or container pill that opened the panel
+      const opener = inspectorOpenerKey || selectedNodeKey;
       selectNode("");
       [...byId("details").querySelectorAll("[data-focus]")].find((item) => item.dataset.focus === opener)?.focus();
     });
 
     const body = makeEl("div", "inspector-body");
-    const containersByName = new Map((Array.isArray(details.containers) ? details.containers : []).map((c) => [c.name, c]));
 
     if (selection.type === "step") {
       const { step, stage } = selection;
@@ -1007,6 +2073,8 @@ export function operatorScript(): string {
       const factsTable = makeEl("table", "facts");
       const tbody = makeEl("tbody");
       addFact(tbody, "State", makeStatusBadge(step.state));
+      const routeText = formatRoute(step.route);
+      if (routeText) addFact(tbody, "Route", makeEl("span", "route-tag", routeText));
       if (step.durationMs !== undefined) addFact(tbody, "Duration", formatDuration(step.durationMs));
       if (step.startedAt) addFact(tbody, "Started", makeTimeElement(step.startedAt));
       if (step.finishedAt) addFact(tbody, "Finished", makeTimeElement(step.finishedAt));
@@ -1014,6 +2082,7 @@ export function operatorScript(): string {
       if (cText) addFact(tbody, "Counts", cText);
       const tText = formatTokensFull(step.tokens);
       if (tText) addFact(tbody, "Tokens", tText);
+      if (step.sessions && Number(step.sessions) > 1) addFact(tbody, "Sessions", String(step.sessions) + " attempts");
       if (tbody.children.length) {
         factsTable.append(tbody);
         body.append(factsTable);
@@ -1023,13 +2092,29 @@ export function operatorScript(): string {
         body.append(makeEl("div", "inspector-note", step.note));
       }
 
-      const names = Array.isArray(step.containers) ? step.containers : [];
-      if (names.length) {
+      for (const detailEl of renderDetailsBlocks(step.details)) {
+        body.append(detailEl);
+      }
+
+      for (const sessionEl of renderStepSessions(step)) {
+        body.append(sessionEl);
+      }
+
+      const attached = containersForStep(details, step);
+      if (attached.length) {
+        // Put the container the operator clicked first so its own state and log are immediately visible.
+        const ordered = focusedContainerName
+          ? [...attached.filter((item) => item.name === focusedContainerName), ...attached.filter((item) => item.name !== focusedContainerName)]
+          : attached;
         const sec = makeEl("div", "container-section");
         sec.append(makeEl("h3", "", "Containers"));
-        for (const name of names) {
-          const matched = containersByName.get(name);
-          sec.append(matched ? renderContainerCard(matched, step.id) : renderMissingContainerCard(name));
+        for (const item of ordered) {
+          if (!item.container) {
+            sec.append(renderMissingContainerCard(item.name));
+          } else {
+            const focused = focusedContainerName === item.name;
+            sec.append(renderContainerCard(item.container, step.id, { isFocused: focused, showAllEntries: focused }));
+          }
         }
         body.append(sec);
       } else if (step.state !== "skipped" && step.state !== "pending") {
@@ -1058,11 +2143,74 @@ export function operatorScript(): string {
         factsTable.append(tbody);
         body.append(factsTable);
       }
+
+      const summaryChips = buildStageSummaryChips(stage);
+      if (summaryChips.length) {
+        body.append(makeSummaryBar(summaryChips));
+      }
       if (stage.note) {
         body.append(makeEl("div", "inspector-note", stage.note));
       }
-      if (!steps.length && !stage.note && !cText) {
-        body.append(makeEl("div", "quiet", "Host stage with no individual task sessions."));
+
+      const detailBlocks = renderDetailsBlocks(stage.details);
+      for (const detailEl of detailBlocks) body.append(detailEl);
+
+      if (stage.id === "lenses" && steps.length) {
+        const lensesTable = renderLensesSummary(stage);
+        if (lensesTable) body.append(lensesTable);
+      } else if (steps.length) {
+        const stepsList = renderStageStepsList(stage);
+        if (stepsList) body.append(stepsList);
+      }
+
+      const stageContainers = containersForStage(details, stage);
+      if (stageContainers.length) {
+        const stepIdSet = new Set(steps.map((s) => s.id));
+        const ordered = focusedContainerName
+          ? [...stageContainers.filter((item) => item.name === focusedContainerName), ...stageContainers.filter((item) => item.name !== focusedContainerName)]
+          : stageContainers;
+        const sec = makeEl("div", "container-section");
+        sec.append(makeEl("h3", "", "Containers"));
+        for (const item of ordered) {
+          const c = item.container;
+          if (!c) {
+            sec.append(renderMissingContainerCard(item.name));
+            continue;
+          }
+          const isFocused = focusedContainerName === item.name;
+          const isStageOnly = !(Array.isArray(c.steps) && c.steps.some((sid) => stepIdSet.has(sid)))
+            && !steps.some((s) => Array.isArray(s.containers) && s.containers.includes(item.name));
+          const showFull = isFocused || isStageOnly || ordered.length <= 2 || openStageContainers.has(c.name);
+          if (showFull) {
+            sec.append(renderContainerCard(c, "", { isFocused, showAllEntries: true }));
+          } else {
+            const row = makeEl("div", "stage-container-row");
+            const left = makeEl("div", "cand-id-row");
+            const dotState = c.state === "running" ? "running"
+              : c.state === "dead" || (c.state === "exited" && c.exitCode !== undefined && c.exitCode !== 0) ? "failed"
+              : c.state === "exited" ? "done" : "pending";
+            left.append(makeStateDot(dotState), makeEl("span", "container-name", String(c.name)));
+            const rText = formatRoute(c.route) || String(c.role ?? "");
+            if (rText) left.append(makeEl("span", "container-role-tag", rText));
+            left.append(makeStatusBadge(c.state ?? "unknown"));
+            row.append(left);
+            row.append(makeButton("Show log", "btn-sm btn-ghost", () => {
+              openStageContainers.add(c.name);
+              if (currentDetails) renderDetails(currentDetails);
+            }, "stage-container:" + String(c.name)));
+            sec.append(row);
+          }
+        }
+        body.append(sec);
+      }
+
+      if (!steps.length && !stage.note && !cText && !detailBlocks.length && !stageContainers.length) {
+        const emptyText = stage.state === "pending"
+          ? "Not started yet."
+          : stage.state === "skipped"
+            ? "Skipped."
+            : "No stage details recorded.";
+        body.append(makeEl("div", "quiet", emptyText));
       }
     } else if (selection.type === "container") {
       const { container } = selection;
@@ -1070,7 +2218,7 @@ export function operatorScript(): string {
       titleWrap.append(titleRow, makeEl("div", "inspector-subtitle", String(container.role ?? "container")));
       head.append(titleWrap, closeBtn);
       panel.append(head);
-      body.append(renderContainerCard(container));
+      body.append(renderContainerCard(container, "", { isFocused: true, showAllEntries: true }));
     }
 
     panel.append(body);

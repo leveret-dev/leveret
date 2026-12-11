@@ -341,6 +341,7 @@ interface FakeNode {
   scrollLeft: number;
   scrollWidth: number;
   clientWidth: number;
+  scrolledIntoView: number;
   textContent: string;
   append(...items: Array<FakeNode | string>): void;
   replaceChildren(...items: Array<FakeNode | string>): void;
@@ -350,6 +351,7 @@ interface FakeNode {
   addEventListener(event: string, fn: (event?: unknown) => void): void;
   click(): unknown;
   focus(): void;
+  scrollIntoView(): void;
   contains(node: unknown): boolean;
   querySelectorAll(selector: string): FakeNode[];
 }
@@ -426,6 +428,7 @@ function createFakeDom() {
       scrollLeft: 0,
       scrollWidth: 0,
       clientWidth: 0,
+      scrolledIntoView: 0,
       get textContent(): string {
         if (this.children.length) return this.children.map((c) => c.textContent).join("");
         return this.text;
@@ -465,6 +468,7 @@ function createFakeDom() {
       },
       click() { return nodeListeners.get("click")?.(); },
       focus() { doc.activeElement = this; },
+      scrollIntoView() { this.scrolledIntoView++; },
       contains(target) { return walk(this).includes(target as FakeNode); },
       querySelectorAll(selector) {
         if (selector === "[data-transcript-key]") return walk(this).filter((n) => Boolean(n.dataset.transcriptKey));
@@ -904,6 +908,7 @@ it("renders the pipeline graph, node inspector, containers, transcripts, and hos
   runningWithScript.containers[0].output.entries.push({
     kind: "text",
     text: "<script>window.__pwned=1</script>",
+    step: "lens-security",
   });
 
   let detailsPayload = runningWithScript;
@@ -957,7 +962,7 @@ it("renders the pipeline graph, node inspector, containers, transcripts, and hos
   expect(panel.textContent).toContain("leveret-0f9d2dbe5944");
   expect(panel.textContent).toContain("leveret-harness:4");
   expect(panel.textContent).toContain("Subagents: 2 started · 1 finished (1 active)");
-  expect(panel.textContent).toContain("Starting with the auth middleware");
+  expect(panel.textContent).toContain("The expiry check in token.ts");
   expect(panel.textContent).toContain("<img src=x onerror=alert(1)>");
   expect(panel.textContent).toContain("<script>window.__pwned=1</script>");
 
@@ -1091,7 +1096,7 @@ it("opens transcripts at the newest line and follows new lines only while at the
   tr1.clientHeight = 200;
   tr1.scrollTop = tr1.scrollHeight - tr1.clientHeight;
   detailsPayload = structuredClone(runningFixture);
-  detailsPayload.containers[0].output.entries.push({ kind: "assistant", text: "Newest line" });
+  detailsPayload.containers[0].output.entries.push({ kind: "assistant", text: "Newest line", step: "lens-security" });
   scheduled.filter((t) => t.ms === 2500).pop()!.fn();
   await vi.waitFor(() => expect(scheduled.filter((t) => t.ms === 2500)).toHaveLength(2));
 
@@ -2011,4 +2016,476 @@ it("returns focus to the node that opened the inspector, ignores a hash that is 
   windowListeners.get("hashchange")!();
   await vi.waitFor(() => expect(fetched.filter((path) => path.startsWith("/api/reviews/")).length).toBe(opens + 1));
   await vi.waitFor(() => expect(dom.getById("details").hidden).toBe(false));
+});
+
+it("exports a light/dark favicon SVG and links /favicon.svg in the page head", async () => {
+  const { faviconSvg, operatorPage } = await import("../src/dashboard/operator-ui.js");
+  const html = operatorPage("fixture");
+  expect(html).toContain('<link rel="icon" type="image/svg+xml" href="/favicon.svg">');
+  expect(faviconSvg).toContain("<svg");
+  expect(faviconSvg).toContain("prefers-color-scheme: dark");
+  expect(faviconSvg).toContain("#ff6b68");
+  expect(faviconSvg).toContain("#a7ec21");
+});
+
+it("renders routes on graph nodes, inspector, and container headers including effort shifts and default model", async () => {
+  const { operatorPage } = await import("../src/dashboard/operator-ui.js");
+  const running = structuredClone(JSON.parse(await readFile(resolve("test/fixtures/review-details.json"), "utf8")));
+  // Verify model-unset fallback ("default model") on a step without a model field
+  running.stages[2].steps[0].route = { harness: "claude", effort: "medium" };
+  const script = /<script nonce="[^"]+">([\s\S]*)<\/script>/.exec(operatorPage("fixture"))![1]!;
+  const dom = createFakeDom();
+  new Script(script).runInNewContext({
+    document: dom.document,
+    AbortSignal,
+    fetch: firstVisit(async (path: string) => {
+      if (path === "/api/activity") return Response.json([{ ...running, containers: [] }]);
+      if (path === `/api/reviews/${running.id}`) return Response.json(running);
+      return Response.json({ error: "not found" }, { status: 404 });
+    }),
+    setTimeout: () => 0,
+    clearTimeout: () => {},
+  });
+  dom.getById("token").value = "operator-token";
+  await dom.listeners.get("login:submit")!({ preventDefault() {} });
+  dom.walk(dom.getById("active-runs")).find((n) => n.tag === "button" && n.textContent === "Details")!.click();
+  await vi.waitFor(() => expect(dom.getById("details-poll-status").textContent).toBe("Live · 2.5s"));
+
+  const graphText = dom.getById("pipeline-graph").textContent;
+  expect(graphText).toContain("claude · default model · medium");
+  expect(graphText).toContain("claude · claude-opus-5-5 · high");
+  expect(graphText).toContain("claude · claude-sonnet-5-5 · medium");
+  expect(graphText).toContain("codex · gpt-5.5-codex · xhigh → high");
+
+  // Click lens-tests -> inspector facts and container header both show the effort shift
+  dom.walk(dom.getById("pipeline-graph")).find((n) => n.tag === "button" && n.dataset.nodeId === "step:lens-tests")!.click();
+  const panelText = dom.getById("node-panel").textContent;
+  expect(panelText).toContain("Route");
+  expect(panelText).toContain("codex · gpt-5.5-codex · xhigh → high");
+});
+
+it("expands truncated entries on demand, caches per ref across polls, pretty-prints JSON and tool JSON args, and explains 404s", async () => {
+  const { operatorPage } = await import("../src/dashboard/operator-ui.js");
+  const running = JSON.parse(await readFile(resolve("test/fixtures/review-details.json"), "utf8"));
+  const script = /<script nonce="[^"]+">([\s\S]*)<\/script>/.exec(operatorPage("fixture"))![1]!;
+  const dom = createFakeDom();
+  const timers = timerTable();
+  const fetched: string[] = [];
+
+  const fullToolText = 'mcp__leveret__leveret_submit_phase({"candidates":[{"id":"C1","file":"src/auth/refresh.ts","line":88}]})';
+  const fullAssistantText = "Full expanded assistant analysis without truncation.";
+  let missingRef = false;
+
+  new Script(script).runInNewContext({
+    document: dom.document,
+    AbortSignal,
+    fetch: firstVisit(async (path: string) => {
+      fetched.push(path);
+      if (path === "/api/activity") return Response.json([{ ...running, containers: [] }]);
+      if (path === `/api/reviews/${running.id}`) return Response.json(running);
+      if (path === `/api/reviews/${running.id}/entries/leveret-0f9d2dbe5944/${encodeURIComponent("1234567.52011.0")}`) {
+        return Response.json({ text: fullToolText });
+      }
+      if (path === `/api/reviews/${running.id}/entries/leveret-0f9d2dbe5944/${encodeURIComponent("1234567.40960.0")}`) {
+        return missingRef
+          ? Response.json({ error: "not found" }, { status: 404 })
+          : Response.json({ text: fullAssistantText });
+      }
+      return Response.json({ error: "not found" }, { status: 404 });
+    }),
+    setTimeout: timers.setTimeout,
+    clearTimeout: timers.clearTimeout,
+  });
+
+  dom.getById("token").value = "operator-token";
+  await dom.listeners.get("login:submit")!({ preventDefault() {} });
+  dom.walk(dom.getById("active-runs")).find((n) => n.tag === "button" && n.textContent === "Details")!.click();
+  await vi.waitFor(() => expect(dom.getById("details-poll-status").textContent).toBe("Live · 2.5s"));
+
+  dom.walk(dom.getById("pipeline-graph")).find((n) => n.tag === "button" && n.dataset.nodeId === "step:lens-security")!.click();
+
+  // Entries are never preloaded before clicking Expand, and existing inline JSON is already pretty-printed
+  expect(fetched.filter((p) => p.includes("/entries/"))).toEqual([]);
+  expect(dom.getById("node-panel").textContent).toContain('"accepted": "phase result"');
+
+  // Click Expand on the tool call entry -> fetches encoded URL and pretty-prints its JSON argument
+  const toolExpandBtn = dom.walk(dom.getById("node-panel")).find((n) => n.tag === "button" && n.dataset.expandRef === "1234567.52011.0")!;
+  toolExpandBtn.click();
+  await vi.waitFor(() => expect(dom.getById("node-panel").textContent).toContain('"file": "src/auth/refresh.ts"'));
+  expect(fetched).toContain(`/api/reviews/${running.id}/entries/leveret-0f9d2dbe5944/1234567.52011.0`);
+  expect(dom.getById("node-panel").textContent).toContain('mcp__leveret__leveret_submit_phase({\n  "candidates"');
+
+  // Survives a 2.5s poll without collapsing or re-fetching
+  const entryFetchesBeforePoll = fetched.filter((p) => p.includes("/entries/")).length;
+  await timers.take(2500)();
+  await vi.waitFor(() => expect(timers.pending(2500)).toBe(1));
+  expect(dom.getById("node-panel").textContent).toContain('"file": "src/auth/refresh.ts"');
+  expect(fetched.filter((p) => p.includes("/entries/")).length).toBe(entryFetchesBeforePoll);
+
+  // Collapse and re-expand uses the cache without another fetch
+  dom.walk(dom.getById("node-panel")).find((n) => n.tag === "button" && n.dataset.expandRef === "1234567.52011.0")!.click();
+  expect(dom.getById("node-panel").textContent).not.toContain('"line": 88');
+  dom.walk(dom.getById("node-panel")).find((n) => n.tag === "button" && n.dataset.expandRef === "1234567.52011.0")!.click();
+  expect(dom.getById("node-panel").textContent).toContain('"line": 88');
+  expect(fetched.filter((p) => p.includes("/entries/")).length).toBe(entryFetchesBeforePoll);
+
+  // 404 explains the output moved/rotated and suggests reloading
+  missingRef = true;
+  dom.walk(dom.getById("node-panel")).find((n) => n.tag === "button" && n.dataset.expandRef === "1234567.40960.0")!.click();
+  await vi.waitFor(() => expect(dom.getById("node-panel").textContent).toContain("Reload"));
+});
+
+it("lazily fetches session inputs on open and renders Leveret-native views for every structured output shape with Raw JSON toggle", async () => {
+  const { operatorPage } = await import("../src/dashboard/operator-ui.js");
+  const finished = structuredClone(JSON.parse(await readFile(resolve("test/fixtures/review-details-finished.json"), "utf8")));
+  const sessionsFixture = JSON.parse(await readFile(resolve("test/fixtures/review-sessions.json"), "utf8"));
+
+  // Add a suggest step and a verify step so every native output shape and the JSON fallback are exercised
+  finished.stages.push({
+    id: "suggest",
+    label: "Suggested fixes",
+    state: "done",
+    steps: [{
+      id: "suggest-1",
+      stage: "suggest",
+      label: "fixes 1",
+      state: "done",
+      route: { harness: "codex", model: "gpt-5.5-codex", effort: "xhigh", effectiveEffort: "high" },
+      sessions: 1,
+    }],
+  });
+  const verifyStage = finished.stages.find((s: { id: string }) => s.id === "verify")!;
+  verifyStage.state = "done";
+  verifyStage.steps = [{ id: "verify", stage: "verify", label: "verify", state: "done", sessions: 1 }];
+
+  const script = /<script nonce="[^"]+">([\s\S]*)<\/script>/.exec(operatorPage("fixture"))![1]!;
+  const dom = createFakeDom();
+  const fetched: string[] = [];
+
+  new Script(script).runInNewContext({
+    document: dom.document,
+    AbortSignal,
+    fetch: firstVisit(async (path: string) => {
+      fetched.push(path);
+      if (path === "/api/activity") return Response.json([{ ...finished, containers: [] }]);
+      if (path === `/api/reviews/${finished.id}`) return Response.json(finished);
+      const sessMatch = /^\/api\/reviews\/[^/]+\/sessions\/([^/]+)$/.exec(path);
+      if (sessMatch) {
+        const stepId = decodeURIComponent(sessMatch[1]!);
+        if (stepId === "verify") {
+          return Response.json({
+            sessions: [{
+              step: "verify",
+              attempt: 1,
+              container: "leveret-v1",
+              route: { harness: "claude", model: "claude-opus-5-5" },
+              startedAt: "2026-12-11T09:17:00.000Z",
+              prompt: "# Verify",
+              files: [],
+              schema: { type: "object" },
+              result: { verified: true, checked: 2 },
+            }],
+          });
+        }
+        const entry = sessionsFixture.finished[stepId];
+        if (entry) return Response.json(entry);
+        return Response.json({ error: "not found" }, { status: 404 });
+      }
+      return Response.json({ error: "not found" }, { status: 404 });
+    }),
+    setTimeout: () => 0,
+    clearTimeout: () => {},
+  });
+
+  dom.getById("token").value = "operator-token";
+  await dom.listeners.get("login:submit")!({ preventDefault() {} });
+  dom.walk(dom.getById("runs")).find((n) => n.tag === "button" && n.textContent === "Details")!.click();
+  await vi.waitFor(() => expect(dom.getById("details-poll-status").textContent).toBe("Final state"));
+
+  // 1. select step: Inputs stays collapsed and is NOT fetched until opened
+  dom.walk(dom.getById("pipeline-graph")).find((n) => n.tag === "button" && n.dataset.nodeId === "step:select")!.click();
+  expect(fetched.filter((p) => p.includes("/sessions/"))).toEqual([]);
+  const panel = dom.getById("node-panel");
+  const inputsBtn = dom.walk(panel).find((n) => n.tag === "button" && n.dataset.sectionToggle === "inputs:select")!;
+  expect(inputsBtn.attrs["aria-expanded"]).toBe("false");
+
+  inputsBtn.click();
+  await vi.waitFor(() => expect(panel.textContent).toContain("# Lens selection"));
+  expect(fetched).toContain(`/api/reviews/${finished.id}/sessions/select`);
+  // Prompt, placed files (including empty directory label), schema
+  expect(panel.textContent).toContain("~/.claude/CLAUDE.md");
+  expect(panel.textContent).toContain("~/.claude/rules/");
+  expect(panel.textContent).toContain("empty directory");
+  expect(panel.textContent).toContain('"decision"');
+  // Native selection view lists chosen/skipped with reasons
+  expect(panel.textContent).toContain("3 chosen");
+  expect(panel.textContent).toContain("3 skipped");
+  expect(panel.textContent).toContain("new exported function signatures");
+  expect(panel.textContent).toContain("no deleted or moved code");
+
+  // Toggle to Raw JSON and back to Formatted
+  const rawBtn = dom.walk(panel).find((n) => n.tag === "button" && n.dataset.rawToggle === "select:1")!;
+  rawBtn.click();
+  expect(panel.textContent).toContain('"decision": "run"');
+  dom.walk(panel).find((n) => n.tag === "button" && n.dataset.rawToggle === "select:1")!.click();
+  expect(panel.textContent).toContain("3 chosen");
+
+  // 2. prewalk-security -> markdown text
+  dom.walk(dom.getById("pipeline-graph")).find((n) => n.tag === "button" && n.dataset.nodeId === "step:prewalk-security")!.click();
+  dom.walk(panel).find((n) => n.tag === "button" && n.dataset.sectionToggle === "output:prewalk-security")!.click();
+  await vi.waitFor(() => expect(panel.textContent).toContain("Pre-walk by a quick scout."));
+
+  // 3. lens-security -> candidate cards + report + not_checked
+  dom.walk(dom.getById("pipeline-graph")).find((n) => n.tag === "button" && n.dataset.nodeId === "step:lens-security")!.click();
+  dom.walk(panel).find((n) => n.tag === "button" && n.dataset.sectionToggle === "output:lens-security")!.click();
+  await vi.waitFor(() => expect(panel.textContent).toContain("src/auth/refresh.ts:88"));
+  expect(panel.textContent).toContain("An expired refresh token is accepted");
+  expect(panel.textContent).toContain("Check whether the store serializes writes.");
+  expect(panel.textContent).toContain("docs/auth.md");
+  expect(panel.textContent).toContain("## Inventory");
+
+  // 4. merge -> groups
+  dom.walk(dom.getById("pipeline-graph")).find((n) => n.tag === "button" && n.dataset.nodeId === "step:merge")!.click();
+  dom.walk(panel).find((n) => n.tag === "button" && n.dataset.sectionToggle === "inputs:merge")!.click();
+  await vi.waitFor(() => expect(panel.textContent).toContain("4 groups"));
+  expect(panel.textContent).toContain("~/.codex/AGENTS.md");
+  expect(panel.textContent).toContain("empty");
+  expect(panel.textContent).toContain("#1");
+  expect(panel.textContent).toContain("#6");
+
+  // 5. probe-C1-C6 -> verdict table
+  dom.walk(dom.getById("pipeline-graph")).find((n) => n.tag === "button" && n.dataset.nodeId === "step:probe-C1-C6")!.click();
+  dom.walk(panel).find((n) => n.tag === "button" && n.dataset.sectionToggle === "output:probe-C1-C6")!.click();
+  await vi.waitFor(() => expect(panel.textContent).toContain("2 confirmed"));
+  expect(panel.textContent).toContain("same as P1");
+  expect(panel.textContent).toContain("Unused import.");
+
+  // 6. gate-G1-G3 -> verdict table with impact and origin
+  dom.walk(dom.getById("pipeline-graph")).find((n) => n.tag === "button" && n.dataset.nodeId === "step:gate-G1-G3")!.click();
+  dom.walk(panel).find((n) => n.tag === "button" && n.dataset.sectionToggle === "output:gate-G1-G3")!.click();
+  await vi.waitFor(() => expect(panel.textContent).toContain("demonstrated"));
+  expect(panel.textContent).toContain("High");
+  expect(panel.textContent).toContain("unreachable");
+  expect(panel.textContent).toContain("+  if (exp < now - skew) return false;");
+
+  // 7. gate-G4-G4 -> multiple attempts with no submitted result
+  dom.walk(dom.getById("pipeline-graph")).find((n) => n.tag === "button" && n.dataset.nodeId === "step:gate-G4-G4")!.click();
+  dom.walk(panel).find((n) => n.tag === "button" && n.dataset.sectionToggle === "inputs:gate-G4-G4")!.click();
+  await vi.waitFor(() => expect(panel.textContent).toContain("Attempt 2"));
+  expect(panel.textContent).toContain("No result submitted for this attempt.");
+
+  // 8. suggest-1 -> fixes and declined with reason
+  dom.walk(dom.getById("pipeline-graph")).find((n) => n.tag === "button" && n.dataset.nodeId === "step:suggest-1")!.click();
+  dom.walk(panel).find((n) => n.tag === "button" && n.dataset.sectionToggle === "output:suggest-1")!.click();
+  await vi.waitFor(() => expect(panel.textContent).toContain("1 fix"));
+  expect(panel.textContent).toContain("1 declined");
+  expect(panel.textContent).toContain("L88");
+  expect(panel.textContent).toContain("the fix spans two files");
+
+  // 9. verify -> pretty JSON fallback (no Raw JSON toggle)
+  dom.walk(dom.getById("pipeline-graph")).find((n) => n.tag === "button" && n.dataset.nodeId === "step:verify")!.click();
+  dom.walk(panel).find((n) => n.tag === "button" && n.dataset.sectionToggle === "output:verify")!.click();
+  await vi.waitFor(() => expect(panel.textContent).toContain('"verified": true'));
+  expect(dom.walk(panel).some((n) => Boolean(n.dataset.rawToggle))).toBe(false);
+});
+
+it("shows rich stage summaries and host details for lenses, select, analysis, gate, and host steps", async () => {
+  const { operatorPage } = await import("../src/dashboard/operator-ui.js");
+  const finished = structuredClone(JSON.parse(await readFile(resolve("test/fixtures/review-details-finished.json"), "utf8")));
+  // Add step-level details to a host step (engine-semgrep) to confirm host step details render too
+  finished.stages[1].steps[0].details = [{
+    title: "Rules",
+    items: [{ name: "jwt-none-alg", state: "kept", exitCode: 0, note: "2 matches" }],
+  }];
+  const script = /<script nonce="[^"]+">([\s\S]*)<\/script>/.exec(operatorPage("fixture"))![1]!;
+  const dom = createFakeDom();
+
+  new Script(script).runInNewContext({
+    document: dom.document,
+    AbortSignal,
+    fetch: firstVisit(async (path: string) => {
+      if (path === "/api/activity") return Response.json([{ ...finished, containers: [] }]);
+      if (path === `/api/reviews/${finished.id}`) return Response.json(finished);
+      return Response.json({ error: "not found" }, { status: 404 });
+    }),
+    setTimeout: () => 0,
+    clearTimeout: () => {},
+  });
+
+  dom.getById("token").value = "operator-token";
+  await dom.listeners.get("login:submit")!({ preventDefault() {} });
+  dom.walk(dom.getById("runs")).find((n) => n.tag === "button" && n.textContent === "Details")!.click();
+  await vi.waitFor(() => expect(dom.getById("details-poll-status").textContent).toBe("Final state"));
+
+  const panel = dom.getById("node-panel");
+
+  // lenses stage summary: chosen vs skipped lenses, candidate counts, routes, tokens, skip reasons
+  dom.walk(dom.getById("pipeline-graph")).find((n) => n.tag === "button" && n.dataset.nodeId === "stage:lenses")!.click();
+  expect(panel.textContent).toContain("5 chosen");
+  expect(panel.textContent).toContain("4 skipped");
+  expect(panel.textContent).toContain("13 candidates");
+  expect(panel.textContent).toContain("security");
+  expect(panel.textContent).toContain("codex · gpt-5.5-codex · xhigh → high");
+  expect(panel.textContent).toContain("no shared state, locks or async ordering in the change");
+
+  // select stage summary: chosen/skipped detail table with reasons
+  dom.walk(dom.getById("pipeline-graph")).find((n) => n.tag === "button" && n.dataset.nodeId === "stage:select")!.click();
+  expect(panel.textContent).toContain("5 chosen");
+  expect(panel.textContent).toContain("4 skipped");
+  expect(panel.textContent).toContain("always runs on this change (host rule)");
+
+  // analysis stage summary: Engines + Filters details tables
+  dom.walk(dom.getById("pipeline-graph")).find((n) => n.tag === "button" && n.dataset.nodeId === "stage:analysis")!.click();
+  expect(panel.textContent).toContain("Engines");
+  expect(panel.textContent).toContain("Filters");
+  expect(panel.textContent).toContain("semgrep");
+  expect(panel.textContent).toContain("8.1s");
+  expect(panel.textContent).toContain("2ms");
+  expect(panel.textContent).toContain("suppressed by the profile: go/unchecked-error");
+
+  // Host step with details
+  dom.walk(dom.getById("pipeline-graph")).find((n) => n.tag === "button" && n.dataset.nodeId === "step:engine-semgrep")!.click();
+  expect(panel.textContent).toContain("Rules");
+  expect(panel.textContent).toContain("jwt-none-alg");
+  expect(panel.textContent).toContain("exit 0");
+
+  // gate stage summary: kept / withheld / failed verdicts and reasons
+  dom.walk(dom.getById("pipeline-graph")).find((n) => n.tag === "button" && n.dataset.nodeId === "stage:gate")!.click();
+  expect(panel.textContent).toContain("Verdicts");
+  expect(panel.textContent).toContain("1 kept");
+  expect(panel.textContent).toContain("2 withheld");
+  expect(panel.textContent).toContain("1 failed");
+  expect(panel.textContent).toContain("unreachable");
+  expect(panel.textContent).toContain("undemonstrated");
+
+  // Skipped/empty stage does not render the old placeholder copy
+  dom.walk(dom.getById("pipeline-graph")).find((n) => n.tag === "button" && n.dataset.nodeId === "stage:publish")!.click();
+  expect(panel.textContent).not.toContain("Host stage with no individual task sessions.");
+});
+
+it("groups containers by role and links container clicks and graph selections bidirectionally", async () => {
+  const { operatorPage } = await import("../src/dashboard/operator-ui.js");
+  const running = structuredClone(JSON.parse(await readFile(resolve("test/fixtures/review-details.json"), "utf8")));
+  // Add a stage-only support container (code intelligence attached only to stage:prepare)
+  running.containers.push({
+    name: "leveret-serena-abc123",
+    role: "code intelligence",
+    state: "running",
+    stages: ["prepare"],
+    output: { format: "text", entries: [{ kind: "text", text: "serena LSP indexed 42 symbols" }] },
+  });
+  const script = /<script nonce="[^"]+">([\s\S]*)<\/script>/.exec(operatorPage("fixture"))![1]!;
+  const dom = createFakeDom();
+
+  new Script(script).runInNewContext({
+    document: dom.document,
+    AbortSignal,
+    fetch: firstVisit(async (path: string) => {
+      if (path === "/api/activity") return Response.json([{ ...running, containers: [] }]);
+      if (path === `/api/reviews/${running.id}`) return Response.json(running);
+      return Response.json({ error: "not found" }, { status: 404 });
+    }),
+    setTimeout: () => 0,
+    clearTimeout: () => {},
+  });
+
+  dom.getById("token").value = "operator-token";
+  await dom.listeners.get("login:submit")!({ preventDefault() {} });
+  dom.walk(dom.getById("active-runs")).find((n) => n.tag === "button" && n.textContent === "Details")!.click();
+  await vi.waitFor(() => expect(dom.getById("details-poll-status").textContent).toBe("Live · 2.5s"));
+
+  // Grouped by role in canonical order: harness, egress proxy, engine, code intelligence
+  const groups = dom.walk(dom.getById("details-containers")).filter((n) => n.className === "container-group");
+  expect(groups.map((g) => g.dataset.role)).toEqual(["harness", "egress proxy", "engine", "code intelligence"]);
+
+  // Selecting step:lens-tests highlights BOTH its harness and its egress proxy containers in the list
+  dom.walk(dom.getById("pipeline-graph")).find((n) => n.tag === "button" && n.dataset.nodeId === "step:lens-tests")!.click();
+  const linked = dom.walk(dom.getById("details-containers")).filter((n) => n.dataset.linked === "true").map((n) => n.dataset.nodeId);
+  expect(linked).toEqual(["container:leveret-09c23c96fbd1", "container:leveret-09c23c96fbd1-egress"]);
+  expect(dom.getById("node-panel").textContent).toContain("leveret-09c23c96fbd1-egress");
+
+  // Clicking the egress proxy container selects step:lens-tests in the graph, scrolls, and shows its own log in the inspector
+  dom.walk(dom.getById("details-containers")).find((n) => n.tag === "button" && n.dataset.nodeId === "container:leveret-09c23c96fbd1-egress")!.click();
+  const testsBtn = dom.walk(dom.getById("pipeline-graph")).find((n) => n.tag === "button" && n.dataset.nodeId === "step:lens-tests")!;
+  expect(testsBtn.attrs["aria-pressed"]).toBe("true");
+  const lensesCol = dom.walk(dom.getById("pipeline-graph")).find((n) => n.tag === "section" && n.dataset.stageId === "lenses")!;
+  expect(lensesCol.scrolledIntoView).toBe(1);
+  expect(dom.getById("node-panel").textContent).toContain("allowed api.openai.com:443");
+  expect(dom.getById("node-panel").textContent).toContain("denied registry.npmjs.org:443");
+
+  // Clicking a stage-only support container selects its stage (prepare), scrolls, and shows its state & log
+  dom.walk(dom.getById("details-containers")).find((n) => n.tag === "button" && n.dataset.nodeId === "container:leveret-serena-abc123")!.click();
+  const prepareBtn = dom.walk(dom.getById("pipeline-graph")).find((n) => n.tag === "button" && n.dataset.nodeId === "stage:prepare")!;
+  expect(prepareBtn.attrs["aria-pressed"]).toBe("true");
+  expect(dom.getById("node-panel").textContent).toContain("serena LSP indexed 42 symbols");
+});
+
+it("keeps hostile payloads in prompts, placed files, structured results, and host details inert", async () => {
+  const { operatorPage } = await import("../src/dashboard/operator-ui.js");
+  const details = structuredClone(JSON.parse(await readFile(resolve("test/fixtures/review-details-finished.json"), "utf8")));
+  details.stages[2].details[0].items[0].note = '<img src=x onerror=alert(1)> hostile detail note';
+  const script = /<script nonce="[^"]+">([\s\S]*)<\/script>/.exec(operatorPage("fixture"))![1]!;
+  const dom = createFakeDom();
+
+  new Script(script).runInNewContext({
+    document: dom.document,
+    AbortSignal,
+    fetch: firstVisit(async (path: string) => {
+      if (path === "/api/activity") return Response.json([{ ...details, containers: [] }]);
+      if (path === `/api/reviews/${details.id}`) return Response.json(details);
+      if (path === `/api/reviews/${details.id}/sessions/lens-security`) {
+        return Response.json({
+          sessions: [{
+            step: "lens-security",
+            attempt: 1,
+            container: "leveret-0f9d2dbe5944",
+            route: { harness: "claude", model: "claude-opus-5-5" },
+            startedAt: "2026-12-11T09:01:40.000Z",
+            prompt: '<script>window.__xss=1</script> # Prompt',
+            files: [{ path: '<svg onload=alert(1)>/file.ts', text: '<img src=x onerror=alert(2)>' }],
+            schema: { description: '<script>bad()</script>' },
+            result: {
+              candidates: [{
+                id: "C1",
+                file: '<img src=x>src/a.ts',
+                line: 10,
+                reach: "external",
+                confidence: "sure",
+                scenario: '<script>pwn()</script>',
+                consequence: '<svg onload=1>',
+                reasoning: '<iframe src="javascript:alert(1)">',
+              }],
+              report: '<img src=x onerror=alert(3)> report text',
+              not_checked: ['<script>nope()</script>'],
+            },
+          }],
+        });
+      }
+      return Response.json({ error: "not found" }, { status: 404 });
+    }),
+    setTimeout: () => 0,
+    clearTimeout: () => {},
+  });
+
+  dom.getById("token").value = "operator-token";
+  await dom.listeners.get("login:submit")!({ preventDefault() {} });
+  dom.walk(dom.getById("runs")).find((n) => n.tag === "button" && n.textContent === "Details")!.click();
+  await vi.waitFor(() => expect(dom.getById("details-poll-status").textContent).toBe("Final state"));
+
+  const panel = dom.getById("node-panel");
+
+  // Stage details hostile note stays inert text
+  dom.walk(dom.getById("pipeline-graph")).find((n) => n.tag === "button" && n.dataset.nodeId === "stage:select")!.click();
+  expect(panel.textContent).toContain('<img src=x onerror=alert(1)> hostile detail note');
+  expect(dom.walk(panel).some((n) => ["img", "script", "svg", "iframe"].includes(n.tag))).toBe(false);
+
+  // Step prompt, placed file, schema, and structured result stay inert text
+  dom.walk(dom.getById("pipeline-graph")).find((n) => n.tag === "button" && n.dataset.nodeId === "step:lens-security")!.click();
+  dom.walk(panel).find((n) => n.tag === "button" && n.dataset.sectionToggle === "inputs:lens-security")!.click();
+  await vi.waitFor(() => expect(panel.textContent).toContain('<script>window.__xss=1</script>'));
+  expect(panel.textContent).toContain('<svg onload=alert(1)>/file.ts');
+  expect(panel.textContent).toContain('<img src=x onerror=alert(2)>');
+  expect(panel.textContent).toContain('<script>pwn()</script>');
+  expect(panel.textContent).toContain('<img src=x onerror=alert(3)> report text');
+  expect(dom.walk(panel).some((n) => ["img", "script", "svg", "iframe"].includes(n.tag))).toBe(false);
 });

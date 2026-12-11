@@ -553,6 +553,12 @@ describe("lens selection with the host's facts", () => {
     expect(step("lens-static-analysis")).toMatchObject({ state: "skipped", note: "the engines made no reports" });
     expect(step("prewalk-claims-vs-code")).toMatchObject({ stage: "lenses", state: "failed", parent: "lens-claims-vs-code" });
     expect(step("select")).toMatchObject({ stage: "select", state: "done" });
+    // what selection chose and why, and who decided: the host's rules or the session
+    const lenses = (written.stages.select as { details: Array<{ title: string; items: Array<{ name: string; state: string; note: string }> }> }).details[0]!;
+    expect(lenses.title).toBe("Lenses");
+    expect(lenses.items.find((item) => item.name === "claims-vs-code")).toMatchObject({ state: "chosen", note: expect.stringMatching(/^host rule: /) });
+    expect(lenses.items.find((item) => item.name === "static-analysis")).toEqual({ name: "static-analysis", state: "skipped", note: "host rule: the engines made no reports" });
+    expect(lenses.items.find((item) => item.name === "cleanup")).toEqual({ name: "cleanup", state: "skipped", note: "selection session: docs only" });
   });
 
   it("decides static-analysis by the engines' report count, whatever the session says and when it fails", async () => {
@@ -804,6 +810,11 @@ describe("fix suggestions (#206)", () => {
     expect(STAGE_PLANS.lenses!.at(-1)).toBe("suggest");
     expect(written.stages.suggest).toMatchObject({ state: "done", counts: { in: 2, out: 1 }, note: "1 range outside the finding's lines" });
     expect(written.steps.find((step) => step.id === "suggest-1")).toMatchObject({ stage: "suggest", label: "fixes 1" });
+    expect(written.stages.suggest).toMatchObject({ details: [{ title: "Fixes", items: [{ name: "security/C1", state: "kept" }, { name: "range outside the finding's lines", state: "skipped", counts: { out: 1 } }] }] });
+    // each filter stage says what it did to which finding
+    expect(written.stages.grouping).toMatchObject({ details: [{ title: "Causes", items: [{ name: "G1 security/C1", counts: { in: 1 } }, { name: "G2 cleanup/C1", counts: { in: 1 } }] }] });
+    expect(written.stages.truth).toMatchObject({ details: [{ title: "Verdicts", items: [{ name: "confirmed", counts: { out: 2 } }] }, { title: "Findings", items: [{ name: "security/C1", state: "kept", note: "confirmed: src/a.ts:3" }, { name: "cleanup/C1", state: "kept" }] }] });
+    expect(written.stages.gate).toMatchObject({ details: [{ title: "Verdicts", items: [{ name: "G1 security/C1", state: "kept", note: "demonstrated · High · introduced by the change · defect" }, { name: "G2 cleanup/C1" }] }] });
   });
 
   it("shows failed and idle suggestion stages as such", async () => {

@@ -132,6 +132,23 @@ export class Instances implements Activity {
     return undefined;
   }
 
+  /** A review's on-demand part (`path` under `/api/reviews/<id>/`): the first instance that has it answers. */
+  async part(id: string, path: string): Promise<unknown> {
+    let failure: unknown;
+    for (const name of await this.sockets()) {
+      try {
+        return JSON.parse(await call(join(this.dir, name), "GET", `/api/reviews/${id}/${path}`));
+      } catch (error) {
+        if ((error as { status?: number }).status !== 404 && !gone(error)) failure = error;
+      }
+    }
+    if (failure) throw failure;
+    return undefined;
+  }
+
+  entry(id: string, container: string, ref: string): Promise<unknown> { return this.part(id, `entries/${encodeURIComponent(container)}/${encodeURIComponent(ref)}`); }
+  sessions(id: string, step: string): Promise<unknown> { return this.part(id, `sessions/${encodeURIComponent(step)}`); }
+
   cancel(id: string): Promise<ControlResult> { return this.control(id, "cancel"); }
   async retry(id: string): Promise<ControlResult> {
     const reviews = await this.list();

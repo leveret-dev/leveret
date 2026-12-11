@@ -21,7 +21,7 @@ export const STAGE_PLANS: Record<string, Stage[]> = {
 /** A stage's report with `report` applied: running stamps its start, an end its finish, and counts add up. */
 export function stageReported(current: StageReport = {}, report: StageReport): StageReport {
   const time = report.state === "running" ? { startedAt: now() } : report.state && report.state !== "pending" ? { finishedAt: now() } : {};
-  return { ...current, ...time, ...report, ...(current.counts || report.counts ? { counts: { ...current.counts, ...report.counts } } : {}) };
+  return { ...current, ...time, ...report, ...(current.counts || report.counts ? { counts: { ...current.counts, ...report.counts } } : {}), ...(report.details ? { details: boundDetails(report.details) } : {}) };
 }
 
 /** When a container was first and last seen running, as the runner sampled it. */
@@ -30,6 +30,28 @@ export interface ContainerLifetime { startedAt?: string; finishedAt?: string }
 /** Counts into and out of a stage or step: findings, causes, lenses. */
 export interface Counts { in?: number; out?: number }
 export interface Tokens { input: number; cachedInput: number; output: number }
+
+/** The model a session ran on: its harness, its model (unset: the harness's default), the effort asked for and the one it ran at. */
+export interface Route { harness: string; model?: string; effort?: string; effectiveEffort?: string }
+
+/** What became of one item a stage or step handled: a lens chosen, an engine run, a comment posted, a finding withheld. */
+export const ITEM_STATES = ["chosen", "skipped", "done", "failed", "posted", "updated", "withheld", "kept"] as const;
+export type ItemState = typeof ITEM_STATES[number];
+/** One item of a detail: its name, what became of it and why, how long it took, its exit status and counts. */
+export interface DetailItem { name: string; state?: ItemState; note?: string; durationMs?: number; exitCode?: number; counts?: Counts }
+/**
+ * What the host did in a stage or step, item by item, under a title ("Lenses", "Engines", "Comments"): the host writes
+ * every field, except a lens's skip reason when a selection session gave it (bounded model output, rendered as text).
+ */
+export interface Detail { title: string; items: DetailItem[] }
+/** At most this many details a stage or step, and items a detail. */
+export const MAX_DETAILS = 10;
+export const MAX_ITEMS = 300;
+/** Within what the App reads (src/app/activity.ts): a field past its bound would void the whole progress. */
+export const boundDetails = (details: readonly Detail[]): Detail[] => details.slice(0, MAX_DETAILS).map(({ title, items }) => ({
+  title: title.slice(0, 160),
+  items: items.slice(0, MAX_ITEMS).map((item) => ({ ...item, name: item.name.slice(0, 300), ...(item.note === undefined ? {} : { note: item.note.slice(0, 300) }) })),
+}));
 
 /** One task of the pipeline: a model session (a phase) or a step the host runs itself. Never prompt or model text. */
 export interface Step {
@@ -48,15 +70,56 @@ export interface Step {
   note?: string;
   /** The containers that served it. */
   containers?: string[];
+  /** The route of its last session; a host step has none. */
+  route?: Route;
+  /** How many sessions (attempts) it ran: each one's inputs are kept (`SessionRecord`). */
+  sessions?: number;
+  details?: Detail[];
 }
 
 /** What the runner says of a whole stage; its state and duration otherwise come from its steps. */
-export interface StageReport { state?: StepState; counts?: Counts; note?: string; startedAt?: string; finishedAt?: string }
+export interface StageReport { state?: StepState; counts?: Counts; note?: string; startedAt?: string; finishedAt?: string; details?: Detail[] }
 
 /** At most this many steps are reported: a review runs a few dozen. */
 export const MAX_STEPS = 300;
 
 const now = (): string => new Date().toISOString();
+
+/**
+ * One session's inputs and output, as the runner gave and got them, for the operator dashboard: the turn prompt, the
+ * files Leveret placed in its home and working directory, the schema of its `leveret_submit_phase`, and what it
+ * submitted. Reviewed-checkout content: kept beside the harness output (mode 0600), never logged.
+ */
+export interface SessionRecord {
+  step: string;
+  attempt: number;
+  container: string;
+  route: Route;
+  startedAt: string;
+  /** The turn prompt as the harness got it: the phase's instructions and input, after the standing instructions when no file carries them. */
+  prompt: string;
+  /** Each file Leveret placed, by its path in the container (`~` is the session's home), with its text: a trailing `/` marks a directory, kept empty. */
+  files: Array<{ path: string; text: string }>;
+  /** The JSON Schema of the session's `leveret_submit_phase`. */
+  schema: unknown;
+  /** What the session submitted, as it sent it, once it did. */
+  result?: unknown;
+}
+
+/** Bounds on a session record's parts, in characters: the record stays below the history's 4 MiB a file. */
+const PROMPT_CHARS = 1 << 20;
+const FILE_CHARS = 64 << 10;
+const JSON_CHARS = 512 << 10;
+const bound = (text: string, max: number): string => (text.length > max ? `${text.slice(0, max)}\n[${text.length - max} more characters were not kept]` : text);
+/** A JSON value past `max` characters is kept as its cut text. */
+const boundJson = (value: unknown, max = JSON_CHARS): unknown => {
+  const text = JSON.stringify(value) ?? "null";
+  return text.length > max ? bound(text, max) : value;
+};
+
+/** The file a session's record goes to, beside the harness output: `session.<step>.<attempt>.json`. */
+export const sessionFile = (step: string, attempt: number): string => `session.${encodeURIComponent(step)}.${attempt}.json`;
+export const SESSION_FILE = /^session\.[A-Za-z0-9%._-]{1,500}\.[1-9]\d{0,3}\.json$/;
 
 /** Where a phase's step goes, by the runner's phase names (`runLenses`, `runReview`). */
 export function phaseStep(phase: string): Pick<Step, "stage" | "label" | "parent"> {
@@ -105,14 +168,19 @@ export function operatorProgress(path: string | undefined) {
     }
   };
   const timer = path ? setInterval(flush, 1000).unref() : undefined;
-  // a container that ends between two flushes is still one the review started
-  const unsubscribe = path ? onContainerStarted(see) : undefined;
+  // a container that ends between two flushes is still one the review started; one a phase starts (its harness, its
+  // egress proxy, its code intelligence, a project command) serves that phase's step
+  const unsubscribe = path ? onContainerStarted((name) => {
+    see(name);
+    const current = steps.get(operatorPhase.getStore() ?? "");
+    if (current && !current.containers?.includes(name) && (current.containers?.length ?? 0) < 20) current.containers = [...current.containers ?? [], name];
+  }) : undefined;
   flush();
   const step = (id: string, patch: Partial<Step> & Pick<Step, "stage" | "label">): void => {
     if (!path) return;
     const current = steps.get(id);
     if (!current && steps.size >= MAX_STEPS) return;
-    steps.set(id, { state: "pending", ...current, ...patch, id });
+    steps.set(id, { state: "pending", ...current, ...patch, ...(patch.details ? { details: boundDetails(patch.details) } : {}), id });
   };
   const finishStep = (id: string, state: StepState, started: number): void => {
     const current = steps.get(id);
@@ -139,8 +207,36 @@ export function operatorProgress(path: string | undefined) {
     /** Notes the container that serves a running phase. */
     container(phase: string, name: string): void {
       const current = steps.get(phase);
-      if (current && !current.containers?.includes(name)) current.containers = [...current.containers ?? [], name];
+      if (current && !current.containers?.includes(name) && (current.containers?.length ?? 0) < 20) current.containers = [...current.containers ?? [], name];
       see(name);
+    },
+    /**
+     * Records a session of a running phase: its route on the step, and its inputs (and later its result) in its own
+     * file beside the harness output. Best effort, as all of this is.
+     */
+    session(record: SessionRecord): void {
+      if (!path) return;
+      const current = steps.get(record.step);
+      if (current) {
+        current.route = record.route;
+        current.sessions = Math.max(current.sessions ?? 0, record.attempt);
+      }
+      try {
+        const dir = operatorOutputDir(path);
+        mkdirSync(dir, { recursive: true, mode: 0o700 });
+        const file = join(dir, sessionFile(record.step, record.attempt));
+        writeFileSync(`${file}.tmp`, JSON.stringify({
+          ...record,
+          prompt: bound(record.prompt, PROMPT_CHARS),
+          files: record.files.slice(0, 20).map((item) => ({ path: item.path, text: bound(item.text, FILE_CHARS) })),
+          schema: boundJson(record.schema),
+          ...(record.result === undefined ? {} : { result: boundJson(record.result) }),
+        }), { mode: 0o600 });
+        renameSync(`${file}.tmp`, file);
+      } catch {
+        // Operator visibility never determines whether a review can run.
+      }
+      flush();
     },
     async phase<T>(name: string, work: () => Promise<T>): Promise<T> {
       if (!path) return work();

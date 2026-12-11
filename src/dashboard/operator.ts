@@ -4,7 +4,7 @@ import { rename, writeFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type RequestListener, type ServerResponse } from "node:http";
 import type { ControlResult } from "../app/activity.js";
 import { InvalidLearning, MAX_LEARNINGS_BYTES, OperatorLearnings, validLearningRepo } from "../app/learnings.js";
-import { operatorPage } from "./operator-ui.js";
+import { faviconSvg, operatorPage } from "./operator-ui.js";
 import { readCappedBody } from "../app/webhook.js";
 
 /** The reviews the dashboard shows and controls: every App server instance's, or one ReviewActivity in tests. */
@@ -14,6 +14,10 @@ export interface Activity {
   retry(id: string): Promise<ControlResult>;
   /** One review and its containers, or undefined when no instance knows it. */
   details(id: string): Promise<unknown>;
+  /** One transcript entry's whole text (`Entry.ref`), or undefined when its output no longer holds it. */
+  entry(id: string, container: string, ref: string): Promise<unknown>;
+  /** One step's sessions, their inputs and submissions, or undefined when none was kept. */
+  sessions(id: string, step: string): Promise<unknown>;
   metrics(): Promise<string>;
 }
 
@@ -92,11 +96,16 @@ export function operatorHandler(options: OperatorOptions): RequestListener {
     res.setHeader("cache-control", "no-store");
     res.setHeader("x-content-type-options", "nosniff");
     const path = new URL(req.url ?? "/", "http://localhost").pathname;
+    // the brand mark, the same for everyone: no credential needed
+    if (path === "/favicon.svg" && req.method === "GET") {
+      res.writeHead(200, { "content-type": "image/svg+xml; charset=utf-8", "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'" }).end(faviconSvg);
+      return;
+    }
     if (path === "/" && req.method === "GET") {
       const nonce = randomBytes(18).toString("base64");
       res.writeHead(200, {
         "content-type": "text/html; charset=utf-8",
-        "content-security-policy": `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'nonce-${nonce}'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'`,
+        "content-security-policy": `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'nonce-${nonce}'; img-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'`,
         "referrer-policy": "no-referrer",
       }).end(operatorPage(nonce));
       return;
@@ -153,6 +162,19 @@ export function operatorHandler(options: OperatorOptions): RequestListener {
       if (!REVIEW_ID.test(details[1]!)) { send(res, 400, { error: "invalid review ID" }); return; }
       const found = await activity.details(details[1]!);
       if (found === undefined) send(res, 404, { error: "review not found" });
+      else send(res, 200, found);
+      return;
+    }
+    // reviewed-checkout content, read on demand: only names the instance checks again reach it
+    const entry = /^\/api\/reviews\/([^/]+)\/entries\/(leveret-[a-z0-9-]{1,100})\/(\d{1,20}\.\d{1,15}\.\d{1,4})$/.exec(path);
+    const sessions = /^\/api\/reviews\/([^/]+)\/sessions\/([^/]+)$/.exec(path);
+    if ((entry || sessions) && req.method === "GET") {
+      const id = (entry ?? sessions)![1]!;
+      if (!REVIEW_ID.test(id)) { send(res, 400, { error: "invalid review ID" }); return; }
+      const step = sessions ? decodeURIComponent(sessions[2]!) : "";
+      if (sessions && !/^[A-Za-z0-9/._-]{1,160}$/.test(step)) { send(res, 400, { error: "invalid step" }); return; }
+      const found = entry ? await activity.entry(id, entry[2]!, entry[3]!) : await activity.sessions(id, step);
+      if (found === undefined) send(res, 404, { error: entry ? "entry no longer in the output: reload the review" : "no sessions kept for this step" });
       else send(res, 200, found);
       return;
     }

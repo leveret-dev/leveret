@@ -33,6 +33,8 @@ export interface RunDir {
   harness: { cwd: string; home: string; socketPath: string };
   /** A turn prompt as this harness gets it: preceded by the standing instructions when no file in `work/` carries them. */
   turnPrompt(prompt: string): string;
+  /** Every instruction and settings file Leveret places for the harness, by its path in the container (`~` its home), with its text; a directory's path ends in `/`. */
+  files: Array<{ path: string; text: string }>;
   remove(): Promise<void>;
 }
 
@@ -168,6 +170,7 @@ export async function prepareRun(options: PrepareRunOptions): Promise<RunDir> {
     // Codex's user config: Leveret's Stop hook and its trust entry, at the paths the container gives `$CODEX_HOME`.
     const codex = options.harness === "codex" ? codexUserConfig(`${CONTAINER_HOME}/${HARNESS_SETTINGS_DIR.codex}`) : undefined;
     const own: Record<string, string> = codex ? { ".codex/hooks.json": codex.hooksJson, ".codex/config.toml": codex.configToml } : {};
+    const files: RunDir["files"] = [];
     for (const path of HARNESS_HOME_INSTRUCTIONS[options.harness]) {
       // The mount point in the home, and Leveret's copy, readable by the harness user, that is mounted over it.
       const directory = path.endsWith("/");
@@ -180,9 +183,13 @@ export async function prepareRun(options: PrepareRunOptions): Promise<RunDir> {
           await writeFile(at, root === home ? empty : path === instructions ? standing : own[path] ?? empty, { mode: 0o644 });
         }
       }
+      files.push({ path: `~/${path}`, text: directory ? "" : path === instructions ? standing : own[path] ?? (path.endsWith(".json") ? "{}\n" : "") });
     }
     // Relative to the per-run home, where work/ is the run directory's own work/ (mounted beneath the home in the container).
-    if (instructions && !pinned.includes(instructions)) await writeFile(instructions.startsWith("work/") ? join(work, instructions.slice(5)) : join(home, instructions), standing, { mode: 0o600 });
+    if (instructions && !pinned.includes(instructions)) {
+      await writeFile(instructions.startsWith("work/") ? join(work, instructions.slice(5)) : join(home, instructions), standing, { mode: 0o600 });
+      files.unshift({ path: `~/${instructions}`, text: standing });
+    }
     // In the container these are mount points; read-only mounts cannot create them, so they exist up front.
     await mkdir(join(home, "work"));
     await mkdir(join(work, "project"));
@@ -194,7 +201,7 @@ export async function prepareRun(options: PrepareRunOptions): Promise<RunDir> {
     const socketPath = join(mcpDir, "mcp.sock");
     const harness = { cwd: `${CONTAINER_HOME}/work`, home: CONTAINER_HOME, socketPath: `${CONTAINER_MCP_DIR}/mcp.sock` };
     const turnPrompt = (prompt: string) => (instructions ? prompt : `${standing}\n${prompt}`);
-    return { dir, home, work, checkout, docs, pinned, mcpDir, socketPath, harness, turnPrompt, remove: () => rm(dir, { recursive: true, force: true }) };
+    return { dir, home, work, checkout, docs, pinned, mcpDir, socketPath, harness, turnPrompt, files, remove: () => rm(dir, { recursive: true, force: true }) };
   } catch (error) {
     await rm(dir, { recursive: true, force: true });
     throw error;

@@ -20,7 +20,8 @@ import { ReviewActivity, type ActiveReview, type ReviewOutcome } from "./activit
 import { Settler, type SettleTicket } from "./settle.js";
 import { OperatorLearnings } from "./learnings.js";
 import { listenForInstance } from "./instance-api.js";
-import { describeContainers } from "./review-details.js";
+import { analysisView, describeContainers } from "./review-details.js";
+import type { DetailItem } from "../runner/operator-progress.js";
 import { ReviewHistory } from "./review-history.js";
 import { CONFIG_VARIABLES, configReloader, routingOverlay, runnerArgv, type LoadedConfig } from "./config.js";
 import { bare, parsePreviousFindings, parsePriorThreads, resolvedThreads, threadReplies, type PreviousFinding, type PriorFinding } from "./incremental.js";
@@ -304,7 +305,19 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
         }
         return;
       }
-      active?.stage("prepare", { state: "done" });
+      active?.stage("prepare", {
+        state: "done",
+        details: [{
+          title: "Checkout",
+          items: [
+            { name: `head ${job.headSha.slice(0, 12)}`, state: "done", note: `pull/${job.pr}/head` },
+            { name: `base ${base.slice(0, 12)}`, state: "done", note: job.baseRef },
+            { name: "repository learnings", state: "done", note: memoryOverlay ? "the operator's override" : "the base's own file, if any" },
+            { name: `scope: ${scope.mode}`, state: "chosen", note: scope.reason, counts: { out: scope.files.length } },
+            ...(access ? [{ name: "acknowledgement comment", state: ackId ? "posted" as const : "failed" as const }] : []),
+          ],
+        }],
+      });
       active?.stage("analysis", { state: "running" });
       const evidencePath = join(runnerWork, "change-evidence.v1.json");
       const manifestKey = cache.key("change-manifest", base, job.headSha, {
@@ -480,7 +493,9 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
       // without the replies: the record holds no raw thread content
       await audit?.record("repository", "prior_findings", prior.map(({ replies: _replies, ...thread }) => thread));
       active?.signal.throwIfAborted();
-      active?.stage("analysis", { state: "done" });
+      const analysis = analysisView(result, Boolean(cachedScanResult), guidanceFile.guidance.selectedCards.map((card) => card.id));
+      for (const step of analysis.steps) active?.step(step.id, step);
+      active?.stage("analysis", { state: "done", details: analysis.details });
       const modelStartedAt = performance.now();
       let verify: VerifyOutput;
       if (env.LEVERET_RUNNER) {
@@ -667,6 +682,8 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
       active?.beginPublication();
       active?.stage("publish", { state: "running", counts: { in: publicationVerify.report.length } });
       const publicationStartedAt = performance.now();
+      /** What posting did, comment by comment, for the operator. */
+      const posted: DetailItem[] = [];
       if (access) {
         await audit?.record("app", "publication_started", { repository: job.repo, pr: job.pr, head_sha: job.headSha, findings: publicationVerify.report.length, decisions: findingPublications });
         let reviewPublication: Awaited<ReturnType<typeof postReview>>;
@@ -682,12 +699,16 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
         } catch (error) {
           await audit?.record("app", "publication_failed", { action: "review", error });
           await recordLeadPublication(false);
+          active?.stage("publish", { details: [{ title: "Comments", items: [{ name: "review", state: "failed" }] }] });
           throw error;
         }
+        posted.push({ name: "review", state: "posted", note: reviewPublication.inline ? `with ${publicationVerify.report.length} findings, inline where they can be` : "without inline comments: GitHub refused them" });
         if (ackId) {
           try {
             await updateComment(access, job.repo, ackId, doneMessage(publicationVerify));
+            posted.push({ name: "acknowledgement comment", state: "updated", note: "the outcome" });
           } catch (error) {
+            posted.push({ name: "acknowledgement comment", state: "failed" });
             await audit?.record("app", "publication_failed", { action: "ack-completion-edit", comment_id: ackId, error });
           }
         }
@@ -696,8 +717,10 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
           try {
             if (!reply.commentId) throw new Error("the thread's first comment has no id to reply to");
             await replyInThread(access, job.repo, job.pr, reply.commentId, reply.body);
+            posted.push({ name: `reply in thread ${reply.threadId}`, state: "posted", note: reply.status });
             await audit?.record("app", "review_thread_verified", { thread_id: reply.threadId, comment_id: reply.commentId, status: reply.status, note: reply.body });
           } catch (err) {
+            posted.push({ name: `reply in thread ${reply.threadId}`, state: "failed", note: reply.status });
             await audit?.record("app", "publication_failed", { action: "thread-verification-reply", thread_id: reply.threadId, error: err });
             log.warn("thread verification reply failed", { threadId: reply.threadId, err });
           }
@@ -729,7 +752,7 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
       }
       const timings = (runConfiguration.timings ?? {}) as Record<string, unknown>;
       timings.publication_ms = Math.max(0, performance.now() - publicationStartedAt);
-      active?.stage("publish", { state: "done", ...(access ? {} : { note: "no GitHub access: nothing posted" }) });
+      active?.stage("publish", { state: "done", ...(access ? { details: [{ title: "Comments", items: posted }] } : { note: "no GitHub access: nothing posted" }) });
       timings.wall_ms = Math.max(0, performance.now() - wallStartedAt);
       await audit?.record("result", "run_metrics", { timings, cache: runConfiguration.cache });
       await audit?.writeResult(verify);
