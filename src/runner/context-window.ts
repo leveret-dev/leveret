@@ -42,10 +42,15 @@ export function fitWindow(harness: HarnessId, model: string | undefined, need: n
   return windows.find((window) => need <= window * COMPACT_AT) ?? windows.at(-1);
 }
 
-/** The bytes a lens reads of its target files, whole: the head's text, or the base's for a deleted file; undefined when one size is unknown. */
-export function targetBytes(files: ReadonlyArray<{ new: { exists: boolean; bytes: number | null }; old: { bytes: number | null } }>): number | undefined {
-  const sizes = files.map((file) => (file.new.exists ? file.new.bytes : file.old.bytes));
-  return sizes.includes(null) ? undefined : sizes.reduce<number>((sum, bytes) => sum + bytes!, 0);
+type Side = { exists: boolean; bytes: number | null; type: string };
+
+/**
+ * The bytes a lens reads of its target files, whole: the head's file, or the base's for a deleted one. A submodule or
+ * symlink side has no file text to read and counts nothing; undefined when a file's size is unknown.
+ */
+export function targetBytes(files: ReadonlyArray<{ new: Side; old: Side }>): number | undefined {
+  const sides = files.map((file) => (file.new.exists ? file.new : file.old)).filter((side) => side.type === "text" || side.type === "binary");
+  return sides.some((side) => side.bytes === null) ? undefined : sides.reduce((sum, side) => sum + side.bytes!, 0);
 }
 
 /** Whether a failed turn ran out of context: Codex's `ContextWindowExceeded` or the API's code. */

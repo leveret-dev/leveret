@@ -653,6 +653,8 @@ describe("lens summary", () => {
           // the security lens ran out of context twice
           if (phase === "lens-security") {
             attempt(1, 272_000, "failed");
+            // another model's smaller window is no raise of this one
+            usage.push({ ...ZERO_USAGE, phase, attempt: 1, harness: "codex", model: "gpt-6-luna", effort: "medium", effectiveEffort: "medium", contextWindow: 100_000, status: "failed", strategy: "failover", member: 1 });
             attempt(2, 500_000, "failed");
             attempt(3, 872_000, "completed");
           } else attempt(1, 272_000, "completed");

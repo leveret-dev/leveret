@@ -11,9 +11,11 @@ describe("contextNeed", () => {
 
 describe("targetBytes", () => {
   it("sums the head's size, or the base's for a deleted file, and gives up on an unknown size", () => {
-    const file = (exists: boolean, head: number | null, base: number | null) => ({ new: { exists, bytes: head }, old: { bytes: base } });
+    const file = (exists: boolean, head: number | null, base: number | null, type = "text") => ({ new: { exists, bytes: head, type: exists ? type : "missing" }, old: { exists: true, bytes: base, type } });
     expect(targetBytes([file(true, 100, 40), file(false, null, 30)])).toBe(130);
     expect(targetBytes([file(true, 100, 40), file(true, null, 30)])).toBeUndefined();
+    // a submodule bump's commit has no size in the superproject, and no file text either
+    expect(targetBytes([file(true, 100, 40), file(true, null, null, "submodule")])).toBe(100);
     expect(targetBytes([])).toBe(0);
   });
 });

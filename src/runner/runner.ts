@@ -1239,7 +1239,7 @@ export async function runLenses(options: LensOptions): Promise<LensResult> {
     const last = options.usage.findLast((item) => item.phase === phase);
     if (!last) return options.route(agent);
     const { harness, model, effort, effectiveEffort, contextWindow, strategy, member, account } = last;
-    const raisedFrom = [...new Set(options.usage.flatMap((item) => item.phase === phase && item.contextWindow && contextWindow && item.contextWindow < contextWindow ? [item.contextWindow] : []))];
+    const raisedFrom = [...new Set(options.usage.flatMap((item) => item.phase === phase && item.harness === harness && item.model === model && item.contextWindow && contextWindow && item.contextWindow < contextWindow ? [item.contextWindow] : []))];
     return { harness, model, effort, effectiveEffort, ...(contextWindow ? { contextWindow } : {}), ...(raisedFrom.length ? { raisedFrom } : {}), strategy, member, ...(account ? { account } : {}) };
   };
   const previous = options.previous ?? [];
