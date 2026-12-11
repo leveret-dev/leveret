@@ -652,8 +652,8 @@ and gate session, and one per static-analysis engine. Each step has the same fie
 containers that served it and, for a session, its route: harness, model, the effort asked for
 and the effort it ran at. The App adds the static-analysis engine steps; the runner writes the
 rest to its progress file. They hold names,
-states, times, counts, routes, notes and usage (below) only, never a prompt. Every note is cut to 300
-characters. The host writes every note except a skipped lens's reason when a selection session
+states, times, counts, routes, notes and usage (below) only, never a prompt. Every note is cut
+to 300 characters. The host writes every note except a skipped lens's reason when a selection session
 decided it: that reason is model output. A note can name a file and line of the checkout, so
 the dashboard renders notes as text.
 
@@ -689,8 +689,9 @@ date or bracketed suffix.
 
 - **Context tier.** For a model with `longContext` prices, a peak context at or below `above`
   (or, when no peak context is reported, a context window at or below `above`, or all the
-  session's prompt tokens together at or below `above`) uses the standard prices. Otherwise the estimate is a range: its low end prices each kind of token at
-  the lower of its two prices, its high end at the higher. A peak context above `above` shows
+  session's prompt tokens together at or below `above`) uses the standard prices. Otherwise
+  the estimate is a range: its low end prices each kind of token at the lower of its two
+  prices, its high end at the higher. A peak context above `above` shows
   that some calls crossed the threshold, not which.
 - **Cache writes.** A cache write is priced at the provider's longer-lived write price where it
   lists two: Claude's 1-hour price and OpenAI's 30-minute price. Claude Code writes the 1-hour
