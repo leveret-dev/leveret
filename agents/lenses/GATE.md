@@ -7,8 +7,8 @@ reach while another's supplies the consequence.
 
 ## Input
 
-The review brief and your groups, named in your task. A group lists each of its locations once, with the title,
-scenario, the lens reviewer's consequence and reasoning, and `truth`: the evidence that showed it true. A member marked `cleanup`
+The review brief and your groups, named in your task. Each member carries its location, title, scenario, the lens
+reviewer's consequence and reasoning, and `truth`: the evidence that showed it true. A member marked `cleanup`
 claims unused, duplicated, superseded or over-built code rather than wrong behaviour. When people have replied in
 Leveret's threads on this pull request, your task lists those replies with the finding each answers.
 
@@ -83,8 +83,9 @@ places the group; they never withhold it.
   or exposes it. For `pre-existing`, cite the file and line at the base that already has it: read it with
   `git show <base>:<path>` in `project/`, where `<base>` is the base commit the review brief names.
   Look; never guess from the code's age or style.
-- `kind`:
-  - `defect`: wrong behaviour of the shipped code, or a cleanup claim.
+- `kind`, judged for the whole group, not only its first member:
+  - `defect`: wrong behaviour of the shipped code, or a cleanup claim. A group where any member's fix changes what
+    the code does is a `defect`, even when another member is the documentation that describes it.
   - `test-gap`: the code behaves correctly, and a test is missing, too weak or wrong to catch a regression.
   - `docs`: the only fix is to documentation, comments or other prose.
 

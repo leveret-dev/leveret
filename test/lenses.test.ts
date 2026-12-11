@@ -325,13 +325,6 @@ describe("probe and combine", () => {
       { location: "src/a.ts:9", title: "title cleanup/C1", cleanup: true, reach: "default", scenario: "scenario cleanup/C1", consequence: "consequence cleanup/C1", reasoning: "r", truth: "evidence cleanup/C1" },
     ] }]);
     expect(JSON.stringify(text)).not.toContain("security\"");
-    // a member repeating a location adds no entry: the count of lenses is not evidence of impact (#200)
-    const c = probed("local-logic", "C2", { verdict: "confirmed" });
-    expect(JSON.parse(gateText([[a, c, b]], ["G1"]))[0].findings.map((item: { title: string }) => item.title)).toEqual(["title security/C1", "title cleanup/C1"]);
-    // a split part kept at its location takes the scenario of a whole member there, never none
-    const part = probed("security", "C5a", { verdict: "confirmed", title: "part a" });
-    expect(JSON.parse(gateText([[part, c]], ["G1"]))[0].findings).toEqual([{ location: "src/a.ts:3", title: "part a", reach: "default", scenario: "scenario local-logic/C2", consequence: "consequence local-logic/C2", reasoning: "r", truth: "evidence security/C5a" }]);
-    expect(JSON.parse(gateText([[part]], ["G1"]))[0].findings[0]).not.toHaveProperty("scenario");
     const row = (group: string, verdict = "unreachable") => ({ group, verdict, evidence: "e", ...(verdict === "unreachable" ? {} : { introduced: "change", kind: "defect", origin: "o" }) });
     expect(parseGate({ rows: [row("G1"), row("G2", "undemonstrated")] }, ["G1", "G2"])).toHaveLength(2);
     // a reachable group needs where it came from, with the evidence, and what it is

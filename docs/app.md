@@ -338,9 +338,7 @@ The pieces, top to bottom:
   tests whether a single scenario both reaches the code and causes the consequence,
   reading the deployment in the checkout and weighing what people replied in Leveret's
   threads. An unreachable cause is withheld; a cause whose consequence the gate cannot
-  demonstrate goes to the summary list, as do Low ones. The gate sees each location of
-  a cause once, so the number of lenses that reported it does not weigh on its impact.
-  For every reachable cause it also records whether the change introduced it or the
+  demonstrate goes to the summary list, as do Low ones. For every reachable cause it also records whether the change introduced it or the
   base already had it, citing the diff hunk or the base line, and whether it is a
   defect, a test gap or a documentation finding. Each cause is published once,
   with every location and lens, ranked by impact and then reach. The coverage line of

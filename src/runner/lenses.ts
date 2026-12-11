@@ -452,26 +452,18 @@ export function parseGate(value: unknown, groups: readonly string[]): GateRow[] 
   return rows;
 }
 
-/**
- * What a gate session gets of its groups: per location, the first member's claim, the lens's reasoning and the truth
- * stage's evidence. Members repeating a location are left out: how many lenses saw a cause is not evidence of its
- * impact, and twelve copies of one claim pushed the gate's ratings up (#200).
- */
+/** What a gate session gets of its groups: every member's location, claim, the lens's reasoning and the truth stage's evidence. */
 export function gateText(groups: ReadonlyArray<readonly Probed[]>, ids: readonly string[]): string {
   return JSON.stringify(groups.map((group, index) => ({
     group: ids[index],
-    findings: group.filter((item, position) => group.findIndex((other) => at(other) === at(item)) === position).map((item) => {
-      // a part of a split stands without the candidate's scenario; a whole member at its location lends its own
-      const witness = isSplit(item) ? group.find((other) => at(other) === at(item) && !isSplit(other)) : item;
-      return {
-        location: at(item),
-        title: item.title,
-        ...(item.row.verdict === "cleanup" ? { cleanup: true } : {}),
-        reach: item.reach,
-        ...(witness ? { scenario: witness.candidate.scenario, consequence: witness.candidate.consequence, reasoning: witness.candidate.reasoning } : {}),
-        truth: item.row.evidence,
-      };
-    }),
+    findings: group.map((item) => ({
+      location: at(item),
+      title: item.title,
+      ...(item.row.verdict === "cleanup" ? { cleanup: true } : {}),
+      reach: item.reach,
+      ...(isSplit(item) ? {} : { scenario: item.candidate.scenario, consequence: item.candidate.consequence, reasoning: item.candidate.reasoning }),
+      truth: item.row.evidence,
+    })),
   })), null, 1);
 }
 
