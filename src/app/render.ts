@@ -96,8 +96,7 @@ const SECTIONS: ReadonlyArray<readonly [Section, string, string]> = [
 const sectionOf = (r: ReportItem): Section | undefined =>
   r.kind === "test-gap" || r.kind === "docs" ? r.kind : r.introduced === "pre-existing" ? "pre-existing" : undefined;
 /** Posted inline: an actionable defect the change introduced, on the diff. Everything else lives in the summary. */
-const inline = (r: ReportItem) => !sectionOf(r) && r.scope !== "out-of-diff" && r.tier !== "nit";
-export const postsInline: (r: ReportItem) => boolean = inline;
+export const postsInline = (r: ReportItem) => !sectionOf(r) && r.scope !== "out-of-diff" && r.tier !== "nit";
 /** A list item with its evidence and fix as paragraphs of their own; one outside the diff says why it relates. */
 const summaryItem = (r: ReportItem) => [
   // blank lines keep headline, evidence and fix separate paragraphs of the list item
@@ -131,7 +130,7 @@ export function renderWalkthrough(
   const unsectioned = sorted.filter((r) => !sectionOf(r));
   const outOfDiff = unsectioned.filter((r) => r.scope === "out-of-diff");
   const nits = unsectioned.filter((r) => r.scope !== "out-of-diff" && r.tier === "nit");
-  const actionable = unsectioned.filter(inline);
+  const actionable = unsectioned.filter(postsInline);
   const outsideActionable = outOfDiff.filter((r) => r.tier !== "nit").length;
   const sectioned = SECTIONS.map(([section, heading]) => [heading, sorted.filter((r) => sectionOf(r) === section)] as const).filter(([, items]) => items.length > 0);
   const s: string[] = ["## 🐇 Leveret review", ""];
@@ -238,7 +237,7 @@ export interface InlineComment {
 export function renderInline(v: VerifyOutput): InlineComment[] {
   // findings on one line share one comment, each kept whole: GitHub threads are per line, and a reply answers them all
   const lines = new Map<string, ReportItem[]>();
-  for (const r of v.report.filter(inline).sort(byTier)) {
+  for (const r of v.report.filter(postsInline).sort(byTier)) {
     const key = `${r.file}\0${r.line}`;
     lines.set(key, [...lines.get(key) ?? [], r]);
   }

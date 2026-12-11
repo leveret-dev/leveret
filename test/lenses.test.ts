@@ -712,23 +712,29 @@ describe("lens summary", () => {
 });
 
 describe("fix suggestions (#206)", () => {
-  const review = (suggest: (prompt: string, parse: (value: unknown) => unknown) => unknown, readHead?: (path: string) => Promise<string | undefined>) => runLenses({
+  const review = (suggest: (prompt: string, parse: (value: unknown) => unknown) => unknown, readHead?: (path: string) => Promise<string | undefined>, shared = false, file = "src/a.ts") => runLenses({
     brief: "b", selectionBrief: "b", tools: [], engineTools: [], scheduler: { id: "serial/v1", concurrency_bound: 1 }, usage: [],
     route: () => ({ harness: "codex", model: "a", effort: "high" }),
     web: () => ({ web: "on", source: "default" }),
     run: async (phase, _agent, extra) => {
       if (phase === "select" || phase.startsWith("prewalk-")) throw new Error("not in this test");
-      if (phase === "lens-security") return { candidates: [candidate("C1", { line: 3 })], report: "r" };
-      if (phase === "lens-cleanup") return { candidates: [candidate("C1", { line: 30 })], report: "r" };
+      if (phase === "lens-security") return { candidates: [candidate("C1", { file, line: 3 })], report: "r" };
+      if (phase === "lens-cleanup") return { candidates: [candidate("C1", { file, line: 30 })], report: "r" };
+      // a second cause on line 3
+      if (phase === "lens-concurrency" && shared) return { candidates: [candidate("C1", { file, line: 3, title: "another cause" })], report: "r" };
       if (phase.startsWith("lens-")) return { candidates: [], report: "r" };
-      if (phase === "merge") throw new Error("check crashed");
+      if (phase === "merge") {
+        if (!shared) throw new Error("check crashed");
+        return extra.submission!.parse({ groups: [{ findings: [1] }, { findings: [2] }, { findings: [3] }] });
+      }
       if (phase.startsWith("gate-")) return extra.submission!.parse({ rows: gateIds(phase).map((group) => ({ group, verdict: "demonstrated", impact: "High", evidence: "e", introduced: "change", kind: "defect", origin: "o" })) });
       if (phase.startsWith("suggest-")) return suggest(extra.prompt, (value) => extra.submission!.parse(value));
-      return extra.submission!.parse({ rows: [{ id: "C1", verdict: "confirmed", evidence: "e" }, { id: "C2", verdict: "confirmed", evidence: "e" }] });
+      const ids = [...extra.prompt.matchAll(/"id": "(C\d+)"/g)].map((match) => match[1]!);
+      return extra.submission!.parse({ rows: [...new Set(ids)].map((id) => ({ id, verdict: "confirmed", evidence: "e" })) });
     },
     release: async () => {},
-    changedFiles: ["src/a.ts"],
-    hunks: new Map([["src/a.ts", [[1, 40]]]]),
+    changedFiles: [file],
+    hunks: new Map([[file, [[1, 40]]]]),
     prior: "",
     ...(readHead ? { readHead } : {}),
   });
@@ -740,14 +746,14 @@ describe("fix suggestions (#206)", () => {
       prompts.push(prompt);
       return parse({ rows: [
         { id: "security/C1", start_line: 3, end_line: 3, replacement: "const v3 = 4;" },
-        // a range that misses the finding's line is not posted
+        // a range that does not end at the finding's line is not posted
         { id: "cleanup/C1", start_line: 29, end_line: 29, replacement: "const v29 = 0;" },
       ] });
     }, async (path) => path === "src/a.ts" ? head : undefined);
     expect(prompts).toHaveLength(1);
     expect(prompts[0]).toContain("3: const v3 = 3;");
     expect(result.suggestions).toEqual({ "security/C1": { start_line: 3, line: 3, code: "const v3 = 4;" } });
-    expect(result.coverage.find((row) => row.lens === "suggest")!.outcome).toMatch(/^1 of 2 inline findings got a suggestion in 1 sessions, \d+s; 0 tokens; 1 range outside the finding's hunk$/);
+    expect(result.coverage.find((row) => row.lens === "suggest")!.outcome).toMatch(/^1 of 2 inline findings got a suggestion in 1 sessions, \d+s; 0 tokens; 1 range outside the finding's lines$/);
   });
 
   it("costs a failed session its suggestions, never the review", async () => {
@@ -760,7 +766,40 @@ describe("fix suggestions (#206)", () => {
   it("offers none without the head's files", async () => {
     const result = await review(() => { throw new Error("not run"); });
     expect(result.suggestions).toEqual({});
-    expect(result.coverage.find((row) => row.lens === "suggest")!.outcome).toBe("skipped: no inline finding alone on its line");
+    expect(result.coverage.find((row) => row.lens === "suggest")!.outcome).toBe("skipped: no head to read");
+  });
+
+  it("asks for nothing on a file it cannot read at head", async () => {
+    const result = await review(() => { throw new Error("not run"); }, async () => undefined);
+    expect(result.coverage.find((row) => row.lens === "suggest")!.outcome).toBe("skipped: no inline finding alone on its line with its file readable");
+  });
+
+  it("costs a check that cannot run its suggestion, never the review", async () => {
+    const tmp = process.env.TMPDIR;
+    // the Python check writes its file under a directory that is not there
+    process.env.TMPDIR = "/nonexistent/leveret";
+    try {
+      const result = await review((_prompt, parse) => parse({ rows: [
+        { id: "security/C1", start_line: 3, end_line: 3, replacement: "v3 = 4" },
+        { id: "cleanup/C1", none: "n" },
+      ] }), async () => "x = 1\n".repeat(40), false, "a.py");
+      expect(result.suggestions).toEqual({});
+      expect(result.coverage.find((row) => row.lens === "suggest")!.outcome).toMatch(/; 1 check failed; 1 no fix$/);
+    } finally {
+      if (tmp === undefined) delete process.env.TMPDIR;
+      else process.env.TMPDIR = tmp;
+    }
+  });
+
+  it("asks only for findings alone on their line, since a comment holds one suggestion", async () => {
+    const asked: string[] = [];
+    const result = await review((prompt, parse) => {
+      const ids = [...prompt.matchAll(/"id": "([a-z-]+\/C\d+)"/g)].map((match) => match[1]!);
+      asked.push(...ids);
+      return parse({ rows: ids.map((id) => ({ id, none: "n" })) });
+    }, async () => head, true);
+    expect(result.findings.report.filter((item) => item.line === 3)).toHaveLength(2);
+    expect(asked).toEqual(["cleanup/C1"]);
   });
 });
 

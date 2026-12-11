@@ -441,15 +441,17 @@ const gateRowSchema = z.object({
 export const gateSchema = z.object({ rows: z.array(gateRowSchema) }).strict();
 export type GateRow = z.infer<typeof gateRowSchema>;
 
+/** What is wrong with a slice's rows: a duplicate, one outside the slice, or one missing. */
+export const rowGaps = (given: readonly string[], expected: readonly string[]): string[] => [
+  ...given.filter((id, index) => given.indexOf(id) !== index).map((id) => `duplicate row ${id}`),
+  ...given.filter((id) => !expected.includes(id)).map((id) => `row ${id} is outside this slice`),
+  ...expected.filter((id) => !given.includes(id)).map((id) => `no row for ${id}`),
+];
+
 /** GATE.md gives every group of its slice one row, and no other group. */
 export function parseGate(value: unknown, groups: readonly string[]): GateRow[] {
   const { rows } = gateSchema.parse(value);
-  const ids = rows.map((row) => row.group);
-  const gaps = [
-    ...ids.filter((id, index) => ids.indexOf(id) !== index).map((id) => `duplicate row ${id}`),
-    ...ids.filter((id) => !groups.includes(id)).map((id) => `row ${id} is outside this slice`),
-    ...groups.filter((id) => !ids.includes(id)).map((id) => `no row for ${id}`),
-  ];
+  const gaps = rowGaps(rows.map((row) => row.group), groups);
   if (gaps.length) throw new Error(`invalid gate: ${gaps.join("; ")}`);
   return rows;
 }

@@ -1427,14 +1427,15 @@ export async function runLenses(options: LensOptions): Promise<LensResult> {
   const { withheld } = findings;
   // The last step (#206): a committable fix for what posts inline, alone on its line (a line's comment holds one
   // suggestion). A failed session costs its suggestions, never the review.
-  const targets = options.readHead
-    ? findings.report.filter(postsInline).filter((item, _, inline) => inline.filter((other) => other.file === item.file && other.line === item.line).length === 1)
-    : [];
+  const inline = options.readHead ? findings.report.filter(postsInline) : [];
+  const alone = inline.filter((item) => inline.filter((other) => other.file === item.file && other.line === item.line).length === 1);
   const contents = new Map<string, string>();
-  for (const file of new Set(targets.map((item) => item.file))) {
+  for (const file of new Set(alone.map((item) => item.file))) {
     const content = await options.readHead!(file);
     if (content !== undefined) contents.set(file, content);
   }
+  const targets = alone.filter((item) => contents.has(item.file));
+  // as many findings a session as the gate takes
   const suggestWork = probeSlices(targets, LENS_DISCOVERY.gate_slice);
   const suggestPhases = suggestWork.map((_, index) => `suggest-${index + 1}`);
   const suggested = await runScheduled(suggestWork, options.scheduler, async (slice, index, signal) => {
@@ -1458,7 +1459,8 @@ export async function runLenses(options: LensOptions): Promise<LensResult> {
   for (const [index, rows] of suggested.outputs.entries()) {
     for (const row of rows ?? []) {
       const target = suggestWork[index]!.find((item) => item.id === row.id)!;
-      const checked = await checkSuggestion(target, row, contents.get(target.file), options.hunks);
+      // a check that cannot run (no room for its file, say) costs the suggestion
+      const checked = await checkSuggestion(target, row, contents.get(target.file), options.hunks).catch(() => ({ rejected: "check failed" }));
       if ("rejected" in checked) declined.set(checked.rejected, (declined.get(checked.rejected) ?? 0) + 1);
       else suggestions[target.id] = checked;
     }
@@ -1504,7 +1506,8 @@ export async function runLenses(options: LensOptions): Promise<LensResult> {
     },
     {
       lens: "suggest",
-      outcome: suggestWork.length === 0 ? "skipped: no inline finding alone on its line"
+      outcome: !options.readHead ? "skipped: no head to read"
+        : suggestWork.length === 0 ? "skipped: no inline finding alone on its line with its file readable"
         : `${Object.keys(suggestions).length} of ${targets.length} inline findings got a suggestion in ${suggested.outputs.length} sessions, ${seconds(suggested.wall_duration_ms)}; ${tokens(suggestUsage)} tokens`
           + `${[...declined].map(([reason, count]) => `; ${count} ${reason}`).join("")}${failedSuggest ? `; ${failedSuggest} sessions failed` : ""}`,
     },
@@ -2176,7 +2179,11 @@ export async function runReview(options: ReviewOptions): Promise<void> {
     );
     if (lenses) {
       const { verdicts, priced } = lenses.findings;
-      const report = lenses.findings.report.map((item) => (lenses!.suggestions[item.id] ? { ...item, suggestion: lenses!.suggestions[item.id] } : item));
+      const { suggestions } = lenses;
+      const report = lenses.findings.report.map((item) => {
+        const suggestion = suggestions[item.id];
+        return suggestion ? { ...item, suggestion } : item;
+      });
       const files = mergedVerify.coverage.files.map((file) => file.verdict === "considered-fine" && priced.has(file.file)
         ? { file: file.file, verdict: "findings-priced" as const, note: "every lens finding here was withheld before publication" }
         : file);
