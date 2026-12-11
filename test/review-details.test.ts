@@ -4,12 +4,12 @@ import { copyFile, link, mkdir, mkdtemp, readFile, rename, rm, stat, symlink, wr
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { analysisView, describeContainers, ENTRY_REF, fullEntry, inspectContainers, linkContainers, pipeline, readTail, shortArgs, stepSessions, TAIL_BYTES, TAIL_LINES, transcript, type ReviewDetails } from "../src/app/review-details.js";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { analysisView, describeContainers, ENTRY_REF, fullEntry, inspectContainers, linkContainers, pipeline, readTail, reviewUsage, shortArgs, stepSessions, TAIL_BYTES, TAIL_LINES, transcript, type ReviewDetails } from "../src/app/review-details.js";
 import { trackContainer } from "../src/runner/container.js";
 import { localLauncher } from "../src/runner/harness.js";
 import { progressSchema } from "../src/app/activity.js";
-import { boundDetails, MAX_DETAILS, MAX_ITEMS, MAX_STEPS, observedLauncher, operatorOutputPath, operatorPhase, operatorProgress, SESSION_BYTES, SESSION_FILE, sessionFile, sessionText, STAGES, type SessionRecord, type Step } from "../src/runner/operator-progress.js";
+import { boundDetails, MAX_DETAILS, MAX_ITEMS, MAX_STEPS, observedLauncher, operatorOutputPath, operatorPhase, operatorProgress, SESSION_BYTES, SESSION_FILE, sessionFile, sessionText, STAGES, type SessionRecord, type SessionUsage, type Step } from "../src/runner/operator-progress.js";
 
 const at = (offset: number, text: string): string => `${offset}.${createHash("sha256").update(text).digest("hex").slice(0, 16)}`;
 const progressSchemaOf = (written: unknown): boolean => progressSchema.safeParse(written).success;
@@ -445,7 +445,7 @@ describe("operatorProgress steps", () => {
   it("records each phase as a step with its stage, state, time, tokens and container, and the stages the runner reports", async () => {
     const path = join(dir, "operator-progress.json");
     const progress = operatorProgress(path);
-    progress.tokens((phase) => (phase === "lens-security" ? { input: 10, cachedInput: 5, output: 2 } : undefined));
+    progress.usage((phase) => (phase === "lens-security" ? [{ harness: "claude", models: [{ model: "claude-opus-5-5", input: 10, cacheRead: 5, cacheWrite: 1, output: 2 }], compactions: [] }] : []));
     progress.plan(["select", "lenses", "verify"]);
     await progress.phase("lens-security", async () => { progress.container("lens-security", "leveret-0123456789ab"); });
     await expect(progress.phase("probe-C1-C2", async () => { throw new Error("quota"); })).rejects.toThrow("quota");
@@ -458,11 +458,47 @@ describe("operatorProgress steps", () => {
     expect(written.seen).toEqual([{ name: "leveret-0123456789ab", startedAt: expect.any(String), finishedAt: expect.any(String) }]);
     expect(written.stages.select).toMatchObject({ state: "skipped", note: "decided by the host", counts: { in: 9, out: 2 }, finishedAt: expect.any(String) });
     expect(written.steps).toEqual([
-      { id: "lens-security", stage: "lenses", label: "security", state: "done", startedAt: expect.any(String), finishedAt: expect.any(String), durationMs: expect.any(Number), tokens: { input: 10, cachedInput: 5, output: 2 }, containers: ["leveret-0123456789ab"] },
+      { id: "lens-security", stage: "lenses", label: "security", state: "done", startedAt: expect.any(String), finishedAt: expect.any(String), durationMs: expect.any(Number), usage: [{ harness: "claude", models: [{ model: "claude-opus-5-5", input: 10, cacheRead: 5, cacheWrite: 1, output: 2 }], compactions: [] }], containers: ["leveret-0123456789ab"] },
       { id: "probe-C1-C2", stage: "truth", label: "truth C1-C2", state: "failed", startedAt: expect.any(String), finishedAt: expect.any(String), durationMs: expect.any(Number) },
     ]);
     // the error's text never reaches the file
     expect(JSON.stringify(written)).not.toContain("quota");
+  });
+
+  it("shows a running phase's ended attempts before the phase ends", async () => {
+    const path = join(dir, "operator-progress.json");
+    const progress = operatorProgress(path);
+    const ledger: SessionUsage[] = [];
+    progress.usage(() => ledger);
+    let release!: () => void;
+    const running = progress.phase("lens-security", () => new Promise<void>((resolve) => { release = resolve; }));
+    ledger.push({ harness: "codex", models: [], unreported: true });
+    await vi.waitFor(async () => {
+      const written = JSON.parse(await readFile(path, "utf8")) as { steps: Step[] };
+      expect(written.steps[0]).toMatchObject({ state: "running", usage: [{ harness: "codex", unreported: true }] });
+    }, { timeout: 3000, interval: 100 });
+    release();
+    await running;
+    progress.close();
+  });
+
+  it("keeps a step's usage within what the App reads, whatever the harness reported", async () => {
+    const path = join(dir, "operator-progress.json");
+    const progress = operatorProgress(path);
+    const tooBig = 1e12 + 1;
+    progress.usage(() => [
+      { harness: "antigravity", models: [{ model: "gemini-3.1-pro-preview", input: 10, cacheRead: 0, cacheWrite: 0, output: 2, contextWindow: tooBig, peakContext: 1.5 }], compactions: [tooBig, 5, -1], weeklyQuota: { start: -0.1, end: 0.5 } },
+      { harness: "claude", models: [{ model: 7 as unknown as string, input: 1.5, cacheRead: 0, cacheWrite: 0, output: 1 }] },
+    ]);
+    await progress.phase("lens-security", async () => {});
+    progress.close();
+    const written = JSON.parse(await readFile(path, "utf8")) as { steps: Step[] };
+    expect(progressSchemaOf(written)).toBe(true);
+    expect(written.steps[0]!.usage).toEqual([
+      { harness: "antigravity", models: [{ model: "gemini-3.1-pro-preview", input: 10, cacheRead: 0, cacheWrite: 0, output: 2 }], compactions: [5] },
+      // a count that is no count leaves the session unreported
+      { harness: "claude", models: [{ model: "7", input: 0, cacheRead: 0, cacheWrite: 0, output: 0 }], unreported: true },
+    ]);
   });
 });
 
@@ -594,8 +630,8 @@ describe("pipeline", () => {
       plan: ["select", "lenses", "identity", "truth", "verify"],
       stages: { prepare: { state: "done" }, analysis: { state: "done" }, select: { state: "done", counts: { in: 9, out: 2 } }, lenses: { state: "running" } },
       steps: [
-        step("lens-a", "lenses", "done", { startedAt: "2026-12-11T08:00:00.000Z", finishedAt: "2026-12-11T08:01:00.000Z", tokens: { input: 1, cachedInput: 2, output: 3 } }),
-        step("lens-b", "lenses", "done", { startedAt: "2026-12-11T08:00:30.000Z", finishedAt: "2026-12-11T08:02:00.000Z", tokens: { input: 10, cachedInput: 20, output: 30 } }),
+        step("lens-a", "lenses", "done", { startedAt: "2026-12-11T08:00:00.000Z", finishedAt: "2026-12-11T08:01:00.000Z", usage: [{ harness: "claude", models: [{ model: "claude-opus-5-5", input: 1e6, cacheRead: 2e6, cacheWrite: 0, output: 1e5, contextWindow: 1e6 }], compactions: [], weeklyQuota: { start: 0.5, end: 0.51 } }] }),
+        step("lens-b", "lenses", "done", { startedAt: "2026-12-11T08:00:30.000Z", finishedAt: "2026-12-11T08:02:00.000Z", usage: [{ harness: "codex", models: [{ model: "unlisted", input: 10, cacheRead: 20, cacheWrite: 0, output: 30 }] }] }),
         step("lens-c", "lenses", "skipped", { note: "not needed" }),
       ],
       finished: false,
@@ -604,7 +640,13 @@ describe("pipeline", () => {
       ["prepare", "done"], ["analysis", "done"], ["select", "done"], ["lenses", "running"], ["identity", "pending"], ["truth", "pending"], ["verify", "pending"], ["publish", "pending"],
     ]);
     const lenses = view.find((stage) => stage.id === "lenses")!;
-    expect(lenses).toMatchObject({ label: "Lenses", startedAt: "2026-12-11T08:00:00.000Z", tokens: { input: 11, cachedInput: 22, output: 33 } });
+    // $4 input, $0.20 cache read, $20 output a million tokens
+    expect(lenses).toMatchObject({ label: "Lenses", startedAt: "2026-12-11T08:00:00.000Z", totals: {
+      sessions: 2, input: 1e6 + 10, cacheRead: 2e6 + 20, cacheWrite: 0, output: 1e5 + 30, reasoning: 0, cost: { min: 6.4, max: 6.4 }, unpriced: ["unlisted"],
+    } });
+    expect(lenses.steps[0]).toMatchObject({ usage: [{ models: [{ cost: { min: 6.4, max: 6.4 }, tier: "standard" }] }], totals: { sessions: 1, cost: { min: 6.4, max: 6.4 } } });
+    expect(lenses.steps[1]!.usage![0]!.models[0]).not.toHaveProperty("cost");
+    expect(reviewUsage(view)).toEqual({ totals: lenses.totals, quota: [{ account: "claude", start: 0.5, end: 0.51 }] });
     expect(view.find((stage) => stage.id === "select")).toMatchObject({ label: "Lens selection", counts: { in: 9, out: 2 } });
   });
 
@@ -654,7 +696,7 @@ describe("the data contract's fixtures", () => {
   it.each(["review-details.json", "review-details-finished.json"])("%s holds what the App answers", async (name) => {
     const fixture = JSON.parse(await readFile(join(import.meta.dirname, "fixtures", name), "utf8")) as ReviewDetails;
     const states = ["pending", "running", "done", "failed", "skipped"];
-    expect(Object.keys(fixture).sort()).toEqual(["action", "canCancel", "canRetry", "containers", "elapsedMs", "headSha", "id", "instance", "phases", "pr", "repo", "stages", "startedAt", "status"]);
+    expect(Object.keys(fixture).sort()).toEqual(["action", "canCancel", "canRetry", "containers", "elapsedMs", "headSha", "id", "instance", "phases", "pr", "quota", "repo", "stages", "startedAt", "status", "totals"]);
     for (const stage of fixture.stages) {
       expect(STAGES).toContain(stage.id);
       expect(states).toContain(stage.state);
@@ -668,6 +710,9 @@ describe("the data contract's fixtures", () => {
     const plan = fixture.stages.map((stage) => stage.id).filter((id) => !["prepare", "analysis", "publish"].includes(id));
     const rebuilt = pipeline({ plan, stages: Object.fromEntries(fixture.stages.map(({ id, state, counts, note, startedAt, finishedAt }) => [id, { state, ...(counts ? { counts } : {}), ...(note ? { note } : {}), ...(startedAt ? { startedAt } : {}), ...(finishedAt ? { finishedAt } : {}) }])), steps: fixture.stages.flatMap((stage) => stage.steps), finished: fixture.status !== "running" && fixture.status !== "cancelling" });
     expect(rebuilt.map(({ id, state }) => [id, state])).toEqual(fixture.stages.map(({ id, state }) => [id, state]));
+    // and its usage is what the shipped prices make of its sessions
+    expect(rebuilt.map(({ id, totals }) => [id, totals])).toEqual(fixture.stages.map(({ id, totals }) => [id, totals]));
+    expect(reviewUsage(rebuilt)).toEqual({ totals: fixture.totals, quota: fixture.quota });
     for (const container of fixture.containers) {
       for (const entry of container.output?.entries ?? []) {
         expect(["assistant", "thinking", "tool", "result", "subagent", "status", "text"]).toContain(entry.kind);

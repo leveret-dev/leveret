@@ -3,6 +3,7 @@ import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { DEFAULT_PRICES } from "../src/app/prices.js";
 import { CONFIG_VARIABLES, configReloader, dashboardSessionDays, loadServerConfig, routingOverlay, runnerArgv } from "../src/app/config.js";
 import { loadProfile } from "../src/profile.js";
 import { effortCap, loadModelRouting } from "../src/runner/experiment.js";
@@ -17,7 +18,7 @@ const load = async (yaml: string, env: NodeJS.ProcessEnv = {}) => { await writeF
 
 describe("loadServerConfig", () => {
   it("treats a missing file as no configuration", async () => {
-    expect(await loadServerConfig(path, {})).toEqual({ path, sha256: null, env: {}, route: {}, routing: null, autoReview: true, historyDays: 30 });
+    expect(await loadServerConfig(path, {})).toEqual({ path, sha256: null, env: {}, route: {}, routing: null, autoReview: true, historyDays: 30, prices: DEFAULT_PRICES });
   });
 
   it("defaults to automatic reviews and accepts an explicit opt-out", async () => {
@@ -200,6 +201,16 @@ review:
     await expect(load("schema: leveret.server-config/v1\n", { LEVERET_RUNNER: "node runner.js --max-time 20m --docs node=/d" })).resolves.toBeDefined();
   });
 
+  it("lays the file's model prices over the shipped ones, per model, and refuses a price without every field", async () => {
+    const schema = "schema: leveret.server-config/v1\n";
+    const { prices } = await load(`${schema}prices:\n  claude-opus-5-5: { input: 3, cacheRead: 0.1, cacheWrite: 6, output: 15 }\n  my-model: { input: 1, cacheRead: 0.1, cacheWrite: 1, output: 2, longContext: { above: 200000, input: 2, cacheRead: 0.2, cacheWrite: 2, output: 4 } }\n`);
+    expect(prices["claude-opus-5-5"]).toEqual({ input: 3, cacheRead: 0.1, cacheWrite: 6, output: 15 });
+    expect(prices["my-model"]?.longContext?.above).toBe(200000);
+    expect(prices["gpt-6.2-sol"]).toEqual(DEFAULT_PRICES["gpt-6.2-sol"]);
+    await expect(load(`${schema}prices: { m: { input: 1, output: 2 } }\n`)).rejects.toThrow(/cacheRead/);
+    await expect(load(`${schema}prices: { m: { input: -1, cacheRead: 0, cacheWrite: 0, output: 2 } }\n`)).rejects.toThrow(/input/);
+  });
+
   it("refuses unknown keys and values the runner would refuse", async () => {
     await expect(load("schema: leveret.server-config/v1\nreview: { efort: low }\n")).rejects.toThrow(/efort/);
     await expect(load("schema: leveret.server-config/v1\nreview: { discovery: { scheduler: fastest/v9 } }\n")).rejects.toThrow("invalid discovery scheduler");
@@ -334,7 +345,7 @@ describe("configReloader", () => {
   it("applies reloads in the order they were asked for, however long each read takes", async () => {
     // the first read is the slow one: run side by side, it would land last and put the older file back
     const reads = [200, 0];
-    const config = (effort: string, sha256: string) => ({ path, sha256, autoReview: true, historyDays: 30, env: {}, route: { effort } as const, routing: null });
+    const config = (effort: string, sha256: string) => ({ path, sha256, autoReview: true, historyDays: 30, prices: DEFAULT_PRICES, env: {}, route: { effort } as const, routing: null });
     const slowFirst = async () => {
       const [delay, effort] = reads.length === 2 ? [reads.shift()!, "low"] : [reads.shift()!, "high"];
       await new Promise((resolve) => setTimeout(resolve, delay));

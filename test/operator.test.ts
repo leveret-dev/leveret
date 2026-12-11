@@ -2530,3 +2530,139 @@ it("keeps hostile payloads in prompts, placed files, structured results, and hos
   expect(panel.textContent).toContain('<img src=x onerror=alert(3)> report text');
   expect(dom.walk(panel).some((n) => ["img", "script", "svg", "iframe"].includes(n.tag))).toBe(false);
 });
+
+it("renders usage totals, costs, unpriced models, compactions, not-reported fields, and weekly quota from fixtures", async () => {
+  const { operatorPage } = await import("../src/dashboard/operator-ui.js");
+  const finished = structuredClone(JSON.parse(await readFile(resolve("test/fixtures/review-details-finished.json"), "utf8")));
+  // Add a sub-cent priced model to verify 4-decimal formatting under $0.01
+  finished.stages[2].steps[0].usage[0].models.push({
+    model: "claude-haiku-5-5",
+    input: 2000,
+    cacheRead: 1000,
+    cacheWrite: 0,
+    output: 800,
+    contextWindow: 200000,
+    cost: { min: 0.0042, max: 0.0042 },
+    tier: "standard",
+  });
+  // A second merge session whose harness reported no counts
+  const merge = finished.stages.flatMap((stage: { steps: Array<{ id: string; usage: unknown[]; totals: { sessions: number; unreported: number } }> }) => stage.steps).find((step: { id: string }) => step.id === "merge");
+  merge.usage.push({ harness: "codex", models: [{ model: "gpt-6.2-sol", input: 0, cacheRead: 0, cacheWrite: 0, output: 0 }], unreported: true });
+  merge.totals = { ...merge.totals, sessions: merge.totals.sessions + 1, unreported: 1 };
+  // A step whose every session reported no counts
+  const prewalk = finished.stages.flatMap((stage: { steps: Array<{ id: string }> }) => stage.steps).find((step: { id: string }) => step.id === "prewalk-tests");
+  const none = { harness: "codex", models: [{ model: "gpt-6.2-sol", input: 0, cacheRead: 0, cacheWrite: 0, output: 0 }], unreported: true };
+  prewalk.usage = [none, none];
+  prewalk.totals = { sessions: 2, unreported: 2, input: 0, cacheRead: 0, cacheWrite: 0, output: 0, reasoning: 0, cost: { min: 0, max: 0 }, unpriced: [] };
+  const script = /<script nonce="[^"]+">([\s\S]*)<\/script>/.exec(operatorPage("fixture"))![1]!;
+  const dom = createFakeDom();
+
+  new Script(script).runInNewContext({
+    document: dom.document,
+    AbortSignal,
+    fetch: firstVisit(async (path: string) => {
+      if (path === "/api/activity") return Response.json([{ ...finished, containers: [] }]);
+      if (path === `/api/reviews/${finished.id}`) return Response.json(finished);
+      return Response.json({ error: "not found" }, { status: 404 });
+    }),
+    setTimeout: () => 0,
+    clearTimeout: () => {},
+  });
+
+  dom.getById("token").value = "operator-token";
+  await dom.listeners.get("login:submit")!({ preventDefault() {} });
+  dom.walk(dom.getById("runs")).find((n) => n.tag === "button" && n.textContent === "Details")!.click();
+  await vi.waitFor(() => expect(dom.getById("details-poll-status").textContent).toBe("Final state"));
+
+  const n = (v: number) => v.toLocaleString();
+  const header = dom.getById("details-header-meta").textContent;
+  expect(header).toContain("Estimated cost: $4.17–$4.48");
+  expect(header).toContain("Unpriced: gpt-5.5-codex");
+  expect(header).toContain("Sessions: 14");
+  expect(header).toContain(`Uncached input: ${n(492200)}`);
+  expect(header).toContain(`Cache read: ${n(2079900)}`);
+  expect(header).toContain(`Cache write: ${n(231100)}`);
+  expect(header).toContain(`Output: ${n(49550)} (${n(10665)} reasoning)`);
+  expect(header).toContain("Weekly quota (max): 1.2 pp (62.1% → 63.3%)");
+
+  // Compact graph node pills and stage header stats
+  const graph = dom.getById("pipeline-graph");
+  const securityNode = dom.walk(graph).find((el) => el.tag === "button" && el.dataset.nodeId === "step:lens-security")!;
+  expect(securityNode.textContent).toContain("461.4k tok");
+  expect(securityNode.textContent).toContain("$0.79");
+  const testsNode = dom.walk(graph).find((el) => el.tag === "button" && el.dataset.nodeId === "step:lens-tests")!;
+  expect(testsNode.textContent).toContain("478k tok");
+  expect(testsNode.textContent).toContain("$0.36–$0.67");
+  const mergeNode = dom.walk(graph).find((el) => el.tag === "button" && el.dataset.nodeId === "step:merge")!;
+  expect(mergeNode.textContent).toContain("42.9k tok");
+  expect(mergeNode.textContent).toContain("unpriced");
+  const lensesHead = dom.walk(graph).find((el) => el.tag === "button" && el.dataset.nodeId === "stage:lenses")!;
+  expect(lensesHead.textContent).toContain("2.5M tok");
+  expect(lensesHead.textContent).toContain("$3.77–$4.08");
+
+  const panel = dom.getById("node-panel");
+  const factValue = (label: string) => {
+    const rows = dom.walk(panel).filter((el) => el.tag === "tr");
+    return rows
+      .filter((tr) => tr.children[0]?.textContent === label)
+      .map((tr) => tr.children[1]?.textContent ?? "");
+  };
+
+  // Stage inspector: lenses (range cost, reasoning)
+  lensesHead.click();
+  expect(panel.textContent).toContain("Stage totals");
+  expect(factValue("Sessions")).toContain("10");
+  expect(factValue("Uncached input")).toContain(n(392000));
+  expect(factValue("Cache read")).toContain(n(1827000));
+  expect(factValue("Cache write")).toContain(n(203000));
+  expect(factValue("Output")).toContain(`${n(42200)} (${n(10260)} reasoning)`);
+  expect(factValue("Estimated cost")).toContain("$3.77–$4.08");
+
+  // Stage inspector: grouping (unpriced model named)
+  dom.walk(graph).find((el) => el.tag === "button" && el.dataset.nodeId === "stage:grouping")!.click();
+  expect(factValue("Estimated cost")).toContain("unpriced");
+  expect(factValue("Unpriced")).toContain("gpt-5.5-codex");
+
+  // Step inspector: select (reported zero compactions, exact cost, sub-cent cost, reasoning, quota, window, tier)
+  dom.walk(graph).find((el) => el.tag === "button" && el.dataset.nodeId === "step:select")!.click();
+  expect(panel.textContent).toContain("Step totals");
+  expect(panel.textContent).toContain("claude · max");
+  expect(factValue("Compactions")).toEqual(["0"]);
+  expect(factValue("Weekly quota")).toEqual(["0.2 pp (62.1% → 62.3%)"]);
+  expect(factValue("Context window")).toContain(n(1000000));
+  expect(factValue("Peak context")).toContain(n(14800));
+  expect(factValue("Context tier")).toContain("standard");
+  expect(factValue("Estimated cost")).toContain("$0.14");
+  expect(factValue("Estimated cost")).toContain("$0.0042");
+  expect(factValue("Output")).toContain(`${n(1350)} (${n(405)} reasoning)`);
+
+  // Step inspector: lens-contracts (compaction count + token size at compaction)
+  dom.walk(graph).find((el) => el.tag === "button" && el.dataset.nodeId === "step:lens-contracts")!.click();
+  expect(factValue("Compactions")).toEqual([`1 (at ${n(612400)} tokens)`]);
+
+  // Step inspector: lens-tests (absent compactions, contextWindow and peakContext -> "not reported"; no weekly quota row; plain output; range cost)
+  testsNode.click();
+  expect(factValue("Compactions")).toEqual(["not reported"]);
+  expect(factValue("Weekly quota")).toEqual([]);
+  expect(factValue("Context window")).toEqual(["not reported"]);
+  expect(factValue("Peak context")).toEqual(["not reported"]);
+  expect(factValue("Context tier")).toEqual(["not reported"]);
+  expect(factValue("Estimated cost")).toContain("$0.36–$0.67");
+  // one session on one model: no separate step totals
+  expect(panel.textContent).not.toContain("Step totals");
+  expect(factValue("Output")).toEqual([n(8000)]);
+
+  // Step inspector: merge (unpriced model)
+  mergeNode.click();
+  expect(factValue("Estimated cost")).toEqual(["unpriced", "unpriced", "not reported"]);
+  expect(factValue("Usage not reported")).toEqual(["1 session"]);
+  expect(factValue("Context tier")).toEqual(["unpriced", "not reported"]);
+  expect(factValue("Context window")).toEqual(["not reported", "not reported"]);
+  expect(factValue("Uncached input")).toContain("not reported");
+
+  // Step inspector: prewalk-tests (no session reported counts)
+  dom.walk(graph).find((el) => el.tag === "button" && el.dataset.nodeId === "step:prewalk-tests")!.click();
+  expect(factValue("Uncached input")).toEqual(["not reported", "not reported", "not reported"]);
+  expect(factValue("Estimated cost")).toEqual(["not reported", "not reported", "not reported"]);
+  expect(factValue("Usage not reported")).toEqual(["2 sessions"]);
+});

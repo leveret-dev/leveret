@@ -490,6 +490,11 @@ review:
   cache: true
 dashboard:
   sessionDays: 7                 # how long a dashboard sign-in lasts unused; read at its start
+prices:                          # USD per million tokens, per model as its harness names it; replaces the shipped entry
+  claude-opus-5-5: { input: 4, cacheRead: 0.2, cacheWrite: 8, output: 20 }
+  my-model:
+    { input: 1, cacheRead: 0.1, cacheWrite: 1.25, output: 5,
+      longContext: { above: 200000, input: 2, cacheRead: 0.2, cacheWrite: 2.5, output: 7.5 } }
 accounts:                        # where each secret lives, never the secret itself
   claude-brait: { harness: claude, variable: CLAUDE_CODE_OAUTH_TOKEN, env: CLAUDE_TOKEN_BRAIT }
   claude-work: { harness: claude, variable: CLAUDE_CODE_OAUTH_TOKEN, file: /etc/leveret/claude-work.token }
@@ -640,17 +645,71 @@ asks the instance that owns the review; the instance finds the containers from i
 The pipeline is a list of stages, in order: prepare, static analysis, then the runner's stages
 for its discovery mode (lens selection, lenses, code identity, grouping by cause, truth check,
 reachability gate, verifier, suggested fixes; or review and verifier), then posting. Each stage has a state
-(pending, running, done, failed, or skipped), times, tokens, counts in and out, and a short note.
+(pending, running, done, failed, or skipped), times, usage, counts in and out, and a short note.
 Its steps are the model sessions and host decisions within it: one per lens,
 each with the reason selection gave when it skipped that lens, its scout, each grouping, truth
 and gate session, and one per static-analysis engine. Each step has the same fields plus the
 containers that served it and, for a session, its route: harness, model, the effort asked for
 and the effort it ran at. The App adds the static-analysis engine steps; the runner writes the
 rest to its progress file. They hold names,
-states, times, counts, routes and notes only, never a prompt. Every note is cut to 300
-characters. The host writes every note except a skipped lens's reason when a selection session
+states, times, counts, routes, notes and usage (below) only, never a prompt. Every note is cut
+to 300 characters. The host writes every note except a skipped lens's reason when a selection session
 decided it: that reason is model output. A note can name a file and line of the checkout, so
 the dashboard renders notes as text.
+
+#### Usage and cost
+
+Each session step records its usage per session and, within each session, per model: uncached
+input, cache read, cache write and output tokens (output includes reasoning when the harness
+reports it). Where the harness reports them, each model entry also records the context window
+and the peak context: the largest prompt (uncached input, cache read and cache write) a single
+model call sent. Each session also records the context size before each compaction and, for an
+account with a weekly quota, the quota share when the session first and last reported it. What
+each harness reports:
+
+| Harness | Context window | Peak context | Compactions | Weekly quota |
+| --- | --- | --- | --- | --- |
+| Claude Code | yes | yes | yes | subscription logins |
+| Codex | no | no | no | no |
+| Grok Build | no | no | no | no |
+| Antigravity | when it sends ACP `usage_update` | when it sends ACP `usage_update` | no | no |
+
+A value a harness does not report is never shown as zero: it is left out or shown as not
+reported. A session whose harness ended without reporting its token counts shows its tokens,
+context tier and cost as not reported, and totals count such sessions separately.
+
+The App prices each model's tokens from the shipped price table in `src/app/prices.ts` (read
+from each provider's official pricing page on the date in `PRICES_AS_OF`), overridden per model
+by `prices` in the configuration file. Each entry gives USD per million tokens for uncached
+input (`input`), cache read, cache write and output, plus an optional `longContext` block for
+calls whose prompt (uncached input, cache read and cache write) exceeds `above` tokens. Prices
+come only from the shipped table and the configuration file: they are never fetched, and usage
+is never sent anywhere. A model is looked up by its name, then by its name without a trailing
+date or bracketed suffix.
+
+- **Context tier.** For a model with `longContext` prices, a session uses the standard prices
+  when its peak context is at or below `above`. When no peak context is reported, it uses them
+  when its context window or all its prompt tokens together are at or below `above`. Otherwise
+  the estimate is a range: its low end prices each kind of token at the lower of its two
+  prices, its high end at the higher. A peak context above `above` shows
+  that some calls crossed the threshold, not which.
+- **Cache writes.** A cache write is priced at the provider's longer-lived write price where it
+  lists two: Claude's 1-hour price and OpenAI's 30-minute price. Claude Code writes the 1-hour
+  cache on a subscription within its plan and the 5-minute cache with an API key. An API-key
+  session's cache writes are therefore estimated high.
+- **Unpriced models.** A model missing from the price table, such as `harness default (...)`,
+  shows its tokens and `unpriced` instead of a cost; step, stage and review totals list the
+  unpriced model names.
+- **Totals.** Each step, each stage and the whole review carry the sum of their sessions'
+  tokens and cost.
+- **Weekly quota.** For each account whose sessions report one, the review shows the change in
+  percentage points (`pp`) from the lowest starting share to the highest ending share, for
+  example `1.2 pp (62.1% → 63.3%)`. A session whose share drops has entered a new quota week,
+  and counts from its first reading in that week. Other use of the same account during the
+  review counts too.
+
+The App calculates costs when the dashboard loads a review, using the price table it has
+loaded, so a reloaded change to `prices` also updates the estimates of finished reviews.
 
 A stage can also carry details: lists of what it did, item by item, each with a state
 (chosen, skipped, done, failed, posted, updated, withheld or kept), a note, a duration and

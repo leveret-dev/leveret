@@ -1,8 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { z } from "zod";
-import { ITEM_STATES, MAX_DETAILS, MAX_ITEMS, MAX_SESSIONS, MAX_STEPS, operatorOutputDir, stageReported, STAGES, type ContainerLifetime, type SessionRecord, type Stage, type StageReport, type Step } from "../runner/operator-progress.js";
-import { containerEntry, linkContainers, NAME, pipeline, stepSessions, type Transcript } from "./review-details.js";
+import { ITEM_STATES, MAX_COMPACTIONS, MAX_DETAILS, MAX_ITEMS, MAX_MODELS, MAX_SESSIONS, MAX_STEPS, MAX_USAGE_SESSIONS, operatorOutputDir, stageReported, STAGES, type ContainerLifetime, type SessionRecord, type Stage, type StageReport, type Step } from "../runner/operator-progress.js";
+import { containerEntry, linkContainers, NAME, pipeline, reviewUsage, stepSessions, type Transcript } from "./review-details.js";
+import { DEFAULT_PRICES, type PriceTable } from "./prices.js";
 import type { ReviewHistory } from "./review-history.js";
 
 const outcomes = ["succeeded", "failed", "cancelled", "skipped"] as const;
@@ -45,6 +46,15 @@ const item = z.object({
 }).strict();
 const details = z.array(z.object({ title: z.string().max(160), items: z.array(item).max(MAX_ITEMS) }).strict()).max(MAX_DETAILS);
 const route = z.object({ harness: z.string().max(40), model: z.string().max(160).optional(), effort: z.string().max(20).optional(), effectiveEffort: z.string().max(20).optional() }).strict();
+const share = z.number().min(0).max(1);
+const modelTokens = z.object({
+  model: z.string().max(160), input: count, cacheRead: count, cacheWrite: count, output: count, reasoning: count.optional(),
+  contextWindow: count.optional(), peakContext: count.optional(),
+}).strict();
+const sessionUsage = z.object({
+  harness: z.string().max(40), account: z.string().max(160).optional(), models: z.array(modelTokens).max(MAX_MODELS), unreported: z.literal(true).optional(),
+  compactions: z.array(count).max(MAX_COMPACTIONS).optional(), weeklyQuota: z.object({ start: share, end: share }).strict().optional(),
+}).strict();
 const stageReport = z.object({ state: state.optional(), counts: counts.optional(), note: note.optional(), startedAt: time.optional(), finishedAt: time.optional(), details: details.optional() }).strict();
 const step = z.object({
   id: phaseId,
@@ -55,7 +65,9 @@ const step = z.object({
   startedAt: time.optional(),
   finishedAt: time.optional(),
   durationMs: count.optional(),
+  // kept by reviews from before `usage`: read, never shown
   tokens: z.object({ input: count, cachedInput: count, output: count }).strict().optional(),
+  usage: z.array(sessionUsage).max(MAX_USAGE_SESSIONS).optional(),
   counts: counts.optional(),
   note: note.optional(),
   containers: z.array(containerName).max(20).optional(),
@@ -126,7 +138,11 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 const withoutRefs = (output: Transcript): Transcript => ({ ...output, entries: output.entries.map(({ ref: _ref, ...entry }) => entry) });
 
 export class ReviewActivity {
-  constructor(private readonly describe: DescribeContainers = async (names) => names.map((name) => ({ name }))) {}
+  constructor(
+    private readonly describe: DescribeContainers = async (names) => names.map((name) => ({ name })),
+    /** The model price table the details' cost estimates use: the configuration's, as it now stands. */
+    private readonly prices: () => PriceTable = () => DEFAULT_PRICES,
+  ) {}
 
   private readonly records = new Map<string, ReviewRecord>();
   private readonly retrying = new Set<string>();
@@ -295,7 +311,7 @@ export class ReviewActivity {
     const current = stored?.final ?? await this.current(record);
     const view = await this.view(record, current);
     const appSteps = stored ? stored.appSteps ?? [] : [...record.appSteps.values()];
-    const stages = pipeline({ plan: current.plan, stages: { ...current.stages, ...(stored?.appStages ?? record.appStages) }, steps: [...appSteps, ...current.steps], finished: Boolean(record.result) });
+    const stages = pipeline({ plan: current.plan, stages: { ...current.stages, ...(stored?.appStages ?? record.appStages) }, steps: [...appSteps, ...current.steps], finished: Boolean(record.result), prices: this.prices() });
     let containers: DescribedContainer[];
     if (stored?.snapshot) {
       const outputs = new Map((await this.describe(stored.snapshot.map((item) => item.name), this.history!.output(id))).map((item) => [item.name, item.output]));
@@ -306,7 +322,7 @@ export class ReviewActivity {
         ? record.snapshot.map((item) => ({ ...item, state: "removed", ...(item.output && !this.history ? { output: withoutRefs(item.output as Transcript) } : {}) }))
         : await this.containers(record, record.result || !record.progressFile ? undefined : operatorOutputDir(record.progressFile));
     }
-    return { ...view, stages, containers: linkContainers(containers, stages) };
+    return { ...view, stages, ...reviewUsage(stages), containers: linkContainers(containers, stages) };
   }
 
   /**
