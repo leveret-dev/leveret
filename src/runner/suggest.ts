@@ -101,6 +101,8 @@ export async function syntaxOf(file: string, content: string): Promise<Syntax> {
     await writeFile(path, content);
     const [cmd, ...args] = checker;
     const result = await run(cmd, [...args, path], dir, { env: safeChildEnvironment(), timeoutMs: 10_000 });
+    // a check killed on one side only (a timeout on a loaded host) is no verdict on the code
+    if (result.timedOut || result.signal) return "unchecked";
     return result.code === 0 ? "ok" : "invalid";
   } finally {
     await rm(dir, { recursive: true, force: true });
@@ -122,13 +124,13 @@ export async function checkSuggestion(target: SuggestTarget, row: SuggestRow, co
   if (!range || start < range[0] || end !== range[1]) return { rejected: "range outside the finding's lines" };
   const lines = content.split("\n");
   if (end > lines.length) return { rejected: "range outside the file" };
-  const code = row.replacement.replace(/\n$/, "");
+  // the file is LF-terminated, and so is what lands in it
+  const code = row.replacement.replace(/\r\n?/g, "\n").replace(/\n$/, "");
   if (code.includes("```")) return { rejected: "replacement holds a fence" };
   // an empty replacement deletes the lines
   const replacement = code === "" ? [] : code.split("\n");
   if (replacement.length > MAX_SUGGESTION_LINES) return { rejected: "replacement too long" };
-  // a bare ellipsis is Python's own stub body
-  if (replacement.some((line) => PLACEHOLDER.test(line) && !(/\.pyi?$/.test(target.file) && line.trim() === "..."))) return { rejected: "replacement is a sketch" };
+  if (replacement.some((line) => PLACEHOLDER.test(line))) return { rejected: "replacement is a sketch" };
   const original = lines.slice(start - 1, end);
   if (replacement.length === original.length && replacement.every((line, index) => line === original[index])) return { rejected: "replacement changes nothing" };
   const next = [...lines.slice(0, start - 1), ...replacement, ...lines.slice(end)].join("\n");

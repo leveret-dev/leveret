@@ -38,10 +38,10 @@ describe("fix suggestions (#206)", () => {
     expect(await rejected({ start_line: 4, end_line: 4 })).toBe("range outside the finding's lines");
     expect(await rejected({ start_line: 3, end_line: 4 })).toBe("range outside the finding's lines");
     expect(await rejected({ start_line: 1, end_line: 3 })).toBe("range outside the finding's lines");
-    // a deletion is a change even of one blank line, and an ellipsis is Python code
+    // a deletion is a change even of one blank line
     expect(await checkSuggestion({ ...target, line: 2 }, { ...fix, start_line: 2, end_line: 2, replacement: "" }, "a;\n\nb;\n", new Map([["src/a.ts", [[2, 2]] as const]]))).toEqual({ start_line: 2, line: 2, code: "" });
-    const py = { ...target, file: "a.py", line: 2 };
-    expect(await checkSuggestion(py, { ...fix, start_line: 2, end_line: 2, replacement: "    ..." }, "def f():\n    return 1\n", new Map([["a.py", [[2, 2]] as const]]))).toMatchObject({ code: "    ..." });
+    // a CRLF replacement lands as LF lines
+    expect(await checkSuggestion(target, { ...fix, replacement: `${fix.replacement}\r\n` }, file, hunks)).toMatchObject({ code: fix.replacement });
     // a block of LF lines in a CRLF or non-UTF-8 file would change lines it does not fix
     expect(await rejected({}, file.replaceAll("\n", "\r\n"))).toBe("file not LF-terminated UTF-8");
     expect(await rejected({}, `${file}\uFFFD`)).toBe("file not LF-terminated UTF-8");
