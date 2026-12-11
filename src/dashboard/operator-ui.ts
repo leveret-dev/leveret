@@ -437,10 +437,11 @@ export function operatorPage(nonce: string): string {
     <div class="topbar-controls">
       <span id="sync-meta" class="sync-meta" hidden><span id="live-dot" class="live-dot" aria-hidden="true"></span><span id="sync-text">Live</span></span>
       <button id="metrics" class="btn-sm btn-ghost" type="button" aria-expanded="false" aria-controls="metric-output" hidden>Metrics</button>
+      <button id="sign-out" class="btn-sm btn-ghost" type="button" hidden>Sign out</button>
     </div>
   </header>
 
-  <section id="sign-in">
+  <section id="sign-in" hidden>
     <h2>Operator access</h2>
     <p class="sign-in-copy">Enter the dashboard token to view live reviews, control runs, and edit repository learnings.</p>
     <form id="login">
@@ -514,21 +515,40 @@ export function operatorPage(nonce: string): string {
 <script nonce="${nonce}">
   const byId = (id) => document.getElementById(id);
 
-  let token = "", loadedRepo = "", etag = "", activityError = "", savedText = "";
+  let loadedRepo = "", etag = "", activityError = "", savedText = "";
   let editorGeneration = 0;
   let refreshGeneration = 0;
+  let signInAttempt = 0;
   let refreshTimer;
 
   const isActive = (run) => run.status === "running" || run.status === "cancelling";
   const repoPath = (repo) => String(repo ?? "").split("/").map(encodeURIComponent).join("/");
 
+  // the token travels only to open a session; after that the HttpOnly session cookie, which no script can read, does
   async function api(path, options = {}) {
-    const response = await fetch(path, { ...options, headers: { ...options.headers, authorization: "Bearer " + token } });
+    const attempt = signInAttempt;
+    const response = await fetch(path, { ...options, headers: { "x-leveret-session": "1", ...options.headers } });
     if (!response.ok) {
+      // no session (it expired or the token changed): the sign-in form, unless a sign-in since then opened a new one
+      if (response.status === 401 && attempt === signInAttempt) signedOut();
       const { error } = await response.json().catch(() => ({}));
-      throw new Error(error || "Request failed");
+      throw Object.assign(new Error(error || "Request failed"), { status: response.status });
     }
     return response;
+  }
+
+  function signedIn() {
+    byId("sign-in").hidden = true;
+    byId("dashboard").hidden = byId("metrics").hidden = byId("sync-meta").hidden = byId("sign-out").hidden = false;
+    clearTimeout(refreshTimer);
+    refreshTimer = setTimeout(follow, 3000);
+  }
+
+  function signedOut() {
+    refreshGeneration++;
+    clearTimeout(refreshTimer);
+    byId("dashboard").hidden = byId("metrics").hidden = byId("sync-meta").hidden = byId("sign-out").hidden = true;
+    byId("sign-in").hidden = false;
   }
 
   function formatDuration(ms) {
@@ -758,7 +778,8 @@ export function operatorPage(nonce: string): string {
     // timeout, so one silent instance cannot hide the others' rows
     try { rows = await (await api("/api/activity", { signal: AbortSignal.timeout(20000) })).json(); }
     catch (error) {
-      if (generation !== refreshGeneration) return false;
+      // a 401 ended the session (api() signed out, which also supersedes this refresh): the caller still hears of it
+      if (generation !== refreshGeneration && error.status !== 401) return false;
       throw error;
     }
     if (generation !== refreshGeneration) return false;
@@ -779,7 +800,7 @@ export function operatorPage(nonce: string): string {
       byId("activity-status").textContent = error.message;
       updateSyncMeta(false, error.message);
     }
-    refreshTimer = setTimeout(follow, 3000);
+    if (!byId("dashboard").hidden) refreshTimer = setTimeout(follow, 3000);
   }
 
   // unsaved edits are discarded only when the operator agrees
@@ -822,17 +843,49 @@ export function operatorPage(nonce: string): string {
 
   byId("login").addEventListener("submit", async (event) => {
     event.preventDefault();
-    token = byId("token").value;
+    const attempt = ++signInAttempt;
+    // fetched directly: a rejected token must not sign out a session a newer attempt already opened
+    const response = await fetch("/api/session", { method: "POST", headers: { "x-leveret-session": "1", authorization: "Bearer " + byId("token").value } }).catch(() => null);
+    if (attempt !== signInAttempt) return;
+    if (!response?.ok) {
+      const { error } = await response?.json().catch(() => ({})) ?? {};
+      byId("login-status").textContent = error || "Request failed";
+      return;
+    }
+    byId("token").value = "";
+    byId("login-status").textContent = "";
     try {
       // a newer sign-in superseded this one and reports its own outcome
-      if (!await refresh()) return;
-      byId("token").value = "";
-      byId("sign-in").hidden = true;
-      byId("dashboard").hidden = byId("metrics").hidden = byId("sync-meta").hidden = false;
-      clearTimeout(refreshTimer);
-      refreshTimer = setTimeout(follow, 3000);
-    } catch (error) { byId("login-status").textContent = error.message; }
+      if (await refresh()) signedIn();
+    } catch (error) {
+      // the session opened, yet the next request carried no cookie: this browser refuses it on this address
+      if (error.status === 401) byId("login-status").textContent = "This browser did not keep the session cookie. Open the dashboard over HTTPS or at http://127.0.0.1.";
+      else showUnavailable(error);
+    }
   });
+
+  // the session may be fine while the instances are not: show the dashboard with the error, and keep polling
+  function showUnavailable(error) {
+    signedIn();
+    byId("activity-status").textContent = error.message;
+    updateSyncMeta(false, error.message);
+  }
+
+  byId("sign-out").addEventListener("click", async () => {
+    if (!mayDiscard()) return;
+    try { await api("/api/session", { method: "DELETE" }); }
+    catch (error) {
+      // the cookie may still be there: stay, so the operator can try again
+      byId("activity-status").textContent = "Sign-out failed: " + error.message;
+      return;
+    }
+    // a session that ends on its own keeps unsaved learnings for the next sign-in; signing out discards them
+    resetEditor();
+    signedOut();
+  });
+
+  // a session from an earlier visit signs in at once; without one (401), api() has shown the sign-in form
+  refresh().then((rendered) => { if (rendered) signedIn(); }, (error) => { if (error.status !== 401) showUnavailable(error); });
 
   byId("load").addEventListener("submit", (event) => { event.preventDefault(); void loadLearnings(); });
   byId("repo").addEventListener("input", () => {

@@ -1,6 +1,8 @@
+import { execFileSync } from "node:child_process";
+import { createHmac } from "node:crypto";
 import { once } from "node:events";
 import { createServer } from "node:http";
-import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { Script } from "node:vm";
@@ -8,7 +10,7 @@ import { pathToFileURL } from "node:url";
 import { expect, it, vi } from "vitest";
 import { ReviewActivity } from "../src/app/activity.js";
 import { OperatorLearnings } from "../src/app/learnings.js";
-import { operatorHandler } from "../src/dashboard/operator.js";
+import { operatorHandler, SESSION_HEADER } from "../src/dashboard/operator.js";
 import { runStreaming } from "../src/exec.js";
 import { operatorContainerArgs } from "../src/runner/container.js";
 
@@ -79,6 +81,119 @@ it("marks runner containers with their generated review ID", () => {
   expect(operatorContainerArgs(id)).toEqual(["--label", `io.leveret.operator-run=${id}`]);
 });
 
+it("keeps the operator signed in with a lasting session cookie that holds no token, renews it on use, ends it on sign-out, and drops it when the token changes", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "leveret-operator-session-"));
+  const activity = new ReviewActivity();
+  const learnings = new OperatorLearnings(dir);
+  const signOutFile = join(dir, "dashboard-sign-out");
+  const run = activity.start({ repo: "owner/repo", pr: 7, headSha: "a".repeat(40), action: "opened" });
+  const serve = async (token: string, sessionDays?: number) => {
+    const server = createServer(operatorHandler({ activity, learnings, token, metricsToken: "scraper", signOutFile, ...(sessionDays ? { sessionDays } : {}) }));
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    return { server, url: `http://127.0.0.1:${(server.address() as { port: number }).port}` };
+  };
+  const first = await serve("owner");
+  const rotated = await serve("rotated");
+  const shorter = await serve("owner", 2);
+  const longer = await serve("owner", 30);
+  try {
+    expect((await fetch(`${first.url}/api/session`, { method: "POST" })).status).toBe(401);
+    expect((await fetch(`${first.url}/api/session`, { method: "POST", headers: { authorization: "Bearer scraper" } })).status).toBe(401);
+    const opened = await fetch(`${first.url}/api/session`, { method: "POST", headers: { authorization: "Bearer owner" } });
+    expect(opened.status).toBe(204);
+    const setCookie = opened.headers.get("set-cookie")!;
+    // persistent (Max-Age), so it outlives the browser: 7 days by default
+    expect(setCookie).toMatch(/^__Host-leveret_session=\d+\.[A-Za-z0-9_-]{43}; Max-Age=604800; Path=\/; HttpOnly; Secure; SameSite=Strict$/);
+    expect(setCookie).not.toContain("owner");
+    const cookie = setCookie.split(";")[0]!;
+
+    // the cookie reads without the token, and each use renews it
+    const read = await fetch(`${first.url}/api/activity`, { headers: { cookie } });
+    expect(await read.json()).toMatchObject([{ id: run.id }]);
+    const renewed = read.headers.get("set-cookie")!.split(";")[0]!;
+    expect(renewed).toMatch(/^__Host-leveret_session=\d+\.[A-Za-z0-9_-]{43}$/);
+    expect(Number(/=(\d+)\./.exec(renewed)![1])).toBeGreaterThanOrEqual(Number(/=(\d+)\./.exec(cookie)![1]));
+    expect((await fetch(`${shorter.url}/api/activity`, { headers: { cookie } })).headers.get("set-cookie")).toContain("Max-Age=172800;");
+    // a change needs the header a cross-site form cannot send
+    expect((await fetch(`${first.url}/api/reviews/${run.id}/cancel`, { method: "POST", headers: { cookie } })).status).toBe(401);
+    expect(run.signal.aborted).toBe(false);
+    expect((await fetch(`${first.url}/api/reviews/${run.id}/cancel`, { method: "POST", headers: { cookie, [SESSION_HEADER]: "1" } })).status).toBe(202);
+    // an altered cookie, an expired one, or one from before the token changed opens nothing
+    expect((await fetch(`${first.url}/api/activity`, { headers: { cookie: cookie.replace(/.$/, (c) => (c === "A" ? "B" : "A")) } })).status).toBe(401);
+    // signed by the token, but issued longer ago than a session lasts
+    const issued = Date.now() - 7 * 24 * 60 * 60 * 1000 - 1000;
+    const expired = `__Host-leveret_session=${issued}.${createHmac("sha256", "owner").update(`dashboard-session:${issued}`).digest("base64url")}`;
+    expect((await fetch(`${first.url}/api/activity`, { headers: { cookie: expired } })).status).toBe(401);
+    expect((await fetch(`${longer.url}/api/activity`, { headers: { cookie: expired } })).status).toBe(200);
+    expect((await fetch(`${rotated.url}/api/activity`, { headers: { cookie } })).status).toBe(401);
+
+    // a request without a session only clears its own cookie: it signs nobody else out
+    expect((await fetch(`${first.url}/api/session`, { method: "DELETE" })).status).toBe(204);
+    expect((await fetch(`${first.url}/api/activity`, { headers: { cookie } })).status).toBe(200);
+
+    // a sign-out that cannot be recorded changes nothing, and says so
+    const unrecorded = createServer(operatorHandler({ activity, learnings, token: "owner", signOutFile: join(dir, "missing", "sign-out") }));
+    unrecorded.listen(0, "127.0.0.1");
+    await once(unrecorded, "listening");
+    const unrecordedUrl = `http://127.0.0.1:${(unrecorded.address() as { port: number }).port}`;
+    expect((await fetch(`${unrecordedUrl}/api/session`, { method: "DELETE", headers: { cookie, [SESSION_HEADER]: "1" } })).status).toBe(500);
+    expect((await fetch(`${unrecordedUrl}/api/activity`, { headers: { cookie } })).status).toBe(200);
+    unrecorded.close();
+
+    // signing out ends every session issued before it (a renewal still in flight is one), and survives a restart
+    const closed = await fetch(`${first.url}/api/session`, { method: "DELETE", headers: { cookie: renewed, [SESSION_HEADER]: "1" } });
+    expect(closed.status).toBe(204);
+    expect(closed.headers.get("set-cookie")).toBe("__Host-leveret_session=; Max-Age=0; Path=/; HttpOnly; Secure; SameSite=Strict");
+    for (const ended of [cookie, renewed]) expect((await fetch(`${first.url}/api/activity`, { headers: { cookie: ended } })).status).toBe(401);
+    expect(await readFile(signOutFile, "utf8")).toMatch(/^\d+$/);
+    expect((await stat(signOutFile)).mode & 0o777).toBe(0o600);
+    const restarted = await serve("owner");
+    expect((await fetch(`${restarted.url}/api/activity`, { headers: { cookie: renewed } })).status).toBe(401);
+    restarted.server.close();
+    // a new sign-in works again
+    const reopened = (await fetch(`${first.url}/api/session`, { method: "POST", headers: { authorization: "Bearer owner" } })).headers.get("set-cookie")!.split(";")[0]!;
+    expect((await fetch(`${first.url}/api/activity`, { headers: { cookie: reopened } })).status).toBe(200);
+
+    // a sign-out recorded ahead of this clock (it stepped back) still lets a new sign-in work
+    await writeFile(signOutFile, String(Date.now() + 60_000));
+    const ahead = await serve("owner");
+    const signedIn = (await fetch(`${ahead.url}/api/session`, { method: "POST", headers: { authorization: "Bearer owner" } })).headers.get("set-cookie")!.split(";")[0]!;
+    const aheadRenewal = (await fetch(`${ahead.url}/api/activity`, { headers: { cookie: signedIn } }));
+    expect(aheadRenewal.status).toBe(200);
+    // and its renewal stays past the recorded sign-out too
+    expect((await fetch(`${ahead.url}/api/activity`, { headers: { cookie: aheadRenewal.headers.get("set-cookie")!.split(";")[0]! } })).status).toBe(200);
+    // and signing out there still ends that session
+    expect((await fetch(`${ahead.url}/api/session`, { method: "DELETE", headers: { cookie: signedIn, [SESSION_HEADER]: "1" } })).status).toBe(204);
+    expect((await fetch(`${ahead.url}/api/activity`, { headers: { cookie: signedIn } })).status).toBe(401);
+    ahead.server.close();
+
+    // while a sign-out is still being recorded, no request renews a session past it
+    const slowFile = join(dir, "slow-sign-out");
+    execFileSync("mkfifo", [`${slowFile}.tmp`]);
+    const slow = createServer(operatorHandler({ activity, learnings, token: "owner", signOutFile: slowFile }));
+    slow.listen(0, "127.0.0.1");
+    await once(slow, "listening");
+    const slowUrl = `http://127.0.0.1:${(slow.address() as { port: number }).port}`;
+    const slowCookie = (await fetch(`${slowUrl}/api/session`, { method: "POST", headers: { authorization: "Bearer owner" } })).headers.get("set-cookie")!.split(";")[0]!;
+    // the write blocks on the pipe until something reads it
+    const signingOut = fetch(`${slowUrl}/api/session`, { method: "DELETE", headers: { cookie: slowCookie, [SESSION_HEADER]: "1" } });
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect((await fetch(`${slowUrl}/api/activity`, { headers: { cookie: slowCookie } })).status).toBe(401);
+    await readFile(`${slowFile}.tmp`, "utf8");
+    expect((await signingOut).status).toBe(204);
+    slow.close();
+    // a damaged record ends every earlier session rather than reviving them
+    await writeFile(signOutFile, "garbage");
+    const damaged = await serve("owner");
+    expect((await fetch(`${damaged.url}/api/activity`, { headers: { cookie: reopened } })).status).toBe(401);
+    damaged.server.close();
+  } finally {
+    for (const { server } of [first, rotated, shorter, longer]) await new Promise<void>((resolve) => server.close(() => resolve()));
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 it("keeps edited text when a save settles after switching repositories", async () => {
   const { operatorPage } = await import("../src/dashboard/operator-ui.js");
   const script = /<script nonce="[^"]+">([\s\S]*)<\/script>/.exec(operatorPage("fixture"))![1]!;
@@ -86,7 +201,10 @@ it("keeps edited text when a save settles after switching repositories", async (
   const save = Promise.withResolvers<Response>();
   new Script(script).runInNewContext({
     document: dom.document,
-    fetch: async (path: string, options: RequestInit) => options.method === "PUT" ? save.promise : Response.json({ text: path, location: "repository" }, { headers: { etag: '"fixture"' } }),
+    fetch: signedIn(async (path: string, options: RequestInit) => options.method === "PUT" ? save.promise : Response.json({ text: path, location: "repository" }, { headers: { etag: '"fixture"' } })),
+    setTimeout: () => 0,
+    clearTimeout: () => {},
+    AbortSignal,
   });
   const submit = dom.listeners.get("load:submit")! as (event: { preventDefault(): void }) => void;
   const editor = dom.getById("learnings");
@@ -185,6 +303,26 @@ interface FakeNode {
   focus(): void;
   contains(node: unknown): boolean;
   querySelectorAll(selector: string): FakeNode[];
+}
+
+/** The page's first request finds no session from an earlier visit: the sign-in form shows. */
+function firstVisit<T extends (...args: never[]) => Promise<Response>>(fetch: T): T {
+  let first = true;
+  return (async (...args: Parameters<T>) => {
+    if (!first) return fetch(...args);
+    first = false;
+    return Response.json({ error: "operator credential required" }, { status: 401 });
+  }) as T;
+}
+
+/** The page's first request finds a session from an earlier visit: the dashboard shows. */
+function signedIn<T extends (...args: never[]) => Promise<Response>>(fetch: T): T {
+  let first = true;
+  return (async (...args: Parameters<T>) => {
+    if (!first) return fetch(...args);
+    first = false;
+    return Response.json([]);
+  }) as T;
 }
 
 function createFakeDom() {
@@ -348,7 +486,7 @@ it("renders running ahead of cancelling, splits recent reviews, and shows instan
   new Script(script).runInNewContext({
     document: dom.document,
     AbortSignal,
-    fetch: async () => Response.json(rows),
+    fetch: firstVisit(async () => Response.json(rows)),
     setTimeout: () => 0,
     clearTimeout: () => {},
   });
@@ -421,7 +559,7 @@ it("keeps untrusted review fields inert with no injected elements", async () => 
   new Script(script).runInNewContext({
     document: dom.document,
     AbortSignal,
-    fetch: async () => Response.json(hostile),
+    fetch: firstVisit(async () => Response.json(hostile)),
     setTimeout: () => 0,
     clearTimeout: () => {},
   });
@@ -454,7 +592,10 @@ it("asks before discarding unsaved learnings, and keeps them when the operator d
   new Script(script).runInNewContext({
     document: dom.document,
     confirm: (message: string) => { asked.push(message); return answer; },
-    fetch: async (path: string) => Response.json({ text: path, location: "repository" }, { headers: { etag: '"fixture"' } }),
+    AbortSignal,
+    fetch: signedIn(async (path: string) => Response.json({ text: path, location: "repository" }, { headers: { etag: '"fixture"' } })),
+    setTimeout: () => 0,
+    clearTimeout: () => {},
   });
   const editor = dom.getById("learnings");
   const repo = dom.getById("repo");
@@ -480,6 +621,118 @@ it("asks before discarding unsaved learnings, and keeps them when the operator d
   expect(editor.value).toBe("");
 });
 
+it("signs in from an earlier visit's session, sends the token only to open one, and signs out", async () => {
+  const { operatorPage } = await import("../src/dashboard/operator-ui.js");
+  const script = /<script nonce="[^"]+">([\s\S]*)<\/script>/.exec(operatorPage("fixture"))![1]!;
+  const sent: Array<{ path: string; method: string; headers: Record<string, string> }> = [];
+  // the browser's cookie jar, as the fixture server sets and clears it
+  const visit = (jar: { session: boolean; keeps?: boolean; failing?: string }) => {
+    const dom = createFakeDom();
+    const timers: Array<() => Promise<void>> = [];
+    new Script(script).runInNewContext({
+      document: dom.document,
+      AbortSignal,
+      confirm: () => true,
+      fetch: async (path: string, options: RequestInit = {}) => {
+        const method = options.method ?? "GET";
+        const headers = (options.headers ?? {}) as Record<string, string>;
+        sent.push({ path, method, headers });
+        if (jar.failing === `${method} ${path}`) return Response.json({ error: "proxy unavailable" }, { status: 503 });
+        if (path === "/api/session") {
+          jar.session = method === "POST" ? jar.keeps !== false : false;
+          return new Response(null, { status: 204 });
+        }
+        return jar.session ? Response.json([]) : Response.json({ error: "operator credential required" }, { status: 401 });
+      },
+      setTimeout: (callback: () => Promise<void>) => timers.push(callback),
+      clearTimeout: () => {},
+    });
+    return { dom, timers };
+  };
+  const shown = (dom: ReturnType<typeof createFakeDom>) => ({ signIn: !dom.getById("sign-in").hidden, dashboard: !dom.getById("dashboard").hidden });
+
+  // a session from an earlier visit: no form
+  const { dom: returning } = visit({ session: true });
+  await vi.waitFor(() => expect(shown(returning)).toEqual({ signIn: false, dashboard: true }));
+  expect(returning.getById("sign-out").hidden).toBe(false);
+  expect(sent[0]).toMatchObject({ path: "/api/activity", headers: { "x-leveret-session": "1" } });
+  expect(sent[0]!.headers).not.toHaveProperty("authorization");
+
+  // none: the form, and the token goes only to open a session
+  sent.length = 0;
+  const jar = { session: false };
+  const { dom: fresh, timers } = visit(jar);
+  await vi.waitFor(() => expect(shown(fresh)).toEqual({ signIn: true, dashboard: false }));
+  fresh.getById("token").value = "operator-token";
+  await fresh.listeners.get("login:submit")!({ preventDefault() {} });
+  expect(sent.filter((request) => request.headers.authorization).map((request) => [request.method, request.path])).toEqual([["POST", "/api/session"]]);
+  expect(fresh.getById("token").value).toBe("");
+  expect(shown(fresh)).toEqual({ signIn: false, dashboard: true });
+
+  // a failed sign-out keeps the dashboard and says so: the cookie may still be there
+  Object.assign(jar, { failing: "DELETE /api/session" });
+  await fresh.listeners.get("sign-out:click")!();
+  expect(shown(fresh)).toEqual({ signIn: false, dashboard: true });
+  expect(fresh.getById("activity-status").textContent).toBe("Sign-out failed: proxy unavailable");
+  Object.assign(jar, { failing: undefined });
+  fresh.getById("learnings").value = "discarded on sign-out";
+  await fresh.listeners.get("sign-out:click")!();
+  expect(fresh.getById("learnings").value).toBe("");
+  expect(sent.at(-1)).toMatchObject({ path: "/api/session", method: "DELETE", headers: { "x-leveret-session": "1" } });
+  expect(jar.session).toBe(false);
+  expect(shown(fresh)).toEqual({ signIn: true, dashboard: false });
+
+  // a session that ends while in use: the form and no more polling; unsaved learnings stay for the next sign-in
+  const ending = { session: true };
+  const { dom: lapsed, timers: lapsedTimers } = visit(ending);
+  await vi.waitFor(() => expect(shown(lapsed)).toEqual({ signIn: false, dashboard: true }));
+  lapsed.getById("learnings").value = "unsaved";
+  ending.session = false;
+  const scheduled = lapsedTimers.length;
+  // the next poll
+  await lapsedTimers.at(-1)!();
+  expect(shown(lapsed)).toEqual({ signIn: true, dashboard: false });
+  expect(lapsed.getById("learnings").value).toBe("unsaved");
+  expect(lapsedTimers.length).toBe(scheduled);
+  expect(timers.length).toBeGreaterThan(0);
+});
+
+it("tells a session the browser would not keep, and an unreachable server, apart from signing out", async () => {
+  const { operatorPage } = await import("../src/dashboard/operator-ui.js");
+  const script = /<script nonce="[^"]+">([\s\S]*)<\/script>/.exec(operatorPage("fixture"))![1]!;
+  const visit = (fetch: (path: string, options?: RequestInit) => Promise<Response>) => {
+    const dom = createFakeDom();
+    new Script(script).runInNewContext({ document: dom.document, AbortSignal, confirm: () => true, fetch, setTimeout: () => 0, clearTimeout: () => {} });
+    return dom;
+  };
+
+  // the server opens a session but the browser keeps no cookie (plain HTTP on another address)
+  const refused = visit(async (path) => path === "/api/session" ? new Response(null, { status: 204 }) : Response.json({ error: "operator credential required" }, { status: 401 }));
+  await vi.waitFor(() => expect(refused.getById("sign-in").hidden).toBe(false));
+  refused.getById("token").value = "operator-token";
+  await refused.listeners.get("login:submit")!({ preventDefault() {} });
+  expect(refused.getById("sign-in").hidden).toBe(false);
+  expect(refused.getById("login-status").textContent).toContain("did not keep the session cookie");
+
+  // signed in, then the instances fail: the dashboard shows the error
+  let opened = false;
+  const failing = visit(async (path) => {
+    if (path === "/api/session") { opened = true; return new Response(null, { status: 204 }); }
+    return opened ? Response.json({ error: "instances unavailable" }, { status: 503 }) : Response.json({ error: "operator credential required" }, { status: 401 });
+  });
+  await vi.waitFor(() => expect(failing.getById("sign-in").hidden).toBe(false));
+  failing.getById("token").value = "operator-token";
+  await failing.listeners.get("login:submit")!({ preventDefault() {} });
+  expect(failing.getById("sign-in").hidden).toBe(true);
+  expect(failing.getById("activity-status").textContent).toBe("instances unavailable");
+
+  // the instances fail at load: the dashboard shows the error, not the sign-in form
+  const down = visit(async () => Response.json({ error: "instances unavailable" }, { status: 503 }));
+  await vi.waitFor(() => expect(down.getById("activity-status").textContent).toBe("instances unavailable"));
+  expect(down.getById("sign-in").hidden).toBe(true);
+  expect(down.getById("dashboard").hidden).toBe(false);
+});
+
 it("does not sign in on a superseded attempt whose own request failed", async () => {
   const { operatorPage } = await import("../src/dashboard/operator-ui.js");
   const script = /<script nonce="[^"]+">([\s\S]*)<\/script>/.exec(operatorPage("fixture"))![1]!;
@@ -489,7 +742,7 @@ it("does not sign in on a superseded attempt whose own request failed", async ()
   new Script(script).runInNewContext({
     document: dom.document,
     AbortSignal,
-    fetch: async () => ++calls === 1 ? first.promise : Response.json({ error: "bad token" }, { status: 401 }),
+    fetch: firstVisit(async () => ++calls === 1 ? first.promise : Response.json({ error: "bad token" }, { status: 401 })),
     setTimeout: () => 0,
     clearTimeout: () => {},
   });
@@ -502,6 +755,63 @@ it("does not sign in on a superseded attempt whose own request failed", async ()
   await slow;
   expect(dom.getById("sign-in").hidden).toBe(false);
   expect(dom.getById("login-status").textContent).toBe("bad token");
+});
+
+it("keeps a newer successful sign-in when an earlier rejected one answers late", async () => {
+  const { operatorPage } = await import("../src/dashboard/operator-ui.js");
+  const script = /<script nonce="[^"]+">([\s\S]*)<\/script>/.exec(operatorPage("fixture"))![1]!;
+  const dom = createFakeDom();
+  const first = Promise.withResolvers<Response>();
+  let sessions = 0;
+  new Script(script).runInNewContext({
+    document: dom.document,
+    AbortSignal,
+    fetch: firstVisit(async (path: string, options?: RequestInit) => {
+      if (path === "/api/session") return ++sessions === 1 ? first.promise : new Response(null, { status: 204 });
+      return Response.json([]);
+    }),
+    setTimeout: () => 0,
+    clearTimeout: () => {},
+  });
+  const submit = dom.listeners.get("login:submit")! as (event: { preventDefault(): void }) => Promise<void>;
+  dom.getById("token").value = "wrong";
+  const slow = submit({ preventDefault() {} });
+  dom.getById("token").value = "owner";
+  await submit({ preventDefault() {} });
+  expect(dom.getById("dashboard").hidden).toBe(false);
+  first.resolve(Response.json({ error: "operator credential required" }, { status: 401 }));
+  await slow;
+  expect(dom.getById("sign-in").hidden).toBe(true);
+  expect(dom.getById("dashboard").hidden).toBe(false);
+});
+
+it("keeps a new session when a request from the expired one fails late", async () => {
+  const { operatorPage } = await import("../src/dashboard/operator-ui.js");
+  const script = /<script nonce="[^"]+">([\s\S]*)<\/script>/.exec(operatorPage("fixture"))![1]!;
+  const dom = createFakeDom();
+  const stale = Promise.withResolvers<Response>();
+  let polls = 0;
+  const timers: Array<() => Promise<void>> = [];
+  new Script(script).runInNewContext({
+    document: dom.document,
+    AbortSignal,
+    fetch: firstVisit(async (path: string) => {
+      if (path === "/api/session") return new Response(null, { status: 204 });
+      return ++polls === 2 ? stale.promise : Response.json([]);
+    }),
+    setTimeout: (fn: () => Promise<void>) => { timers.push(fn); return timers.length; },
+    clearTimeout: () => {},
+  });
+  const submit = dom.listeners.get("login:submit")! as (event: { preventDefault(): void }) => Promise<void>;
+  dom.getById("token").value = "owner";
+  await submit({ preventDefault() {} });
+  // a poll from this session is still out when the operator signs in again
+  const late = timers.at(-1)!();
+  await submit({ preventDefault() {} });
+  stale.resolve(Response.json({ error: "operator credential required" }, { status: 401 }));
+  await late;
+  expect(dom.getById("sign-in").hidden).toBe(true);
+  expect(dom.getById("dashboard").hidden).toBe(false);
 });
 
 it("marks the live dot as error on failed refresh and ignores stale overlapping refreshes", async () => {
@@ -532,14 +842,14 @@ it("marks the live dot as error on failed refresh and ignores stale overlapping 
   new Script(script).runInNewContext({
     document: dom.document,
     AbortSignal,
-    fetch: async (path: string, options?: RequestInit) => {
+    fetch: firstVisit(async (path: string, options?: RequestInit) => {
       if (options?.method === "POST") return new Response(null, { status: 202 });
       activityCalls++;
       if (activityCalls === 1) return Response.json([makeRow("acme/initial", 1)]);
       if (activityCalls === 2) return staleRefresh.promise;
       if (failNextRefresh) return Response.json({ error: "backend unreachable" }, { status: 503 });
       return Response.json([makeRow("acme/newer", 2)]);
-    },
+    }),
     setTimeout: (fn: () => Promise<void>) => { timers.push(fn); return timers.length; },
     clearTimeout: () => {},
   });

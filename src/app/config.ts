@@ -81,6 +81,10 @@ const configSchema = z.object({
     routes: z.partialRecord(agent, poolSchema).optional(),
     cache: z.boolean().optional(),
   }).strict().optional(),
+  dashboard: z.object({
+    /** How many days an operator stays signed in to the dashboard without using it. Read at startup. */
+    sessionDays: z.number().int().min(1).max(365).optional(),
+  }).strict().optional(),
   /** Where each account's secret lives: a variable name, a 0600 file or a login file, never the secret. */
   accounts: z.record(name, accountSchema).optional(),
 }).strict();
@@ -219,6 +223,23 @@ export async function loadServerConfig(path: string, processEnv: NodeJS.ProcessE
   if (webless) throw new Error(`${path}: ${webless} runs on antigravity, which cannot run without web access`);
   effortCap(effective.LEVERET_MAX_EFFORT);
   return { path, sha256: createHash("sha256").update(body).digest("hex"), autoReview: config.review?.auto ?? true, env, route, routing };
+}
+
+/**
+ * The dashboard's own setting, read without the App's checks: the dashboard runs without the App's account secrets,
+ * and reads nothing else from the file. A missing file or key is unset.
+ */
+export async function dashboardSessionDays(path: string): Promise<number | undefined> {
+  let body: string;
+  try {
+    body = await readFile(path, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    throw error;
+  }
+  const parsed = configSchema.shape.dashboard.safeParse((parse(body) as { dashboard?: unknown } | null)?.dashboard);
+  if (!parsed.success) throw new Error(`${path}: dashboard: ${z.prettifyError(parsed.error)}`);
+  return parsed.data?.sessionDays;
 }
 
 /** One source for the route: flags in the runner command would silently lose to the file's, or stand in for it. */
