@@ -262,6 +262,18 @@ describe("runPhase through a harness", () => {
     expect(records).toEqual([inputs, { ...inputs, result: { ids: ["R2", "R1"] } }]);
   });
 
+  it("records no session for an attempt stopped before its harness is asked to open", async () => {
+    const harness = scripted(async (turn) => { turn.message("never"); });
+    const runtime = await scriptedRuntime(harness);
+    const records: SessionRecord[] = [];
+    const abort = new AbortController();
+    // stopped while the attempt's pre-turn audit runs: after the pool opened its member, before the harness opens
+    const audit = { record: async (_category: string, name: string) => { if (name === "attempt_started") abort.abort(new Error("cancelled")); }, nativeSessionsEnabled: () => false, flush: async () => {} };
+    await expect(runPhase(phaseOptions(runtime, { signal: abort.signal, audit: audit as never, onSession: (record) => records.push(record) }))).rejects.toThrow("cancelled");
+    expect(records).toEqual([]);
+    expect(harness.opened).toHaveLength(0);
+  });
+
   it("accepts a submission whose Stop-hook flag cannot be written: the flag only spares a reminder", async () => {
     let reply: { isError: boolean; text: string } | undefined;
     let runtime!: HarnessRuntime;
@@ -980,6 +992,8 @@ describe("harness pool and logins", () => {
     pools.push(pool);
     const [grok, codex] = await Promise.all([pool.get("grok"), pool.get("codex")]);
     expect(readFileSync(join(grok.run.dir, "pinned", ".grok", "config.toml"), "utf8")).toBe(grokConfig(grok.mcpCommand));
+    // the sessions' records show the file as placed, not its empty mount point
+    expect(grok.run.files.find((file) => file.path === "~/.grok/config.toml")!.text).toBe(grokConfig(grok.mcpCommand));
     expect(grok.mcpCommand.args.at(-1)).toMatch(/mcp-stdio-proxy\.js$/);
     expect(existsSync(join(codex.run.home, ".grok"))).toBe(false);
   });

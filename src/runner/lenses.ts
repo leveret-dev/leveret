@@ -557,6 +557,10 @@ export const selectionSchema = z.object({
   lenses: z.array(z.object({ lens: text, decision: z.enum(["run", "skip"]), reason: z.string().optional() }).strict()),
 }).strict();
 export interface LensDecision { lens: string; run: boolean; reason: string }
+/** The reasons the host gives a lens selection left undecided: it runs. */
+const NOT_MENTIONED = "not mentioned by selection";
+const NO_REASON = "skipped without a reason";
+export const SELECTION_DEFAULTS: ReadonlySet<string> = new Set([NOT_MENTIONED, NO_REASON]);
 
 /**
  * Selection errs toward running: a lens runs unless the selection skips it with a reason. A lens the selection leaves
@@ -578,7 +582,7 @@ export function parseSelection(value: unknown, names: readonly string[]): LensDe
     return {
       lens,
       run: true,
-      reason: !item ? "not mentioned by selection" : item.decision === "run" ? reason || "selected" : "skipped without a reason",
+      reason: !item ? NOT_MENTIONED : item.decision === "run" ? reason || "selected" : NO_REASON,
     };
   });
 }

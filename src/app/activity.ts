@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { z } from "zod";
 import { ITEM_STATES, MAX_DETAILS, MAX_ITEMS, MAX_SESSIONS, MAX_STEPS, operatorOutputDir, stageReported, STAGES, type ContainerLifetime, type SessionRecord, type Stage, type StageReport, type Step } from "../runner/operator-progress.js";
-import { containerEntry, linkContainers, NAME, pipeline, stepSessions } from "./review-details.js";
+import { containerEntry, linkContainers, NAME, pipeline, stepSessions, type Transcript } from "./review-details.js";
 import type { ReviewHistory } from "./review-history.js";
 
 const outcomes = ["succeeded", "failed", "cancelled", "skipped"] as const;
@@ -123,6 +123,7 @@ type DescribedContainer = { name: string; output?: unknown; startedAt?: string; 
 type StoredDetails = { final?: Progress; appStages?: Partial<Record<Stage, StageReport>>; appSteps?: Step[]; snapshot?: DescribedContainer[] };
 
 const DAY_MS = 24 * 60 * 60 * 1000;
+const withoutRefs = (output: Transcript): Transcript => ({ ...output, entries: output.entries.map(({ ref: _ref, ...entry }) => entry) });
 
 export class ReviewActivity {
   constructor(private readonly describe: DescribeContainers = async (names) => names.map((name) => ({ name }))) {}
@@ -302,7 +303,7 @@ export class ReviewActivity {
     } else {
       containers = record.result && record.snapshot
         // without a history no file is left to read a whole entry from
-        ? record.snapshot.map((item) => ({ ...item, state: "removed", ...(item.output && !this.history ? { output: { ...item.output, entries: item.output.entries.map(({ ref: _ref, ...entry }) => entry) } } : {}) }))
+        ? record.snapshot.map((item) => ({ ...item, state: "removed", ...(item.output && !this.history ? { output: withoutRefs(item.output as Transcript) } : {}) }))
         : await this.containers(record, record.result || !record.progressFile ? undefined : operatorOutputDir(record.progressFile));
     }
     return { ...view, stages, containers: linkContainers(containers, stages) };
