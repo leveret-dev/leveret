@@ -1822,14 +1822,12 @@ export function operatorScript(): string {
       const hasState = items.some((it) => Boolean(it.state));
       const hasCounts = items.some((it) => Boolean(formatCounts(it.counts)));
       const hasDur = items.some((it) => it.durationMs !== undefined);
-      const hasExit = items.some((it) => it.exitCode !== undefined);
       const hasNote = items.some((it) => Boolean(it.note));
 
       const headers = ["Item"];
       if (hasState) headers.push("State");
       if (hasCounts) headers.push("Counts");
       if (hasDur) headers.push("Duration");
-      if (hasExit) headers.push("Exit");
       if (hasNote) headers.push("Note");
 
       const rows = items.map((it) => {
@@ -1837,14 +1835,6 @@ export function operatorScript(): string {
         if (hasState) row.push(it.state ? makeStatusBadge(String(it.state)) : "—");
         if (hasCounts) row.push(makeEl("span", "num", formatCounts(it.counts) || "—"));
         if (hasDur) row.push(makeEl("span", "num", it.durationMs !== undefined ? formatDetailDuration(it.durationMs) : "—"));
-        if (hasExit) {
-          if (it.exitCode !== undefined) {
-            const cls = Number(it.exitCode) === 0 ? "num" : "num note error";
-            row.push(makeEl("span", cls, "exit " + String(it.exitCode)));
-          } else {
-            row.push("—");
-          }
-        }
         if (hasNote) row.push(it.note ? String(it.note) : "—");
         return row;
       });
@@ -2089,10 +2079,6 @@ export function operatorScript(): string {
 
       if (step.note) {
         body.append(makeEl("div", "inspector-note", step.note));
-      }
-
-      for (const detailEl of renderDetailsBlocks(step.details)) {
-        body.append(detailEl);
       }
 
       for (const sessionEl of renderStepSessions(step)) {

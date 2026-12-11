@@ -295,6 +295,16 @@ describe("whole entries", () => {
     expect(await fullEntry(grok, "grok", result!.ref!)).toBe(JSON.stringify(call));
   });
 
+  it("gives no ref to a line still being written, until it ends", async () => {
+    const path = join(dir, "leveret-0123456789ab.claude.log");
+    const long = "x".repeat(3_000);
+    await writeFile(path, `lens-a\t${long}`);
+    expect(transcript("claude", (await readTail(path))!, true).entries[0]!.ref).toBeUndefined();
+    await writeFile(path, `lens-a\t${long}${long}\n`);
+    const [entry] = transcript("claude", (await readTail(path))!, true).entries;
+    expect(await fullEntry(path, "claude", entry!.ref!)).toBe(`${long}${long}`);
+  });
+
   it("finds an entry's line by its bytes, after multi-byte text", async () => {
     const path = join(dir, "leveret-0123456789ab.claude.log");
     const long = "é🙂".repeat(1_000);

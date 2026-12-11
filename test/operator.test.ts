@@ -2292,11 +2292,6 @@ it("lazily fetches session inputs on open and renders Leveret-native views for e
 it("shows rich stage summaries and host details for lenses, select, analysis, gate, and host steps", async () => {
   const { operatorPage } = await import("../src/dashboard/operator-ui.js");
   const finished = structuredClone(JSON.parse(await readFile(resolve("test/fixtures/review-details-finished.json"), "utf8")));
-  // Add step-level details to a host step (engine-semgrep) to confirm host step details render too
-  finished.stages[1].steps[0].details = [{
-    title: "Rules",
-    items: [{ name: "jwt-none-alg", state: "kept", exitCode: 0, note: "2 matches" }],
-  }];
   const script = /<script nonce="[^"]+">([\s\S]*)<\/script>/.exec(operatorPage("fixture"))![1]!;
   const dom = createFakeDom();
 
@@ -2341,11 +2336,9 @@ it("shows rich stage summaries and host details for lenses, select, analysis, ga
   expect(panel.textContent).toContain("8s");
   expect(panel.textContent).toContain("suppressed by the profile: go/unchecked-error");
 
-  // Host step with details
+  // a host step: what the engine found and kept
   dom.walk(dom.getById("pipeline-graph")).find((n) => n.tag === "button" && n.dataset.nodeId === "step:engine-semgrep")!.click();
-  expect(panel.textContent).toContain("Rules");
-  expect(panel.textContent).toContain("jwt-none-alg");
-  expect(panel.textContent).toContain("exit 0");
+  expect(panel.textContent).toContain("findings: 2 of 5 kept");
 
   // gate stage summary: kept / withheld / failed verdicts and reasons
   dom.walk(dom.getById("pipeline-graph")).find((n) => n.tag === "button" && n.dataset.nodeId === "stage:gate")!.click();

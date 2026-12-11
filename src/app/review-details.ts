@@ -448,7 +448,10 @@ export async function readTail(path: string): Promise<TailLine[] | undefined> {
   const lines = parts.flatMap(({ start, buffer }) => splitLines(buffer, start));
   // a read that began inside a line drops that line's end
   if (cutLine) lines.shift();
-  return lines.slice(-TAIL_LINES).map(tailLine);
+  const tail = lines.slice(-TAIL_LINES).map(tailLine);
+  // a line still being written has no ref yet: its hash would not match the line once whole
+  if (parts.at(-1)?.buffer.at(-1) !== 0x0a && tail.length) tail[tail.length - 1] = { text: tail.at(-1)!.text };
+  return tail;
 }
 
 /** A whole entry's ref: `<byte offset of its line>.<the line's hash>.<its place among that line's entries>`. */
@@ -457,8 +460,8 @@ export const ENTRY_REF = /^(\d{1,15})\.([a-f0-9]{16})\.(\d{1,4})$/;
 const FULL_READ_BYTES = 4 << 20;
 
 /**
- * The whole lines of `file` from byte `start` on, within `max` bytes; with `aligned`, only when a line starts there.
- * The first line is kept even when the read cuts it: the runner writes no line past `MAX_LINE_CHARS`, within `max`.
+ * The whole lines of `file` from byte `start` on, within `max` bytes. With `aligned` (the entry's own line), only when
+ * a line starts there, and that line is kept even when the read cuts it: the runner writes none past `MAX_LINE_CHARS`.
  */
 async function linesFrom(file: string, start: number, max: number, aligned: boolean): Promise<Array<{ offset: number; bytes: Buffer }> | undefined> {
   const handle = await openOutput(file);
@@ -471,8 +474,8 @@ async function linesFrom(file: string, start: number, max: number, aligned: bool
     const read = (await handle.read(buffer, 0, buffer.length, start - before)).bytesRead;
     if (before && buffer[0] !== 0x0a) return undefined;
     const lines = splitLines(buffer.subarray(before, read), start);
-    // the read's last line may be cut: only whole lines, but always the first
-    if (lines.length > 1 && start + read - before < stats.size && buffer[read - 1] !== 0x0a) lines.pop();
+    // the read's last line may be cut: only whole lines, but always the entry's own
+    if ((lines.length > 1 || !aligned) && start + read - before < stats.size && buffer[read - 1] !== 0x0a) lines.pop();
     return lines;
   } finally {
     await handle.close();

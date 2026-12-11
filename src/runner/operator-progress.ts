@@ -103,7 +103,7 @@ const now = (): string => new Date().toISOString();
  */
 export interface SessionRecord {
   step: string;
-  /** The runner's attempt within the phase; the record's file numbers it within its step, from 1. */
+  /** The runner gives its attempt within the phase; the record keeps the session's number within its step, from 1. */
   attempt: number;
   container: string;
   route: Route;
