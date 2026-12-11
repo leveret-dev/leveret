@@ -490,6 +490,11 @@ review:
   cache: true
 dashboard:
   sessionDays: 7                 # how long a dashboard sign-in lasts unused; read at its start
+prices:                          # USD per million tokens, per model as its harness names it; replaces the shipped entry
+  claude-opus-5-5: { input: 4, cacheRead: 0.2, cacheWrite: 8, output: 20 }
+  my-model:
+    { input: 1, cacheRead: 0.1, cacheWrite: 1.25, output: 5,
+      longContext: { above: 200000, input: 2, cacheRead: 0.2, cacheWrite: 2.5, output: 7.5 } }
 accounts:                        # where each secret lives, never the secret itself
   claude-brait: { harness: claude, variable: CLAUDE_CODE_OAUTH_TOKEN, env: CLAUDE_TOKEN_BRAIT }
   claude-work: { harness: claude, variable: CLAUDE_CODE_OAUTH_TOKEN, file: /etc/leveret/claude-work.token }
@@ -640,7 +645,7 @@ asks the instance that owns the review; the instance finds the containers from i
 The pipeline is a list of stages, in order: prepare, static analysis, then the runner's stages
 for its discovery mode (lens selection, lenses, code identity, grouping by cause, truth check,
 reachability gate, verifier, suggested fixes; or review and verifier), then posting. Each stage has a state
-(pending, running, done, failed, or skipped), times, tokens, counts in and out, and a short note.
+(pending, running, done, failed, or skipped), times, usage, counts in and out, and a short note.
 Its steps are the model sessions and host decisions within it: one per lens,
 each with the reason selection gave when it skipped that lens, its scout, each grouping, truth
 and gate session, and one per static-analysis engine. Each step has the same fields plus the
@@ -651,6 +656,46 @@ states, times, counts, routes and notes only, never a prompt. Every note is cut 
 characters. The host writes every note except a skipped lens's reason when a selection session
 decided it: that reason is model output. A note can name a file and line of the checkout, so
 the dashboard renders notes as text.
+
+#### Usage and cost
+
+Each session step carries its usage, one entry per session and, within it, per model: uncached
+input, cache read, cache write and output tokens (reasoning, when the harness reports it, is part
+of output), the context window it ran with and the largest prompt one model call sent. A session
+also carries the context size before each compaction and, for an account with a weekly quota,
+the share of that quota used when the session first and last reported it. What each harness
+reports:
+
+| Harness | Context window | Largest prompt | Compactions | Weekly quota |
+| --- | --- | --- | --- | --- |
+| Claude Code | yes | yes | yes | subscription logins |
+| Codex | no | no | no | no |
+| Grok Build | no | no | no | no |
+| Antigravity | when it sends ACP `usage_update` | when it sends ACP `usage_update` | no | no |
+
+A value a harness does not report shows as not reported, never as zero.
+
+The App prices each model's tokens from the price table: the shipped one in `src/app/prices.ts`,
+read from each provider's official pricing page on the date in `PRICES_AS_OF`, with the
+configuration file's `prices` over it, one entry per model. An entry gives USD per million tokens
+for input, cache read, cache write and output, and optionally `longContext`: the prices a model
+call pays when its prompt (input, cache read and cache write) is above `above` tokens. Prices
+are read from the configuration file only, never fetched, and usage is never sent anywhere.
+
+- **Context tier.** A session whose largest prompt passed the threshold is priced at the
+  long-context prices for all its tokens, which can overstate the cost when only some calls passed
+  it. When no largest prompt is reported, a context window within the threshold prices it at the
+  standard prices; otherwise the estimate is the range between the two tiers.
+- **Unpriced models.** A model the table does not name, such as `harness default (...)`, shows
+  its tokens and no cost; the totals name it.
+- **Totals.** Each step, each stage and the whole review carry the sum of their sessions'
+  tokens and cost.
+- **Weekly quota.** For each account whose sessions report one, the review shows the share from
+  the lowest first report to the highest last report. Other use of the same account in that time
+  counts too.
+
+The App prices usage when the dashboard asks, at the table as it stands then, so a finished
+review's estimate follows a later change to the table.
 
 A stage can also carry details: lists of what it did, item by item, each with a state
 (chosen, skipped, done, failed, posted, updated, withheld or kept), a note, a duration and
