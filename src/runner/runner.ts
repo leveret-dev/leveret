@@ -1496,6 +1496,13 @@ export async function runLenses(options: LensOptions): Promise<LensResult> {
   }
   const failedSuggest = suggested.outputs.filter((rows) => !rows).length;
   const suggestUsage = usageSummary(options.usage.filter((item) => suggestPhases.includes(item.phase))).total;
+  if (suggestWork.length) {
+    progress?.stage("suggest", {
+      state: "done",
+      counts: { in: targets.length, out: Object.keys(suggestions).length },
+      ...(declined.size ? { note: [...declined].map(([why, n]) => `${n} ${why}`).join(", ") } : {}),
+    });
+  }
   const order = set.lenses.map((lens) => lens.name);
   runs.sort((a, b) => order.indexOf(a.lens) - order.indexOf(b.lens));
   const tokens = (usage: Usage) => usage.input + usage.cachedInput + (usage.cacheWrite ?? 0) + usage.output;

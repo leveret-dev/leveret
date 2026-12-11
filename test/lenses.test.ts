@@ -9,7 +9,7 @@ import { renderInline } from "../src/app/render.js";
 import { loadModelRouting } from "../src/runner/experiment.js";
 import { ZERO_USAGE } from "../src/runner/harness.js";
 import { runLenses, type LensResult, type PhaseUsage } from "../src/runner/runner.js";
-import { operatorProgress } from "../src/runner/operator-progress.js";
+import { operatorProgress, STAGE_PLANS } from "../src/runner/operator-progress.js";
 import type { SelectionFacts } from "../src/runner/selection-facts.js";
 import type { AuditWriter } from "../src/audit.js";
 
@@ -747,11 +747,12 @@ describe("lens summary", () => {
 });
 
 describe("fix suggestions (#206)", () => {
-  const review = (suggest: (prompt: string, parse: (value: unknown) => unknown) => unknown, readHead?: (path: string) => Promise<string | undefined>, shared = false, file = "src/a.ts") => runLenses({
+  const review = (suggest: (prompt: string, parse: (value: unknown) => unknown) => unknown, readHead?: (path: string) => Promise<string | undefined>, shared = false, file = "src/a.ts", progress?: ReturnType<typeof operatorProgress>) => runLenses({
     brief: "b", selectionBrief: "b", tools: [], engineTools: [], scheduler: { id: "serial/v1", concurrency_bound: 1 }, usage: [],
     route: () => ({ harness: "codex", model: "a", effort: "high" }),
     web: () => ({ web: "on", source: "default" }),
-    run: async (phase, _agent, extra) => {
+    ...(progress ? { progress } : {}),
+    run: (phase, _agent, extra) => (progress ? progress.phase.bind(progress) : (_: string, work: () => Promise<unknown>) => work())(phase, async () => {
       if (phase === "select" || phase.startsWith("prewalk-")) throw new Error("not in this test");
       if (phase === "lens-security") return { candidates: [candidate("C1", { file, line: 3 })], report: "r" };
       if (phase === "lens-cleanup") return { candidates: [candidate("C1", { file, line: 30 })], report: "r" };
@@ -766,7 +767,7 @@ describe("fix suggestions (#206)", () => {
       if (phase.startsWith("suggest-")) return suggest(extra.prompt, (value) => extra.submission!.parse(value));
       const ids = [...extra.prompt.matchAll(/"id": "(C\d+)"/g)].map((match) => match[1]!);
       return extra.submission!.parse({ rows: [...new Set(ids)].map((id) => ({ id, verdict: "confirmed", evidence: "e" })) });
-    },
+    }),
     release: async () => {},
     changedFiles: [file],
     hunks: new Map([[file, [[1, 40]]]]),
@@ -789,6 +790,20 @@ describe("fix suggestions (#206)", () => {
     expect(prompts[0]).toContain("3: const v3 = 3;");
     expect(result.suggestions).toEqual({ "security/C1": { start_line: 3, line: 3, code: "const v3 = 4;" } });
     expect(result.coverage.find((row) => row.lens === "suggest")!.outcome).toMatch(/^1 of 2 inline findings got a suggestion in 1 session, \d+s; 0 tokens; range outside the finding's lines: 1$/);
+  });
+
+  it("shows the suggestions as a stage of the operator's pipeline view", async () => {
+    const path = join(mkdtempSync(join(tmpdir(), "leveret-suggest-progress-")), "operator-progress.json");
+    const progress = operatorProgress(path);
+    await review((_prompt, parse) => parse({ rows: [
+      { id: "security/C1", start_line: 3, end_line: 3, replacement: "const v3 = 4;" },
+      { id: "cleanup/C1", start_line: 29, end_line: 29, replacement: "const v29 = 0;" },
+    ] }), async () => head, false, "src/a.ts", progress);
+    progress.close();
+    const written = JSON.parse(readFileSync(path, "utf8")) as { stages: Record<string, object>; steps: Array<{ id: string; stage: string; label: string }> };
+    expect(STAGE_PLANS.lenses!.at(-1)).toBe("suggest");
+    expect(written.stages.suggest).toMatchObject({ state: "done", counts: { in: 2, out: 1 }, note: "1 range outside the finding's lines" });
+    expect(written.steps.find((step) => step.id === "suggest-1")).toMatchObject({ stage: "suggest", label: "fixes 1" });
   });
 
   it("costs a failed session its suggestions, never the review", async () => {

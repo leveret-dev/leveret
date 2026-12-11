@@ -85,7 +85,7 @@ export interface ReviewDetails {
 const STAGE_LABELS: Record<Stage, string> = {
   prepare: "Prepare", analysis: "Static analysis", select: "Lens selection", lenses: "Lenses", identity: "Code identity",
   grouping: "Grouping by cause", truth: "Truth check", gate: "Reachability gate", review: "Review", discovery: "Discovery",
-  verify: "Verifier", publish: "Posting",
+  verify: "Verifier", suggest: "Suggested fixes", publish: "Posting",
 };
 
 const TERMINAL = new Set<StepState>(["done", "failed", "skipped"]);

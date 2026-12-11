@@ -639,7 +639,7 @@ asks the instance that owns the review; the instance finds the containers from i
 
 The pipeline is a list of stages, in order: prepare, static analysis, then the runner's stages
 for its discovery mode (lens selection, lenses, code identity, grouping by cause, truth check,
-reachability gate, verifier; or review and verifier), then posting. Each stage has a state
+reachability gate, verifier, suggested fixes; or review and verifier), then posting. Each stage has a state
 (pending, running, done, failed, or skipped), times, tokens, counts in and out, and a short note.
 Its steps are the model sessions and host decisions within it: one per lens,
 each with the reason selection gave when it skipped that lens, its scout, each grouping, truth

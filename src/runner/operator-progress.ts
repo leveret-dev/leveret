@@ -7,13 +7,13 @@ import { liveContainerNames, onContainerStarted } from "./container.js";
 import type { ProcessLauncher } from "./harness.js";
 
 /** A review's pipeline stages, in order. Which run depends on the discovery mode (`STAGE_PLANS`). */
-export const STAGES = ["prepare", "analysis", "select", "lenses", "identity", "grouping", "truth", "gate", "review", "discovery", "verify", "publish"] as const;
+export const STAGES = ["prepare", "analysis", "select", "lenses", "identity", "grouping", "truth", "gate", "review", "discovery", "verify", "suggest", "publish"] as const;
 export type Stage = typeof STAGES[number];
 export type StepState = "pending" | "running" | "done" | "failed" | "skipped";
 
 /** The stages the runner reports for each discovery mode; the App adds `prepare`, `analysis` and `publish`. */
 export const STAGE_PLANS: Record<string, Stage[]> = {
-  lenses: ["select", "lenses", "identity", "grouping", "truth", "gate", "verify"],
+  lenses: ["select", "lenses", "identity", "grouping", "truth", "gate", "verify", "suggest"],
   single: ["review", "verify"],
   legs: ["discovery", "verify"],
 };
@@ -60,7 +60,7 @@ const now = (): string => new Date().toISOString();
 
 /** Where a phase's step goes, by the runner's phase names (`runLenses`, `runReview`). */
 export function phaseStep(phase: string): Pick<Step, "stage" | "label" | "parent"> {
-  const match = /^(prewalk|lens|merge|probe|gate|discovery)-(.+)$/.exec(phase);
+  const match = /^(prewalk|lens|merge|probe|gate|suggest|discovery)-(.+)$/.exec(phase);
   if (phase === "select") return { stage: "select", label: "lens selection" };
   if (phase === "merge") return { stage: "grouping", label: "grouping" };
   if (phase === "review" || phase === "verify") return { stage: phase, label: phase };
@@ -71,6 +71,7 @@ export function phaseStep(phase: string): Pick<Step, "stage" | "label" | "parent
   if (kind === "merge") return { stage: "grouping", label: `grouping ${rest}` };
   if (kind === "probe") return { stage: "truth", label: `truth ${rest}` };
   if (kind === "gate") return { stage: "gate", label: `gate ${rest}` };
+  if (kind === "suggest") return { stage: "suggest", label: `fixes ${rest}` };
   return { stage: "discovery", label: rest };
 }
 
