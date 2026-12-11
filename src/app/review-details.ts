@@ -296,7 +296,7 @@ const codexLine: Parser = (out, event) => {
     if (!done) out.add("tool", `${str(item.server)}.${str(item.tool)}(${shortArgs(item.arguments)})`, {}, `${str(item.server)}.${str(item.tool)}(${json(item.arguments)})`);
     else if (item.error) out.add("result", `error: ${brief(str(record(item.error).message) || JSON.stringify(item.error))}`, { error: true }, `error: ${str(record(item.error).message) || JSON.stringify(item.error)}`);
     else out.add("result", summarize(record(item.result).content), {}, contentText(record(item.result).content));
-  } else if (item.type === "web_search") { if (!done) out.add("tool", `web_search(${brief(str(item.query))})`); }
+  } else if (item.type === "web_search") { if (!done) out.add("tool", `web_search(${brief(str(item.query))})`, {}, `web_search(${str(item.query)})`); }
   else if (item.type === "file_change") { if (done) out.add("tool", `file_change(${blocks(item.changes).map((change) => str(change.path)).join(", ")})`); }
   else if (item.type === "collab_tool_call") {
     // spawn_agent starts a subagent and close_agent ends it; wait and send_input talk to a running one
@@ -323,8 +323,9 @@ const grokLine: Parser = (out, event) => {
       const args = use.tool_name ? use.tool_input : key === "function" ? body.arguments : body.args;
       out.add("tool", `${grokToolName(call)}(${shortArgs(args)})`, {}, `${grokToolName(call)}(${json(args)})`);
     } else if (event.subtype === "completed") {
-      if (grokToolFailed(call)) out.add("result", `${grokToolName(call)} failed`, { error: true });
-      else out.add("result", `${grokToolName(call)} done`);
+      // the completed call, as the harness reported it, is the result's whole
+      if (grokToolFailed(call)) out.add("result", `${grokToolName(call)} failed`, { error: true }, json(call));
+      else out.add("result", `${grokToolName(call)} done`, {}, json(call));
     }
   } else if (event.type === "result") out.add("status", `turn ended: ${str(event.subtype) || "result"}`, event.is_error === true ? { error: true } : {});
   else return event.type === "user" || event.type === "system";

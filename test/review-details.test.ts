@@ -281,6 +281,20 @@ describe("whole entries", () => {
     expect(await fullEntry(path, "claude", "../etc")).toBeUndefined();
   });
 
+  it("reads back a Codex web search's whole query and a Grok call's whole result", async () => {
+    const query = `q ${"w".repeat(400)}`;
+    const codex = join(dir, "leveret-0123456789ab.codex.log");
+    await writeFile(codex, `lens-a\t${JSON.stringify({ type: "item.started", item: { id: "s", type: "web_search", query } })}\n`);
+    const [search] = transcript("codex", (await readTail(codex))!, true).entries;
+    expect(await fullEntry(codex, "codex", search!.ref!)).toBe(`web_search(${query})`);
+    const call = { readToolCall: { args: { path: "src/a.ts" }, result: { success: { content: "r".repeat(400) } } } };
+    const grok = join(dir, "leveret-0123456789ab.grok.log");
+    await writeFile(grok, `lens-a\t${JSON.stringify({ type: "tool_call", subtype: "completed", call_id: "r", tool_call: call })}\n`);
+    const [result] = transcript("grok", (await readTail(grok))!, true).entries;
+    expect(result!.text).toBe("read done");
+    expect(await fullEntry(grok, "grok", result!.ref!)).toBe(JSON.stringify(call));
+  });
+
   it("finds an entry's line by its bytes, after multi-byte text", async () => {
     const path = join(dir, "leveret-0123456789ab.claude.log");
     const long = "é🙂".repeat(1_000);
