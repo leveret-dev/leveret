@@ -464,6 +464,8 @@ runner:
   containerMemory: 8g
   containerCpus: 2
   requireIndexes: true
+history:
+  days: 30                       # how long finished reviews, with their transcripts, are kept
 review:
   auto: true                     # allow automatic reviews where the repository also allows them
   settle: 2m                     # quiet time (no push, review request or reply) before a review starts
@@ -666,9 +668,25 @@ Each harness process's output is copied, in whole lines, to
 0600). Each line starts with the phase its process ran for and a tab, since parallel sessions
 can share a container, so each transcript entry names its step. Past 4 MiB, a file moves to `<file>.1`, so two files bound it. The prompt is never
 copied. When the review ends, the App keeps its last progress and the end of each container's
-output before the runner directory goes. The output of the 10 newest finished reviews is kept.
+output before the runner directory goes. Without a history (below), the output of the 10
+newest finished reviews is kept in memory.
 
 The output is untrusted: the dashboard renders it as text only, and the App never logs it.
+
+Finished reviews outlast a restart or a blue/green handover. Each instance writes what it
+finishes under `$LEVERET_DATA/review-history` (directories 0700, files 0600):
+
+- `<instance>.jsonl`: one row per finished review. Only its own instance appends to it; the
+  other reads it, so two instances alive during a deploy never write one file.
+- `<review ID>/details.json`: its pipeline and containers.
+- `<review ID>/output/`: a copy of its harnesses' output files, each cut to its last 4 MiB
+  and the review to 64 MiB in all, with a marker line where a file was cut.
+
+The details page reads a finished review's transcripts from that copy. An instance lists what
+every instance kept, once each, and offers no retry for a review another instance ran.
+Everything is kept for `history.days` (default 30) in the server configuration file; each
+instance drops what is older when it starts. The copy holds reviewed-checkout content: only
+the operator token reads it, and nothing of it goes to stdout or the App's logs.
 
 The learnings editor shows `.leveret/memory.jsonl` from the last trusted base the
 server observed for that repository. Saving valid JSONL creates a host-owned

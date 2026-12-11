@@ -53,7 +53,7 @@ export function mergeMetrics(replies: Reply[]): string {
   return [...families.values()].flat().join("\n") + "\n";
 }
 
-interface Review { id: string; repo: string; pr: number; status: string; startedAt: string; canRetry: boolean; instance: string }
+interface Review { id: string; repo: string; pr: number; status: string; startedAt: string; canRetry: boolean; instance: string; restored?: boolean }
 
 const runningElsewhere = (reviews: Review[], { id, repo, pr }: Review): boolean => reviews.some((other) => other.id !== id &&
   other.repo.toLowerCase() === repo.toLowerCase() && other.pr === pr && (other.status === "running" || other.status === "cancelling"));
@@ -82,8 +82,15 @@ export class Instances implements Activity {
   }
 
   async list(): Promise<Review[]> {
-    const reviews = (await this.each("GET", "/api/activity"))
-      .flatMap(({ instance, body }) => (JSON.parse(body) as Review[]).map((review) => ({ ...review, instance })));
+    const byId = new Map<string, Review>();
+    // every instance reads the others' history: a review shows once, from the instance that still holds it live
+    for (const { instance, body } of await this.each("GET", "/api/activity")) {
+      for (const review of JSON.parse(body) as Review[]) {
+        const known = byId.get(review.id);
+        if (!known || (known.restored && !review.restored)) byId.set(review.id, { ...review, instance: review.instance ?? instance });
+      }
+    }
+    const reviews = [...byId.values()];
     // each instance knows only its own reviews: a pull request under review on another one is not retried
     for (const review of reviews) if (review.canRetry && runningElsewhere(reviews, review)) review.canRetry = false;
     return reviews.sort((a, b) => b.startedAt.localeCompare(a.startedAt));
@@ -109,7 +116,8 @@ export class Instances implements Activity {
     let failure: unknown;
     for (const name of await this.sockets()) {
       try {
-        return { ...JSON.parse(await call(join(this.dir, name), "GET", `/api/reviews/${id}`)) as object, instance: name.slice(0, -".sock".length) };
+        // a review read back from the history names the instance that ran it
+        return { instance: name.slice(0, -".sock".length), ...JSON.parse(await call(join(this.dir, name), "GET", `/api/reviews/${id}`)) as object };
       } catch (error) {
         // as in `control`: a gone instance's socket hides no review, any other failure may
         if ((error as { status?: number }).status !== 404 && !gone(error)) failure = error;

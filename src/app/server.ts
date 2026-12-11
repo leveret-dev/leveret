@@ -21,6 +21,7 @@ import { Settler, type SettleTicket } from "./settle.js";
 import { OperatorLearnings } from "./learnings.js";
 import { listenForInstance } from "./instance-api.js";
 import { describeContainers } from "./review-details.js";
+import { ReviewHistory } from "./review-history.js";
 import { CONFIG_VARIABLES, configReloader, routingOverlay, runnerArgv, type LoadedConfig } from "./config.js";
 import { bare, parsePreviousFindings, parsePriorThreads, resolvedThreads, threadReplies, type PreviousFinding, type PriorFinding } from "./incremental.js";
 import { majorChangeScope, prChange, reviewScope, scopeLifecycle, unchangedSinceReview, type PrChange, type ReviewScope } from "../review-scope.js";
@@ -1164,6 +1165,9 @@ export async function main(): Promise<void> {
       process.exit(0);
     });
   });
+  // finished reviews, every instance's, outlive a restart or a handover
+  await operatorActivity.remember(new ReviewHistory(join(DATA_DIR, "review-history"), String(port), () => configuration.current.historyDays)).catch((error: unknown) =>
+    process.stderr.write(`${formatLine("error", "review history unavailable; the dashboard shows this instance's reviews only", { component: "app" }, { err: error })}\n`));
   // the dashboard's way in, not the reviews': one that cannot listen (a path past 107 bytes) leaves them running
   await listenForInstance(DATA_DIR, port, operatorActivity).then(
     (socket) => process.stdout.write(`${formatLine("info", "instance API listening", { component: "app", socket })}\n`),

@@ -1,8 +1,11 @@
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { ReviewActivity } from "../src/app/activity.js";
+import { describeContainers } from "../src/app/review-details.js";
+import { OUTPUT_FILE_BYTES, ReviewHistory } from "../src/app/review-history.js";
+import { operatorOutputDir } from "../src/runner/operator-progress.js";
 
 const pr = { repo: "owner/repo", pr: 7, headSha: "a".repeat(40), action: "opened" };
 
@@ -154,6 +157,94 @@ describe("a review's details", () => {
       expect((await activity.details(ids[0]!))!.containers).toEqual([{ name: "leveret-0123456789ab", state: "removed" }]);
       expect((await activity.details(ids[1]!))!.containers).toMatchObject([{ output: { entries: [{ text: "x" }] } }]);
       expect((await activity.details(ids[10]!))!.containers).toMatchObject([{ output: { entries: [{ text: "x" }] } }]);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("review history", () => {
+  const ids = (rows: Array<{ id: string }>) => rows.map((row) => row.id);
+
+  it("keeps a finished review, with its transcripts, for an instance that starts later", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "leveret-history-"));
+    try {
+      const history = join(dir, "review-history");
+      const describe = (names: string[], outputDir?: string) => describeContainers(undefined, names, outputDir);
+      const before = new ReviewActivity(describe);
+      await before.remember(new ReviewHistory(history, "8090", () => 30));
+      const run = before.start(pr, async () => true);
+      const progress = join(dir, "operator-progress.json");
+      await writeFile(progress, JSON.stringify({ phases: [], containers: [], seen: [{ name: "leveret-0123456789ab" }] }));
+      run.trackProgress(progress);
+      await mkdir(operatorOutputDir(progress));
+      const line = JSON.stringify({ type: "assistant", message: { content: [{ type: "text", text: "the lens found nothing" }] } });
+      await writeFile(join(operatorOutputDir(progress), "leveret-0123456789ab.claude.log"), `lens\t${line}\n`);
+      await run.settle();
+      run.finish("succeeded");
+      // the runner's folder goes with the review
+      await rm(operatorOutputDir(progress), { recursive: true });
+
+      const after = new ReviewActivity(describe);
+      await after.remember(new ReviewHistory(history, "8091", () => 30));
+      expect(await after.list()).toMatchObject([{ id: run.id, status: "succeeded", instance: "8090", restored: true, canRetry: false }]);
+      await expect(after.retry(run.id)).resolves.toBe("unavailable");
+      const details = await after.details(run.id);
+      expect(JSON.stringify(details!.containers)).toContain("the lens found nothing");
+      expect((await stat(history)).mode & 0o777).toBe(0o700);
+      expect((await stat(join(history, run.id, "details.json"))).mode & 0o777).toBe(0o600);
+      expect((await stat(join(history, run.id, "output", "leveret-0123456789ab.claude.log"))).mode & 0o777).toBe(0o600);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("sees what a peer instance finishes while both run, once", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "leveret-history-"));
+    try {
+      const blue = new ReviewActivity();
+      const green = new ReviewActivity();
+      await blue.remember(new ReviewHistory(dir, "8090", () => 30));
+      await green.remember(new ReviewHistory(dir, "8091", () => 30));
+      const first = blue.start(pr);
+      first.finish("failed");
+      expect(ids(await green.list())).toEqual([first.id]);
+      const second = blue.start({ ...pr, pr: 8 });
+      second.finish("succeeded");
+      expect(ids(await green.list())).toEqual([second.id, first.id]);
+      // its own reviews are not read back as restored copies
+      expect(await blue.list()).toEqual([expect.not.objectContaining({ restored: true }), expect.not.objectContaining({ restored: true })]);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("drops reviews and their files older than the configured days, keeping the review when the copy is cut", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "leveret-history-"));
+    try {
+      const history = new ReviewHistory(dir, "8090", () => 2);
+      const old = { id: "00000000-0000-4000-8000-000000000001", review: pr, startedAt: "2020-01-01T00:00:00.000Z", finishedAt: "2020-01-01T00:01:00.000Z", elapsedMs: 1, outcome: "failed", instance: "8090" };
+      const recent = { ...old, id: "00000000-0000-4000-8000-000000000002", finishedAt: new Date().toISOString() };
+      history.save(old, {});
+      history.save(recent, {});
+      await utimes(join(dir, old.id), new Date("2020-01-01"), new Date("2020-01-01"));
+      // a peer's old row is only hidden; its owner prunes it
+      await writeFile(join(dir, "8091.jsonl"), `${JSON.stringify({ ...old, id: "00000000-0000-4000-8000-000000000003", instance: "8091" })}\n`);
+
+      const activity = new ReviewActivity();
+      await activity.remember(history);
+      expect(ids(await activity.list())).toEqual([recent.id]);
+      expect((await readdir(dir)).sort()).toEqual([recent.id, "8090.jsonl", "8091.jsonl"].sort());
+      expect(await readFile(join(dir, "8090.jsonl"), "utf8")).not.toContain(old.id);
+
+      // an output past the bound keeps its newest end, after a marker
+      const from = join(dir, "runner");
+      await mkdir(from);
+      await writeFile(join(from, "leveret-0123456789ab.claude.log"), Buffer.alloc(OUTPUT_FILE_BYTES + 10, "x"));
+      await history.keepOutput(recent.id, from);
+      const kept = await readFile(join(history.output(recent.id), "leveret-0123456789ab.claude.log"), "utf8");
+      expect(kept.startsWith("\t[10 earlier bytes of this output were not kept]\n")).toBe(true);
+      expect(kept.length).toBe(OUTPUT_FILE_BYTES + "\t[10 earlier bytes of this output were not kept]\n".length);
     } finally {
       await rm(dir, { recursive: true, force: true });
     }

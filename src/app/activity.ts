@@ -3,6 +3,7 @@ import { readFile } from "node:fs/promises";
 import { z } from "zod";
 import { MAX_STEPS, operatorOutputDir, stageReported, STAGES, type ContainerLifetime, type Stage, type StageReport } from "../runner/operator-progress.js";
 import { NAME, pipeline } from "./review-details.js";
+import type { ReviewHistory } from "./review-history.js";
 
 const outcomes = ["succeeded", "failed", "cancelled", "skipped"] as const;
 export type ReviewOutcome = typeof outcomes[number];
@@ -86,7 +87,9 @@ interface ReviewRecord {
   final?: Progress;
   /** Its containers as `settle` last saw them, output included. */
   snapshot?: DescribedContainer[];
-  result?: { outcome: ReviewOutcome; elapsedMs: number; reason?: string };
+  result?: { outcome: ReviewOutcome; elapsedMs: number; reason?: string; finishedAt: string };
+  /** Read back from the review history: the instance that ran it. */
+  restored?: string;
 }
 
 async function progress(path?: string): Promise<Progress> {
@@ -104,6 +107,7 @@ const prKey = ({ repo, pr }: ReviewIdentity): string => `${repo.toLowerCase()}#$
 /** Describes a review's containers for its details view (src/app/review-details.ts `describeContainers`). */
 export type DescribeContainers = (names: string[], outputDir?: string) => Promise<DescribedContainer[]>;
 type DescribedContainer = { name: string; output?: unknown; startedAt?: string; finishedAt?: string };
+type StoredDetails = { final?: Progress; appStages?: Partial<Record<Stage, StageReport>>; snapshot?: DescribedContainer[] };
 
 export class ReviewActivity {
   constructor(private readonly describe: DescribeContainers = async (names) => names.map((name) => ({ name }))) {}
@@ -112,6 +116,40 @@ export class ReviewActivity {
   private readonly retrying = new Set<string>();
   private readonly totals = { succeeded: 0, failed: 0, cancelled: 0, skipped: 0 };
   private durationMs = 0;
+  private history?: ReviewHistory;
+
+  /** Keeps finished reviews on disk from now on, and shows those every instance kept, after pruning old ones. */
+  async remember(history: ReviewHistory): Promise<void> {
+    this.history = history;
+    await history.prune();
+    await this.restore();
+  }
+
+  /** The finished reviews any instance kept since the last look: a peer may still be finishing its own. */
+  private async restore(): Promise<void> {
+    if (!this.history) return;
+    for (const row of await this.history.read()) {
+      if (this.records.has(row.id)) continue;
+      this.records.set(row.id, {
+        id: row.id, review: row.review, startedAt: row.startedAt, start: 0, abort: new AbortController(), retry: undefined,
+        containers: new Set(), seen: new Map(), publishing: false, appStages: {},
+        result: { outcome: outcomes.includes(row.outcome as ReviewOutcome) ? row.outcome as ReviewOutcome : "failed", elapsedMs: row.elapsedMs, finishedAt: row.finishedAt, ...(row.reason ? { reason: row.reason } : {}) },
+        restored: row.instance,
+      });
+    }
+    this.forget();
+  }
+
+  /** Finished reviews leave the list by age when they are kept on disk, else past the newest 100. */
+  private forget(): void {
+    const finished = [...this.records.values()].filter((item) => item.result);
+    if (!this.history) {
+      if (finished.length > 100) this.records.delete(finished[0]!.id);
+      return;
+    }
+    const cutoff = Date.now() - this.history.retentionMs();
+    for (const item of finished) if (Date.parse(item.result!.finishedAt) < cutoff) this.records.delete(item.id);
+  }
 
   start({ repo, pr, headSha, action }: ReviewIdentity, retry?: () => Promise<boolean>): ActiveReview {
     const id = randomUUID();
@@ -141,6 +179,7 @@ export class ReviewActivity {
         if (!record.progressFile || record.final) return;
         record.final = await this.current(record);
         record.snapshot = await this.containers(record, operatorOutputDir(record.progressFile));
+        await this.history?.keepOutput(record.id, operatorOutputDir(record.progressFile)).catch(() => {});
         // only the newest finished reviews keep their output
         const kept = [...this.records.values()].filter((item) => item.snapshot && item !== record);
         for (const old of kept.slice(0, 1 - KEPT_OUTPUTS)) old.snapshot = old.snapshot!.map(({ output: _output, ...rest }) => rest);
@@ -148,7 +187,7 @@ export class ReviewActivity {
       finish: (outcome) => {
         if (record.result) return;
         const elapsedMs = performance.now() - record.start;
-        record.result = { outcome, elapsedMs, ...(outcome === "skipped" && skipReason ? { reason: skipReason } : {}) };
+        record.result = { outcome, elapsedMs, finishedAt: new Date().toISOString(), ...(outcome === "skipped" && skipReason ? { reason: skipReason } : {}) };
         // a skip is decided while preparing: that stage ended, it did not fail
         if (outcome === "skipped" && record.appStages.prepare?.state === "running") {
           record.appStages.prepare = stageReported(record.appStages.prepare, { state: "done", note: `review skipped${skipReason ? `: ${skipReason}` : ""}`.slice(0, 300) });
@@ -157,8 +196,16 @@ export class ReviewActivity {
         this.durationMs += elapsedMs;
         this.records.delete(id);
         this.records.set(id, record);
-        const finished = [...this.records.values()].filter((item) => item.result);
-        if (finished.length > 100) this.records.delete(finished[0]!.id);
+        try {
+          this.history?.save(
+            { id, review: record.review, startedAt: record.startedAt, finishedAt: record.result.finishedAt, elapsedMs: Math.round(elapsedMs), outcome, ...(record.result.reason ? { reason: record.result.reason } : {}), instance: this.history.instance },
+            // the output stays in the copied files, read again when asked for
+            { final: record.final, appStages: record.appStages, snapshot: record.snapshot?.map(({ output: _output, ...rest }) => rest) },
+          );
+        } catch {
+          // a full disk loses the review's history, never the review
+        }
+        this.forget();
       },
     };
   }
@@ -194,6 +241,8 @@ export class ReviewActivity {
     return {
       id: record.id,
       ...record.review,
+      // another instance may have run it, and the dashboard shows it once
+      ...(record.restored ? { instance: record.restored, restored: true } : {}),
       status: record.result?.outcome ?? (record.abort.signal.aborted ? "cancelling" : "running"),
       ...(record.result?.reason ? { reason: record.result.reason } : {}),
       startedAt: record.startedAt,
@@ -206,6 +255,7 @@ export class ReviewActivity {
   }
 
   async list() {
+    await this.restore();
     return Promise.all([...this.records.values()].reverse().map((record) => this.view(record)));
   }
 
@@ -214,14 +264,23 @@ export class ReviewActivity {
    * review shows what `settle` kept; its containers are gone (each is started with --rm).
    */
   async details(id: string) {
+    await this.restore();
     const record = this.records.get(id);
     if (!record) return undefined;
-    const current = await this.current(record);
+    // a finished review's details come from the history when it keeps them: its output there is the whole copy
+    const stored = record.result && this.history ? await this.history.details(id) as StoredDetails | undefined : undefined;
+    const current = stored?.final ?? await this.current(record);
     const view = await this.view(record, current);
-    const stages = pipeline({ plan: current.plan, stages: { ...current.stages, ...record.appStages }, steps: current.steps, finished: Boolean(record.result) });
-    const containers = record.result && record.snapshot
-      ? record.snapshot.map((item) => ({ ...item, state: "removed" }))
-      : await this.containers(record, record.result || !record.progressFile ? undefined : operatorOutputDir(record.progressFile));
+    const stages = pipeline({ plan: current.plan, stages: { ...current.stages, ...(stored?.appStages ?? record.appStages) }, steps: current.steps, finished: Boolean(record.result) });
+    let containers: DescribedContainer[];
+    if (stored?.snapshot) {
+      const outputs = new Map((await this.describe(stored.snapshot.map((item) => item.name), this.history!.output(id))).map((item) => [item.name, item.output]));
+      containers = stored.snapshot.map((item) => ({ ...item, state: "removed", ...(outputs.get(item.name) ? { output: outputs.get(item.name) } : {}) }));
+    } else {
+      containers = record.result && record.snapshot
+        ? record.snapshot.map((item) => ({ ...item, state: "removed" }))
+        : await this.containers(record, record.result || !record.progressFile ? undefined : operatorOutputDir(record.progressFile));
+    }
     return { ...view, stages, containers };
   }
 

@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { afterEach, expect, it } from "vitest";
 import { ReviewActivity } from "../src/app/activity.js";
 import { instanceSocketDir, listenForInstance } from "../src/app/instance-api.js";
+import { ReviewHistory } from "../src/app/review-history.js";
 import { Instances, mergeMetrics } from "../src/dashboard/instances.js";
 import { runStreaming } from "../src/exec.js";
 
@@ -161,4 +162,26 @@ it("accepts one of two concurrent retries of the same pull request on different 
   const results = await Promise.all([instances.retry(first!.id), instances.retry(second!.id)]);
   expect(results.sort()).toEqual(["accepted", "conflict"]);
   expect(started).toBe(1);
+});
+
+it("lists a review both instances know once, as the instance that ran it", async () => {
+  const data = await mkdtemp(join(tmpdir(), "leveret-instances-history-"));
+  dirs.push(data);
+  const blue = new ReviewActivity();
+  const green = new ReviewActivity();
+  await blue.remember(new ReviewHistory(join(data, "review-history"), "8091", () => 30));
+  await green.remember(new ReviewHistory(join(data, "review-history"), "8090", () => 30));
+  const run = blue.start(review("owner/repo", 1));
+  run.finish("succeeded");
+  await listenForInstance(data, 8091, blue);
+  await listenForInstance(data, 8090, green);
+  // the copy the other instance restored is read first: the one that ran it still wins
+  const instances = new Instances(instanceSocketDir(data));
+
+  expect(await instances.list()).toEqual([expect.objectContaining({ id: run.id, instance: "8091", status: "succeeded" })]);
+  expect((await instances.list())[0]).not.toHaveProperty("restored");
+  // the instance that ran it gone, the other still shows it, under the instance that ran it
+  await rm(join(instanceSocketDir(data), "8091.sock"));
+  expect(await instances.list()).toEqual([expect.objectContaining({ id: run.id, instance: "8091", restored: true, canRetry: false })]);
+  expect(await instances.details(run.id)).toMatchObject({ id: run.id, instance: "8091", status: "succeeded" });
 });
