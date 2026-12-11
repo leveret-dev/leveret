@@ -1424,7 +1424,9 @@ describe("runReview with a scripted harness", () => {
     const published = JSON.parse(readFileSync(progressFile, "utf8"));
     // the dashboard gets what the harness reported; the run output keeps each attempt's counts only
     expect(published.steps[0].usage).toEqual([{ harness: "codex", weeklyQuota: { start: 0.1, end: 0.2 }, models: [{ model: "gpt-6.2-sol", input: 1, cacheRead: 2, cacheWrite: 0, output: 3 }] }]);
-    for (const attempt of JSON.parse(output).run_configuration.usage.attempts) {
+    const attempts = JSON.parse(output).run_configuration.usage.attempts;
+    expect(attempts.length).toBeGreaterThan(0);
+    for (const attempt of attempts) {
       expect(attempt).toMatchObject({ input: 1, output: 3 });
       for (const key of ["reportedModel", "unreported", "models", "contextWindow", "peakContext", "compactions", "weeklyQuota"]) expect(attempt).not.toHaveProperty(key);
     }

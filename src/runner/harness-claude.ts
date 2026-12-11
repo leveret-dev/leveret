@@ -1,7 +1,7 @@
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { HARNESS_SETTINGS_DIR } from "./harness-env.js";
-import { appendTail, exitMessage, graceKill, isRateLimitError, localLauncher, STOP_HOOK, stopHookEnv, type Counts, type Harness, type HarnessEvent, type HarnessOpenOptions, type HarnessSession, type ModelUsage as ModelCounts, type ProcessLauncher, type Usage } from "./harness.js";
+import { appendTail, exitMessage, graceKill, isRateLimitError, localLauncher, STOP_HOOK, stopHookEnv, type Counts, type Harness, type HarnessEvent, type HarnessOpenOptions, type HarnessSession, type ModelUsage as ModelCounts, type ProcessLauncher, UNREPORTED_USAGE, type Usage } from "./harness.js";
 
 const CLAUDE_WEB_TOOLS = ["WebFetch", "WebSearch"];
 
@@ -99,7 +99,7 @@ interface Seen { peaks: Map<string, number>; compactions: number[]; quota?: { st
  */
 export function claudeResultUsage(result: ResultMessage, seen: Seen = { peaks: new Map(), compactions: [] }): Usage {
   const entries = Object.entries(result.modelUsage ?? {});
-  if (entries.length === 0) return { ...apiUsage(result.usage ?? {}), ...facts(seen) };
+  if (entries.length === 0) return { ...(result.usage ? apiUsage(result.usage) : UNREPORTED_USAGE), ...facts(seen) };
   const models: ModelCounts[] = entries.map(([model, m]) => ({
     model,
     input: m.inputTokens,
@@ -118,13 +118,14 @@ const facts = (seen: Seen) => ({ compactions: seen.compactions, ...(seen.quota ?
 /** With no result, the API calls seen so far, per model with each one's largest prompt. */
 function callsUsage(calls: Iterable<{ model?: string; counts: Counts }>, seen: Seen): Usage {
   const byModel = new Map<string, Counts>();
-  let sum: Counts = { ...ZERO };
+  let sum: Counts | undefined;
   for (const { model, counts } of calls) {
-    sum = addUsage(sum, counts);
-    if (model) byModel.set(model, addUsage(byModel.get(model) ?? { ...ZERO }, counts));
+    sum = addUsage(sum ?? { ...ZERO }, counts);
+    // a call with no tokens (Claude Code's own `<synthetic>` error messages) names no model the turn ran
+    if (model && counts.input + counts.cachedInput + (counts.cacheWrite ?? 0) + counts.output > 0) byModel.set(model, addUsage(byModel.get(model) ?? { ...ZERO }, counts));
   }
   const models: ModelCounts[] = [...byModel].map(([model, counts]) => ({ model, ...counts, ...(seen.peaks.has(model) ? { peakContext: seen.peaks.get(model) } : {}) }));
-  return { ...sum, ...(models.length ? { models } : {}), ...facts(seen) };
+  return { ...sum ?? UNREPORTED_USAGE, ...(models.length ? { models } : {}), ...facts(seen) };
 }
 
 function resultEvent(result: ResultMessage, aborted: boolean, seen: Seen, rateLimitRejected?: string): HarnessEvent {

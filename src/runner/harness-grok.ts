@@ -234,7 +234,8 @@ export class GrokHarness implements Harness {
         for await (const event of run(options.reminder.prompt, ["--resume", session], signal)) {
           yield event.type === "terminal" ? { ...event, usage: {
             ...first.usage, ...event.usage, ...addUsage(first.usage, event.usage),
-            ...(first.usage.unreported || event.usage.unreported ? { unreported: true } : {}),
+            // counts from either run are counts reported: the session is unreported only when neither run reported any
+            ...(first.usage.unreported && event.usage.unreported ? { unreported: true } : { unreported: undefined }),
           } } : event;
         }
       },

@@ -190,6 +190,7 @@ ${emit(
     const quota = (utilization: number) => ({ type: "rate_limit_event", rate_limit_info: { status: "allowed", unifiedWindows: { seven_day: { utilization } } } });
     const fake = fakeClaude(`${emit(
       quota(0.99), call("m1", "claude-opus-5-5", 10, 30), quota(0.01), call("m2", "claude-haiku-5-5", 1000000, 1000000), quota(0.02),
+      call("m3", "<synthetic>", 0, 0),
       { type: "system", subtype: "compact_boundary", compact_metadata: { pre_tokens: 1.5 } },
     )}\nprocess.exitCode = 1;`);
     const events = await collect((await new ClaudeHarness(fake.command).open(open)).runTurn("x", new AbortController().signal));
@@ -246,7 +247,7 @@ process.exitCode = 1;`);
 
     const noResult = fakeClaude(emit({ type: "rate_limit_event", rate_limit_info: { status: "rejected" } }));
     expect(await collect((await new ClaudeHarness(noResult.command).open(open)).runTurn("x", new AbortController().signal)))
-      .toEqual([{ type: "terminal", status: "failed", error: "Claude API rate limit rejected", rateLimited: true, usage: { input: 0, cachedInput: 0, cacheWrite: 0, output: 0, compactions: [] } }]);
+      .toEqual([{ type: "terminal", status: "failed", error: "Claude API rate limit rejected", rateLimited: true, usage: { input: 0, cachedInput: 0, cacheWrite: 0, output: 0, reasoning: 0, unreported: true, compactions: [] } }]);
 
     // An abort (such as submitGraceMs) after a rate_limit_event rejection still reports rateLimited: true.
     const abortedAfterReject = fakeClaude(`${emit({ type: "rate_limit_event", rate_limit_info: { status: "rejected", rateLimitType: "five_hour" } }, assistant("m1", [{ type: "tool_use", id: "t1", name: "Grep", input: {} }]))}
@@ -276,7 +277,7 @@ setInterval(() => {}, 1000);`);
     expect(events).toEqual([{ type: "terminal", status: "completed", usage: { input: 1, cachedInput: 2, cacheWrite: 3, output: 4, compactions: [] } }]);
     const bare = fakeClaude(emit({ type: "result", subtype: "success", is_error: false }));
     expect(await collect((await new ClaudeHarness(bare.command).open(open)).runTurn("x", new AbortController().signal)))
-      .toEqual([{ type: "terminal", status: "completed", usage: { input: 0, cachedInput: 0, cacheWrite: 0, output: 0, compactions: [] } }]);
+      .toEqual([{ type: "terminal", status: "completed", usage: { input: 0, cachedInput: 0, cacheWrite: 0, output: 0, reasoning: 0, unreported: true, compactions: [] } }]);
   });
 
   it("survives EPIPE when claude exits before reading a large prompt", async () => {
@@ -289,7 +290,7 @@ setInterval(() => {}, 1000);`);
 
   it("reports a clean exit without a result as failed", async () => {
     const events = await collect((await new ClaudeHarness(fakeClaude("").command).open(open)).runTurn("x", new AbortController().signal));
-    expect(events).toEqual([{ type: "terminal", status: "failed", error: "Claude Code ended without a result", usage: { input: 0, cachedInput: 0, cacheWrite: 0, output: 0, compactions: [] } }]);
+    expect(events).toEqual([{ type: "terminal", status: "failed", error: "Claude Code ended without a result", usage: { input: 0, cachedInput: 0, cacheWrite: 0, output: 0, reasoning: 0, unreported: true, compactions: [] } }]);
   });
 
   it("reports a missing binary as failed", async () => {
