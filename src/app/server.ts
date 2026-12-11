@@ -17,7 +17,7 @@ import { engineIdentity, engineVersions } from "../engines/sandbox.js";
 import { projectFacts, type ProjectFacts } from "../project-facts.js";
 import { appAccess, canWrite, fetchReviewThreads, fileAtCommit, makeApp, reactToComment, reviewForCommand, reviewForRetry, postComment, postReview, replyInThread, tokenAccess, updateComment, type GitHubAccess } from "./github.js";
 import { ReviewActivity, type ActiveReview, type ReviewOutcome } from "./activity.js";
-import { Settler } from "./settle.js";
+import { Settler, type SettleTicket } from "./settle.js";
 import { OperatorLearnings } from "./learnings.js";
 import { listenForInstance } from "./instance-api.js";
 import { CONFIG_VARIABLES, configReloader, routingOverlay, runnerArgv, type LoadedConfig } from "./config.js";
@@ -878,6 +878,8 @@ async function trackReview(job: Extract<Job, { kind: "review" }>, access?: GitHu
     await enqueue(retry, access);
     return true;
   } : undefined);
+  // registered on arrival: the reads below finish in any order, and arrival decides which request goes ahead
+  const ticket = job.action === REVIEW_RETRY_ACTION ? undefined : settler.enter(prKey(job), isManualReview(job.action));
   let outcome: ReviewOutcome = "failed";
   try {
     // a review the settings turn down is skipped at once: the quiet period only debounces reviews that run. The
@@ -892,14 +894,17 @@ async function trackReview(job: Extract<Job, { kind: "review" }>, access?: GitHu
       await announceSkip(job, access, skip);
       return;
     }
-    const settled = await settle(job, access, active.signal);
+    const settled = await settle(job, access, active.signal, ticket);
     if (typeof settled === "string") {
       outcome = "skipped";
       active.skipBecause(settled);
       return;
     }
     outcome = await reviewJob(settled, access, active);
-  } finally { active.finish(active.signal.aborted ? "cancelled" : outcome); }
+  } finally {
+    if (ticket) settler.leave(ticket);
+    active.finish(active.signal.aborted ? "cancelled" : outcome);
+  }
 }
 
 const settler = new Settler();
@@ -908,12 +913,12 @@ const prKey = ({ repo, pr }: { repo: string; pr: number }): string => `${repo.to
 /** Waits until the pull request has been quiet for `review.settle`, then returns the review to run, or why it does
  * not run: another request reviews the pull request instead, or it has closed. An operator retry and a review the
  * server will skip anyway start at once. */
-async function settle(job: Extract<Job, { kind: "review" }>, access: GitHubAccess | undefined, signal: AbortSignal): Promise<Extract<Job, { kind: "review" }> | string> {
+async function settle(job: Extract<Job, { kind: "review" }>, access: GitHubAccess | undefined, signal: AbortSignal, ticket?: SettleTicket): Promise<Extract<Job, { kind: "review" }> | string> {
   const asked = isManualReview(job.action);
-  if (job.action === REVIEW_RETRY_ACTION || (!asked && !(await configuration.reload()).autoReview)) return job;
+  if (!ticket || (!asked && !(await configuration.reload()).autoReview)) return job;
   const configured = Number(liveEnv().LEVERET_SETTLE_MS);
   const quietMs = Number.isFinite(configured) && configured >= 0 && liveEnv().LEVERET_SETTLE_MS !== undefined ? configured : 2 * 60_000;
-  if (!await settler.wait(prKey(job), asked, quietMs, signal)) return "a newer request reviews this pull request";
+  if (!await settler.wait(ticket, quietMs, signal)) return "a newer request reviews this pull request";
   if (!access || quietMs === 0) return job;
   try {
     const current = await reviewForRetry(job, access, job);
