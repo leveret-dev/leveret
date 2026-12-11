@@ -2576,7 +2576,7 @@ it("renders usage totals, costs, unpriced models, compactions, not-reported fiel
 
   const n = (v: number) => v.toLocaleString();
   const header = dom.getById("details-header-meta").textContent;
-  expect(header).toContain("Estimated cost: $4.17–$4.66");
+  expect(header).toContain("Estimated cost: $4.17–$4.72");
   expect(header).toContain("Unpriced: gpt-5.5-codex");
   expect(header).toContain("Sessions: 14");
   expect(header).toContain(`Uncached input: ${n(492200)}`);
@@ -2592,13 +2592,13 @@ it("renders usage totals, costs, unpriced models, compactions, not-reported fiel
   expect(securityNode.textContent).toContain("$0.79");
   const testsNode = dom.walk(graph).find((el) => el.tag === "button" && el.dataset.nodeId === "step:lens-tests")!;
   expect(testsNode.textContent).toContain("478k tok");
-  expect(testsNode.textContent).toContain("$0.36–$0.63");
+  expect(testsNode.textContent).toContain("$0.36–$0.67");
   const mergeNode = dom.walk(graph).find((el) => el.tag === "button" && el.dataset.nodeId === "step:merge")!;
   expect(mergeNode.textContent).toContain("42.9k tok");
   expect(mergeNode.textContent).toContain("unpriced");
   const lensesHead = dom.walk(graph).find((el) => el.tag === "button" && el.dataset.nodeId === "stage:lenses")!;
   expect(lensesHead.textContent).toContain("2.5M tok");
-  expect(lensesHead.textContent).toContain("$3.77–$4.04");
+  expect(lensesHead.textContent).toContain("$3.77–$4.08");
 
   const panel = dom.getById("node-panel");
   const factValue = (label: string) => {
@@ -2616,7 +2616,7 @@ it("renders usage totals, costs, unpriced models, compactions, not-reported fiel
   expect(factValue("Cache read")).toContain(n(1827000));
   expect(factValue("Cache write")).toContain(n(203000));
   expect(factValue("Output")).toContain(`${n(42200)} (${n(10260)} reasoning)`);
-  expect(factValue("Estimated cost")).toContain("$3.77–$4.04");
+  expect(factValue("Estimated cost")).toContain("$3.77–$4.08");
 
   // Stage inspector: grouping (unpriced model named)
   dom.walk(graph).find((el) => el.tag === "button" && el.dataset.nodeId === "stage:grouping")!.click();
@@ -2640,14 +2640,14 @@ it("renders usage totals, costs, unpriced models, compactions, not-reported fiel
   dom.walk(graph).find((el) => el.tag === "button" && el.dataset.nodeId === "step:lens-contracts")!.click();
   expect(factValue("Compactions")).toEqual([`1 (at ${n(612400)} tokens)`]);
 
-  // Step inspector: lens-tests (absent compactions, weeklyQuota, contextWindow, peakContext, reasoning -> "not reported"; range cost)
+  // Step inspector: lens-tests (absent compactions, contextWindow and peakContext -> "not reported"; no weekly quota row; plain output; range cost)
   testsNode.click();
   expect(factValue("Compactions")).toEqual(["not reported"]);
   expect(factValue("Weekly quota")).toEqual([]);
   expect(factValue("Context window")).toEqual(["not reported"]);
   expect(factValue("Peak context")).toEqual(["not reported"]);
   expect(factValue("Context tier")).toEqual(["not reported"]);
-  expect(factValue("Estimated cost")).toContain("$0.36–$0.63");
+  expect(factValue("Estimated cost")).toContain("$0.36–$0.67");
   // one session on one model: no separate step totals
   expect(panel.textContent).not.toContain("Step totals");
   expect(factValue("Output")).toEqual([n(8000)]);

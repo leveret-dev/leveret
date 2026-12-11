@@ -766,7 +766,7 @@
                   "output": 8000,
                   "cost": {
                     "min": 0.356,
-                    "max": 0.632
+                    "max": 0.672
                   },
                   "tier": "not reported"
                 }
@@ -783,7 +783,7 @@
             "reasoning": 0,
             "cost": {
               "min": 0.356,
-              "max": 0.632
+              "max": 0.672
             },
             "unpriced": []
           }
@@ -953,7 +953,7 @@
         "reasoning": 10260,
         "cost": {
           "min": 3.766,
-          "max": 4.042000000000001
+          "max": 4.082000000000001
         },
         "unpriced": []
       }
@@ -1141,7 +1141,7 @@
                   "output": 3000,
                   "cost": {
                     "min": 0.1508,
-                    "max": 0.2746
+                    "max": 0.2866
                   },
                   "tier": "not reported"
                 }
@@ -1158,7 +1158,7 @@
             "reasoning": 0,
             "cost": {
               "min": 0.1508,
-              "max": 0.2746
+              "max": 0.2866
             },
             "unpriced": []
           }
@@ -1206,7 +1206,7 @@
         "reasoning": 0,
         "cost": {
           "min": 0.1508,
-          "max": 0.2746
+          "max": 0.2866
         },
         "unpriced": []
       }
@@ -1249,7 +1249,7 @@
                   "output": 2100,
                   "cost": {
                     "min": 0.1116,
-                    "max": 0.2037
+                    "max": 0.2127
                   },
                   "tier": "not reported"
                 }
@@ -1266,7 +1266,7 @@
             "reasoning": 0,
             "cost": {
               "min": 0.1116,
-              "max": 0.2037
+              "max": 0.2127
             },
             "unpriced": []
           }
@@ -1328,7 +1328,7 @@
         "reasoning": 0,
         "cost": {
           "min": 0.1116,
-          "max": 0.2037
+          "max": 0.2127
         },
         "unpriced": []
       }
@@ -1741,7 +1741,7 @@
     "reasoning": 10665,
     "cost": {
       "min": 4.16838,
-      "max": 4.660280000000002
+      "max": 4.72128
     },
     "unpriced": [
       "gpt-5.5-codex"

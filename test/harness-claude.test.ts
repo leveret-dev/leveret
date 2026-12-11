@@ -214,6 +214,29 @@ ${emit(
     expect(events).toEqual([{ type: "terminal", status: "failed", error: "error_max_turns: too many turns", usage: { input: 1, cachedInput: 2, cacheWrite: 3, output: 4, compactions: [] } }]);
   });
 
+  it("puts the result's usage on the one model the calls ran on, and keeps the calls seen when the result reports no counts", async () => {
+    const call = { type: "assistant", message: { id: "m1", model: "claude-opus-5-5", role: "assistant", content: [], usage: { input_tokens: 10, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, output_tokens: 3 } } };
+    const run = async (result: unknown) => collect((await new ClaudeHarness(fakeClaude(`${emit(call, result)}\nprocess.exitCode = 1;`).command).open(open)).runTurn("x", new AbortController().signal));
+    const aggregate = { type: "result", subtype: "error_max_turns", is_error: true, usage: { input_tokens: 20, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, output_tokens: 9 }, modelUsage: {} };
+    expect((await run(aggregate)).at(-1)).toMatchObject({ usage: { input: 20, output: 9, models: [{ model: "claude-opus-5-5", input: 20, output: 9, peakContext: 10 }] } });
+    const seen = { input: 10, cachedInput: 0, cacheWrite: 0, output: 3, models: [{ model: "claude-opus-5-5", input: 10, output: 3, peakContext: 10 }] };
+    expect((await run({ type: "result", subtype: "error_during_execution", is_error: true })).at(-1)).toMatchObject({ usage: seen });
+    const zeros = { type: "result", subtype: "error_during_execution", is_error: true, usage: { input_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, output_tokens: 0 }, modelUsage: {} };
+    expect((await run(zeros)).at(-1)).toMatchObject({ usage: seen });
+  });
+
+  it("reports a turn whose only call is a zero-count synthetic message as unreported", async () => {
+    const synthetic = { type: "assistant", message: { id: "m1", model: "<synthetic>", role: "assistant", content: [], usage: { input_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, output_tokens: 0 } } };
+    const events = await collect((await new ClaudeHarness(fakeClaude(`${emit(synthetic)}\nprocess.exitCode = 1;`).command).open(open)).runTurn("x", new AbortController().signal));
+    expect(events.at(-1)).toMatchObject({ type: "terminal", status: "failed", usage: { unreported: true } });
+  });
+
+  it("reads a weekly share reported flat beside its window type", async () => {
+    const flat = { type: "rate_limit_event", rate_limit_info: { status: "allowed_warning", rateLimitType: "seven_day", utilization: 0.92 } };
+    const events = await collect((await new ClaudeHarness(fakeClaude(emit(flat, success)).command).open(open)).runTurn("x", new AbortController().signal));
+    expect(events.at(-1)).toMatchObject({ usage: { weeklyQuota: { start: 0.92, end: 0.92 } } });
+  });
+
   it("reports an exit without a result as failed, with the stderr tail and the usage seen so far", async () => {
     const fake = fakeClaude(`${emit(assistant("m1", [{ type: "text", text: "hi" }]))}
 process.stderr.write("x".repeat(5000) + "boom at the end");
@@ -232,7 +255,7 @@ process.exitCode = 1;`);
     expect(events).toEqual([{ type: "terminal", status: "failed", error: "Invalid API key", usage: { input: 1, cachedInput: 2, cacheWrite: 3, output: 4, compactions: [] } }]);
   });
 
-  it("marks rate_limit_event rejected and HTTP 429 results as rate-limited failures, while ignoring allowed events", async () => {
+  it("marks rate_limit_event rejected and HTTP 429 results as rate-limited failures, and an allowed event as no failure", async () => {
     const allowed = fakeClaude(emit({ type: "rate_limit_event", rate_limit_info: { status: "allowed", rateLimitType: "seven_day" } }, success));
     expect(await collect((await new ClaudeHarness(allowed.command).open(open)).runTurn("x", new AbortController().signal)))
       .toEqual([{ type: "terminal", status: "completed", usage: { input: 1, cachedInput: 2, cacheWrite: 3, output: 4, compactions: [] } }]);

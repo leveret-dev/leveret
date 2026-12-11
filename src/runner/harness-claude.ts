@@ -92,14 +92,22 @@ function addUsage(a: Counts, b: Counts): Counts {
 /** What the stream reported beside the counts: the largest prompt per model, the compactions and the weekly quota. */
 interface Seen { peaks: Map<string, number>; compactions: number[]; quota?: { start: number; end: number } }
 
+const tokens = (counts: Counts): number => counts.input + counts.cachedInput + (counts.cacheWrite ?? 0) + counts.output;
+
 /**
  * Sums `modelUsage` over every model the turn used (subagents and internal calls included), each also kept with its
- * context window and largest prompt; falls back to the main loop's `usage`. Claude Code writes a `compact_boundary`
- * for each compaction, so a turn without one had none.
+ * context window and largest prompt. Without it, the main loop's `usage`, on the one model the calls seen ran on; a
+ * result with no counts, or zero ones, leaves the calls seen (`observed`). Claude Code writes a `compact_boundary` for
+ * each compaction, so a turn without one had none.
  */
-export function claudeResultUsage(result: ResultMessage, seen: Seen = { peaks: new Map(), compactions: [] }): Usage {
+function claudeResultUsage(result: ResultMessage, seen: Seen, observed: Usage): Usage {
   const entries = Object.entries(result.modelUsage ?? {});
-  if (entries.length === 0) return { ...(result.usage ? apiUsage(result.usage) : UNREPORTED_USAGE), ...facts(seen) };
+  if (entries.length === 0) {
+    const counts = result.usage ? apiUsage(result.usage) : undefined;
+    if (!counts || (tokens(counts) === 0 && !observed.unreported)) return observed;
+    const only = observed.models?.length === 1 ? observed.models[0] : undefined;
+    return { ...counts, ...(only ? { models: [{ ...counts, model: only.model, ...(only.peakContext ? { peakContext: only.peakContext } : {}) }] } : {}), ...facts(seen) };
+  }
   const models: ModelCounts[] = entries.map(([model, m]) => ({
     model,
     input: m.inputTokens,
@@ -120,16 +128,17 @@ function callsUsage(calls: Iterable<{ model?: string; counts: Counts }>, seen: S
   const byModel = new Map<string, Counts>();
   let sum: Counts | undefined;
   for (const { model, counts } of calls) {
+    // a call with no tokens (Claude Code's own `<synthetic>` error messages) reports nothing, and names no model the turn ran
+    if (tokens(counts) === 0) continue;
     sum = addUsage(sum ?? { ...ZERO }, counts);
-    // a call with no tokens (Claude Code's own `<synthetic>` error messages) names no model the turn ran
-    if (model && counts.input + counts.cachedInput + (counts.cacheWrite ?? 0) + counts.output > 0) byModel.set(model, addUsage(byModel.get(model) ?? { ...ZERO }, counts));
+    if (typeof model === "string" && model) byModel.set(model, addUsage(byModel.get(model) ?? { ...ZERO }, counts));
   }
   const models: ModelCounts[] = [...byModel].map(([model, counts]) => ({ model, ...counts, ...(seen.peaks.has(model) ? { peakContext: seen.peaks.get(model) } : {}) }));
   return { ...sum ?? UNREPORTED_USAGE, ...(models.length ? { models } : {}), ...facts(seen) };
 }
 
-function resultEvent(result: ResultMessage, aborted: boolean, seen: Seen, rateLimitRejected?: string): HarnessEvent {
-  const usage = claudeResultUsage(result, seen);
+function resultEvent(result: ResultMessage, aborted: boolean, seen: Seen, observed: Usage, rateLimitRejected?: string): HarnessEvent {
+  const usage = claudeResultUsage(result, seen, observed);
   const resultError = result.subtype === "success"
     ? (result.is_error ? result.result || "error" : undefined)
     : [result.subtype, ...(result.errors ?? [])].filter(Boolean).join(": ");
@@ -147,7 +156,7 @@ interface Block { type: string; id?: string; name?: string; text?: string; tool_
 type StreamMessage =
   | { type: "assistant"; message?: { id: string; model?: string; content?: Block[]; usage?: ApiUsage } }
   | { type: "user"; message?: { content?: string | Block[] } }
-  | { type: "rate_limit_event"; rate_limit_info?: { status?: string; rateLimitType?: string; resetsAt?: number; unifiedWindows?: { seven_day?: { utilization?: number } } } }
+  | { type: "rate_limit_event"; rate_limit_info?: { status?: string; rateLimitType?: string; resetsAt?: number; utilization?: number; unifiedWindows?: { seven_day?: { utilization?: number } } } }
   | ResultMessage
   | { type: "system"; subtype?: string; compact_metadata?: { pre_tokens?: number } };
 
@@ -216,7 +225,9 @@ export class ClaudeHarness implements Harness {
                 if (name) yield { type: "tool", name, status: block.is_error ? "failed" : "completed" };
               }
             } else if (message.type === "rate_limit_event") {
-              const utilization = message.rate_limit_info?.unifiedWindows?.seven_day?.utilization;
+              const info = message.rate_limit_info;
+              // older builds report the window's share flat, beside its type
+              const utilization = info?.unifiedWindows?.seven_day?.utilization ?? (info?.rateLimitType === "seven_day" ? info.utilization : undefined);
               // A drop is a new quota week: the share counts from its first reading.
               if (typeof utilization === "number" && utilization >= 0 && utilization <= 1) {
                 seen.quota = { start: seen.quota && utilization >= seen.quota.end ? seen.quota.start : utilization, end: utilization };
@@ -243,7 +254,7 @@ export class ClaudeHarness implements Harness {
         }
 
         if (result) {
-          yield resultEvent(result, stopped, seen, rateLimitRejected);
+          yield resultEvent(result, stopped, seen, callsUsage(callUsage.values(), seen), rateLimitRejected);
           return;
         }
         // No result arrives on abort or crash, so usage falls back to the API calls seen so far.

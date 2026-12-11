@@ -20,6 +20,7 @@ describe("modelCost", () => {
   it("finds a dated or suffixed model name under its plain name, and never an inherited property", () => {
     expect(modelCost({ model: "flat-20251001", ...tokens }, table)?.cost).toEqual({ min: 32.2, max: 32.2 });
     expect(modelCost({ model: "flat[1m]", ...tokens }, table)?.cost).toEqual({ min: 32.2, max: 32.2 });
+    expect(modelCost({ model: "flat-2026-04-23", ...tokens }, table)?.cost).toEqual({ min: 32.2, max: 32.2 });
     for (const model of ["constructor", "toString", "__proto__"]) expect(modelCost({ model, ...tokens }, table)).toBeUndefined();
   });
 
@@ -27,6 +28,12 @@ describe("modelCost", () => {
     expect(modelCost({ model: "tiered", ...tokens, contextWindow: 100_000 }, table)?.tier).toBe("standard");
     expect(modelCost({ model: "tiered", ...tokens, contextWindow: 1_000_000 }, table)).toEqual({ cost: { min: 8.1, max: 16.2 }, tier: "not reported" });
     expect(modelCost({ model: "tiered", ...tokens }, table)).toEqual({ cost: { min: 8.1, max: 16.2 }, tier: "not reported" });
+  });
+
+  it("bounds an unknown tier per kind of token, whichever tier an override makes cheaper", () => {
+    const odd: PriceTable = { odd: { input: 4, cacheRead: 0, cacheWrite: 0, output: 1, longContext: { above: 100, input: 2, cacheRead: 0, cacheWrite: 0, output: 3 } } };
+    expect(modelCost({ model: "odd", input: 1_000_000, cacheRead: 0, cacheWrite: 0, output: 1_000_000 }, odd)).toEqual({ cost: { min: 3, max: 7 }, tier: "not reported" });
+    expect(modelCost({ model: "odd", input: 1_000_000, cacheRead: 0, cacheWrite: 0, output: 0, peakContext: 101 }, odd)).toEqual({ cost: { min: 2, max: 4 }, tier: "long" });
   });
 
   it("leaves a model the table does not name unpriced", () => {
@@ -37,7 +44,10 @@ describe("modelCost", () => {
     for (const model of ["claude-opus-5-5", "gpt-6.2-sol", "gpt-6-luna"]) expect(DEFAULT_PRICES[model]).toBeDefined();
     for (const [model, prices] of Object.entries(DEFAULT_PRICES)) {
       for (const value of [prices.input, prices.cacheRead, prices.cacheWrite, prices.output]) expect(value, model).toBeGreaterThan(0);
-      if (prices.longContext) expect(prices.longContext.input, model).toBeGreaterThan(prices.input);
+      if (prices.longContext) {
+        const { longContext } = prices;
+        for (const key of ["input", "cacheRead", "cacheWrite", "output"] as const) expect(longContext[key], `${model} ${key}`).toBeGreaterThan(prices[key]);
+      }
     }
   });
 });

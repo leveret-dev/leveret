@@ -149,6 +149,19 @@ ${result}`);
     expect((terminal as { usage: { unreported?: true } }).usage.unreported).toBeUndefined();
   });
 
+  it("keeps the first run's model when the reminder run names its own but reports no counts", async () => {
+    const reminder = { flag: join(dir, "m.submitted"), prompt: "call the submission tool" };
+    const fake = fakeGrok(`if (stdin === "call the submission tool") { out({ type: "system", subtype: "init", model: "grok-4.6" }); process.exit(1); }\nout({ type: "system", subtype: "init", model: "grok-4.7" });\n${result}`);
+    const [terminal] = await collect((await new GrokHarness(fake.command).open({ ...open, reminder })).runTurn("x", never));
+    expect(terminal).toMatchObject({ usage: { input: 300, reportedModel: "grok-4.7" } });
+  });
+
+  it("reports a result without a usage object as unreported", async () => {
+    const fake = fakeGrok(`out({ type: "result", subtype: "error", is_error: true, errors: ["boom"] });`);
+    const [terminal] = await collect((await new GrokHarness(fake.command).open(open)).runTurn("x", never));
+    expect(terminal).toMatchObject({ type: "terminal", status: "failed", usage: { unreported: true } });
+  });
+
   it("does not resume a failed turn", async () => {
     const failed = fakeGrok("process.exit(3);");
     const events = await collect((await new GrokHarness(failed.command).open({ ...open, reminder: { flag: join(dir, "never"), prompt: "remind" } })).runTurn("x", never));

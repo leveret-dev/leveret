@@ -50,13 +50,32 @@ export interface SessionUsage { harness: string; account?: string; models: Model
 export const MAX_USAGE_SESSIONS = 100;
 export const MAX_MODELS = 10;
 export const MAX_COMPACTIONS = 100;
-const boundUsage = (usage: readonly SessionUsage[]): SessionUsage[] => usage.slice(-MAX_USAGE_SESSIONS).map((session) => ({
-  ...session,
-  harness: session.harness.slice(0, 40),
-  ...(session.account === undefined ? {} : { account: session.account.slice(0, 160) }),
-  models: session.models.slice(0, MAX_MODELS).map((item) => ({ ...item, model: item.model.slice(0, 160) })),
-  ...(session.compactions ? { compactions: session.compactions.slice(0, MAX_COMPACTIONS) } : {}),
-}));
+/** A token count the App reads: a whole number from 0 to 10^12. */
+const isCount = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) >= 0 && (value as number) <= 1e12;
+const isShare = (value: unknown): value is number => typeof value === "number" && value >= 0 && value <= 1;
+/**
+ * Within what the App reads, whatever a harness reported: a snapshot the App cannot parse loses every step. A count
+ * that is not one leaves its session unreported; an optional figure that is not one is dropped.
+ */
+const boundUsage = (usage: readonly SessionUsage[]): SessionUsage[] => usage.slice(-MAX_USAGE_SESSIONS).map((session) => {
+  const models = session.models.slice(0, MAX_MODELS);
+  const counted = models.every((item) => isCount(item.input) && isCount(item.cacheRead) && isCount(item.cacheWrite) && isCount(item.output));
+  const quota = session.weeklyQuota;
+  return {
+    harness: String(session.harness).slice(0, 40),
+    ...(session.account === undefined ? {} : { account: String(session.account).slice(0, 160) }),
+    models: models.map((item) => ({
+      model: String(item.model).slice(0, 160),
+      ...(counted ? { input: item.input, cacheRead: item.cacheRead, cacheWrite: item.cacheWrite, output: item.output } : { input: 0, cacheRead: 0, cacheWrite: 0, output: 0 }),
+      ...(counted && isCount(item.reasoning) ? { reasoning: item.reasoning } : {}),
+      ...(isCount(item.contextWindow) ? { contextWindow: item.contextWindow } : {}),
+      ...(isCount(item.peakContext) ? { peakContext: item.peakContext } : {}),
+    })),
+    ...(session.unreported || !counted ? { unreported: true as const } : {}),
+    ...(session.compactions ? { compactions: session.compactions.filter(isCount).slice(0, MAX_COMPACTIONS) } : {}),
+    ...(quota && isShare(quota.start) && isShare(quota.end) ? { weeklyQuota: { start: quota.start, end: quota.end } } : {}),
+  };
+});
 
 /** The model a session ran on: its harness, its model (unset: the harness's default), the effort asked for and the one it ran at. */
 export interface Route { harness: string; model?: string; effort?: string; effectiveEffort?: string }
@@ -229,6 +248,12 @@ export function operatorProgress(path: string | undefined) {
       const live = new Set(containers);
       for (const name of containers) see(name);
       for (const [name, lifetime] of seen) if (!lifetime.finishedAt && !live.has(name)) lifetime.finishedAt = now();
+      // a running phase's ended attempts count before the phase ends: a retry can run long
+      for (const [id, current] of steps) {
+        if (current.state !== "running") continue;
+        const usage = usageOf(id);
+        if (usage.length) current.usage = boundUsage(usage);
+      }
       const tmp = `${path}.tmp`;
       writeFileSync(tmp, JSON.stringify({ phases: [...phases.keys()], containers, seen: [...seen].map(([name, lifetime]) => ({ name, ...lifetime })), plan, stages, steps: [...steps.values()] }), { mode: 0o600 });
       renameSync(tmp, path);

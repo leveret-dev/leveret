@@ -172,7 +172,8 @@ export class GrokHarness implements Harness {
             model = event.model.slice(0, 160);
           } else if (event.type === "result") {
             // Written once, at the end of a run that finished: the run's totals.
-            usage = grokUsage(event.usage ?? {});
+            // a result without a usage object reported no counts
+            usage = event.usage ? grokUsage(event.usage) : undefined;
             if (event.is_error) errors.push(event.errors?.map(String).join("\n") || `grok ended with ${event.subtype}`);
           } else if (event.type === "assistant") {
             const text = (event.message?.content ?? []).map((block) => (block.type === "text" ? block.text ?? "" : "")).join("");
@@ -236,6 +237,8 @@ export class GrokHarness implements Harness {
             ...first.usage, ...event.usage, ...addUsage(first.usage, event.usage),
             // counts from either run are counts reported: the session is unreported only when neither run reported any
             ...(first.usage.unreported && event.usage.unreported ? { unreported: true } : { unreported: undefined }),
+            // a reminder run that reported no counts names no model they ran on
+            ...(event.usage.unreported && first.usage.reportedModel ? { reportedModel: first.usage.reportedModel } : {}),
           } } : event;
         }
       },

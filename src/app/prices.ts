@@ -21,8 +21,8 @@ const price = (input: number, cacheRead: number, cacheWrite: number, output: num
 const long = (above: number, input: number, cacheRead: number, cacheWrite: number, output: number) => ({ above, input, cacheRead, cacheWrite, output });
 
 export const DEFAULT_PRICES: PriceTable = {
-  // https://platform.claude.com/docs/en/about-claude/pricing. Claude Code writes the 1-hour cache, so a cache write is
-  // priced at the 1-hour write price.
+  // https://platform.claude.com/docs/en/about-claude/pricing. Claude Code writes the 1-hour cache on a subscription
+  // within its plan and the 5-minute cache with an API key; a cache write is priced at the 1-hour write price.
   "claude-fable-5-2": price(8, 0.2, 16, 40),
   "claude-fable-5-1": price(10, 0.25, 20, 50),
   "claude-fable-5": price(10, 1, 20, 50),
@@ -37,18 +37,17 @@ export const DEFAULT_PRICES: PriceTable = {
   "claude-haiku-5-5": price(0.1, 0.01, 0.2, 0.5, long(100_000, 0.5, 0.05, 1, 2.5)),
   "claude-haiku-4-5": price(1, 0.1, 2, 5),
   // https://developers.openai.com/api/docs/pricing, standard tier; long context is above 272K input tokens. A cache
-  // write is priced at the 30-minute write price, and where the page lists none, at the input price; the long tier
-  // lists no write price, so it keeps the input price there.
-  "gpt-6.2-astra": price(8, 0.4, 10, 40, long(272_000, 16, 0.8, 16, 60)),
-  "gpt-6.2-sol": price(2, 0.1, 2.5, 10, long(272_000, 4, 0.2, 4, 15)),
-  "gpt-6.1-sol": price(2, 0.1, 2.5, 10, long(272_000, 4, 0.2, 4, 15)),
-  "gpt-6.1-terra": price(1, 0.05, 1.25, 5, long(272_000, 2, 0.1, 2, 7.5)),
-  "gpt-6-astra": price(10, 1, 12.5, 50, long(272_000, 20, 2, 20, 75)),
-  "gpt-6-sol": price(2, 0.2, 2.5, 10, long(272_000, 4, 0.4, 4, 15)),
-  "gpt-6-luna": price(0.1, 0.01, 0.125, 0.5, long(272_000, 0.2, 0.02, 0.2, 0.75)),
-  "gpt-5.6-sol": price(5, 0.5, 6.25, 30, long(272_000, 10, 1, 10, 45)),
-  "gpt-5.6-terra": price(2, 0.2, 2.5, 12, long(272_000, 4, 0.4, 4, 18)),
-  "gpt-5.6-luna": price(0.2, 0.02, 0.25, 1.2, long(272_000, 0.4, 0.04, 0.4, 1.8)),
+  // write is priced at the 30-minute write price, and where the page lists none, at the input price.
+  "gpt-6.2-astra": price(8, 0.4, 10, 40, long(272_000, 16, 0.8, 20, 60)),
+  "gpt-6.2-sol": price(2, 0.1, 2.5, 10, long(272_000, 4, 0.2, 5, 15)),
+  "gpt-6.1-sol": price(2, 0.1, 2.5, 10, long(272_000, 4, 0.2, 5, 15)),
+  "gpt-6.1-terra": price(1, 0.05, 1.25, 5, long(272_000, 2, 0.1, 2.5, 7.5)),
+  "gpt-6-astra": price(10, 1, 12.5, 50, long(272_000, 20, 2, 25, 75)),
+  "gpt-6-sol": price(2, 0.2, 2.5, 10, long(272_000, 4, 0.4, 5, 15)),
+  "gpt-6-luna": price(0.1, 0.01, 0.125, 0.5, long(272_000, 0.2, 0.02, 0.25, 0.75)),
+  "gpt-5.6-sol": price(5, 0.5, 6.25, 30, long(272_000, 10, 1, 12.5, 45)),
+  "gpt-5.6-terra": price(2, 0.2, 2.5, 12, long(272_000, 4, 0.4, 5, 18)),
+  "gpt-5.6-luna": price(0.2, 0.02, 0.25, 1.2, long(272_000, 0.4, 0.04, 0.5, 1.8)),
   "gpt-5.5": price(5, 0.5, 5, 30, long(272_000, 10, 1, 10, 45)),
   "gpt-5.4": price(2.5, 0.25, 2.5, 15, long(272_000, 5, 0.5, 5, 22.5)),
   "gpt-5.3-codex": price(1.75, 0.175, 1.75, 14),
@@ -76,9 +75,12 @@ export type Tier = "standard" | "long" | "not reported";
 const at = (prices: Prices, t: ModelTokens): number =>
   (t.input * prices.input + t.cacheRead * prices.cacheRead + t.cacheWrite * prices.cacheWrite + t.output * prices.output) / 1e6;
 
-/** A model's price: under its own name, else without a date or bracketed suffix (`claude-haiku-4-5-20251001`, `x[1m]`). */
+/**
+ * A model's price: under its own name, else without a date or bracketed suffix (`claude-haiku-4-5-20251001`,
+ * `gpt-5.5-2026-04-23`, `x[1m]`).
+ */
 export function modelPrice(model: string, table: PriceTable): ModelPrice | undefined {
-  for (const name of [model, model.replace(/\[[^\]]*\]$/, "").replace(/-\d{8}$/, "")]) {
+  for (const name of [model, model.replace(/\[[^\]]*\]$/, "").replace(/-(?:\d{8}|\d{4}-\d{2}-\d{2})$/, "")]) {
     if (Object.hasOwn(table, name)) return table[name];
   }
   return undefined;
@@ -96,9 +98,13 @@ export function modelCost(tokens: ModelTokens, table: PriceTable): { cost: Cost;
   const { longContext } = prices;
   if (!longContext) return { cost: { min: standard, max: standard }, tier: "standard" };
   const reach = tokens.peakContext ?? (tokens.contextWindow !== undefined && tokens.contextWindow <= longContext.above ? tokens.contextWindow : undefined);
-  if (reach === undefined) return { cost: { min: standard, max: at(longContext, tokens) }, tier: "not reported" };
-  if (reach > longContext.above) return { cost: { min: standard, max: at(longContext, tokens) }, tier: "long" };
-  return { cost: { min: standard, max: standard }, tier: "standard" };
+  if (reach !== undefined && reach <= longContext.above) return { cost: { min: standard, max: standard }, tier: "standard" };
+  // each call paid one tier or the other: per token kind, the cheaper rate bounds it from below, the dearer from above
+  const bound = (pick: (a: number, b: number) => number): number => at({
+    input: pick(prices.input, longContext.input), cacheRead: pick(prices.cacheRead, longContext.cacheRead),
+    cacheWrite: pick(prices.cacheWrite, longContext.cacheWrite), output: pick(prices.output, longContext.output),
+  }, tokens);
+  return { cost: { min: bound(Math.min), max: bound(Math.max) }, tier: reach === undefined ? "not reported" : "long" };
 }
 
 /**

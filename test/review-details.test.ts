@@ -4,12 +4,12 @@ import { copyFile, link, mkdir, mkdtemp, readFile, rename, rm, stat, symlink, wr
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { analysisView, describeContainers, ENTRY_REF, fullEntry, inspectContainers, linkContainers, pipeline, readTail, reviewUsage, shortArgs, stepSessions, TAIL_BYTES, TAIL_LINES, transcript, type ReviewDetails } from "../src/app/review-details.js";
 import { trackContainer } from "../src/runner/container.js";
 import { localLauncher } from "../src/runner/harness.js";
 import { progressSchema } from "../src/app/activity.js";
-import { boundDetails, MAX_DETAILS, MAX_ITEMS, MAX_STEPS, observedLauncher, operatorOutputPath, operatorPhase, operatorProgress, SESSION_BYTES, SESSION_FILE, sessionFile, sessionText, STAGES, type SessionRecord, type Step } from "../src/runner/operator-progress.js";
+import { boundDetails, MAX_DETAILS, MAX_ITEMS, MAX_STEPS, observedLauncher, operatorOutputPath, operatorPhase, operatorProgress, SESSION_BYTES, SESSION_FILE, sessionFile, sessionText, STAGES, type SessionRecord, type SessionUsage, type Step } from "../src/runner/operator-progress.js";
 
 const at = (offset: number, text: string): string => `${offset}.${createHash("sha256").update(text).digest("hex").slice(0, 16)}`;
 const progressSchemaOf = (written: unknown): boolean => progressSchema.safeParse(written).success;
@@ -463,6 +463,42 @@ describe("operatorProgress steps", () => {
     ]);
     // the error's text never reaches the file
     expect(JSON.stringify(written)).not.toContain("quota");
+  });
+
+  it("shows a running phase's ended attempts before the phase ends", async () => {
+    const path = join(dir, "operator-progress.json");
+    const progress = operatorProgress(path);
+    const ledger: SessionUsage[] = [];
+    progress.usage(() => ledger);
+    let release!: () => void;
+    const running = progress.phase("lens-security", () => new Promise<void>((resolve) => { release = resolve; }));
+    ledger.push({ harness: "codex", models: [], unreported: true });
+    await vi.waitFor(async () => {
+      const written = JSON.parse(await readFile(path, "utf8")) as { steps: Step[] };
+      expect(written.steps[0]).toMatchObject({ state: "running", usage: [{ harness: "codex", unreported: true }] });
+    }, { timeout: 3000, interval: 100 });
+    release();
+    await running;
+    progress.close();
+  });
+
+  it("keeps a step's usage within what the App reads, whatever the harness reported", async () => {
+    const path = join(dir, "operator-progress.json");
+    const progress = operatorProgress(path);
+    const tooBig = 1e12 + 1;
+    progress.usage(() => [
+      { harness: "antigravity", models: [{ model: "gemini-3.1-pro-preview", input: 10, cacheRead: 0, cacheWrite: 0, output: 2, contextWindow: tooBig, peakContext: 1.5 }], compactions: [tooBig, 5, -1], weeklyQuota: { start: -0.1, end: 0.5 } },
+      { harness: "claude", models: [{ model: 7 as unknown as string, input: 1.5, cacheRead: 0, cacheWrite: 0, output: 1 }] },
+    ]);
+    await progress.phase("lens-security", async () => {});
+    progress.close();
+    const written = JSON.parse(await readFile(path, "utf8")) as { steps: Step[] };
+    expect(progressSchemaOf(written)).toBe(true);
+    expect(written.steps[0]!.usage).toEqual([
+      { harness: "antigravity", models: [{ model: "gemini-3.1-pro-preview", input: 10, cacheRead: 0, cacheWrite: 0, output: 2 }], compactions: [5] },
+      // a count that is no count leaves the session unreported
+      { harness: "claude", models: [{ model: "7", input: 0, cacheRead: 0, cacheWrite: 0, output: 0 }], unreported: true },
+    ]);
   });
 });
 
