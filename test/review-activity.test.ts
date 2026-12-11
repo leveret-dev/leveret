@@ -255,7 +255,8 @@ describe("review history", () => {
       expect(await activity.sessions(run.id, "select")).toEqual({ sessions: [session] });
       run.finish("succeeded");
       expect(await activity.sessions(run.id, "select")).toEqual({ sessions: [session] });
-      days = 0;
+      // a retention that ends before the review did: one of 0 days can end in the millisecond it finished
+      days = -1;
       expect(await activity.sessions(run.id, "select")).toBeUndefined();
     } finally {
       await rm(dir, { recursive: true, force: true });
