@@ -698,8 +698,11 @@ result's first line) carries a `ref`. `GET /api/reviews/<review ID>/entries/<con
 answers its whole text, at most 262,144 characters. The ref is the line's byte offset, a hash of the line,
 and the entry's place on it. The App looks for that line in the file and in the file it rotated
 to, so a ref survives a rotation and the history's whole copy. A ref whose line is gone, or
-whose offset now holds another line, answers 404. An ACP message whose chunks span a rotation
-reads on into the newer file.
+whose offset now holds another line, answers 404, as does an ACP message whose line both
+files start alike at that offset while its chunks go on differently. An ACP message whose chunks
+span a rotation reads on into the newer file, within 4 MiB of output read from its line on.
+Entries from the container runtime's own logs (an engine's, an egress proxy's) carry no ref:
+those lines have no file to read again.
 
 The runner also records each session's inputs and output beside the harness output:
 `operator-output/session.<step>.<n>.json` (mode 0600), where `n` numbers the step's sessions
@@ -711,7 +714,11 @@ once accepted, what it submitted. The prompt is cut at 1,048,576 characters, eac
 still pass 4 MiB minus 64 KiB in bytes, each of those limits halves until it fits, so the history can keep it whole. The history
 copies these records before the output files. `GET /api/reviews/<review ID>/sessions/<step>`
 (operator token only) answers a step's sessions, oldest first. These files hold reviewed-checkout
-content: they never reach stdout or a log, and they leave the host only to the operator.
+content: they never reach stdout or a log, and they leave the host only to the operator. They
+are the dashboard's, apart from the audit trace: the trace's content policy
+(`LEVERET_TRACE_POLICY`) does not apply to them, and the history keeps them for `history.days`.
+A session is recorded once its harness is asked to open; the prompt is the turn's first, not the
+submission reminder a harness may send after it.
 
 Finished reviews outlast a restart or a blue/green handover. Each instance writes what it
 finishes under `$LEVERET_DATA/review-history` (directories 0700, files 0600):
