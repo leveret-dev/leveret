@@ -41,7 +41,8 @@ describe("operator review activity", () => {
     const activity = new ReviewActivity();
     const retry = vi.fn(async () => true);
     const run = activity.start(pr, retry);
-    run.finish("skipped", "automatic reviews are off in .leveret.yml");
+    run.skipBecause("automatic reviews are off in .leveret.yml");
+    run.finish("skipped");
     const [listed] = await activity.list();
     expect(listed).toMatchObject({ status: "skipped", reason: "automatic reviews are off in .leveret.yml", canRetry: false });
     expect(await activity.retry(run.id)).toBe("unavailable");

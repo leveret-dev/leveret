@@ -145,7 +145,7 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
   if (!config.autoReview && !isManualReview(job.action)) {
     active?.beginPublication();
     process.stdout.write(`${formatLine("info", "automatic review skipped by server configuration", { component: "app", repo: job.repo, pr: job.pr, action: job.action })}\n`);
-    active?.finish("skipped", "automatic reviews are off in the server configuration");
+    active?.skipBecause("automatic reviews are off in the server configuration");
     return "skipped";
   }
   active?.signal.throwIfAborted();
@@ -238,7 +238,7 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
       if (skip) {
         active?.beginPublication();
         outcome = "skipped";
-        active?.finish("skipped", skip.reason);
+        active?.skipBecause(skip.reason);
         log.info("review skipped by the repository's configuration", { reason: skip.reason });
         await announceSkip(job, access, skip, audit);
         return;
@@ -283,7 +283,7 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
       if (unchangedSinceReview(scope)) {
         active?.beginPublication();
         outcome = "skipped";
-        active?.finish("skipped", "no change since the last reviewed head");
+        active?.skipBecause("no change since the last reviewed head");
         log.info("review skipped: no change since the last reviewed head", { from: scope.from });
         if (access) {
           try {
@@ -880,14 +880,14 @@ async function trackReview(job: Extract<Job, { kind: "review" }>, access?: GitHu
   } : undefined);
   let outcome: ReviewOutcome = "failed";
   try {
-    // a review the repository's settings turn down is skipped at once: the quiet period only debounces reviews that run
-    // the server's own switch is a local read: it decides first, in reviewJob, without asking GitHub
+    // a review the settings turn down is skipped at once: the quiet period only debounces reviews that run. The
+    // server's own switch is a local read, so it decides first (in reviewJob) and the repository's file is not fetched
     const serverOff = !isManualReview(job.action) && !(await configuration.reload()).autoReview;
     const skip = access && !serverOff ? await settingsSkip(job, access) : null;
     active.signal.throwIfAborted();
     if (skip) {
       outcome = "skipped";
-      active.finish("skipped", skip.reason);
+      active.skipBecause(skip.reason);
       process.stdout.write(`${formatLine("info", "review skipped by the repository's configuration", { component: "app", repo: job.repo, pr: job.pr, reason: skip.reason })}\n`);
       await announceSkip(job, access, skip);
       return;
@@ -895,7 +895,7 @@ async function trackReview(job: Extract<Job, { kind: "review" }>, access?: GitHu
     const settled = await settle(job, access, active.signal);
     if (typeof settled === "string") {
       outcome = "skipped";
-      active.finish("skipped", settled);
+      active.skipBecause(settled);
       return;
     }
     outcome = await reviewJob(settled, access, active);
@@ -917,7 +917,7 @@ async function settle(job: Extract<Job, { kind: "review" }>, access: GitHubAcces
   if (!access || quietMs === 0) return job;
   try {
     const current = await reviewForRetry(job, access, job);
-    if (!current) return "the pull request is closed";
+    if (!current) return "the pull request is closed or no longer reachable";
     if (current.headSha === job.headSha) return job;
     // a newer push has its own automatic request (perhaps on another instance); a request someone asked for follows the head
     return asked ? current : "a newer push has its own review";

@@ -19,7 +19,9 @@ export interface ActiveReview {
   trackProgress(path: string): void;
   trackContainer(name: string): () => void;
   beginPublication(): void;
-  finish(outcome: ReviewOutcome, reason?: string): void;
+  /** Why the review is skipped: the reason a later `finish("skipped")` records. */
+  skipBecause(reason: string): void;
+  finish(outcome: ReviewOutcome): void;
 }
 
 const progressSchema = z.object({
@@ -69,16 +71,18 @@ export class ReviewActivity {
       abort, retry, containers: new Set(), publishing: false,
     };
     this.records.set(id, record);
+    let skipReason: string | undefined;
     return {
       id,
       signal: abort.signal,
+      skipBecause: (reason) => { skipReason = reason; },
       trackProgress: (path) => { record.progressFile = path; },
       trackContainer: (name) => { record.containers.add(name); return () => { record.containers.delete(name); }; },
       beginPublication: () => { abort.signal.throwIfAborted(); record.publishing = true; },
-      finish: (outcome, reason) => {
+      finish: (outcome) => {
         if (record.result) return;
         const elapsedMs = performance.now() - record.start;
-        record.result = { outcome, elapsedMs, ...(reason ? { reason } : {}) };
+        record.result = { outcome, elapsedMs, ...(outcome === "skipped" && skipReason ? { reason: skipReason } : {}) };
         this.totals[outcome]++;
         this.durationMs += elapsedMs;
         this.records.delete(id);
