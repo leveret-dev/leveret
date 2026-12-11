@@ -437,10 +437,11 @@ export function operatorPage(nonce: string): string {
     <div class="topbar-controls">
       <span id="sync-meta" class="sync-meta" hidden><span id="live-dot" class="live-dot" aria-hidden="true"></span><span id="sync-text">Live</span></span>
       <button id="metrics" class="btn-sm btn-ghost" type="button" aria-expanded="false" aria-controls="metric-output" hidden>Metrics</button>
+      <button id="sign-out" class="btn-sm btn-ghost" type="button" hidden>Sign out</button>
     </div>
   </header>
 
-  <section id="sign-in">
+  <section id="sign-in" hidden>
     <h2>Operator access</h2>
     <p class="sign-in-copy">Enter the dashboard token to view live reviews, control runs, and edit repository learnings.</p>
     <form id="login">
@@ -522,13 +523,30 @@ export function operatorPage(nonce: string): string {
   const isActive = (run) => run.status === "running" || run.status === "cancelling";
   const repoPath = (repo) => String(repo ?? "").split("/").map(encodeURIComponent).join("/");
 
+  // the token travels only to open a session; after that the HttpOnly session cookie, which no script can read, does
   async function api(path, options = {}) {
-    const response = await fetch(path, { ...options, headers: { ...options.headers, authorization: "Bearer " + token } });
+    const response = await fetch(path, { ...options, headers: { ...options.headers, "x-leveret-session": "1", ...(token ? { authorization: "Bearer " + token } : {}) } });
     if (!response.ok) {
+      // the session ended (it expired, or the token changed): back to sign-in
+      if (response.status === 401 && !token) signedOut();
       const { error } = await response.json().catch(() => ({}));
       throw new Error(error || "Request failed");
     }
     return response;
+  }
+
+  function signedIn() {
+    byId("sign-in").hidden = true;
+    byId("dashboard").hidden = byId("metrics").hidden = byId("sync-meta").hidden = byId("sign-out").hidden = false;
+    clearTimeout(refreshTimer);
+    refreshTimer = setTimeout(follow, 3000);
+  }
+
+  function signedOut() {
+    refreshGeneration++;
+    clearTimeout(refreshTimer);
+    byId("dashboard").hidden = byId("metrics").hidden = byId("sync-meta").hidden = byId("sign-out").hidden = true;
+    byId("sign-in").hidden = false;
   }
 
   function formatDuration(ms) {
@@ -779,7 +797,7 @@ export function operatorPage(nonce: string): string {
       byId("activity-status").textContent = error.message;
       updateSyncMeta(false, error.message);
     }
-    refreshTimer = setTimeout(follow, 3000);
+    if (!byId("dashboard").hidden) refreshTimer = setTimeout(follow, 3000);
   }
 
   // unsaved edits are discarded only when the operator agrees
@@ -824,15 +842,28 @@ export function operatorPage(nonce: string): string {
     event.preventDefault();
     token = byId("token").value;
     try {
+      await api("/api/session", { method: "POST" });
+      token = "";
+      byId("token").value = "";
+      byId("login-status").textContent = "";
       // a newer sign-in superseded this one and reports its own outcome
       if (!await refresh()) return;
-      byId("token").value = "";
-      byId("sign-in").hidden = true;
-      byId("dashboard").hidden = byId("metrics").hidden = byId("sync-meta").hidden = false;
-      clearTimeout(refreshTimer);
-      refreshTimer = setTimeout(follow, 3000);
-    } catch (error) { byId("login-status").textContent = error.message; }
+      signedIn();
+    } catch (error) {
+      token = "";
+      byId("login-status").textContent = error.message;
+    }
   });
+
+  byId("sign-out").addEventListener("click", async () => {
+    if (!mayDiscard()) return;
+    await fetch("/api/session", { method: "DELETE" }).catch(() => {});
+    resetEditor();
+    signedOut();
+  });
+
+  // a session from an earlier visit signs in at once; without one, the sign-in form shows
+  refresh().then((rendered) => { if (rendered) signedIn(); }, () => signedOut());
 
   byId("load").addEventListener("submit", (event) => { event.preventDefault(); void loadLearnings(); });
   byId("repo").addEventListener("input", () => {

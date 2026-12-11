@@ -486,6 +486,8 @@ review:
     # lenses/v1 only: the merge only answers same or different, so a cheaper model; the probe judges code, so leave it on the verifier's strong pool
     merge: { strategy: failover, routes: [{ harness: claude, model: claude-sonnet-5-5, effort: medium }] }
   cache: true
+dashboard:
+  sessionDays: 7                 # how long a dashboard sign-in lasts unused; read at its start
 accounts:                        # where each secret lives, never the secret itself
   claude-brait: { harness: claude, variable: CLAUDE_CODE_OAUTH_TOKEN, env: CLAUDE_TOKEN_BRAIT }
   claude-work: { harness: claude, variable: CLAUDE_CODE_OAUTH_TOKEN, file: /etc/leveret/claude-work.token }
@@ -558,14 +560,28 @@ accounts:                        # where each secret lives, never the secret its
 ### Operator dashboard
 
 The dashboard is a service of its own, `leveret-dashboard` (`dist/dashboard/server.js`), so
-it restarts or updates without touching a review. It reads three variables:
+it restarts or updates without touching a review. It reads these variables:
 
 - `LEVERET_DASHBOARD_TOKEN`: a random token of at least 32 characters (required).
 - `LEVERET_DASHBOARD_PORT`: its loopback port (default 9090).
 - `LEVERET_DATA`: the App server's data directory (same default, `~/.leveret-app`).
+- `LEVERET_CONFIG`: the server configuration file, as for the App (default
+  `$LEVERET_DATA/config.yml`), for `dashboard.sessionDays`. A file it cannot read leaves the
+  default.
 
 Open `http://127.0.0.1:9090`. For remote use, reach it through an SSH tunnel or an
 authenticated HTTPS reverse proxy.
+
+Signing in with the token opens a session: the dashboard sets a `leveret_session` cookie
+(`HttpOnly; Secure; SameSite=Strict`), so the page never holds the token after sign-in and a
+reload or a new browser window stays signed in. The cookie carries an expiry and a MAC keyed
+by the token, never the token itself. Changing `LEVERET_DASHBOARD_TOKEN` ends every session.
+A session lasts 7 days without use and each use renews it; set `dashboard.sessionDays` in the
+server configuration file (read when the dashboard starts) to change that. A request the
+cookie authenticates must also send the `x-leveret-session` header to change anything, which
+a cross-site form cannot do. Sign out clears the cookie. Browsers accept a `Secure` cookie
+over plain HTTP on `127.0.0.1` and `localhost`; any other plain-HTTP origin cannot keep a
+session.
 
 Each App server serves its reviews on a unix socket, `$LEVERET_DATA/instances/<port>.sock`
 (mode 0600; access to the file is the credential). The dashboard reads every socket there, so

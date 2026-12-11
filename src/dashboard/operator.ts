@@ -1,4 +1,4 @@
-import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, type RequestListener, type ServerResponse } from "node:http";
 import type { ControlResult } from "../app/activity.js";
 import { InvalidLearning, MAX_LEARNINGS_BYTES, OperatorLearnings, validLearningRepo } from "../app/learnings.js";
@@ -18,11 +18,35 @@ interface OperatorOptions {
   learnings: OperatorLearnings;
   token: string;
   metricsToken?: string;
+  /** How long a dashboard session lasts unused (`dashboard.sessionDays`); each use renews it. */
+  sessionDays?: number;
 }
 
 const digest = (value: string): Buffer => createHash("sha256").update(value).digest();
 const contentType = "application/json; charset=utf-8";
 const controls = { accepted: 202, missing: 404, conflict: 409, unavailable: 503 } as const;
+
+/** A dashboard session's default lifetime, renewed on each use. */
+export const SESSION_DAYS = 7;
+/** What a cookie-authenticated request that changes something must carry: a cross-site form cannot set a header. */
+export const SESSION_HEADER = "x-leveret-session";
+
+/** `<expiry>.<mac>`: the token keys the MAC, so the cookie holds no token and a new token voids every session. */
+const sessionMac = (token: string, expires: number): string => createHmac("sha256", token).update(`dashboard-session:${expires}`).digest("base64url");
+
+function validSession(token: string, cookies: string | undefined): boolean {
+  const value = /(?:^|;\s*)leveret_session=(\d{1,13})\.([A-Za-z0-9_-]{43})(?:;|$)/.exec(cookies ?? "");
+  if (!value || Number(value[1]) * 1000 <= Date.now()) return false;
+  return timingSafeEqual(Buffer.from(value[2]!), Buffer.from(sessionMac(token, Number(value[1]))));
+}
+
+/** A persistent cookie, so the session outlives the browser; no token clears it. */
+function sessionCookie(token: string | undefined, days: number): string {
+  if (!token) return "leveret_session=; Max-Age=0; Path=/; HttpOnly; Secure; SameSite=Strict";
+  const seconds = days * 24 * 60 * 60;
+  const expires = Math.floor(Date.now() / 1000) + seconds;
+  return `leveret_session=${expires}.${sessionMac(token, expires)}; Max-Age=${seconds}; Path=/; HttpOnly; Secure; SameSite=Strict`;
+}
 
 function send(res: ServerResponse, status: number, body?: unknown, headers: Record<string, string> = {}): void {
   res.writeHead(status, { "content-type": contentType, ...headers }).end(body === undefined ? undefined : JSON.stringify(body));
@@ -47,8 +71,18 @@ export function operatorHandler(options: OperatorOptions): RequestListener {
       }).end(operatorPage(nonce));
       return;
     }
+    const days = options.sessionDays ?? SESSION_DAYS;
+    if (path === "/api/session" && req.method === "DELETE") {
+      send(res, 204, undefined, { "set-cookie": sessionCookie(undefined, days) });
+      return;
+    }
     const supplied = digest(req.headers.authorization ?? "");
-    const canOperate = timingSafeEqual(supplied, operator);
+    const bearer = timingSafeEqual(supplied, operator);
+    // a session cookie reads; a change it asks for also needs the header a cross-site request cannot send
+    const session = !bearer && validSession(options.token, req.headers.cookie) && (req.method === "GET" || req.headers[SESSION_HEADER] === "1");
+    const canOperate = bearer || session;
+    // each use renews the session
+    if (session) res.setHeader("set-cookie", sessionCookie(options.token, days));
     if (path === "/metrics" && req.method === "GET" && (canOperate || (scraper && timingSafeEqual(supplied, scraper)))) {
       const metrics = await activity.metrics();
       res.writeHead(200, { "content-type": "text/plain; version=0.0.4; charset=utf-8" }).end(metrics);
@@ -56,6 +90,12 @@ export function operatorHandler(options: OperatorOptions): RequestListener {
     }
     if (!canOperate) {
       send(res, 401, { error: "operator credential required" }, { "www-authenticate": "Bearer" });
+      return;
+    }
+    if (path === "/api/session" && req.method === "POST") {
+      // only the token itself opens a session
+      if (!bearer) { send(res, 401, { error: "operator credential required" }, { "www-authenticate": "Bearer" }); return; }
+      send(res, 204, undefined, { "set-cookie": sessionCookie(options.token, days) });
       return;
     }
     if (path === "/api/activity" && req.method === "GET") {

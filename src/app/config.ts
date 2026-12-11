@@ -81,6 +81,10 @@ const configSchema = z.object({
     routes: z.partialRecord(agent, poolSchema).optional(),
     cache: z.boolean().optional(),
   }).strict().optional(),
+  dashboard: z.object({
+    /** How many days an operator stays signed in to the dashboard without using it. Read at startup. */
+    sessionDays: z.number().int().min(1).max(365).optional(),
+  }).strict().optional(),
   /** Where each account's secret lives: a variable name, a 0600 file or a login file, never the secret. */
   accounts: z.record(name, accountSchema).optional(),
 }).strict();
@@ -93,6 +97,8 @@ export interface LoadedConfig {
   sha256: string | null;
   /** Whether pull request events may start reviews on this server. */
   autoReview: boolean;
+  /** How many days a dashboard session lasts unused (`dashboard.sessionDays`); unset takes the dashboard's default. */
+  sessionDays?: number;
   /** The LEVERET_* (and PORT) values the file sets, to lay over the process environment. */
   env: Record<string, string>;
   /** The default route's settings the file makes (`review.harness`, `model` and `effort`), handed to the runner as its flags. */
@@ -218,7 +224,7 @@ export async function loadServerConfig(path: string, processEnv: NodeJS.ProcessE
   const webless = active.find((phase) => runtime.web[phase].web === "off" && pools[phase]?.routes.some((route) => route.harness === "antigravity"));
   if (webless) throw new Error(`${path}: ${webless} runs on antigravity, which cannot run without web access`);
   effortCap(effective.LEVERET_MAX_EFFORT);
-  return { path, sha256: createHash("sha256").update(body).digest("hex"), autoReview: config.review?.auto ?? true, env, route, routing };
+  return { path, sha256: createHash("sha256").update(body).digest("hex"), autoReview: config.review?.auto ?? true, ...(config.dashboard?.sessionDays ? { sessionDays: config.dashboard.sessionDays } : {}), env, route, routing };
 }
 
 /** One source for the route: flags in the runner command would silently lose to the file's, or stand in for it. */

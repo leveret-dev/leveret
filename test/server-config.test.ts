@@ -28,6 +28,13 @@ describe("loadServerConfig", () => {
     await expect(load(`${schema}review: { auto: \"true\" }\n`)).rejects.toThrow("review.auto");
   });
 
+  it("reads how long a dashboard session lasts, in whole days", async () => {
+    const schema = "schema: leveret.server-config/v1\n";
+    expect((await load(schema)).sessionDays).toBeUndefined();
+    expect((await load(`${schema}dashboard: { sessionDays: 3 }\n`)).sessionDays).toBe(3);
+    await expect(load(`${schema}dashboard: { sessionDays: 0 }\n`)).rejects.toThrow("dashboard.sessionDays");
+  });
+
   it("maps each setting onto the variable the App and runner read", async () => {
     // the named runtime must be on PATH: a stand-in keeps the test off the host's container runtimes
     await mkdir(join(dir, "bin"));

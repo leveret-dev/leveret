@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { loadServerConfig } from "../app/config.js";
 import { instanceSocketDir } from "../app/instance-api.js";
 import { OperatorLearnings } from "../app/learnings.js";
 import { formatLine } from "../app/log.js";
@@ -9,6 +10,17 @@ import { listenForOperator } from "./operator.js";
 
 // The operator dashboard, a service of its own: it restarts without touching a review. It shows and controls the
 // reviews of every App server instance that shares its data directory, through their instance APIs.
+
+/** The App's configuration file, read once: a change to the session's length takes a restart. */
+async function sessionDays(dataDir: string): Promise<number | undefined> {
+  try {
+    return (await loadServerConfig(process.env.LEVERET_CONFIG ?? join(dataDir, "config.yml"), process.env)).sessionDays;
+  } catch (err) {
+    // the dashboard still serves, with the default session length
+    process.stderr.write(`${formatLine("warn", "server configuration unreadable; dashboard sessions take the default length", { component: "dashboard" }, { err })}\n`);
+    return undefined;
+  }
+}
 
 async function main(): Promise<void> {
   // the App server's default data directory
@@ -22,6 +34,7 @@ async function main(): Promise<void> {
     learnings: new OperatorLearnings(join(dataDir, "operator-learnings")),
     token,
     metricsToken: process.env.LEVERET_METRICS_TOKEN,
+    sessionDays: await sessionDays(dataDir),
   });
   process.stdout.write(`${formatLine("info", "dashboard listening", { component: "dashboard", address: "127.0.0.1", port })}\n`);
 }
