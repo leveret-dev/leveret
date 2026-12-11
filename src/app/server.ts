@@ -890,6 +890,7 @@ async function trackReview(job: Extract<Job, { kind: "review" }>, access?: GitHu
     if (skip) {
       outcome = "skipped";
       active.skipBecause(skip.reason);
+      active.beginPublication();
       process.stdout.write(`${formatLine("info", "review skipped by the repository's configuration", { component: "app", repo: job.repo, pr: job.pr, reason: skip.reason })}\n`);
       await announceSkip(job, access, skip);
       return;
