@@ -9,13 +9,13 @@ import { materializeChangeEvidence, openChangeEvidence, type ChangeManifest } fr
 import { createEvidencePack, writeEvidencePack, type EvidencePack } from "../evidence-pack.js";
 import { createGuidanceResult, writeGuidanceResult, SEMANTIC_DATA_SHA256, SEMANTIC_RULE_SET_SHA256, type GuidanceResult } from "../semantic-checks.js";
 import { CAVEAT_CARD_SET_SHA256 } from "../caveat-cards.js";
-import { loadProfile } from "../profile.js";
+import { loadProfile, parseProfile } from "../profile.js";
 import { scan } from "../scan.js";
 import type { Finding, ScanResult } from "../findings.js";
 import { ENGINES } from "../engines/registry.js";
 import { engineIdentity, engineVersions } from "../engines/sandbox.js";
 import { projectFacts, type ProjectFacts } from "../project-facts.js";
-import { appAccess, canWrite, fetchReviewThreads, makeApp, reactToComment, reviewForCommand, reviewForRetry, postComment, postReview, replyInThread, tokenAccess, updateComment, type GitHubAccess } from "./github.js";
+import { appAccess, canWrite, fetchReviewThreads, fileAtCommit, makeApp, reactToComment, reviewForCommand, reviewForRetry, postComment, postReview, replyInThread, tokenAccess, updateComment, type GitHubAccess } from "./github.js";
 import { ReviewActivity, type ActiveReview, type ReviewOutcome } from "./activity.js";
 import { Settler } from "./settle.js";
 import { OperatorLearnings } from "./learnings.js";
@@ -145,6 +145,7 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
   if (!config.autoReview && !isManualReview(job.action)) {
     active?.beginPublication();
     process.stdout.write(`${formatLine("info", "automatic review skipped by server configuration", { component: "app", repo: job.repo, pr: job.pr, action: job.action })}\n`);
+    active?.finish("skipped", "automatic reviews are off in the server configuration");
     return "skipped";
   }
   active?.signal.throwIfAborted();
@@ -237,17 +238,9 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
       if (skip) {
         active?.beginPublication();
         outcome = "skipped";
+        active?.finish("skipped", skip.reason);
         log.info("review skipped by the repository's configuration", { reason: skip.reason });
-        if (access && skip.notice !== "none") {
-          try {
-            const mention = `@${bare(await access.botLogin())}`;
-            const notice = skip.notice === "auto-off" ? autoOffMessage(mention) : skipMessage(skip.reason, mention);
-            const commentId = await postComment(access, job.repo, job.pr, notice);
-            await audit?.record("app", "publication_completed", { action: "skip-comment", comment_id: commentId });
-          } catch (error) {
-            await audit?.record("app", "publication_failed", { action: "skip-comment", error });
-          }
-        }
+        await announceSkip(job, access, skip, audit);
         return;
       }
       // the friendly heads-up, EDITED to the outcome when the job ends — a PR should
@@ -848,6 +841,34 @@ async function dispatch(job: Job, access?: GitHubAccess): Promise<void> {
   await trackReview(review, access);
 }
 
+type Skip = NonNullable<ReturnType<typeof reviewSkip>>;
+
+/** The note a skipped review leaves on the pull request, when its settings ask for one. */
+async function announceSkip(job: Extract<Job, { kind: "review" }>, access: GitHubAccess | undefined, skip: Skip, audit?: { record(...args: never[]): Promise<void> } | null): Promise<void> {
+  if (!access || skip.notice === "none") return;
+  const record = audit?.record.bind(audit) as ((source: string, event: string, data: unknown) => Promise<void>) | undefined;
+  try {
+    const mention = `@${bare(await access.botLogin())}`;
+    const notice = skip.notice === "auto-off" ? autoOffMessage(mention) : skipMessage(skip.reason, mention);
+    const commentId = await postComment(access, job.repo, job.pr, notice);
+    await record?.("app", "publication_completed", { action: "skip-comment", comment_id: commentId });
+  } catch (error) {
+    await record?.("app", "publication_failed", { action: "skip-comment", error });
+  }
+}
+
+/** The trusted base's own `.leveret.yml` turns this review down, read through the API without a clone; null when
+ * it reviews, or when the settings could not be read (the review then reads them from its clone). */
+async function settingsSkip(job: Extract<Job, { kind: "review" }>, access: GitHubAccess): Promise<Skip | null> {
+  try {
+    const raw = await fileAtCommit(access, job.repo, job.baseSha, ".leveret.yml");
+    return reviewSkip(parseProfile(raw ?? "", ".leveret.yml").review, job.action, job.title);
+  } catch (error) {
+    process.stderr.write(`${formatLine("warn", "could not read the repository's settings ahead of the review", { component: "app", repo: job.repo, pr: job.pr }, { err: error })}\n`);
+    return null;
+  }
+}
+
 async function trackReview(job: Extract<Job, { kind: "review" }>, access?: GitHubAccess): Promise<void> {
   const active = operatorActivity.start(job, access ? async () => {
     const retry = await reviewForRetry(job, access);
@@ -859,29 +880,44 @@ async function trackReview(job: Extract<Job, { kind: "review" }>, access?: GitHu
   } : undefined);
   let outcome: ReviewOutcome = "failed";
   try {
+    // a review the repository's settings turn down is skipped at once: the quiet period only debounces reviews that run
+    const skip = access ? await settingsSkip(job, access) : null;
+    if (skip) {
+      outcome = "skipped";
+      active.finish("skipped", skip.reason);
+      process.stdout.write(`${formatLine("info", "review skipped by the repository's configuration", { component: "app", repo: job.repo, pr: job.pr, reason: skip.reason })}\n`);
+      await announceSkip(job, access, skip);
+      return;
+    }
     const settled = await settle(job, access, active.signal);
-    outcome = settled ? await reviewJob(settled, access, active) : "skipped";
+    if (typeof settled === "string") {
+      outcome = "skipped";
+      active.finish("skipped", settled);
+      return;
+    }
+    outcome = await reviewJob(settled, access, active);
   } finally { active.finish(active.signal.aborted ? "cancelled" : outcome); }
 }
 
 const settler = new Settler();
 const prKey = ({ repo, pr }: { repo: string; pr: number }): string => `${repo.toLowerCase()}#${pr}`;
 
-/** Waits until the pull request has been quiet for `review.settle`, then returns the review to run, or null when
- * another request reviews the pull request instead or it has closed. An operator retry and a review the server will
- * skip anyway start at once. */
-async function settle(job: Extract<Job, { kind: "review" }>, access: GitHubAccess | undefined, signal: AbortSignal): Promise<Extract<Job, { kind: "review" }> | null> {
+/** Waits until the pull request has been quiet for `review.settle`, then returns the review to run, or why it does
+ * not run: another request reviews the pull request instead, or it has closed. An operator retry and a review the
+ * server will skip anyway start at once. */
+async function settle(job: Extract<Job, { kind: "review" }>, access: GitHubAccess | undefined, signal: AbortSignal): Promise<Extract<Job, { kind: "review" }> | string> {
   const asked = isManualReview(job.action);
   if (job.action === REVIEW_RETRY_ACTION || (!asked && !(await configuration.reload()).autoReview)) return job;
   const configured = Number(liveEnv().LEVERET_SETTLE_MS);
   const quietMs = Number.isFinite(configured) && configured >= 0 && liveEnv().LEVERET_SETTLE_MS !== undefined ? configured : 2 * 60_000;
-  if (!await settler.wait(prKey(job), asked, quietMs, signal)) return null;
+  if (!await settler.wait(prKey(job), asked, quietMs, signal)) return "a newer request reviews this pull request";
   if (!access || quietMs === 0) return job;
   try {
     const current = await reviewForRetry(job, access, job);
-    if (!current || current.headSha === job.headSha) return current && job;
+    if (!current) return "the pull request is closed";
+    if (current.headSha === job.headSha) return job;
     // a newer push has its own automatic request (perhaps on another instance); a request someone asked for follows the head
-    return asked ? current : null;
+    return asked ? current : "a newer push has its own review";
   } catch (error) {
     process.stderr.write(`${formatLine("warn", "could not read the settled pull request; reviewing the requested head", { component: "app", repo: job.repo, pr: job.pr }, { err: error })}\n`);
     return job;

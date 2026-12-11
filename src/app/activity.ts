@@ -19,7 +19,7 @@ export interface ActiveReview {
   trackProgress(path: string): void;
   trackContainer(name: string): () => void;
   beginPublication(): void;
-  finish(outcome: ReviewOutcome): void;
+  finish(outcome: ReviewOutcome, reason?: string): void;
 }
 
 const progressSchema = z.object({
@@ -40,7 +40,7 @@ interface ReviewRecord {
   progressFile?: string;
   containers: Set<string>;
   publishing: boolean;
-  result?: { outcome: ReviewOutcome; elapsedMs: number };
+  result?: { outcome: ReviewOutcome; elapsedMs: number; reason?: string };
 }
 
 async function progress(path?: string): Promise<Progress> {
@@ -75,10 +75,10 @@ export class ReviewActivity {
       trackProgress: (path) => { record.progressFile = path; },
       trackContainer: (name) => { record.containers.add(name); return () => { record.containers.delete(name); }; },
       beginPublication: () => { abort.signal.throwIfAborted(); record.publishing = true; },
-      finish: (outcome) => {
+      finish: (outcome, reason) => {
         if (record.result) return;
         const elapsedMs = performance.now() - record.start;
-        record.result = { outcome, elapsedMs };
+        record.result = { outcome, elapsedMs, ...(reason ? { reason } : {}) };
         this.totals[outcome]++;
         this.durationMs += elapsedMs;
         this.records.delete(id);
@@ -108,12 +108,13 @@ export class ReviewActivity {
         id: record.id,
         ...record.review,
         status: record.result?.outcome ?? (record.abort.signal.aborted ? "cancelling" : "running"),
+        ...(record.result?.reason ? { reason: record.result.reason } : {}),
         startedAt: record.startedAt,
         elapsedMs: Math.round(record.result?.elapsedMs ?? performance.now() - record.start),
         phases: current.phases,
         containers: [...record.containers, ...current.containers],
         canCancel: this.canCancel(record),
-        canRetry: Boolean(record.result && record.retry && !this.prBusy(record.review)),
+        canRetry: Boolean(record.result && record.result.outcome !== "skipped" && record.retry && !this.prBusy(record.review)),
       };
     }));
   }
@@ -131,7 +132,7 @@ export class ReviewActivity {
     if (!record) return "missing";
     const key = prKey(record.review);
     if (!record.result || this.prBusy(record.review)) return "conflict";
-    if (!record.retry) return "unavailable";
+    if (!record.retry || record.result.outcome === "skipped") return "unavailable";
     this.retrying.add(key);
     try {
       if (await record.retry()) return "accepted";

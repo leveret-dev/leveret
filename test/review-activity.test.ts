@@ -37,6 +37,17 @@ describe("operator review activity", () => {
     expect(retry).toHaveBeenCalledTimes(1);
   });
 
+  it("lists a skipped review with its reason and offers no retry for it", async () => {
+    const activity = new ReviewActivity();
+    const retry = vi.fn(async () => true);
+    const run = activity.start(pr, retry);
+    run.finish("skipped", "automatic reviews are off in .leveret.yml");
+    const [listed] = await activity.list();
+    expect(listed).toMatchObject({ status: "skipped", reason: "automatic reviews are off in .leveret.yml", canRetry: false });
+    expect(await activity.retry(run.id)).toBe("unavailable");
+    expect(retry).not.toHaveBeenCalled();
+  });
+
   it("disables a retry if the original PR access can no longer be used", async () => {
     const activity = new ReviewActivity();
     const retry = vi.fn(async () => false);
