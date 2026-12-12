@@ -27,6 +27,8 @@ export const discussionSchema = z.object({
     /** Texts and threads past a limit, or whose author's access GitHub did not answer. */
     left_out: z.number().int().nonnegative(),
   }).strict()),
+  /** People whose write access GitHub did not tell: their text is in `left_out`. */
+  unanswered: z.number().int().nonnegative(),
   /** Pull requests and issues of this repository whose text could not be read. */
   not_read: z.array(z.number().int()),
 }).strict();

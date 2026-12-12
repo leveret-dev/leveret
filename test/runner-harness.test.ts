@@ -1658,7 +1658,7 @@ describe("runReview with a scripted harness", () => {
     writeFileSync(discussionFile, JSON.stringify({
       description_by_writer: true,
       sources: [{ number: 4, kind: "pull request", this_pull_request: false, comments: said("rejected: the bound is checked upstream"), threads: [], left_out: 2 }],
-      not_read: [6],
+      unanswered: 0, not_read: [6],
     }));
     const workItem = await writeWorkItem(dirname(priorFile), createPullRequestWorkItem({ event: "pull_request", repository: "o/r", number: 7, action: "opened", title: "Totals", body: "Fixes #5 as in #4", authorLogin: "owner", baseRef: "main", baseSha: base, headSha: execFileSync("git", ["-C", repo, "rev-parse", "HEAD"], { encoding: "utf8" }).trim() }));
     let verifyPrompt = "";

@@ -4,8 +4,8 @@ import { REVIEW_COMMAND } from "./webhook.js";
 
 /** Every truth and gate session carries the decisions: at most what the description itself may take (`work-item.ts`). */
 export const DECISIONS_MAX_BYTES = 64 * 1024;
-/** Each number costs a request and the description's author chooses them; the rest is listed as not read. */
-const MAX_NAMED = 20;
+/** Each number costs a request, which GitHub's throttling starts one a second for the whole server, and the description's author chooses them; the rest is listed as not read. */
+const MAX_NAMED = 10;
 /** Each person costs a request, and anybody may comment. */
 const MAX_PEOPLE = 50;
 const MAX_ABOUT = 400;
@@ -15,8 +15,8 @@ const DEADLINE_MS = 60_000;
 type Source = Discussion["sources"][number];
 interface Text { author: { __typename: string; login: string } | null; body: string; createdAt: string; lastEditedAt: string | null }
 /** The newest entries of a connection, and how many it has. */
-interface Newest<T> { totalCount: number; nodes: T[] }
-interface Thread { id: string; path: string; line: number | null; originalLine: number | null; opening: { nodes: Text[] }; comments: Newest<Text> }
+interface Newest<T> { totalCount: number; nodes: (T | null)[] }
+interface Thread { id: string; path: string; line: number | null; originalLine: number | null; opening: { nodes: (Text | null)[] }; comments: Newest<Text> }
 interface Item extends Text {
   __typename: "Issue" | "PullRequest";
   repository: { nameWithOwner: string };
@@ -133,7 +133,8 @@ export async function readDiscussion(
 
   const usable = (text: Text) => text.author?.__typename !== "Bot" && text.author?.login && text.body.trim() && !REVIEW_COMMAND.test(text.body.trim())
     && text.createdAt < before && (text.lastEditedAt ?? "") < before;
-  const unread = (connection: Newest<unknown> | undefined) => (connection ? connection.totalCount - connection.nodes.length : 0);
+  const nodes = <T>(connection: { nodes: (T | null)[] } | undefined): T[] => (connection?.nodes ?? []).filter((node) => node !== null);
+  const unread = (connection: Newest<unknown> | undefined) => (connection ? connection.totalCount - nodes(connection).length : 0);
   const found = read.flatMap((result, index) => {
     const item = result.status === "fulfilled" ? result.value : undefined;
     if (!item) return [];
@@ -144,15 +145,17 @@ export async function readDiscussion(
       own,
       item,
       // the brief has this pull request's own description
-      texts: [...(own ? [] : [item]), ...comments.nodes, ...reviews?.nodes ?? []].filter(usable),
-      threads: (reviewThreads?.nodes ?? []).map((thread) => ({ ...thread, texts: thread.comments.nodes.filter(usable) })),
-      left_out: unread(comments) + unread(reviews) + unread(reviewThreads) + (reviewThreads?.nodes ?? []).reduce((sum, thread) => sum + unread(thread.comments), 0),
+      texts: [...(own ? [] : [item]), ...nodes(comments), ...nodes(reviews)].filter(usable),
+      threads: nodes(reviewThreads).map((thread) => ({ ...thread, texts: nodes(thread.comments).filter(usable) })),
+      left_out: unread(comments) + unread(reviews) + unread(reviewThreads) + nodes(reviewThreads).reduce((sum, thread) => sum + unread(thread.comments), 0),
     }];
   });
 
+  const newestFirst = (texts: Text[]) => [...texts].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  // findings are decided in threads: an outsider's comments do not use up the lookups of who answers there
   const people = [...new Set([
     ...(description.author ? [description.author] : []),
-    ...found.flatMap(({ texts, threads }) => [...texts, ...threads.flatMap((thread) => thread.texts)].map((text) => text.author!.login)),
+    ...found.flatMap(({ texts, threads }) => [...newestFirst(threads.flatMap((thread) => thread.texts)), ...newestFirst(texts)].map((text) => text.author!.login)),
   ])].slice(0, MAX_PEOPLE);
   // a person without an answer is neither trusted nor taken for an outsider
   const writes = new Map((await Promise.all(people.map((login) =>
@@ -172,7 +175,7 @@ export async function readDiscussion(
       comments: written(texts),
       threads: threads.flatMap(({ id, path, line, originalLine, opening, texts: said }) => {
         const replies = written(said);
-        const finding = opening.nodes[0];
+        const finding = nodes(opening)[0];
         return replies.length ? [{ threadId: id, path, line: line ?? originalLine, ...(finding?.author?.__typename === "Bot" ? { about: finding.body.slice(0, MAX_ABOUT) } : {}), replies }] : [];
       }),
       left_out,
@@ -182,6 +185,7 @@ export async function readDiscussion(
     description_by_writer: writes.get(description.author) ?? false,
     // findings are triaged on pull requests: an issue's discussion takes what room they leave
     sources: boundDecisions([...sources.filter(({ kind }) => kind === "pull request"), ...sources.filter(({ kind }) => kind === "issue")]),
+    unanswered: people.length - writes.size,
     not_read: [...numbers.filter((_, index) => read[index]!.status === "rejected"), ...named.slice(MAX_NAMED)],
   };
 }

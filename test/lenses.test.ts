@@ -345,8 +345,10 @@ describe("probe and combine", () => {
     const reachable = { group: "G1", verdict: "demonstrated", evidence: "e", introduced: "change", kind: "defect", origin: "o", fault: "none" };
     const parse = (row: object) => () => parseGate({ rows: [row] }, ["G1"]);
     expect(parse({ ...reachable, impact: "High", setup: "unlisted" })).not.toThrow();
-    expect(parse({ ...reachable, impact: "Medium", setup: "unlisted" })).toThrow("unless you demonstrate a High impact");
-    expect(parse({ ...reachable, verdict: "undemonstrated", fault: undefined, setup: "unlisted" })).toThrow("unless you demonstrate a High impact");
+    expect(parse({ ...reachable, impact: "Medium", setup: "unlisted" })).toThrow("unless its Impact is High");
+    expect(parse({ ...reachable, verdict: "undemonstrated", fault: undefined, impact: undefined, setup: "unlisted" })).toThrow("unless its Impact is High");
+    // a High one nobody could demonstrate still has a row to go in
+    expect(parse({ ...reachable, verdict: "undemonstrated", fault: undefined, impact: "High", setup: "unlisted" })).not.toThrow();
     expect(parse({ ...reachable, impact: "Medium", setup: "docs/install.md:12" })).not.toThrow();
     expect(parse({ ...reachable, impact: "Medium", setup: "the docs" })).toThrow("file:line");
     expect(parse({ ...reachable, impact: "Medium", setup: "default", ground: "use" })).toThrow("ground is for an unreachable group");
@@ -357,7 +359,7 @@ describe("probe and combine", () => {
     expect(parse({ ...withheld, ground: "use", setup: "unlisted" })).toThrow("setup is for a reachable group");
     expect(parse({ ...withheld, ground: "configuration", impact: "Medium" })).not.toThrow();
     expect(parse({ ...withheld, ground: "configuration" })).toThrow("unreachable rows need impact");
-    expect(parse({ ...withheld, ground: "configuration", impact: "High" })).toThrow("demonstrate the group");
+    expect(parse({ ...withheld, ground: "configuration", impact: "High" })).toThrow("the group is reachable");
   });
 
   describe("an earlier decision on a cause (#232)", () => {
@@ -997,7 +999,7 @@ describe("re-review of a later push", () => {
   const previous: PreviousFinding[] = [
     { id: "P1", threadId: "T1", state: "open", path: "src/a.ts", line: 3, originalLine: 3, finding: "**[major]** off by one", lenses: ["local-logic"], replies: [{ author: "author", body: "will fix" }] },
     { id: "P2", threadId: "T2", state: "fixed", path: "src/a.ts", line: 9, originalLine: 9, finding: "**[nit]** dead code", lenses: ["cleanup"], replies: [] },
-    { id: "P3", threadId: "T3", state: "rejected", path: "src/b.ts", line: 4, originalLine: 4, finding: "**[major]** injection", lenses: ["security"], replies: [{ author: "author", body: "the input is trusted" }] },
+    { id: "P3", threadId: "T3", state: "rejected", path: "src/b.ts", line: 4, originalLine: 4, finding: "**[major]** injection", lenses: ["security"], replies: [{ author: "author", body: "the input is trusted" }, { author: "second", body: "a reply the decisions lack" }] },
   ];
 
   it("reads the host's list, numbering it and keeping only known lenses", () => {
@@ -1074,7 +1076,7 @@ describe("re-review of a later push", () => {
       prior: "",
       selectionFacts: facts,
       previous,
-      ...(carried ? { decisions: { description_by_writer: true, not_read: [], sources: [{ number: 7, kind: "pull request", this_pull_request: true, comments: [], left_out: 0, threads: [{ threadId: "T3", path: "src/b.ts", line: 4, replies: [{ author: "author", at: "", body: "the input is trusted" }] }] }] } } : {}),
+      ...(carried ? { decisions: { description_by_writer: true, unanswered: 0, not_read: [], sources: [{ number: 7, kind: "pull request", this_pull_request: true, comments: [], left_out: 0, threads: [{ threadId: "T3", path: "src/b.ts", line: 4, replies: [{ author: "author", at: "", body: "the input is trusted" }] }] }] } } : {}),
     });
     // the open finding's lens runs; the fixed and rejected ones' do not
     expect(result.runs.map((run) => run.lens)).toEqual(["claims-vs-code", "local-logic", "project-rules"]);
@@ -1087,6 +1089,7 @@ describe("re-review of a later push", () => {
     // the probe gets the replies: an author's earlier rejection constrains the cause it rejected
     expect(prompts.get("probe-C1-C2")!.split("the input is trusted")).toHaveLength(2);
     expect(prompts.get("probe-C1-C2")).toContain("will fix");
+    expect(prompts.get("probe-C1-C2")).toContain("a reply the decisions lack");
     expect(probedPhases).toEqual(["probe-C1-C2"]);
     // the repeat of the open finding is not published again; the reopened one is, as such
     expect(result.findings.report.map((item) => item.title)).toEqual(["Reopened: injection"]);

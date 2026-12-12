@@ -481,14 +481,14 @@ const gateRowSchema = z.object({
     // it is withheld, so where it came from decides nothing
     need("ground");
     if (row.ground === "configuration") need("impact");
-    if (row.ground === "configuration" && row.impact === "High") issue("impact", "a configuration nobody offers withholds no High impact: demonstrate the group, with `setup: unlisted`");
+    if (row.ground === "configuration" && row.impact === "High") issue("impact", "a configuration nobody offers withholds no High impact: the group is reachable, with `setup: unlisted`");
     if (row.setup) issue("setup", "setup is for a reachable group; an unreachable one names its ground");
     return;
   }
   need("introduced", "kind", "origin", "setup");
   if (row.ground) issue("ground", "ground is for an unreachable group");
   if (row.verdict === "demonstrated") need("impact", "fault");
-  if (row.setup === "unlisted" && (row.verdict !== "demonstrated" || row.impact !== "High")) issue("setup", "a group that needs an unlisted configuration is unreachable, with `ground: configuration`, unless you demonstrate a High impact");
+  if (row.setup === "unlisted" && row.impact !== "High") issue("setup", "a group that needs an unlisted configuration is unreachable, with `ground: configuration`, unless its Impact is High");
 });
 export const gateSchema = z.object({ rows: z.array(gateRowSchema) }).strict();
 export type GateRow = z.infer<typeof gateRowSchema>;

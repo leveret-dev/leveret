@@ -500,6 +500,7 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
       if (discussion) {
         await writeFile(join(runnerWork, "discussion.json"), JSON.stringify(discussion));
         if (discussion.not_read.length) log.warn("pull requests or issues of the discussion could not be read", { numbers: discussion.not_read });
+        if (discussion.unanswered) log.warn("GitHub did not say whether some people have write access; their text is left out of the decisions", { people: discussion.unanswered });
         // what was selected, without its text
         await audit?.record("repository", "discussion", {
           ...discussion,

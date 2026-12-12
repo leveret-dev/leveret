@@ -431,7 +431,7 @@ The pieces, top to bottom:
   Threads stay open; one whose latest comment is the verification counts as resolved.
 - **Decisions.** For the truth probe and the gate, the App also reads what people with write
   access wrote on the pull request and on the pull requests and issues its description names
-  in the same repository (at most twenty): conversation comments, review texts, replies in
+  in the same repository (at most ten): conversation comments, review texts, replies in
   review threads, and the named ones' own descriptions. GitHub says who has write access, for
   at most fifty people a review, this pull request's first; a bot's text never counts. The
   newest 100 of each kind are read, and up to 64 KiB kept: this pull request takes at most half

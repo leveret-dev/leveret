@@ -31,7 +31,7 @@ A scenario is `unreachable` on one of four grounds. Give it as `ground`, and cit
   the program's own files, an unsupported layout or downgrade. What the description, the documentation or the
   interface meant for users (its settings, commands and options) offers is a use.
 - `configuration`: it needs a value or a combination of settings that the project neither ships, documents nor offers
-  in that interface. Give the Impact it would have. When that is High, the group is not `unreachable`: demonstrate it.
+  in that interface. Give the Impact it would have. When that is High, the group is reachable: go on to section 2.
 - `privilege`: it is an attack whose actor already holds the privilege it would gain or misuse, such as root
   replacing a file only root can write. Name who can take each step: one that someone with less privilege can take
   keeps it reachable.
@@ -114,7 +114,7 @@ needs. These decide only where the review places the group; they never withhold 
 One row per group of your slice: its `group` ID, the verdict and the evidence, and with
 
 - `unreachable`: `ground`, and Impact for `configuration`. The evidence is what rules the scenario out.
-- `undemonstrated`: `introduced`, `origin`, `kind` and `setup`. The evidence is the path that ends without a result.
+- `undemonstrated`: `introduced`, `origin`, `kind` and `setup`, and the Impact it would have when `setup` is `unlisted`. The evidence is the path that ends without a result.
 - `demonstrated`: those four, Impact and `fault`. The evidence is the witness scenario and the consequence it
   demonstrates, written for the pull request's author.
 

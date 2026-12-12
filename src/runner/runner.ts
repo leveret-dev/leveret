@@ -1492,9 +1492,9 @@ export async function runLenses(options: LensOptions): Promise<LensResult> {
   const probePhases = work.map((slice) => `probe-C${causes.indexOf(slice[0]!) + 1}-C${causes.indexOf(slice.at(-1)!) + 1}`);
   progress?.stage("truth", work.length ? { state: "running" } : { state: "skipped", note: "no candidates" });
   const decisionText = options.decisions ? [decisionsText(options.decisions)] : [];
-  // the replies of a thread among the decisions are there already
-  const carried = new Set(options.decisions?.sources.flatMap((source) => source.threads.map((thread) => thread.threadId)));
-  const earlier = previous.map((item) => (carried.has(item.threadId) ? { ...item, replies: undefined } : item));
+  // a reply among the decisions is there already
+  const carried = new Set(options.decisions?.sources.flatMap((source) => source.threads.flatMap((thread) => thread.replies.map(({ author, body }) => JSON.stringify([thread.threadId, author, body])))));
+  const earlier = previous.map((item) => ({ ...item, replies: item.replies.filter(({ author, body }) => !carried.has(JSON.stringify([item.threadId, author, body]))) }));
   const openThreads = new Set(options.prior ? (JSON.parse(options.prior) as Array<{ threadId: string }>).map((thread) => thread.threadId) : []);
   const probed = await runScheduled(work, options.scheduler, async (slice, index, signal) => {
     const { candidates: entries, text } = truthSlice(slice);
