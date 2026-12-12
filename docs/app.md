@@ -342,7 +342,10 @@ The pieces, top to bottom:
   defect, a test gap or a documentation finding. Each cause is published once,
   with every location and lens, ranked by impact and then reach. The coverage line of
   each stage counts the causes it withheld. A session OpenAI's cybersecurity filter blocks
-  ("This content was flagged for possible cybersecurity risk") moves to a pool member on
+  ("This content was flagged for possible cybersecurity risk") is, for a lens other than
+  `security` with no previous finding to judge, resumed once where its harness can, and told to
+  skip what tripped the filter and list the files it did not fully examine; the lens's coverage
+  line says so, and without that list none of the files counts as examined by it. Any other session, and one blocked again, moves to a pool member on
   another provider when one is available; otherwise it is retried once on the same provider,
   since the filter is not deterministic. When that other member then fails to start or hits a
   limit, the phase fails with that error: it does not return to the provider it left. A session
@@ -558,7 +561,7 @@ accounts:                        # where each secret lives, never the secret its
   account, or the host's login for its harness) out for 15 minutes, for every member and phase
   on it, and the session moves on. A model without capacity is out alone, at every effort: the
   other models on its account stay in. `failover` returns to an earlier member once its time is
-  up. A session the provider's cybersecurity filter blocks also moves on, to a member on
+  up. A session the provider's cybersecurity filter blocks, and that is not resumed, also moves on, to a member on
   another harness, but takes no member out. A member that fails to start (its account's secret missing, its container or harness
   not starting) is out for 15 minutes too, but only that member (other models on its account
   stay in), and for this review only. A phase goes back to a member a limit moved it off once that
