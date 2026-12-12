@@ -42,6 +42,8 @@ export class ScriptedHarness implements Harness {
           requestInit: { headers: { authorization: `Bearer ${options.mcp.env.LEVERET_MCP_TOKEN}` } },
         }));
         let error: string | undefined;
+        /** The session a failed turn can be resumed as, from the script's error. */
+        let session: string | undefined;
         try {
           await script({
             prompt,
@@ -66,12 +68,13 @@ export class ScriptedHarness implements Harness {
           });
         } catch (failure) {
           error = String(failure);
+          session = (failure as { session?: string }).session;
         } finally {
           await client.close();
         }
         yield* events;
         const status = signal.aborted ? "interrupted" : error ? "failed" : "completed";
-        yield { type: "terminal", status, usage, ...(error ? { error } : {}), ...(isFilterError(error) ? { filterBlocked: true } : {}), ...(limitOf(error) ? { rateLimited: limitOf(error) } : {}) };
+        yield { type: "terminal", status, usage, ...(error ? { error } : {}), ...(isFilterError(error) ? { filterBlocked: true } : {}), ...(limitOf(error) ? { rateLimited: limitOf(error) } : {}), ...(session ? { session } : {}) };
       },
       async close() {},
     };

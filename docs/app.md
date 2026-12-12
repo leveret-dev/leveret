@@ -343,9 +343,9 @@ The pieces, top to bottom:
   defect, a test gap or a documentation finding. Each cause is published once,
   with every location and lens, ranked by impact and then reach. The coverage line of
   each stage counts the causes it withheld. A session OpenAI's cybersecurity filter blocks
-  ("This content was flagged for possible cybersecurity risk") is resumed once, where its harness
-  can, and told to skip what tripped the filter and name it as not checked; the security lens is
-  not, since that would skip its work. A session blocked again moves to a pool member on
+  ("This content was flagged for possible cybersecurity risk") is, for a lens other than
+  `security`, resumed once where its harness can, and told to skip what tripped the filter and
+  name it as not checked; the lens's coverage line says so. Any other session, and one blocked again, moves to a pool member on
   another provider when one is available; otherwise it is retried once on the same provider,
   since the filter is not deterministic. When that other member then fails to start or hits a
   limit, the phase fails with that error: it does not return to the provider it left. A session

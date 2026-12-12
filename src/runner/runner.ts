@@ -872,6 +872,11 @@ export interface RunPhaseOptions {
   signal?: AbortSignal;
   /** The caller has a fallback that costs little: the phase fails at once when a limit leaves it no member. */
   optional?: boolean;
+  /**
+   * Set by a phase that may resume a session the filter blocked, told to skip what tripped it; `used` says whether its
+   * last session was one. Only for a phase whose submission can leave something out.
+   */
+  filterResume?: { used: boolean };
   submitGraceMs?: number;
   terminalGraceMs?: number;
   /** Told of each session's inputs as it starts, and again with its submission once accepted (`OperatorProgress.session`). */
@@ -975,9 +980,8 @@ export async function runPhase(options: RunPhaseOptions): Promise<unknown> {
   let limited: { index: number; wait: boolean; long: boolean } | undefined;
   /** The session a limit stopped on each member, which the next attempt there resumes, where its harness can. */
   const sessions = new Map<number, string>();
-  /** The member whose session the filter stopped, for the next attempt to resume: once a phase, before any other retry. */
-  let flagged: number | undefined;
-  let filterResumed = false;
+  /** The member whose session the filter stopped and the block itself: the next attempt resumes it, once a phase, before any other retry. */
+  let flagged: { index: number; error: BlockedError; resumed: boolean } | undefined;
   /** How long the phase has waited on limits, and its next wait. */
   let waited = 0;
   let nextWait = BACKOFF_MS.first;
@@ -1027,9 +1031,9 @@ export async function runPhase(options: RunPhaseOptions): Promise<unknown> {
       const again = await take({ strategy: "failover", routes: [pool.pool.routes[index]!] }, () => new Set(), context);
       return again && { index, end: again.end };
     };
-    const afterFilter = flagged !== undefined;
-    let taken = flagged === undefined ? await take(pool.pool, tried, context) : await only(flagged);
-    flagged = undefined;
+    const afterFilter = flagged !== undefined && !flagged.resumed;
+    let taken = afterFilter ? await only(flagged!.index) : await take(pool.pool, tried, context);
+    if (afterFilter) flagged!.resumed = true;
     if (!taken && limited) {
       const { index, wait, long } = limited;
       if (wait) {
@@ -1081,7 +1085,9 @@ export async function runPhase(options: RunPhaseOptions): Promise<unknown> {
     const model = modelLabel(route.model, runtime.cli);
     // The turn prompt: the phase's instructions, then its input, after the standing instructions when work/ has no file for them.
     // A resumed session has both in its transcript.
-    const prompt = resume ? (afterFilter ? FILTER_RESUME_PROMPT : RESUME_PROMPT) : runtime.run.turnPrompt(`${options.instructions}\n${options.prompt}`);
+    const afterBlock = resume !== undefined && flagged?.index === index;
+    if (options.filterResume) options.filterResume.used = afterBlock;
+    const prompt = resume ? (afterBlock ? FILTER_RESUME_PROMPT : RESUME_PROMPT) : runtime.run.turnPrompt(`${options.instructions}\n${options.prompt}`);
     const promptSha = sha256(prompt);
     const inputs: SessionRecord = {
       step: options.phase,
@@ -1283,12 +1289,14 @@ export async function runPhase(options: RunPhaseOptions): Promise<unknown> {
       } else if (terminal?.filterBlocked && !stopped) {
         reason = "filter_blocked";
         reported = new BlockedError(`phase ${options.phase} was blocked by the AI provider's ${FILTER}: ${terminal.error}`, FILTER);
+      } else if (!started && afterFilter && !stopped) {
+        // a session that would not resume is still the one the filter blocked: its member stays in
+        reason = "filter_blocked";
+        reported = flagged!.error;
       } else if (!started) reason = "start_failed";
       await options.audit?.record("lifecycle", "attempt_failed", { error: reported, assistant_text: assistantText, ...(limit ? { rate_limited: true } : {}), ...(terminal?.filterBlocked ? { filter_blocked: true } : {}) }, context);
-      // The security lens is a security review: its session is not told to skip that.
-      if (reason === "filter_blocked" && terminal?.session && !filterResumed && options.phase !== "lens-security") {
-        filterResumed = true;
-        flagged = index;
+      if (reason === "filter_blocked" && terminal?.session && options.filterResume && !flagged) {
+        flagged = { index, error: reported as BlockedError, resumed: false };
         sessions.set(index, terminal.session);
         attempts++;
         continue;
@@ -1303,7 +1311,7 @@ export async function runPhase(options: RunPhaseOptions): Promise<unknown> {
         if (limited?.index === index) limited = { ...limited, wait: false };
       }
       // One that would not resume does not cost the phase its retry.
-      if (resume && !started && !stopped && !limit) attempts++;
+      if (resume && !afterFilter && !started && !stopped && !limit) attempts++;
       // After a block, the phase's own retry is worth more than a limit it would not wait for.
       const canReturn = limited !== undefined && !leave.includes(limited.index)
         && (reason === "start_failed" || (reason === "filter_blocked" && !limited.long && !options.optional));
@@ -1409,6 +1417,8 @@ export interface LensRun extends StepRecord {
   status: "completed" | "failed" | "blocked";
   attempts: number;
   candidates?: number;
+  /** Its report comes from a session resumed after the filter blocked it, told to skip what tripped the filter. */
+  filter_resumed?: true;
   prewalk: StepRecord & { supplied: boolean };
 }
 
@@ -1588,6 +1598,7 @@ export async function runLenses(options: LensOptions): Promise<LensResult> {
     const prewalk = await scout(lens, signal);
     const lensTools = lens.name === ENGINE_LENS ? [...tools, ...options.engineTools] : tools;
     const attempts = { count: 0 };
+    const filterResume = { used: false };
     const startedAt = performance.now();
     const mine = previous.filter((item) => item.lenses.includes(lens.name));
     const lensSubmission = zodPhaseSubmission(lensReportSchema, (value) => parseLensReport(value, mine));
@@ -1601,6 +1612,8 @@ export async function runLenses(options: LensOptions): Promise<LensResult> {
         submission: lensSubmission,
         signal,
         attemptCounter: attempts,
+        // the security lens is a security review: it is not told to skip that
+        ...(lens.name === "security" ? {} : { filterResume }),
       }, key), blockedBy) as LensReport | undefined;
       status = report ? "completed" : "blocked";
       return report;
@@ -1617,6 +1630,7 @@ export async function runLenses(options: LensOptions): Promise<LensResult> {
         duration_ms: Math.max(0, performance.now() - startedAt),
         usage: total(phase),
         ...(report ? { candidates: report.candidates.length } : {}),
+        ...(report && filterResume.used ? { filter_resumed: true } : {}),
         prewalk: prewalk.record,
       };
       runs.push(run);
@@ -1857,7 +1871,8 @@ export async function runLenses(options: LensOptions): Promise<LensResult> {
       return {
         lens: name,
         outcome: `${run.candidates} candidates in ${seconds(run.duration_ms)}; ${on(run.route)}; web ${run.web.web}; ${tokens(run.usage)} tokens`
-          + `; pre-walk list ${prewalk.supplied ? "supplied" : "not supplied"} by ${on(prewalk.route)} in ${seconds(prewalk.duration_ms)}, ${tokens(prewalk.usage)} tokens`,
+          + `; pre-walk list ${prewalk.supplied ? "supplied" : "not supplied"} by ${on(prewalk.route)} in ${seconds(prewalk.duration_ms)}, ${tokens(prewalk.usage)} tokens`
+          + (run.filter_resumed ? `; resumed after the AI provider's ${FILTER} blocked it, so it can have skipped part of the change` : ""),
       };
     }),
     {
