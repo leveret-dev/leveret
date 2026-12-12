@@ -85,14 +85,14 @@ const RATE_LIMIT_RE = /(?:\b(?:rate[-_ ]?limit(?:ed|ing|[_ ]?(?:exceeded|error|h
 
 const CAPACITY_RE = /\b(?:at capacity|overloaded(?:_error)?|(?:http|status(?: code)?|error|code)"?\s*[:=]?\s*529)\b/i;
 const LONG_LIMIT_RE = /\b(?:quota[-_ ]?exceeded|insufficient[-_ ]?quota|exceeded (?:your |the )?(?:current )?quota|usage limit|hit your (?:\w+ )?limit)\b/i;
-/** Google words a limit per minute as an exceeded quota too. */
-const PER_MINUTE_RE = /\bper[-_ ]?minute\b|\bretry in [\d.]+ ?s/i;
+/** Google words a limit per minute as an exceeded quota too, and can add a short retry hint to a limit per day. */
+const PER_MINUTE_RE = /^(?![^]*per[-_ ]?day)[^]*(?:per[-_ ]?minute|\bretry in [\dm. ]+s)/i;
 
 /** The limit a provider's error message reports, if it reports one; capacity wins when it names both kinds. */
 export function limitOf(error?: string): Limit | undefined {
   if (!error) return undefined;
   if (CAPACITY_RE.test(error)) return "capacity";
-  if (LONG_LIMIT_RE.test(error) && !PER_MINUTE_RE.test(error)) return "long";
+  if (LONG_LIMIT_RE.test(error)) return PER_MINUTE_RE.test(error) ? "short" : "long";
   return RATE_LIMIT_RE.test(error) ? "short" : undefined;
 }
 

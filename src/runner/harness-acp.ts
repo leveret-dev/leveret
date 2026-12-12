@@ -205,9 +205,10 @@ export class AcpHarness implements Harness {
 
     const flushText = (current: Turn) => {
       if (!current.text) return;
-      current.error ??= flavor.turnError?.(current.text);
+      const error = flavor.turnError?.(current.text);
+      current.error ??= error;
       // the terminal event carries the agent's own error: it is no answer of the model
-      if (current.error === undefined) current.push({ type: "message", text: current.text });
+      if (error === undefined) current.push({ type: "message", text: current.text });
       current.text = "";
     };
 

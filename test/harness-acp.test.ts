@@ -176,6 +176,16 @@ handlers["session/set_config_option"] = (m) => reply(m.id, { configOptions: m.pa
     await session.close();
   });
 
+  it("keeps what the model says after an executor error", async () => {
+    const chunk = (text: string) => `notify({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: ${JSON.stringify(text)} } });`;
+    const fake = fakeAgent(`handlers["session/prompt"] = (m) => { ${chunk("\n⚠ agent executor error: Error 400.\n")} notify({ sessionUpdate: "tool_call", toolCallId: "t1", title: "read", status: "in_progress" }); ${chunk("The answer.")} reply(m.id, { stopReason: "end_turn" }); };`);
+    const session = await new AntigravityHarness(fake.command).open(open);
+    const events = await collect(session.runTurn("x", never));
+    await session.close();
+    expect(events.filter(({ type }) => type === "message")).toEqual([{ type: "message", text: "The answer." }]);
+    expect(events.at(-1)).toMatchObject({ status: "failed", error: "Error 400." });
+  });
+
   it("reports each message and thought chunk as activity", async () => {
     const chunk = (kind: string) => `notify({ sessionUpdate: "${kind}", content: { type: "text", text: "a" } });`;
     const fake = fakeAgent(`handlers["session/prompt"] = (m) => { ${chunk("agent_thought_chunk")} ${chunk("agent_message_chunk")} ${chunk("agent_message_chunk")} reply(m.id, { stopReason: "end_turn" }); };`);

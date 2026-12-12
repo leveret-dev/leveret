@@ -317,7 +317,7 @@ export class PoolSelector {
 
   /**
    * A limit stopped a session on `member` whose model last answered at `since`: the model is stalled from then, or from
-   * another session's later progress on it.
+   * a later progress on it, until progress ends the stall.
    */
   stall(member: PoolMember, since: number): void {
     const key = modelKey(member);
