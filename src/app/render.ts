@@ -43,7 +43,7 @@ export interface VerifyOutput {
     lenses: { lens: string; outcome: string }[];
     files: { file: string; verdict: string; note?: string }[];
   };
-  /** What the provider kept from being checked, and `by` what of it (its cybersecurity filter, its rate limit); unset when it blocked nothing that matters. */
+  /** What the provider kept from being checked, and `by` what of it (its cybersecurity filter, its limits); unset when it blocked nothing that matters. */
   not_checked?: { lenses: string[]; findings: number; leads: number; threads: number; by: string };
   run_configuration?: {
     capabilities?: {

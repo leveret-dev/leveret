@@ -12,11 +12,11 @@ import { auditConfig, createAuditRun } from "../src/audit.js";
 import { SPECIALIZED_LEG_DEFINITIONS } from "../src/runner/discovery-legs.js";
 import { LENS_NAMES, LENS_SET } from "../src/runner/lenses.js";
 import { onePool, type Account, type LoadedRouting, type RoutedPhase, type RoutePool } from "../src/runner/experiment.js";
-import { accountVariables, LIMIT_COOLDOWN_MS, memberId, PoolSelector, reviewPools, type PoolData } from "../src/runner/pools.js";
-import { BACKOFF_GIVE_UP_MS, HarnessPool, loginFile, main, RESUME_PROMPT, runPhase, SUBMISSION_REMINDER, type HarnessId, runReview, sessionUsage, usageSummary, type HarnessRuntime, type PhaseUsage, type RunPhaseOptions, type ToolMetric } from "../src/runner/runner.js";
+import { accountVariables, LIMIT_COOLDOWN_MS, memberId, poolKey, PoolSelector, processEntry, reviewPools, type PoolData } from "../src/runner/pools.js";
+import { BACKOFF_GIVE_UP_MS, HarnessPool, loginFile, main, RESUME_PROMPT, runPhase, SILENT_MS, SUBMISSION_REMINDER, type HarnessId, runReview, sessionUsage, usageSummary, type HarnessRuntime, type PhaseUsage, type RunPhaseOptions, type ToolMetric } from "../src/runner/runner.js";
 import { postsInline } from "../src/app/render.js";
 import { EGRESS_PROXY_ENV, type Container, type startContainer } from "../src/runner/container.js";
-import { FilterBlockedError, localLauncher, RateLimitedError, type Harness, type ProcessLauncher, type Usage } from "../src/runner/harness.js";
+import { BlockedError, localLauncher, type Harness, type ProcessLauncher, type Usage } from "../src/runner/harness.js";
 import { operatorPhase } from "../src/runner/operator-progress.js";
 import { grokConfig } from "../src/runner/harness-grok.js";
 import type { LeveretTool } from "../src/runner/tools.js";
@@ -392,14 +392,14 @@ describe("runPhase through a harness", () => {
 
     it("fails with the last attempt's own error when that one was not blocked", async () => {
       const { result } = await phase([codex], (attempt) => attempt === 1 || new Error("login expired"));
-      expect(result).not.toBeInstanceOf(FilterBlockedError);
+      expect(result).not.toBeInstanceOf(BlockedError);
       expect(String(result)).toContain("login expired");
     });
 
     it("retries once on the same provider when there is no other, then fails as blocked", async () => {
       expect(await phase([codex], (attempt) => attempt === 1)).toMatchObject({ result: { ids: ["R1", "R2"] }, models: ["gpt-test", "gpt-test"] });
       const { result, models } = await phase([codex], () => true);
-      expect(result).toBeInstanceOf(FilterBlockedError);
+      expect(result).toBeInstanceOf(BlockedError);
       expect(models).toHaveLength(2);
     });
   });
@@ -560,7 +560,7 @@ describe("runPhase through a harness", () => {
     const third = selector.take(pool)!;
     second.end();
     expect(peek(selector, pool)).toBe(1);
-    selector.limit(pool.routes[1]!, "rate_limited");
+    selector.limit(pool.routes[1]!, "account");
     expect(peek(selector, pool)).toBe(0);
     third.end();
     expect(readPoolState(state).inFlight).toEqual({});
@@ -640,23 +640,25 @@ for (let i = 0; i < 200; i++) selector.take({ strategy: "round-robin", routes: [
   it("drops the in-flight sessions of a process that is gone", () => {
     const pool: RoutePool = { strategy: "load-balance", routes: [{ ...CLAUDE_ROUTE, account: "a" }, { ...CLAUDE_ROUTE, account: "b" }] };
     const gone = execFileSync(process.execPath, ["-e", "process.stdout.write(String(process.pid))"], { encoding: "utf8" });
-    const state = poolState({ inFlight: { [memberId(pool.routes[0]!)]: [Number(gone)] } });
+    const state = poolState({ inFlight: { [memberId(pool.routes[0]!)]: [gone] } });
     expect(peek(new PoolSelector(state), pool)).toBe(0);
     expect(readPoolState(state).inFlight).toEqual({});
     // and an older file's sessions, counted by credential, are dropped rather than misread
-    const old = poolState({ inFlight: { [JSON.stringify(["claude", "a"])]: [process.pid] } });
+    const old = poolState({ inFlight: { [JSON.stringify(["claude", "a"])]: [processEntry(process.ppid)!] } });
     expect(peek(new PoolSelector(old), pool)).toBe(0);
     expect(readPoolState(old).inFlight).toEqual({});
   });
 
   describe("when a rate limit stops a session and no other member is left", () => {
-    type Step = "limited" | "worked, then limited" | "submits" | "ends" | "does not start";
+    type Step = "limited" | "worked, then limited" | "wrote, then limited" | "failed a tool call, then limited" | "worked for 20 minutes, then limited"
+      | "gives no event" | "runs a tool for 20 minutes, then submits" | "submits" | "ends" | "does not start";
     /** A phase whose sessions take `steps` in turn, each `account:step`; its waits pass at once, in fake time. */
-    const phase = async (steps: Step[], { resumes = true, routes, ...overrides }: Partial<RunPhaseOptions> & { resumes?: boolean; routes?: RoutePool["routes"] } = {}) => {
+    const phase = async (steps: Step[], { resumes = true, routes, error = "Selected model is at capacity", resetsIn, selector = new PoolSelector(undefined, () => Date.now(), 1), at, ...overrides }: Partial<RunPhaseOptions> & {
+      resumes?: boolean; routes?: RoutePool["routes"]; error?: string | ((turn: number) => string); resetsIn?: number; selector?: PoolSelector; at?: number;
+    } = {}) => {
       const opened: Array<{ model?: string; resume?: string; prompt: string }> = [];
       const audited: Array<{ event: string; payload: Record<string, unknown> }> = [];
       const held: number[] = [];
-      const selector = new PoolSelector(undefined, Date.now, 1);
       const pool: RoutePool = { strategy: "failover", routes: routes ?? [CLAUDE_ROUTE] };
       const submitting = scripted(async (turn) => { await turn.call("leveret_submit_phase", { ids: ["R1", "R2"] }); });
       const harness: Harness = {
@@ -668,27 +670,46 @@ for (let i = 0; i < 200; i++) selector.take({ strategy: "round-robin", routes: [
             async *runTurn(prompt, signal) {
               opened.push({ model: openOpts.model, ...(openOpts.resume ? { resume: openOpts.resume } : {}), prompt });
               const usage = { input: 10, cachedInput: 0, output: 1 };
-              if (step === "submits") return yield* inner.runTurn(prompt, signal);
+              const session = resumes ? { session: `s${opened.length}` } : {};
+              if (step === "gives no event") {
+                await Promise.all([aborted(signal), vi.advanceTimersByTimeAsync(SILENT_MS)]);
+                return yield { type: "terminal", status: "interrupted", usage, ...session };
+              }
+              if (step === "runs a tool for 20 minutes, then submits") {
+                yield { type: "tool", name: "Bash", status: "started" };
+                await vi.advanceTimersByTimeAsync(2 * SILENT_MS);
+                yield { type: "tool", name: "Bash", status: "completed" };
+              }
+              if (step.endsWith("submits")) return yield* inner.runTurn(prompt, signal);
               if (step === "ends") return yield { type: "message", text: "done" }, yield { type: "terminal", status: "completed", usage };
               if (step === "does not start") return yield { type: "terminal", status: "failed", error: "no such session", usage };
               // the harness's own report of the limit is a message too, and no progress
               yield { type: "message", text: "API Error: 429" };
               if (step === "worked, then limited") yield { type: "tool", name: "Read", status: "completed" };
-              yield { type: "terminal", status: "failed", error: "Selected model is at capacity", rateLimited: true, usage, ...(resumes ? { session: `s${opened.length}` } : {}) };
+              if (step === "failed a tool call, then limited") yield { type: "tool", name: "Read", status: "failed" };
+              if (step === "wrote, then limited") yield { type: "message", text: "The bound is off by one." };
+              if (step === "worked for 20 minutes, then limited") {
+                yield { type: "tool", name: "Bash", status: "started" };
+                await vi.advanceTimersByTimeAsync(2 * SILENT_MS);
+                yield { type: "tool", name: "Bash", status: "completed" };
+              }
+              yield { type: "terminal", status: "failed", error: typeof error === "string" ? error : error(opened.length), rateLimited: true, usage, ...(resetsIn === undefined ? {} : { resetsAt: Date.now() + resetsIn }), ...session };
             },
             close: () => inner.close(),
           };
         },
       };
       const runtime = await scriptedRuntime(harness);
-      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"], ...(at === undefined ? {} : { now: at }) });
       const random = vi.spyOn(Math, "random").mockReturnValue(0);
       const audit = {
         record: async (_category: string, event: string, payload: Record<string, unknown>) => {
           audited.push({ event, payload });
           if (event !== "rate_limit_backoff") return;
           setImmediate(() => {
-            held.push(Object.keys((selector as unknown as { memory: PoolData }).memory.inFlight).length);
+            const free = selector.take(pool);
+            held.push(free === "full" ? 1 : 0);
+            if (typeof free === "object") free.end();
             void vi.advanceTimersByTimeAsync(payload.wait_ms as number);
           });
         },
@@ -699,7 +720,7 @@ for (let i = 0; i < 200; i++) selector.take({ strategy: "round-robin", routes: [
         const options = phaseOptions(runtime, { pool: { pool, selector, open: async () => ({ runtime, env: runtime.env }) }, audit, ...overrides });
         const result = await runPhase(options).catch((error: unknown) => error);
         const waits = audited.filter(({ event }) => event === "rate_limit_backoff").map(({ payload }) => payload.wait_ms as number);
-        return { result, opened, audited, waits, held, usage: options.usage };
+        return { result, opened, audited, waits, held, usage: options.usage, endedAt: Date.now() };
       } finally {
         random.mockRestore();
         vi.useRealTimers();
@@ -735,8 +756,8 @@ for (let i = 0; i < 200; i++) selector.take({ strategy: "round-robin", routes: [
       const full = [30_000, 60_000, 120_000, 240_000, 300_000, 300_000, 300_000, 300_000, 150_000];
       expect(waits).toEqual([30_000, 60_000, 120_000, ...full]);
       expect(full.reduce((sum, ms) => sum + ms, 0)).toBe(BACKOFF_GIVE_UP_MS);
-      expect(result).toBeInstanceOf(RateLimitedError);
-      expect(String(result)).toContain("phase review hit an API rate limit: Selected model is at capacity (no progress in 30 minutes of waiting)");
+      expect(result).toMatchObject({ by: "rate or capacity limits" });
+      expect(String(result)).toContain("phase review hit an API rate limit: Selected model is at capacity (gave up after 34 minutes of waiting)");
     });
 
     it("treats a limit on the last attempt the same, and keeps the phase's retry", async () => {
@@ -757,9 +778,109 @@ for (let i = 0; i < 200; i++) selector.take({ strategy: "round-robin", routes: [
       const back = await phase(["limited", "does not start", "submits"], { routes });
       expect(back.result).toEqual(done);
       expect(back.opened.map(({ model, resume }) => [model, resume])).toEqual([["opus", undefined], ["sonnet", undefined], ["opus", "s1"]]);
-      // two models on one account are out together
-      const shared = await phase(["limited", "submits"], { routes: [CLAUDE_ROUTE, { ...CLAUDE_ROUTE, model: "sonnet" }] });
-      expect(shared.opened.map(({ model, resume }) => [model, resume])).toEqual([["opus", undefined], ["opus", "s1"]]);
+    });
+
+    it("takes out one model for a lack of capacity, and every model of the account for a limit on the account", async () => {
+      const routes = [CLAUDE_ROUTE, { ...CLAUDE_ROUTE, model: "sonnet" }];
+      const models = async (error: string) => (await phase(["limited", "submits"], { routes, error })).opened.map(({ model, resume }) => [model, resume]);
+      for (const error of ["Selected model is at capacity", "Overloaded", "API Error: 529 overloaded_error", "503 The model is overloaded. Please try again later.", "429 Too Many Requests\nSelected model is at capacity"]) {
+        expect(await models(error), error).toEqual([["opus", undefined], ["sonnet", undefined]]);
+      }
+      for (const error of ["429 Too Many Requests", "You've hit your usage limit."]) expect(await models(error), error).toEqual([["opus", undefined], ["opus", "s1"]]);
+    });
+
+    it("goes back to a member a limit took out once its cooldown is over", async () => {
+      const routes = [{ ...CLAUDE_ROUTE, account: "a" }, { ...CLAUDE_ROUTE, model: "sonnet", account: "b" }];
+      const { result, opened, waits } = await phase(["limited", "worked for 20 minutes, then limited", "submits"], { routes, deadlineMs: 60 * 60_000 });
+      expect(result).toEqual(done);
+      expect(waits).toEqual([]);
+      expect(opened.map(({ model }) => model)).toEqual(["opus", "sonnet", "opus"]);
+      // a member that did not start stays out of the phase: once the other is limited, it waits for that one
+      const unstarted = await phase(["does not start", "worked for 20 minutes, then limited", "submits"], { routes, deadlineMs: 60 * 60_000 });
+      expect(unstarted.opened.map(({ model }) => model)).toEqual(["opus", "sonnet", "sonnet"]);
+    });
+
+    it("counts a message as progress, but neither a failed tool call nor the harness's own report of the limit", async () => {
+      expect((await phase(["limited", "limited", "wrote, then limited", "submits"])).waits).toEqual([30_000, 60_000, 30_000]);
+      expect((await phase(["limited", "limited", "failed a tool call, then limited", "submits"])).waits).toEqual([30_000, 60_000, 120_000]);
+    });
+
+    it("keeps one clock per model for the whole review: once it has run out, a later session tries once, until one makes progress", async () => {
+      const selector = new PoolSelector(undefined, () => Date.now(), 1);
+      const first = await phase(["limited"], { selector });
+      expect(first.waits).toHaveLength(9);
+      const later = await phase(["limited"], { selector, at: first.endedAt + 60_000 });
+      expect(later.result).toBeInstanceOf(BlockedError);
+      expect([later.opened.length, later.waits]).toEqual([1, []]);
+      const other = await phase(["limited", "submits"], { selector, at: later.endedAt, routes: [{ ...CLAUDE_ROUTE, model: "sonnet" }] });
+      expect(other.waits).toEqual([30_000]);
+      expect((await phase(["worked, then limited", "submits"], { selector, at: other.endedAt })).waits).toEqual([30_000]);
+    });
+
+    it("waits at most an hour in one phase, whatever progress its session makes between the waits", async () => {
+      const { result, waits } = await phase(Array.from({ length: 200 }, () => "worked, then limited" as const), { deadlineMs: 60 * 60_000 });
+      expect(result).toBeInstanceOf(BlockedError);
+      expect(waits.reduce((sum, ms) => sum + ms, 0)).toBe(60 * 60_000);
+    });
+
+    it("never waits in a phase its caller can do without", async () => {
+      const { result, opened } = await phase(["limited"], { optional: true });
+      expect(result).toBeInstanceOf(BlockedError);
+      expect(opened).toHaveLength(1);
+    });
+
+    it("gives up at once on a limit that outlasts the wait, and waits for a shorter one", async () => {
+      const usage = "You've hit your usage limit. Upgrade to Pro or";
+      for (const error of ["insufficient_quota", `${usage} try again in 3 days 4 hours 12 minutes.`, "Rate limit reached. Please try again in 2h3m", `${usage} try again at Dec 14th, 2026 3:05 PM.`, "You've hit your session limit · resets 3pm (UTC)"]) {
+        const { result, opened } = await phase(["limited"], { error });
+        expect(result, error).toBeInstanceOf(BlockedError);
+        expect(opened, error).toHaveLength(1);
+      }
+      expect((await phase(["limited"], { error: "429", resetsIn: 3 * 60 * 60_000 })).opened).toHaveLength(1);
+      expect((await phase(["limited", "submits"], { error: "You've hit your limit · resets 3pm (UTC)", resetsIn: 10 * 60_000 })).result).toEqual(done);
+      for (const error of ["Rate limit reached. Please try again in 1.898s", "Rate limit reached. Please try again in 6m0s", usage]) {
+        expect((await phase(["limited", "submits"], { error })).result, error).toEqual(done);
+      }
+      // a longer one on the last member does not stop the wait for a shorter one on another
+      const routes = [{ ...CLAUDE_ROUTE, account: "a" }, { ...CLAUDE_ROUTE, model: "sonnet", account: "b" }];
+      const { opened } = await phase(["limited", "limited", "submits"], { routes, error: (turn) => (turn === 1 ? "Overloaded" : "insufficient_quota") });
+      expect(opened.map(({ model, resume }) => [model, resume])).toEqual([["opus", undefined], ["sonnet", undefined], ["opus", "s1"]]);
+    });
+
+    it("stops a turn without an event for ten minutes as one without capacity, outside the deadline, unless a tool runs", async () => {
+      const deadlineMs = 25 * 60_000;
+      const silent = await phase(["gives no event", "gives no event", "submits"], { deadlineMs });
+      expect(silent.result).toEqual(done);
+      expect(silent.waits).toEqual([30_000, 60_000]);
+      expect(silent.opened.map(({ resume }) => resume)).toEqual([undefined, "s1", "s2"]);
+      expect(silent.audited.find(({ event }) => event === "attempt_failed")!.payload).toMatchObject({ rate_limited: true, error: new Error("phase review got no answer from its model in 10 minutes") });
+      const moved = await phase(["gives no event", "submits"], { deadlineMs, routes: [CLAUDE_ROUTE, { ...CLAUDE_ROUTE, model: "sonnet" }] });
+      expect(moved.opened.map(({ model }) => model)).toEqual(["opus", "sonnet"]);
+      const busy = await phase(["runs a tool for 20 minutes, then submits"], { deadlineMs });
+      expect([busy.result, busy.opened.length]).toEqual([done, 1]);
+    });
+
+    it("deletes the transcripts of its sessions when it ends, whether it succeeded or not, and no other session's", async () => {
+      for (const ends of [true, false]) {
+        const runtime = await scriptedRuntime(scripted(async () => {}));
+        const sessions = join(runtime.run.home, ".codex", "sessions", "2026", "12", "12");
+        mkdirSync(sessions, { recursive: true });
+        writeFileSync(join(sessions, "rollout-2026-12-12-other.jsonl"), "");
+        let turns = 0;
+        const submitting = scripted(async (turn) => { await turn.call("leveret_submit_phase", { ids: ["R1", "R2"] }); });
+        const harness: Harness = { id: "codex", async open(openOpts) {
+          const inner = await submitting.open(openOpts);
+          return { ...inner, async *runTurn(prompt, signal) {
+            const session = `th-${++turns}`;
+            writeFileSync(join(sessions, `rollout-2026-12-12-${session}.jsonl`), "transcript");
+            if (ends && turns === 2) for await (const event of inner.runTurn(prompt, signal)) yield event.type === "terminal" ? { ...event, session } : event;
+            else yield { type: "terminal", status: "interrupted", usage: { input: 0, cachedInput: 0, output: 0 }, session };
+          } };
+        } };
+        await runPhase(phaseOptions({ ...runtime, harness })).catch(() => {});
+        expect(turns).toBe(2);
+        expect(readdirSync(sessions)).toEqual(["rollout-2026-12-12-other.jsonl"]);
+      }
     });
 
     it("stops waiting at once when the review is cancelled", async () => {
@@ -820,16 +941,69 @@ for (let i = 0; i < 200; i++) selector.take({ strategy: "round-robin", routes: [
       taken(selector.take(one("a")));
       expect(selector.take(one("a"), new Set([0]))).toBeUndefined();
       // a limited account with room is still tried before a full one is waited for
-      selector.limit(two.routes[0]!, "rate_limited");
-      selector.limit(two.routes[1]!, "rate_limited");
+      selector.limit(two.routes[0]!, "account");
+      selector.limit(two.routes[1]!, "account");
       expect(taken(selector.take(two)).index).toBe(1);
     });
 
     it("frees the slots of a process that is gone", () => {
       const gone = Number(execFileSync(process.execPath, ["-e", "process.stdout.write(String(process.pid))"], { encoding: "utf8" }));
-      const selector = new PoolSelector(poolState({ inFlight: { [memberId(one("a").routes[0]!)]: [gone, process.pid] } }), Date.now, 2);
+      const selector = new PoolSelector(poolState({ inFlight: { [memberId(one("a").routes[0]!)]: [`${gone} 1`, String(gone), processEntry(process.ppid)!] } }), Date.now, 2);
       taken(selector.take(one("a")));
       expect(selector.take(one("a"))).toBe("full");
+    });
+
+    it.runIf(process.platform === "linux")("frees the slots of a process whose ID another one reuses", () => {
+      const selector = new PoolSelector(poolState({ inFlight: { [memberId(one("a").routes[0]!)]: [`${process.ppid} 1`] } }), Date.now, 1);
+      taken(selector.take(one("a")));
+    });
+
+    it("writes this process's own sessions on every update, whatever the file lost or kept of them", () => {
+      const state = poolState();
+      const selector = new PoolSelector(state, Date.now, 2);
+      const first = taken(selector.take(one("a")));
+      writeFileSync(state, "{}");
+      const second = taken(selector.take(one("a")));
+      expect(selector.take(one("a"))).toBe("full");
+      const copy = readFileSync(state, "utf8");
+      first.end();
+      second.end();
+      writeFileSync(state, copy);
+      taken(selector.take(one("a"))).end();
+      expect(readPoolState(state).inFlight).toEqual({});
+    });
+
+    it("uses the state file again once it is usable, and writes what it recorded meanwhile", () => {
+      const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+      try {
+        const state = poolState();
+        const selector = new PoolSelector(state);
+        rmSync(dirname(state), { recursive: true });
+        const pool: RoutePool = { ...two, strategy: "round-robin" };
+        taken(selector.take(pool));
+        selector.limit(one("b").routes[0]!, "account");
+        mkdirSync(dirname(state));
+        taken(selector.take(one("c")));
+        expect(readPoolState(state)).toEqual({
+          limited: { [JSON.stringify(["claude", "b"])]: expect.any(Number) },
+          turns: { [poolKey(pool)]: 1 },
+          inFlight: { [memberId(one("a").routes[0]!)]: [processEntry(process.pid)], [memberId(one("c").routes[0]!)]: [processEntry(process.pid)] },
+        });
+        expect(stderr).toHaveBeenCalledTimes(1);
+      } finally {
+        stderr.mockRestore();
+      }
+    });
+
+    it("gives back the slot it waited for when the wait cannot be recorded", async () => {
+      const selector = new PoolSelector(poolState(), Date.now, 1);
+      const held = taken(selector.take(one("a")));
+      const audit = { record: async (_category: string, event: string) => { if (event === "account_slot_wait") throw new Error("disk full"); }, flush: async () => {}, nativeSessionsEnabled: () => false } as unknown as RunPhaseOptions["audit"];
+      const runtime = await scriptedRuntime(scripted(submit));
+      const running = runPhase(phaseOptions(runtime, { pool: { pool: one("a"), selector, open: async () => ({ runtime, env: runtime.env }) }, audit }));
+      setTimeout(() => held.end(), 20);
+      await expect(running).rejects.toThrow("disk full");
+      taken(selector.take(one("a")));
     });
 
     it("holds inside the process when the state file cannot be used, sessions taken before that included", () => {
@@ -1063,89 +1237,29 @@ for (let i = 0; i < 200; i++) selector.take({ strategy: "round-robin", routes: [
     await expect(accountVariables("unset", { harness: "claude", variable: "CLAUDE_CODE_OAUTH_TOKEN", env: "NOPE" }, {})).rejects.toThrow("account unset: NOPE is not set");
   });
 
-  it("never takes a submission from a rate-limited turn: the phase goes on after the limit, and gives up when that stays", async () => {
+  it.each([[20, 10_000], [5_000, 100]])("keeps a submission a limit followed (grace %i ms, deadline %i ms), and still takes the account out", async (submitGraceMs, deadlineMs) => {
     let turns = 0;
-    const rateLimitedHarness: Harness = {
-      id: "claude",
-      async open() {
-        return {
-          async *runTurn() {
-            turns++;
-            yield { type: "terminal", status: "failed", error: "Claude API rate limit rejected (five_hour)", rateLimited: true, usage: { input: 0, cachedInput: 0, output: 0 } };
-          },
-          async close() {},
-        };
-      },
-    };
-    const options = phaseOptions(await scriptedRuntime(rateLimitedHarness));
-    const waits = await withoutBackoff(async () => {
-      await expect(runPhase(options)).rejects.toThrow(/phase review hit an API rate limit: Claude API rate limit rejected \(five_hour\)/);
-    });
-    expect(turns).toBe(1 + waits.length);
-
-    // Even if the model called leveret_submit_phase before the harness reported rateLimited (including after submitGraceMs), the phase still fails.
-    let submittedTurns = 0;
-    let degradedReply: { isError: boolean; text: string } | undefined;
-    const degraded = scripted(async (turn) => {
-      submittedTurns++;
-      degradedReply = await turn.call("leveret_submit_phase", { ids: ["R1", "R2"] });
+    const submitting = scripted(async (turn) => {
+      turns++;
+      await turn.call("leveret_submit_phase", { ids: ["R1", "R2"] });
       await aborted(turn.signal);
     });
-    const degradedHarness: Harness = {
+    const harness: Harness = {
       id: "claude",
       async open(openOpts) {
-        const inner = await degraded.open(openOpts);
+        const inner = await submitting.open(openOpts);
         return {
           async *runTurn(prompt, signal) {
-            for await (const event of inner.runTurn(prompt, signal)) {
-              if (event.type === "terminal" && submittedTurns === 1) yield { ...event, status: "failed", error: "Claude API rate limit rejected", rateLimited: true };
-              else yield event;
-            }
+            for await (const event of inner.runTurn(prompt, signal)) yield event.type === "terminal" ? { ...event, status: "failed", error: "HTTP/1.1 429 Too Many Requests", rateLimited: true } : event;
           },
           close: () => inner.close(),
         };
       },
     };
-    const degradedRuntime = await scriptedRuntime(degradedHarness);
-    await withoutBackoff(async () => {
-      await expect(runPhase(phaseOptions(degradedRuntime, { submitGraceMs: 20 }))).resolves.toEqual({ ids: ["R1", "R2"] });
-    });
-    expect(degradedReply).toMatchObject({ isError: false });
-    expect(submittedTurns).toBe(2);
-
-    // Same when the phase deadline expires after submission but before the rate-limited terminal event arrives.
-    let deadlineReply: { isError: boolean; text: string } | undefined;
-    let deadlineTurns = 0;
-    const deadlineDegraded = scripted(async (turn) => {
-      deadlineTurns++;
-      deadlineReply = await turn.call("leveret_submit_phase", { ids: ["R1", "R2"] });
-      await aborted(turn.signal);
-    });
-    const deadlineRateLimited: Harness = {
-      id: "claude",
-      async open(openOpts) {
-        const inner = await deadlineDegraded.open(openOpts);
-        return {
-          async *runTurn(prompt, signal) {
-            for await (const event of inner.runTurn(prompt, signal)) {
-              if (event.type === "terminal" && deadlineTurns === 1) {
-                await new Promise((resolve) => setTimeout(resolve, 40));
-                yield { ...event, status: "failed", error: "HTTP/1.1 429 Too Many Requests", rateLimited: true };
-              } else {
-                yield event;
-              }
-            }
-          },
-          close: () => inner.close(),
-        };
-      },
-    };
-    const deadlineRuntime = await scriptedRuntime(deadlineRateLimited);
-    await withoutBackoff(async () => {
-      await expect(runPhase(phaseOptions(deadlineRuntime, { deadlineMs: 100, submitGraceMs: 5_000, terminalGraceMs: 500 }))).resolves.toEqual({ ids: ["R1", "R2"] });
-    });
-    expect(deadlineReply).toMatchObject({ isError: false });
-    expect(deadlineTurns).toBe(2);
+    const options = phaseOptions(await scriptedRuntime(harness), { submitGraceMs, deadlineMs, terminalGraceMs: 500 });
+    await expect(runPhase(options)).resolves.toEqual({ ids: ["R1", "R2"] });
+    expect(turns).toBe(1);
+    expect(options.pool.selector.isOut({ ...options.pool.pool.routes[0]!, model: "gpt-other" })).toBe(true);
   });
 
   it("retries a turn whose own error mentions a timeout: only the phase deadline stops the retry", async () => {
@@ -2139,12 +2253,12 @@ describe("runReview with a scripted harness", () => {
   describe("lenses/v1 with sessions the provider's cybersecurity filter blocks", () => {
     const FLAGGED = "This content was flagged for possible cybersecurity risk. If this seems wrong, rephrase.";
     /** A review whose security lens reports eleven causes, so the gate runs two sessions; the filter blocks every prompt `blocks` matches. */
-    const review = async (blocks: RegExp, env: Record<string, string> = {}, head: Record<string, string> = {}, error = FLAGGED) => {
+    const review = async (blocks: RegExp, env: Record<string, string> = {}, head: Record<string, string> = {}, error: string | ((prompt: string) => string) = FLAGGED, around = (session: () => Promise<void>) => session()) => {
       const { repo, base } = fixtureRepo({ head });
       const prompts: string[] = [];
-      const harness = scripted(async (turn) => {
+      const harness = scripted((turn) => around(async () => {
         prompts.push(turn.prompt);
-        if (blocks.test(turn.prompt)) throw new Error(error);
+        if (blocks.test(turn.prompt)) throw new Error(typeof error === "string" ? error : error(turn.prompt));
         const submit = async (result: Record<string, unknown>) => {
           const reply = await turn.call("leveret_submit_phase", result);
           if (reply.isError) throw new Error(reply.text);
@@ -2164,7 +2278,7 @@ describe("runReview with a scripted harness", () => {
         else if (gate) await submit({ rows: numbers(Number(gate[1]), Number(gate[2])).map((n) => ({ group: `G${n}`, verdict: "demonstrated", impact: "High", evidence: "wrong total", introduced: "change", kind: "defect", origin: "src/app.js:3" })) });
         else if (turn.prompt.includes("\n## Your findings\n")) await submit({ rows: [] });
         else await submit({ decisions: [], lenses, resolutions: [{ threadId: "T1", status: "still-open", note: "still there" }] });
-      });
+      }));
       let output = "";
       await runReview({
         runtimeDir: scratch("leveret-runner-runtime-"),
@@ -2258,13 +2372,13 @@ describe("runReview with a scripted harness", () => {
           }),
           container: fakeReviewContainer().container,
           write: () => {},
-        }), mode).rejects.toBeInstanceOf(FilterBlockedError);
+        }), mode).rejects.toBeInstanceOf(BlockedError);
       }
     });
 
     it("reports a lens whose rate limit did not clear as not run, naming the limit, with the other lenses and findings unaffected", async () => {
       const LIMIT = "Selected model is at capacity. Please try a different model.";
-      const limit = "the AI provider's rate limit";
+      const limit = "the AI provider's rate or capacity limits";
       let prompts: string[] = [];
       const waits = await withoutBackoff(async () => {
         const { result, inline, outcome, ...rest } = await review(/^# Your lens: concurrency$/m, {}, {}, LIMIT);
@@ -2282,8 +2396,32 @@ describe("runReview with a scripted harness", () => {
       expect(prompts.filter((prompt) => /^# Your lens: security$/m.test(prompt))).toHaveLength(1);
     }, 60_000);
 
+    it("names both causes when the filter and a limit each blocked a part", async () => {
+      await withoutBackoff(async () => {
+        const { result, outcome } = await review(/^# Your lens: (?:concurrency|security)$/m, {}, {}, (prompt) => (prompt.includes("# Your lens: security") ? FLAGGED : "429 Too Many Requests"));
+        expect(result.not_checked.lenses).toEqual(["concurrency", "security"]);
+        expect(result.not_checked.by).toBe("the AI provider's cybersecurity filter and rate or capacity limits");
+        expect(outcome("concurrency")).toBe("not run: blocked by the AI provider's cybersecurity filter and rate or capacity limits");
+      });
+    }, 60_000);
+
+    it("runs at most LEVERET_ACCOUNT_CONCURRENCY of its sessions at once on one account", async () => {
+      const most = async (env: Record<string, string>) => {
+        let open = 0;
+        let peak = 0;
+        await review(/^never$/m, env, {}, FLAGGED, async (session) => {
+          peak = Math.max(peak, ++open);
+          await session();
+          open--;
+        });
+        return peak;
+      };
+      expect(await most({})).toBeGreaterThan(2);
+      expect(await most({ LEVERET_ACCOUNT_CONCURRENCY: "2" })).toBe(2);
+    }, 60_000);
+
     it("fails, naming the filter, when it blocked every lens", async () => {
-      await expect(review(/^# Your lens: /m)).rejects.toThrow(new FilterBlockedError("the AI provider's cybersecurity filter blocked every lens"));
+      await expect(review(/^# Your lens: /m)).rejects.toThrow("the AI provider's cybersecurity filter blocked every lens");
     });
   });
 

@@ -134,9 +134,9 @@ describe("frozen full replay", () => {
     const completed = () => readdirSync(cacheRoot, { recursive: true }).filter((path) => String(path).endsWith("last-completed.json"));
     const partial = await run(async (context) => {
       const done = await completeRunner(context);
-      return { ...done, stdout: JSON.stringify({ ...JSON.parse(done.stdout), not_checked: { lenses: ["security"], findings: 0, leads: 0, threads: 0, by: "the AI provider's rate limit" } }) };
+      return { ...done, stdout: JSON.stringify({ ...JSON.parse(done.stdout), not_checked: { lenses: ["security"], findings: 0, leads: 0, threads: 0, by: "the AI provider's rate or capacity limits" } }) };
     });
-    expect(partial).toMatchObject({ status: "invalid", phase: "runner", reason: { code: "incomplete-result" } });
+    expect(partial).toMatchObject({ status: "invalid", phase: "runner", reason: { code: "incomplete-result", detail: "the AI provider's rate or capacity limits left part of the review unchecked" } });
     expect(completed()).toEqual([]);
     expect((await run(completeRunner)).status).toBe("complete");
     expect(completed()).toHaveLength(1);

@@ -148,7 +148,7 @@ out({ type: "turn.completed", usage: ${JSON.stringify(usage)} });
       { type: "tool", name: "web_search", status: "started" },
       { type: "tool", name: "web_search", status: "completed" },
       { type: "message", text: "Done." },
-      { type: "terminal", status: "completed", usage: { input: 300, cachedInput: 600, cacheWrite: 100, output: 50, reasoning: 20 } },
+      { type: "terminal", status: "completed", session: expect.any(String), usage: { input: 300, cachedInput: 600, cacheWrite: 100, output: 50, reasoning: 20 } },
     ]);
   });
 

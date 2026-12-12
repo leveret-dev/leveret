@@ -477,7 +477,7 @@ export async function runTrial(plan: TrialPlan, rows: CorpusRow[], options: RunT
         if (result.code !== 0) { failure = invalid(plan, "runner", "runner-failure", `runner exited ${result.code}${result.signal ? ` (${result.signal})` : ""}: ${result.stderr.slice(0, 500)}`, preconditions); return; }
         try { parsed = JSON.parse(result.stdout) as Record<string, unknown>; } catch (error) { failure = invalid(plan, "runner", "incomplete-result", `runner output is not JSON: ${String(error)}`, preconditions); return; }
         if (!completeResult(parsed)) { failure = invalid(plan, "runner", "incomplete-result", "runner result lacks verdicts, report, coverage, or run_configuration", preconditions); return; }
-        if (parsed.not_checked) { failure = invalid(plan, "runner", "incomplete-result", "the AI provider's cybersecurity filter left part of the review unchecked", preconditions); return; }
+        if (parsed.not_checked) { failure = invalid(plan, "runner", "incomplete-result", `${(parsed.not_checked as { by: string }).by} left part of the review unchecked`, preconditions); return; }
         if (options.expectedCapabilities && !capabilitiesMatch(parsed, options.expectedCapabilities)) { failure = invalid(plan, "runner", "capability-mismatch", "runner capabilities differ from the declared configuration", preconditions); return; }
         if (plan.experiment) {
           const gaps = experimentConfigurationGaps(parsed, plan.experiment.configuration);

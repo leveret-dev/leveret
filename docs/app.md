@@ -471,7 +471,7 @@ server:
   publicUrl: https://leveret.example.ts.net
 runner:
   command: node /opt/leveret/dist/runner/runner.js
-  timeout: 100m                  # the whole runner (LEVERET_RUNNER_TIMEOUT_MS); raise it for lenses/v1,
+  timeout: 180m                  # the whole runner (LEVERET_RUNNER_TIMEOUT_MS); raise it for lenses/v1,
                                  # which runs a scout and a session per lens, `concurrency` at a time
   phaseMaxTime: 30m              # each phase (LEVERET_RUNNER_MAX_TIME)
   containerRuntime: docker
@@ -489,7 +489,7 @@ review:
   effort: medium
   maxEffort: medium              # every route runs at this or lower, where its harness allows
   discovery: { mode: specialized/v1, scheduler: bounded-concurrent/v1, concurrency: 3 }
-  accountConcurrency: 8          # sessions in flight on one account, over all reviews on the host
+  accountConcurrency: 9          # sessions in flight on one account, over all reviews on the host
                                  # (LEVERET_ACCOUNT_CONCURRENCY)
   web: on
   webAgents: { correctness: off }
@@ -557,19 +557,22 @@ accounts:                        # where each secret lives, never the secret its
   `round-robin` takes the next in turn; `load-balance` takes the member (harness, account, model
   and effort) with the fewest sessions in flight on the host. A usage or rate limit takes that member's account (its harness and
   account, or the host's login for its harness) out for 15 minutes, for every member and phase
-  on it, and the session moves on; `failover` returns to an earlier member once its time is
+  on it, and the session moves on. A model without capacity is out alone, at every effort: the
+  other models on its account stay in. `failover` returns to an earlier member once its time is
   up. A session the provider's cybersecurity filter blocks also moves on, to a member on
   another harness, but takes no member out. A member that fails to start (its account's secret missing, its container or harness
   not starting) is out for 15 minutes too, but only that member (other models on its account
-  stay in), and for this review only. A phase never goes back to a member
-  it moved off; with every other member out, it tries the one limited longest ago, and once it
-  has moved off them all it waits for the last one a limit stopped, or fails when none was. Every review on the host shares the limit times, round-robin
+  stay in), and for this review only. A phase goes back to a member a limit moved it off once that
+  member's time is up, and never to one it moved off for another reason. With every member out, its
+  first session tries the one limited longest ago; once it has moved off them all it waits for the
+  last one a limit stopped, or fails when none was. Every review on the host shares the limit times, round-robin
   turns and in-flight sessions through one file, `$LEVERET_DATA/pool-state.json`, updated under
   a lock, so a round-robin pool keeps rotating from one review to the next and survives a
   reload or restart for the members that remain. A review's in-flight sessions leave the file
-  when they end, when its runner exits, or once its runner process is gone.
-- **Account limit.** At most `review.accountConcurrency` (`LEVERET_ACCOUNT_CONCURRENCY`, default 8)
-  sessions run at once on one account (a harness and account, or the host's login for that
+  when they end, when its runner exits, or once its runner process is gone (the file tells a process
+  by its ID and, on Linux, its start time).
+- **Account limit.** At most `review.accountConcurrency` (`LEVERET_ACCOUNT_CONCURRENCY`, default 9, as many as
+  one review runs lenses at once) sessions run at once on one account (a harness and account, or the host's login for that
   harness), over all its models and efforts and over every review on the host. Every strategy
   passes over a full member for one with room. When every usable member is full, the phase waits
   for a slot: the wait does not count against `runner.phaseMaxTime`, but it does count against
@@ -578,14 +581,22 @@ accounts:                        # where each secret lives, never the secret its
 - **Rate limits.** A session that hits a usage or rate limit, or a model without capacity, moves
   to another usable member of its pool. Without one, the phase gives back its slot and waits: 30
   seconds at first, doubled each time up to 5 minutes, and 30 seconds again once the session has
-  called a tool. Claude Code and Codex then resume the same session, which keeps its work and the
-  provider's prompt cache; Grok Build and Antigravity start it again. The wait does not count
-  against `runner.phaseMaxTime`, and the phase has at least 5 minutes left after it; it does count
-  against `runner.timeout`. Each wait is one `rate_limit_backoff` event in the audit trace. A session
-  that makes no progress in 30 minutes of waiting gives up: in `lenses/v1` its part is reported as
-  not checked, as for a session the cybersecurity filter blocked, and the rest of the review is
-  posted; in `single` and `specialized/v1`, or when every lens gives up, the review fails. To resume,
-  the harness keeps its transcript in the run's private home, which is removed with the run.
+  made progress (a message, a successful tool call or a submission). Claude Code, Codex and Grok
+  Build then resume the same session, which keeps its work and the provider's prompt cache;
+  Antigravity starts it again. A model that gives no event for 10 minutes, with no tool running,
+  counts as one without capacity. Neither the wait nor the silence before a limit counts against
+  `runner.phaseMaxTime`, and the phase has at least 15 minutes left after it (or its whole
+  `runner.phaseMaxTime`, when that is shorter); both count against `runner.timeout`. Each wait is
+  one `rate_limit_backoff` event in the audit trace.
+- **Giving up on a limit.** The review's sessions wait on one model for at most 30 minutes, over
+  all its phases, since one of them last made progress on it; after that, a session tries it once
+  and gives up at once when it is still limited. A phase waits at most 60 minutes in total. A
+  limit that outlasts the time left (an exhausted quota, a usage limit that names its reset) is
+  not waited for. Pre-walk scouts, grouping and fix suggestions never wait, since the review goes
+  on without them. In `lenses/v1`, the part of a session that gave up is reported as not checked,
+  as for a session the cybersecurity filter blocked, and the rest of the review is posted; in
+  `single` and `specialized/v1`, or when every lens gives up, the review fails. To resume, the
+  harness keeps its transcript in the run's private home; it is deleted when the phase ends.
 - **Accounts.** An account names a harness login variable and where its value lives: `env`, a
   variable of the server's environment, or `file`, a regular file only its owner can read
   (mode 0600). The value replaces every login variable the host sets for that harness. A
@@ -874,7 +885,7 @@ configuration file's `review.harness`, `review.model` and `review.effort` as the
 | `--discovery-scheduler` | `LEVERET_DISCOVERY_SCHEDULER` | `serial/v1` |
 | `--discovery-scheduler` (`lenses/v1`) | `LEVERET_DISCOVERY_SCHEDULER` | `bounded-concurrent/v1` |
 | `--discovery-concurrency` | `LEVERET_DISCOVERY_CONCURRENCY` | `9` in `lenses/v1`, otherwise `3` (1 to 16; `bounded-concurrent/v1` only). In `lenses/v1` it also caps the live lens containers: with `LEVERET_CONTAINER_MEMORY` each, plus the verifier's and Serena's, they must fit the host |
-| none | `LEVERET_ACCOUNT_CONCURRENCY` | `8` (at least 1): the most sessions in flight on one account, over every review that shares `LEVERET_POOL_STATE` |
+| none | `LEVERET_ACCOUNT_CONCURRENCY` | `9` (at least 1): the most sessions in flight on one account, over every review that shares `LEVERET_POOL_STATE` |
 | `--docs name=path` | none | none; repeatable, mounts local documentation read-only |
 | `--web` | `LEVERET_WEB` | `on` for every agent (`off`: see [Web access](#web-access)) |
 | `--web-agent name=on\|off` | `LEVERET_WEB_AGENTS` (comma list, `verifier=off,correctness=off`) | none; repeatable, overrides `--web` for one agent |
@@ -1122,8 +1133,8 @@ A drain can take as long as a review, so the systemd unit needs two settings; ad
 [Service]
 # SIGTERM to the server only: the default (control-group) also signals the runners, which stops their reviews
 KillMode=mixed
-# at least runner.timeout (default 100m) plus time to publish; systemd sends SIGKILL after it
-TimeoutStopSec=110min
+# at least runner.timeout (default 3 hours) plus time to publish; systemd sends SIGKILL after it
+TimeoutStopSec=190min
 ```
 
 `systemctl restart leveret` then waits for the running reviews. Deliveries that arrive while
@@ -1206,7 +1217,7 @@ ExecStopPost=-/bin/sh /opt/leveret-%i/scripts/handover-journal.sh %i stop
 Restart=on-failure
 RestartSec=5
 KillMode=mixed
-TimeoutStopSec=110min
+TimeoutStopSec=190min
 
 [Install]
 WantedBy=multi-user.target

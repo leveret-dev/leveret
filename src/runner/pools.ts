@@ -11,8 +11,8 @@ import { ROUTED_PHASES, type Account, type LoadedRouting, type PoolMember, type 
  */
 export const LIMIT_COOLDOWN_MS = 15 * 60_000;
 
-/** How many sessions may be in flight on one account across the host, unless `LEVERET_ACCOUNT_CONCURRENCY` says otherwise (#239). */
-const DEFAULT_ACCOUNT_CONCURRENCY = 8;
+/** How many sessions may be in flight on one account across the host, unless `LEVERET_ACCOUNT_CONCURRENCY` says otherwise (#239): as many as one review runs lenses at once by default. */
+const DEFAULT_ACCOUNT_CONCURRENCY = 9;
 
 export function accountConcurrency(value: string | undefined): number {
   if (value === undefined) return DEFAULT_ACCOUNT_CONCURRENCY;
@@ -22,10 +22,12 @@ export function accountConcurrency(value: string | undefined): number {
 }
 
 /**
- * What a limit takes out, across sessions, phases and reviews: a member's credential (its harness and account, or the
- * host's login for that harness), since providers limit accounts. Every member on that credential goes out with it.
+ * What an account limit takes out, across sessions, phases and reviews: a member's credential (its harness and account,
+ * or the host's login for that harness). Every member on that credential goes out with it.
  */
 export const memberKey = ({ harness, account }: PoolMember): string => JSON.stringify([harness, account ?? null]);
+/** What a capacity error takes out, likewise: one model on that credential, at every effort (#240). */
+export const modelKey = ({ harness, account, model }: PoolMember): string => JSON.stringify([harness, account ?? null, model]);
 /**
  * A member itself (its harness, account, model and effort): what a failed start takes out, since a start may fail
  * for one model alone, and what `load-balance` counts sessions in flight on.
@@ -35,15 +37,15 @@ export const memberId = ({ harness, account, model, effort }: PoolMember): strin
 export const poolKey = ({ strategy, routes }: RoutePool): string => JSON.stringify([strategy, routes.map(({ harness, model, account }) => [harness, model, account ?? null])]);
 
 /**
- * The host's pool state (`LEVERET_POOL_STATE`, under `$LEVERET_DATA`), shared by every runner on the host: when a rate
- * limit last took each credential out, each round-robin pool's next turn, and the runner processes with a session in
- * flight on each member (one entry a session). Keyed by member and pool, so it survives a reload for the members
+ * The host's pool state (`LEVERET_POOL_STATE`, under `$LEVERET_DATA`), shared by every runner on the host: when a limit
+ * last took each credential (`memberKey`) or model (`modelKey`) out, each round-robin pool's next turn, and the runner
+ * processes (`processEntry`) with a session in flight on each member (one entry a session). Keyed by member and pool, so it survives a reload for the members
  * that still exist.
  */
 export interface PoolData {
   limited: Record<string, number>;
   turns: Record<string, number>;
-  inFlight: Record<string, number[]>;
+  inFlight: Record<string, string[]>;
 }
 
 /** Whether process `pid` still runs on this host (one owned by another user counts). */
@@ -56,9 +58,25 @@ export const alive = (pid: number): boolean => {
   }
 };
 
+/**
+ * A running process as the state names it: its pid and, where the host tells (Linux), its start time, so that a process
+ * that reuses the pid is another one. Undefined when no process has that pid.
+ */
+export function processEntry(pid: number): string | undefined {
+  if (!alive(pid)) return undefined;
+  try {
+    const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+    // the 22nd field; the second is the command in parentheses, which may hold spaces and parentheses itself
+    return `${pid} ${stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19]}`;
+  } catch {
+    return String(pid);
+  }
+}
+const SELF = processEntry(process.pid)!;
+
 /** A lock is held for the few milliseconds of one read and write: one held longer was left by a holder that died. */
 const LOCK_STALE_MS = 2_000;
-/** How long a caller waits for the lock before it falls back to its own process's state. */
+/** How long a caller waits for the lock before it goes on with its own process's state. */
 const LOCK_WAIT_MS = 3_000;
 const pause = new Int32Array(new SharedArrayBuffer(4));
 
@@ -122,65 +140,84 @@ function readPoolData(file: string, now: number): PoolData {
   // a limit from the future (a clock stepped back) is dropped rather than kept out for longer than the cooldown
   const limited = record(data.limited, (at): at is number => typeof at === "number" && at <= now && now - at < LIMIT_COOLDOWN_MS);
   const turns = record(data.turns, (turn): turn is number => Number.isSafeInteger(turn) && (turn as number) >= 0);
-  // shortcut: a gone runner's pid that another process reuses keeps its sessions counted, and their slots of the account
-  // limit taken, until that process exits too; record each runner's start time with its pid if that happens in practice.
   // in-flight keys are member ids (four fields); an older file's credential keys are dropped
+  const running = (entry: unknown): entry is string => typeof entry === "string" && processEntry(Number(entry.split(" ")[0])) === entry;
   const inFlight = Object.fromEntries(Object.entries(record(data.inFlight, Array.isArray))
     .filter(([key]) => { try { return (JSON.parse(key) as unknown[]).length === 4; } catch { return false; } })
-    .map(([key, pids]) => [key, (pids as unknown[]).filter((pid): pid is number => Number.isSafeInteger(pid) && alive(pid as number))])
-    .filter(([, pids]) => pids.length > 0));
+    .map(([key, entries]) => [key, (entries as unknown[]).filter(running)]));
   return { limited, turns, inFlight };
 }
 
-/** The state files this process has sessions in flight in: released when it exits. */
-const holding = new Set<string>();
+/** The members this process has sessions in flight on, one entry a session, per state file; emptied as it exits. */
+const openSessions = new Map<string, string[]>();
 process.once("exit", () => {
-  for (const file of holding) new PoolSelector(file).release();
+  for (const [file, open] of openSessions) if (open.length > 0) new PoolSelector(file).release();
 });
 
 /**
  * Picks the member for each session, across a review's phases and, through the host's state file, across every
- * review on the host: a member a rate limit took out stays out for `LIMIT_COOLDOWN_MS`, for every pool that has it. A
+ * review on the host: a member a limit took out stays out for `LIMIT_COOLDOWN_MS`, for every pool that has it. A
  * failed start takes a member out of this review alone: its cause may be the host's (a container runtime restarting).
- * Without a file, or while the file cannot be used, the state lives in this process.
+ * Without a file, or while the file cannot be used, the state lives in this process. It also keeps the review's clocks
+ * of the time its sessions waited on each model (#240).
  */
 export class PoolSelector {
-  private readonly memory: PoolData = { limited: {}, turns: {}, inFlight: {} };
+  /** The limits this process recorded, and the turns it took since the file was last written. */
+  private readonly memory: Pick<PoolData, "limited" | "turns"> = { limited: {}, turns: {} };
+  /** This process's sessions in flight: the truth for its entries in the state, whatever the file holds. */
+  private readonly open: string[];
   private readonly failed = new Map<string, number>();
+  private readonly waits = new Map<string, { total: number; until: number }>();
   private warned = false;
-  /** The members this selector has sessions in flight on, one entry a session: what its own state starts from when the file fails. */
-  private readonly held: string[] = [];
 
   /** `limitPerAccount`: how many sessions may be in flight on one account (`memberKey`), over all its models and efforts. */
-  constructor(private readonly file?: string, private readonly now = Date.now, private readonly limitPerAccount = DEFAULT_ACCOUNT_CONCURRENCY) {}
+  constructor(private readonly file?: string, private readonly now = Date.now, private readonly limitPerAccount = DEFAULT_ACCOUNT_CONCURRENCY) {
+    this.open = (file ? openSessions.get(file) : undefined) ?? [];
+    if (file) openSessions.set(file, this.open);
+  }
+
+  /** `data` with what this process knows better: its sessions in flight, its limits and its unwritten turns. */
+  private own(data: PoolData): PoolData {
+    for (const [key, at] of Object.entries(this.memory.limited)) data.limited[key] = Math.max(at, data.limited[key] ?? -Infinity);
+    Object.assign(data.turns, this.memory.turns);
+    for (const [key, entries] of Object.entries(data.inFlight)) data.inFlight[key] = entries.filter((entry) => entry !== SELF);
+    for (const key of this.open) (data.inFlight[key] ??= []).push(SELF);
+    return data;
+  }
 
   /**
    * Applies `change` to the state, read and written back under the file's lock. Best effort: the state only steers
-   * which member is tried first, so a file that cannot be used never fails a review; this process's state stands in.
+   * which member is tried first, so a file that cannot be used never fails a review. This process's own state stands
+   * in for that update, and the next one tries the file again.
    */
   private update<T>(change: (data: PoolData) => T): T {
-    // once fallen back, the review stays on its own state: the two are never merged
-    if (!this.file || this.warned) return change(this.memory);
-    const file = this.file;
-    try {
-      return withLock(`${file}.lock`, () => {
-        const data = readPoolData(file, this.now());
-        const result = change(data);
-        const temp = `${file}.${process.pid}.tmp`;
-        writeFileSync(temp, JSON.stringify(data), { mode: 0o600 });
-        renameSync(temp, file);
+    const { file } = this;
+    if (file) {
+      try {
+        const result = withLock(`${file}.lock`, () => {
+          const data = this.own(readPoolData(file, this.now()));
+          const result = change(data);
+          data.inFlight = Object.fromEntries(Object.entries(data.inFlight).filter(([, entries]) => entries.length > 0));
+          const temp = `${file}.${process.pid}.tmp`;
+          writeFileSync(temp, JSON.stringify(data), { mode: 0o600 });
+          renameSync(temp, file);
+          return result;
+        });
+        this.memory.turns = {};
         return result;
-      });
-    } catch (error) {
-      if (!this.warned) process.stderr.write(`leveret: pool state ${file} is unusable, so this review keeps its own: ${(error as Error).message}\n`);
-      this.warned = true;
-      for (const key of this.held) (this.memory.inFlight[key] ??= []).push(process.pid);
-      return change(this.memory);
+      } catch (error) {
+        if (!this.warned) process.stderr.write(`leveret: pool state ${file} is unusable, so this review uses its own until it is usable again: ${(error as Error).message}\n`);
+        this.warned = true;
+      }
     }
+    const data = this.own({ limited: {}, turns: {}, inFlight: {} });
+    const result = change(data);
+    this.memory.turns = data.turns;
+    return result;
   }
 
   private limitedAt(data: PoolData, member: PoolMember): number {
-    return Math.max(data.limited[memberKey(member)] ?? -Infinity, this.failed.get(memberId(member)) ?? -Infinity);
+    return Math.max(data.limited[memberKey(member)] ?? -Infinity, data.limited[modelKey(member)] ?? -Infinity, this.failed.get(memberId(member)) ?? -Infinity);
   }
 
   /** Whether `member`'s account has no room for another session, whichever of its models and efforts the others run. */
@@ -188,12 +225,12 @@ export class PoolSelector {
     const account = memberKey(member);
     const sessions = Object.entries(data.inFlight)
       .filter(([id]) => JSON.stringify((JSON.parse(id) as unknown[]).slice(0, 2)) === account)
-      .reduce((sum, [, pids]) => sum + pids.length, 0);
+      .reduce((sum, [, entries]) => sum + entries.length, 0);
     return sessions >= this.limitPerAccount;
   }
 
   /**
-   * The index of the member the next session runs on, never one in `tried` (those this phase already moved off).
+   * The index of the member the next session runs on, never one in `tried` (those this phase moved off and is not to go back to yet).
    * A member whose account is full is passed over; `full` when that leaves none of the members the phase could use.
    * When every member is out, a phase that has tried none yet gets the one limited longest ago rather than none (a
    * limit may have cleared early); one that has tried a member gets none, rather than a turn on each limited one.
@@ -221,10 +258,19 @@ export class PoolSelector {
     return index;
   }
 
+  /** The state as it stands, read without the lock: nothing is written. */
+  private peek(): PoolData {
+    return this.own(this.file ? readPoolData(this.file, this.now()) : { limited: {}, turns: {}, inFlight: {} });
+  }
+
   /** Whether a phase that moved off the members in `tried` has a member left to move on to. */
   hasNext(pool: RoutePool, tried: ReadonlySet<number>): boolean {
-    const data = this.file && !this.warned ? readPoolData(this.file, this.now()) : { ...this.memory, turns: { ...this.memory.turns } };
-    return this.choose(data, pool, tried) !== undefined;
+    return this.choose(this.peek(), pool, tried) !== undefined;
+  }
+
+  /** Whether a limit or a failed start still keeps `member` out. */
+  isOut(member: PoolMember): boolean {
+    return this.now() - this.limitedAt(this.peek(), member) < LIMIT_COOLDOWN_MS;
   }
 
   /**
@@ -234,50 +280,55 @@ export class PoolSelector {
   take(pool: RoutePool, tried: ReadonlySet<number> = new Set()): { index: number; end: () => void } | "full" | undefined {
     const index = this.update((data) => {
       const chosen = this.choose(data, pool, tried);
-      if (typeof chosen === "number") (data.inFlight[memberId(pool.routes[chosen]!)] ??= []).push(process.pid);
+      if (typeof chosen === "number") (data.inFlight[memberId(pool.routes[chosen]!)] ??= []).push(SELF);
       return chosen;
     });
     if (typeof index !== "number") return index;
-    if (this.file) holding.add(this.file);
     const key = memberId(pool.routes[index]!);
-    this.held.push(key);
+    this.open.push(key);
     let ended = false;
     const end = () => {
       if (ended) return;
       ended = true;
-      this.update((data) => {
-        const pids = data.inFlight[key] ?? [];
-        const at = pids.indexOf(process.pid);
-        if (at >= 0) pids.splice(at, 1);
-        if (pids.length === 0) delete data.inFlight[key];
-      });
-      this.held.splice(this.held.indexOf(key), 1);
+      this.open.splice(this.open.indexOf(key), 1);
+      this.update(() => {});
     };
     return { index, end };
   }
 
   /** Drops every session this process has in flight, as it exits. */
   release(): void {
-    this.update((data) => {
-      for (const [key, pids] of Object.entries(data.inFlight)) {
-        const kept = pids.filter((pid) => pid !== process.pid);
-        if (kept.length > 0) data.inFlight[key] = kept;
-        else delete data.inFlight[key];
-      }
-    });
+    this.open.length = 0;
+    this.update(() => {});
   }
 
   /**
-   * Takes `member` out for the cooldown, after a rate limit (on the host, for every review) or a failed start (in
-   * this review alone).
+   * Takes `member` out for the cooldown: after a limit on its account or a lack of capacity for its model, on the host,
+   * for every review; after a failed start, in this review alone.
    */
-  limit(member: PoolMember, reason: "rate_limited" | "start_failed"): void {
-    const at = this.now();
-    if (reason === "start_failed") this.failed.set(memberId(member), at);
+  limit(member: PoolMember, reason: "account" | "capacity" | "start_failed"): void {
+    if (reason === "start_failed") this.failed.set(memberId(member), this.now());
     else {
-      const key = memberKey(member);
-      this.update((data) => { data.limited[key] = Math.max(at, data.limited[key] ?? -Infinity); });
+      this.memory.limited[(reason === "capacity" ? modelKey : memberKey)(member)] = this.now();
+      this.update(() => {});
     }
+  }
+
+  /** Records that a session waited on `member` from `from` to `to`, which may lie ahead. Sessions that wait at once count once. */
+  waiting(member: PoolMember, from: number, to: number): void {
+    const { total, until } = this.waits.get(modelKey(member)) ?? { total: 0, until: -Infinity };
+    this.waits.set(modelKey(member), { total: total + Math.max(0, to - Math.max(from, until)), until: Math.max(until, to) });
+  }
+
+  /** How long this review's sessions have waited on `member` since one of them last made progress there. */
+  waited(member: PoolMember): number {
+    const { total, until } = this.waits.get(modelKey(member)) ?? { total: 0, until: -Infinity };
+    return total - Math.max(0, until - this.now());
+  }
+
+  /** A session made progress on `member`: its clock starts again. */
+  progressed(member: PoolMember): void {
+    this.waits.delete(modelKey(member));
   }
 }
 

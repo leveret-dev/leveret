@@ -1,7 +1,7 @@
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { HARNESS_SETTINGS_DIR } from "./harness-env.js";
-import { appendTail, exitMessage, graceKill, isRateLimitError, localLauncher, STOP_HOOK, stopHookEnv, type Counts, type Harness, type HarnessEvent, type HarnessOpenOptions, type HarnessSession, type ModelUsage as ModelCounts, type ProcessLauncher, UNREPORTED_USAGE, type Usage } from "./harness.js";
+import { appendTail, exitMessage, graceKill, isCapacityError, isRateLimitError, localLauncher, STOP_HOOK, stopHookEnv, type Counts, type Harness, type HarnessEvent, type HarnessOpenOptions, type HarnessSession, type ModelUsage as ModelCounts, type ProcessLauncher, UNREPORTED_USAGE, type Usage } from "./harness.js";
 
 const CLAUDE_WEB_TOOLS = ["WebFetch", "WebSearch"];
 
@@ -74,14 +74,28 @@ interface ModelUsage { inputTokens: number; cacheReadInputTokens: number; cacheC
 
 /** What a resumed session used since `before`: Claude Code reports the whole session's `modelUsage`, earlier runs included. */
 function usedSince(before: Record<string, ModelUsage>, total: Record<string, ModelUsage>): Record<string, ModelUsage> {
-  const counts = ["inputTokens", "cacheReadInputTokens", "cacheCreationInputTokens", "outputTokens"] as const;
-  return Object.fromEntries(Object.entries(total).flatMap(([model, now]) => {
+  const counts = ["inputTokens", "cacheReadInputTokens", "cacheCreationInputTokens", "outputTokens", "thinkingTokens"] as const;
+  const left = Object.entries(total).map(([model, now]) => [model, {
+    ...now,
+    ...Object.fromEntries(counts.filter((key) => now[key] !== undefined).map((key) => [key, Math.max(0, now[key]! - (before[model]?.[key] ?? 0))])),
+  }] as const);
+  return Object.fromEntries(left.filter(([, usage]) => counts.some((key) => (usage[key] ?? 0) > 0)));
+}
+
+/** A session's totals after a run that ended without reporting them: those before it and the calls seen in it. */
+function withCalls(before: Record<string, ModelUsage>, calls: readonly ModelCounts[]): Record<string, ModelUsage> {
+  const total = { ...before };
+  for (const { model, input, cachedInput, cacheWrite, output } of calls) {
     const was = before[model];
-    if (!was) return [[model, now]];
-    const left = { ...now, ...Object.fromEntries(counts.map((key) => [key, Math.max(0, now[key] - was[key])])) };
-    if (now.thinkingTokens !== undefined) left.thinkingTokens = Math.max(0, now.thinkingTokens - (was.thinkingTokens ?? 0));
-    return counts.some((key) => left[key] > 0) ? [[model, left]] : [];
-  }));
+    total[model] = {
+      ...was,
+      inputTokens: (was?.inputTokens ?? 0) + input,
+      cacheReadInputTokens: (was?.cacheReadInputTokens ?? 0) + cachedInput,
+      cacheCreationInputTokens: (was?.cacheCreationInputTokens ?? 0) + (cacheWrite ?? 0),
+      outputTokens: (was?.outputTokens ?? 0) + output,
+    };
+  }
+  return total;
 }
 
 /** The stream-json `result` event, the last line of a `claude -p` run. */
@@ -113,9 +127,10 @@ const tokens = (counts: Counts): number => counts.input + counts.cachedInput + (
  * result with no counts, or zero ones when calls with counts were seen, leaves the calls seen (`observed`). Claude Code writes a `compact_boundary` for
  * each compaction, so a turn without one had none.
  */
-function claudeResultUsage(result: ResultMessage, seen: Seen, observed: Usage): Usage {
+function claudeResultUsage(result: ResultMessage, seen: Seen, observed: Usage, resumed: boolean): Usage {
   const entries = Object.entries(result.modelUsage ?? {});
-  if (entries.length === 0) {
+  // an empty split is a resumed session's that used nothing: its other totals are of the whole session
+  if (!result.modelUsage || (entries.length === 0 && !resumed)) {
     const counts = result.usage ? apiUsage(result.usage) : undefined;
     if (!counts || (tokens(counts) === 0 && !observed.unreported)) return observed;
     const only = observed.models?.length === 1 ? observed.models[0] : undefined;
@@ -131,7 +146,7 @@ function claudeResultUsage(result: ResultMessage, seen: Seen, observed: Usage): 
     ...(Number.isSafeInteger(m.contextWindow) && m.contextWindow! > 0 ? { contextWindow: m.contextWindow } : {}),
     ...(seen.peaks.has(model) ? { peakContext: seen.peaks.get(model) } : {}),
   }));
-  return { ...models.reduce<Counts>(addUsage, { ...ZERO }), models, ...facts(seen) };
+  return { ...models.reduce<Counts>(addUsage, { ...ZERO }), ...(models.length ? { models } : {}), ...facts(seen) };
 }
 
 const facts = (seen: Seen) => ({ compactions: seen.compactions, ...(seen.quota ? { weeklyQuota: seen.quota } : {}) });
@@ -150,20 +165,24 @@ function callsUsage(calls: Iterable<{ model?: string; counts: Counts }>, seen: S
   return { ...sum ?? UNREPORTED_USAGE, ...(models.length ? { models } : {}), ...facts(seen) };
 }
 
-function resultEvent(result: ResultMessage, aborted: boolean, seen: Seen, observed: Usage, rateLimitRejected?: string): HarnessEvent {
-  const usage = claudeResultUsage(result, seen, observed);
-  const resultError = result.subtype === "success"
-    ? (result.is_error ? result.result || "error" : undefined)
-    : [result.subtype, ...(result.errors ?? [])].filter(Boolean).join(": ");
-  const rateLimited = Boolean(rateLimitRejected) || [429, 529].includes(result.api_error_status ?? 0) || isRateLimitError(resultError);
-  if (rateLimited) {
-    const error = [rateLimitRejected, resultError].filter(Boolean).join("\n") || "Claude API rate limit exceeded";
-    return { type: "terminal", status: "failed", error, rateLimited: true, usage, ...(result.session_id ? { session: result.session_id } : {}) };
-  }
+/** A window the provider rejected the session on, in words, and when it resets. */
+interface Rejected { error: string; resetsAt?: number }
+
+function resultEvent(result: ResultMessage, aborted: boolean, usage: Usage, rejected?: Rejected): Terminal {
   if (result.subtype === "success" && !result.is_error) return { type: "terminal", status: "completed", usage };
+  const resultError = result.subtype === "success"
+    ? result.result || "error"
+    : [result.subtype, ...(result.errors ?? [])].filter(Boolean).join(": ");
+  const noCapacity = result.api_error_status === 529 && !isCapacityError(resultError);
+  if (rejected || noCapacity || result.api_error_status === 429 || isRateLimitError(resultError)) {
+    const error = [rejected?.error, noCapacity ? "API Error: 529 Overloaded" : undefined, resultError].filter(Boolean).join("\n") || "Claude API rate limit exceeded";
+    return { type: "terminal", status: "failed", error, rateLimited: true, usage, ...(rejected?.resetsAt ? { resetsAt: rejected.resetsAt } : {}) };
+  }
   if (aborted) return { type: "terminal", status: "interrupted", usage };
   return { type: "terminal", status: "failed", error: resultError || "error", usage };
 }
+
+type Terminal = Extract<HarnessEvent, { type: "terminal" }>;
 
 interface Block { type: string; id?: string; name?: string; text?: string; tool_use_id?: string; is_error?: boolean }
 type StreamMessage =
@@ -171,7 +190,7 @@ type StreamMessage =
   | { type: "user"; message?: { content?: string | Block[] } }
   | { type: "rate_limit_event"; rate_limit_info?: { status?: string; rateLimitType?: string; resetsAt?: number; utilization?: number; unifiedWindows?: { seven_day?: { utilization?: number } } } }
   | ResultMessage
-  | { type: "system"; subtype?: string; compact_metadata?: { pre_tokens?: number } };
+  | { type: "system"; subtype?: string; session_id?: string; compact_metadata?: { pre_tokens?: number } };
 
 export class ClaudeHarness implements Harness {
   readonly id = "claude" as const;
@@ -208,7 +227,8 @@ export class ClaudeHarness implements Harness {
         const callUsage = new Map<string, { model?: string; counts: Counts }>();
         const seen: Seen = { peaks: new Map(), compactions: [] };
         let result: ResultMessage | undefined;
-        let rateLimitRejected: string | undefined;
+        let rejected: Rejected | undefined;
+        let sessionId: string | undefined;
         let drained = false;
         let exit: Awaited<typeof exited>;
         try {
@@ -249,18 +269,16 @@ export class ClaudeHarness implements Harness {
               }
               if (message.rate_limit_info?.status === "rejected") {
                 const kind = message.rate_limit_info.rateLimitType;
-                rateLimitRejected ??= `Claude API rate limit rejected${kind ? ` (${kind})` : ""}`;
+                const resetsAt = message.rate_limit_info.resetsAt;
+                rejected ??= { error: `Claude API rate limit rejected${kind ? ` (${kind})` : ""}`, ...(typeof resetsAt === "number" ? { resetsAt: resetsAt * 1_000 } : {}) };
               }
+            } else if (message.type === "system" && message.subtype === "init") {
+              sessionId = message.session_id;
             } else if (message.type === "system" && message.subtype === "compact_boundary") {
               const tokens = message.compact_metadata?.pre_tokens;
               if (Number.isSafeInteger(tokens) && Number(tokens) >= 0 && seen.compactions.length < 100) seen.compactions.push(Number(tokens));
             } else if (message.type === "result") {
               result = message;
-              if (message.session_id && message.modelUsage) {
-                const before = options.resume === message.session_id ? reported.get(message.session_id) : undefined;
-                reported.set(message.session_id, message.modelUsage);
-                if (before) result = { ...message, modelUsage: usedSince(before, message.modelUsage) };
-              }
             }
           }
           drained = true;
@@ -273,26 +291,36 @@ export class ClaudeHarness implements Harness {
           running.delete(kill);
         }
 
-        if (result) {
-          yield resultEvent(result, stopped, seen, callsUsage(callUsage.values(), seen), rateLimitRejected);
-          return;
+        const session = sessionId ?? result?.session_id;
+        const before = options.resume ? reported.get(options.resume) : undefined;
+        let usage = callsUsage(callUsage.values(), seen);
+        if (session && result?.modelUsage) {
+          reported.set(session, result.modelUsage);
+          if (before) result = { ...result, modelUsage: usedSince(before, result.modelUsage) };
+        } else if (session && usage.models) {
+          // a killed run reports no totals, but the session's next ones include it
+          reported.set(session, withCalls(before ?? {}, usage.models));
         }
         // No result arrives on abort or crash, so usage falls back to the API calls seen so far.
-        const usage = callsUsage(callUsage.values(), seen);
-        const stderrRateLimited = isRateLimitError(stderr);
-        if (rateLimitRejected || stderrRateLimited) {
+        if (result) usage = claudeResultUsage(result, seen, usage, before !== undefined);
+        const ended = (event: Terminal): Terminal => (session ? { ...event, session } : event);
+        if (result) {
+          yield ended(resultEvent(result, stopped, usage, rejected));
+          return;
+        }
+        if (rejected || isRateLimitError(stderr)) {
           const failure = exit.error?.message ?? (exit.code !== 0 ? exitMessage("claude", exit.code, exit.signal) : undefined);
-          const error = [rateLimitRejected, failure, stderr.trim()].filter(Boolean).join("\n");
-          yield { type: "terminal", status: "failed", error, rateLimited: true, usage };
+          const error = [rejected?.error, failure, stderr.trim()].filter(Boolean).join("\n");
+          yield ended({ type: "terminal", status: "failed", error, rateLimited: true, usage, ...(rejected?.resetsAt ? { resetsAt: rejected.resetsAt } : {}) });
           return;
         }
         if (stopped) {
-          yield { type: "terminal", status: "interrupted", usage };
+          yield ended({ type: "terminal", status: "interrupted", usage });
           return;
         }
         const failure = exit.error?.message ?? (exit.code !== 0 ? exitMessage("claude", exit.code, exit.signal) : "Claude Code ended without a result");
         const error = [failure, stderr.trim()].filter(Boolean).join("\n");
-        yield { type: "terminal", status: "failed", error, usage };
+        yield ended({ type: "terminal", status: "failed", error, usage });
       },
       async close() {
         for (const kill of running) kill();

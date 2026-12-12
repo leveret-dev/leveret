@@ -220,22 +220,23 @@ export class CodexHarness implements Harness {
           running.delete(kill);
         }
 
+        const session = thread ? { session: thread } : {};
         const turnUsage = usage ?? { ...UNREPORTED_USAGE };
         const providerError = errors.join("\n");
         const rateLimited = providerError ? isRateLimitError(providerError) : isRateLimitError(stderr);
         const filterBlocked = !rateLimited && isFilterError(providerError);
         if (stopped && !rateLimited) {
-          yield { type: "terminal", status: "interrupted", usage: turnUsage };
+          yield { type: "terminal", status: "interrupted", usage: turnUsage, ...session };
           return;
         }
         if (exit.error) errors.push(exit.error.message);
         else if (exit.code !== 0) errors.push(exitMessage("codex", exit.code, exit.signal));
         if (errors.length === 0 && usage) {
-          yield { type: "terminal", status: "completed", usage };
+          yield { type: "terminal", status: "completed", usage, ...session };
           return;
         }
         const error = [...(errors.length ? errors : ["Codex ended without turn.completed"]), stderr.trim()].filter(Boolean).join("\n");
-        yield { type: "terminal", status: "failed", error, ...(rateLimited ? { rateLimited: true } : {}), ...(filterBlocked ? { filterBlocked } : {}), usage: turnUsage, ...(thread ? { session: thread } : {}) };
+        yield { type: "terminal", status: "failed", error, ...(rateLimited ? { rateLimited: true } : {}), ...(filterBlocked ? { filterBlocked } : {}), usage: turnUsage, ...session };
       },
       async close() {
         for (const kill of running) kill();

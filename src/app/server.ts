@@ -512,9 +512,9 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
         });
         // the default route the configuration file sets reaches the runner as its flags
         const [cmd, ...args] = runnerArgv(env.LEVERET_RUNNER, config) as [string, ...string[]];
-        // Default runner budget: review + verify + one schema-correction phase, each 30m,
-        // plus startup/cleanup slack. Custom runners can override explicitly.
-        const runnerTimeout = Number(env.LEVERET_RUNNER_TIMEOUT_MS ?? 100 * 60_000);
+        // Default runner budget: the review's phases, and their waits on a provider's limits, up to an hour each
+        // (`PHASE_WAIT_MS`, #240). Custom runners can override explicitly.
+        const runnerTimeout = Number(env.LEVERET_RUNNER_TIMEOUT_MS ?? 180 * 60_000);
         if (!Number.isFinite(runnerTimeout) || runnerTimeout <= 0) {
           throw new Error("LEVERET_RUNNER_TIMEOUT_MS must be a positive number");
         }

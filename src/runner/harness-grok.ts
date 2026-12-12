@@ -223,10 +223,10 @@ export class GrokHarness implements Harness {
        * a turn that completed without the runner's submitted flag resumes its session, once, with the reminder.
        */
       async *runTurn(prompt: string, signal: AbortSignal): AsyncIterable<HarnessEvent> {
-        const session = randomUUID();
+        const session = options.resume ?? randomUUID();
         let first: Extract<HarnessEvent, { type: "terminal" }> | undefined;
-        for await (const event of run(prompt, ["--session-id", session], signal)) {
-          if (event.type === "terminal") first = event;
+        for await (const event of run(prompt, [options.resume ? "--resume" : "--session-id", session], signal)) {
+          if (event.type === "terminal") first = { ...event, session };
           else yield event;
         }
         // The abort is checked again after the flag: the deadline can fire while the check runs.
@@ -235,7 +235,7 @@ export class GrokHarness implements Harness {
           return;
         }
         for await (const event of run(options.reminder.prompt, ["--resume", session], signal)) {
-          yield event.type === "terminal" ? { ...event, usage: {
+          yield event.type === "terminal" ? { ...event, session, usage: {
             ...first.usage, ...event.usage, ...addUsage(first.usage, event.usage),
             // counts from either run are counts reported: the session is unreported only when neither run reported any
             ...(first.usage.unreported && event.usage.unreported ? { unreported: true } : { unreported: undefined }),
