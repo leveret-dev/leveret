@@ -887,13 +887,15 @@ for (let i = 0; i < 200; i++) selector.take({ strategy: "round-robin", routes: [
     it("keeps the model when its harness ends once before doing anything, and changes it when that repeats or no retry is left", async () => {
       const routes = [{ ...CLAUDE_ROUTE, account: "a" }, { ...CLAUDE_ROUTE, model: "sonnet", account: "b" }];
       const models = async (script: Parameters<typeof phase>[0]) => {
-        const { result, opened } = await phase(script, { routes });
+        const { result, opened } = await phase(script, { routes, deadlineMs: 60 * 60_000 });
         expect(result).toEqual(done);
         return opened.map(({ model }) => model);
       };
       expect(await models(["does not start", "submits"])).toEqual(["opus", "opus"]);
       expect(await models(["does not start", "does not start", "submits"])).toEqual(["opus", "opus", "sonnet"]);
       expect(await models(["ends", "does not start", "submits"])).toEqual(["opus", "opus", "sonnet"]);
+      // a session that would not resume leaves the phase its retry, on the same model
+      expect(await models(["ends", "limited", "worked for 20 minutes, then limited", "does not start", "submits"])).toEqual(["opus", "opus", "sonnet", "opus", "opus"]);
     });
 
     it("counts a message as progress, but neither a failed tool call nor reasoning", async () => {
