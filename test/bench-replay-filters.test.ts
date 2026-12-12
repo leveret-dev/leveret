@@ -15,6 +15,7 @@ describe("replay of the filters", () => {
     const report = "x".repeat(100_000);
     await audit.record("result", "phase_submitted", { result: { candidates: [], report } }, { phase: "lens-security", attempt: 1 });
     await audit.record("result", "phase_submitted", { result: ["old verdict"] }, { phase: "probe-C1-C2", attempt: 1 });
+    await audit.record("result", "phase_submitted", { result: [{ id: "G1" }] }, { phase: "suggest-1", attempt: 1 });
     await audit.flush();
     const events = await readRun(audit.partialDir);
     expect(events.some((event) => event.payload_ref)).toBe(true);
@@ -26,6 +27,7 @@ describe("replay of the filters", () => {
     });
     expect(await session("lens-security")).toEqual({ candidates: [], report });
     await expect(session("lens-concurrency")).rejects.toThrow("phase lens-concurrency was not recorded");
+    await expect(session("suggest-1")).rejects.toThrow("phase suggest-1 was not recorded");
     expect(ran).toEqual([]);
     expect(await session("probe-C1-C2")).toEqual(["new verdict 1"]);
     await expect(session("gate-G1-G1", "p", true)).rejects.toThrow("stopped");

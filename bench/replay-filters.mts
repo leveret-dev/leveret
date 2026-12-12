@@ -44,15 +44,15 @@ async function save(path: string, content: string): Promise<void> {
 }
 
 /**
- * Answers every phase but truth and the gate from the record; one never recorded fails, rather than be paid for. A truth
- * or gate session runs once: its result is kept in `dir`, and serves again for the same prompt.
+ * Answers every phase but truth and the gate from the record; one never recorded fails, rather than be paid for. So does
+ * every fix suggestion: the recorded ones answer for the findings the original run published. A truth or gate session runs once: its result is kept in `dir`, and serves again for the same prompt.
  */
 export function replayedSessions(events: readonly EventRecord[], dir: string): NonNullable<ReviewOptions["session"]> {
   const results = new Map(events.flatMap((event) => event.event === "phase_submitted" && event.phase
     ? [[event.phase, (event.payload as { result: unknown }).result] as const] : []));
   return async (phase, { prompt, instructions }, run) => {
     if (!/^(probe|gate)-/.test(phase)) {
-      if (!results.has(phase)) throw new Error(`phase ${phase} was not recorded`);
+      if (phase.startsWith("suggest-") || !results.has(phase)) throw new Error(`phase ${phase} was not recorded for this replay`);
       return results.get(phase);
     }
     const path = join(dir, `${phase}.json`);

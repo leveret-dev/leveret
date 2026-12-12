@@ -299,7 +299,7 @@ The pieces, top to bottom:
   `agents/lenses/`: the fifteen lenses of the research, `architecture` and
   `static-analysis`). `static-analysis` is the only lens whose session gets the
   engines' output (`leveret_scan`): it takes their reports as its inventory and files
-  what holds up in the code; no other lens, nor selection, the scouts, merge or probe,
+  what holds up in the code; no other lens, nor selection, merge or probe,
   sees it. A selection session (`select` pool) first chooses
   the lenses: it errs toward running, so a lens it leaves out or skips without a reason
   runs, `claims-vs-code` and `project-rules` always run, `test-honesty` and `test-soundness`
@@ -317,11 +317,10 @@ The pieces, top to bottom:
   `.github/linguist.yml`, is listed for the lenses as suspicious, and the selection record in
   the audit trace keeps each file's label, the attribute differences and each lens's
   decision with its reason. Selection is told how many reports the host's own scan made, so it can skip
-  `static-analysis` when there is nothing to settle. Each chosen lens then gets a pre-walk scout (`prewalk` pool) whose file list
-  is a head start for that lens, and its own session; a failed scout leaves its lens
-  without a list. Without a `select` or `prewalk` pool, that step runs on the default
+  `static-analysis` when there is nothing to settle. Each chosen lens then
+  runs in a session of its own. Without a `select` pool, selection runs on the default
   harness's small model (Claude Code: `haiku` at `medium`, Codex: `gpt-6-luna` at `high`); a harness with no known small model
-  needs both pools. Each scout, lens and the selection run in a container of
+  needs that pool. Each lens and the selection run in a container of
   their own that the runner removes when the step is done, at most
   `LEVERET_DISCOVERY_CONCURRENCY` at once (default 9, `bounded-concurrent/v1` by
   default); then the filter stages, each on what the one before left, cheapest
@@ -362,7 +361,7 @@ The pieces, top to bottom:
   lead as not checked. The summary then opens with what was not checked, and the review does
   not count as completed: the next one covers again everything since the last complete review,
   can run on the same head, and gets the findings already posted with their state, so a rejected
-  one is not posted again. Blocked selection, scout, merge and suggestion sessions are
+  one is not posted again. Blocked selection, merge and suggestion sessions are
   handled like any other failure of theirs. The review fails, with the filter named in its private trace, when
   every lens is blocked, or any session of `single` or `specialized/v1`.
   Without a `merge` or `probe` pool, that step runs on the verifier's pool. The
@@ -488,7 +487,7 @@ server:
 runner:
   command: node /opt/leveret/dist/runner/runner.js
   timeout: 180m                  # the whole runner (LEVERET_RUNNER_TIMEOUT_MS); raise it for lenses/v1,
-                                 # which runs a scout and a session per lens, `concurrency` at a time
+                                 # which runs a session per lens, `concurrency` at a time
   phaseMaxTime: 30m              # each phase (LEVERET_RUNNER_MAX_TIME)
   containerRuntime: docker
   containerMemory: 8g
@@ -509,7 +508,7 @@ review:
                                  # (LEVERET_ACCOUNT_CONCURRENCY)
   web: on
   webAgents: { correctness: off }
-  routes:                        # each a pool; specialized/v1 or lenses/v1 (a lens, select, prewalk, merge and probe are phases too); unlisted phases use the default route (merge and probe: the verifier's)
+  routes:                        # each a pool; specialized/v1 or lenses/v1 (a lens, select, merge and probe are phases too); unlisted phases use the default route (merge and probe: the verifier's)
     verifier:
       strategy: failover         # failover, round-robin or load-balance
       routes:                    # at least one
@@ -554,7 +553,7 @@ accounts:                        # where each secret lives, never the secret its
   walkthrough's run configuration) name such a model `harness default` with the harness CLI
   version that picked it, such as `harness default (codex-0.173.0)`, so runs on two CLI versions
   stay apart; the App's acknowledgement and effective-configuration record, written before the
-  runner starts, say `harness default`. Lens selection and the pre-walk still default to the harness's small
+  runner starts, say `harness default`. Lens selection still defaults to the harness's small
   model (`haiku` on Claude Code, `gpt-6-luna` on Codex).
 - **Maximum effort.** `review.maxEffort` (`LEVERET_MAX_EFFORT`) caps the effort of every agent,
   on its own pool or the default route, every member of a pool alike: a route above it runs at
@@ -607,7 +606,7 @@ accounts:                        # where each secret lives, never the secret its
 - **Giving up on a limit.** The review's sessions, in every phase, give up on a limited model 30
   minutes after one of them last made progress on it; after that, a session tries it once and
   gives up at once when it is still limited. A phase waits at most 60 minutes in total. A long
-  limit (an exhausted quota or a usage window) is not waited for. Pre-walk scouts, grouping and
+  limit (an exhausted quota or a usage window) is not waited for. Grouping and
   fix suggestions never wait, since the review goes on without them. In `lenses/v1`, the part of
   a session that gave up is reported as not checked, as for a session the cybersecurity filter
   blocked, and the rest of the review is posted; in `single` and `specialized/v1`, or when every
@@ -709,7 +708,7 @@ for its discovery mode (lens selection, lenses, code identity, grouping by cause
 reachability gate, verifier, suggested fixes; or review and verifier), then posting. Each stage has a state
 (pending, running, done, failed, or skipped), times, usage, counts in and out, and a short note.
 Its steps are the model sessions and host decisions within it: one per lens,
-each with the reason selection gave when it skipped that lens, its scout, each grouping, truth
+each with the reason selection gave when it skipped that lens, each grouping, truth
 and gate session, and one per static-analysis engine. Each step has the same fields plus the
 containers that served it and, for a session, its route: harness, model, the effort asked for
 and the effort it ran at. The App adds the static-analysis engine steps; the runner writes the
@@ -928,7 +927,7 @@ has the full isolation model.
 
 Web access is set per agent. An agent is one harness launch, named as the model
 routing file names its route: `correctness`, `test-honesty` and
-`contract-operability` (the discovery legs), `verifier`, `select`, `prewalk`, `merge` and `probe`, and each lens of `lenses/v1`
+`contract-operability` (the discovery legs), `verifier`, `select`, `merge` and `probe`, and each lens of `lenses/v1`
 (named after its file in `agents/lenses/`, such as `external-contracts`; the lens
 `test-honesty` shares the leg's name and setting). Merge and probe take the
 verifier's setting unless one is set for them here. In `.leveret.yml`, `verifier: off` also turns
