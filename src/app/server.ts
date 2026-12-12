@@ -46,7 +46,7 @@ import { relayChallengeAllowed, relayConfigFromEnv, verifyRelayDelivery } from "
 import { missingHostCommands, mustRun, run, runStreaming, safeChildEnvironment } from "../exec.js";
 import { writeWorkItem } from "../work-item.js";
 import { DEFAULT_HARNESS, harnessTelemetry } from "../runner/harness-env.js";
-import { FILTER_BLOCKED_EXIT, HARNESS_IDS } from "../runner/harness.js";
+import { HARNESS_IDS } from "../runner/harness.js";
 import { ownSignals, removeLeftoverContainers, removeOperatorContainers, resolveSandbox, shareWithContainer, type ContainerRuntime } from "../runner/container.js";
 import { acknowledge, jobQueue, shutdown } from "./journal.js";
 import { autoupdateSettings, scheduleUpdates } from "../runner/harness-install.js";
@@ -485,8 +485,9 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
           if (prior.length > 0) {
             await writeFile(join(runnerWork, "prior.json"), JSON.stringify(prior, null, 1));
           }
-          // a review of what changed since the last one hands the lenses every earlier finding with its state (#104 section 2)
-          const found = scope.mode === "incremental" ? parsePreviousFindings(threads, botLogin) : [];
+          // a review of what changed since the last one hands the lenses every earlier finding with its state (#104 section
+          // 2), as does one after partial reviews alone, which posted findings but left no completed review on record
+          const found = scope.mode === "incremental" || !lastCompleted ? parsePreviousFindings(threads, botLogin) : [];
           if (found.length > 0) await writeFile(join(runnerWork, "previous.json"), JSON.stringify(found, null, 1));
           previous = found;
         } catch (err) {
@@ -588,7 +589,6 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
         if (diagnosticBuffer) emitDiagnostic(diagnosticBuffer);
         log.info("runner exited", { code: r.code, signal: r.signal, timedOut: r.timedOut, truncated: r.truncated });
         active?.signal.throwIfAborted();
-        if (r.code === FILTER_BLOCKED_EXIT) throw new Error("runner failed: the provider's cybersecurity filter blocked the review");
         if (r.code !== 0) throw new Error(`runner failed with exit ${r.code}${r.signal ? ` (${r.signal})` : ""}`);
         await audit?.record("result", "runner_output_received", { raw: r.stdout });
         await audit?.validateCapturedEvents();

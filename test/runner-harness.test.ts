@@ -349,11 +349,12 @@ describe("runPhase through a harness", () => {
     const FLAGGED = "This content was flagged for possible cybersecurity risk. If this seems wrong, rephrase.";
     const codex = { harness: "codex", model: "gpt-test", effort: "low" } as const;
     /** Runs a phase over `routes`; `blocks` says which attempts (by their number and model) the filter blocks. */
-    const phase = async (routes: RoutePool["routes"], blocks: (attempt: number, model?: string) => boolean) => {
+    const phase = async (routes: RoutePool["routes"], blocks: (attempt: number, model?: string) => boolean | Error) => {
       const models: Array<string | undefined> = [];
       const runtime = await scriptedRuntime(scripted(async (turn) => {
         models.push(turn.options.model);
-        if (blocks(models.length, turn.options.model)) throw new Error(FLAGGED);
+        const blocked = blocks(models.length, turn.options.model);
+        if (blocked) throw blocked === true ? new Error(FLAGGED) : blocked;
         await turn.call("leveret_submit_phase", { ids: ["R1", "R2"] });
       }));
       const selector = new PoolSelector();
@@ -367,6 +368,12 @@ describe("runPhase through a harness", () => {
       expect(result).toEqual({ ids: ["R1", "R2"] });
       expect(models).toEqual(["gpt-test", "opus"]);
       expect(next).toBe(0);
+    });
+
+    it("fails with the last attempt's own error when that one was not blocked", async () => {
+      const { result } = await phase([codex], (attempt) => attempt === 1 || new Error("login expired"));
+      expect(result).not.toBeInstanceOf(FilterBlockedError);
+      expect(String(result)).toContain("login expired");
     });
 
     it("retries once on the same provider when there is no other, then fails as blocked", async () => {
@@ -1836,9 +1843,11 @@ describe("runReview with a scripted harness", () => {
   describe("lenses/v1 with sessions the provider's cybersecurity filter blocks", () => {
     const FLAGGED = "This content was flagged for possible cybersecurity risk. If this seems wrong, rephrase.";
     /** A review whose security lens reports eleven causes, so the gate runs two sessions; the filter blocks every prompt `blocks` matches. */
-    const review = async (blocks: RegExp, env: Record<string, string> = {}) => {
-      const { repo, base } = fixtureRepo();
+    const review = async (blocks: RegExp, env: Record<string, string> = {}, head: Record<string, string> = {}) => {
+      const { repo, base } = fixtureRepo({ head });
+      const prompts: string[] = [];
       const harness = scripted(async (turn) => {
+        prompts.push(turn.prompt);
         if (blocks.test(turn.prompt)) throw new Error(FLAGGED);
         const submit = async (result: Record<string, unknown>) => {
           const reply = await turn.call("leveret_submit_phase", result);
@@ -1873,31 +1882,32 @@ describe("runReview with a scripted harness", () => {
       const inline = result.report.filter(postsInline).map((item: { id: string }) => item.id);
       const unchecked = result.report.filter((item: { unchecked?: boolean }) => item.unchecked);
       const outcome = (lens: string): string => result.coverage.lenses.find((item: { lens: string }) => item.lens === lens).outcome;
-      return { result, inline, unchecked, outcome };
+      return { result, inline, unchecked, outcome, prompts };
     };
 
     it("publishes the other gate session's finding and puts the blocked one's in the summary, as not checked", async () => {
       const { result, inline, unchecked, outcome } = await review(/^## Your findings: G1 to G10$/m);
       expect(inline).toEqual(["security/C11"]);
       expect(unchecked.map((item: { id: string }) => item.id)).toEqual(Array.from({ length: 10 }, (_, index) => `security/C${index + 1}`));
-      expect(unchecked[0].evidence).toContain("Claimed consequence: total 1 is wrong\n\nNot checked: the provider's cybersecurity filter blocked the reachability and consequence check.");
+      expect(unchecked[0].evidence).toContain("Unverified consequence: total 1 is wrong\n\nNot checked: the AI provider's cybersecurity filter blocked the reachability and consequence check.");
       expect(result.not_checked).toEqual({ lenses: [], findings: 10, leads: 0, threads: 0 });
-      expect(outcome("gate")).toMatch(/; withheld 0 not reachable; 0 without a demonstrated consequence, in the summary; 10 causes not checked, in the summary: blocked by the provider's cybersecurity filter$/);
+      expect(outcome("gate")).toMatch(/; withheld 0 not reachable; 0 without a demonstrated consequence, in the summary; 10 findings not checked \(see summary\): blocked by the AI provider's cybersecurity filter$/);
     });
 
     it("puts the findings of a blocked truth session in the summary, as not checked, without a gate session", async () => {
-      const { inline, unchecked, outcome } = await review(/^## Your candidates: /m);
+      const { result, inline, unchecked, outcome } = await review(/^## Your candidates: /m);
       expect(inline).toEqual([]);
       expect(unchecked).toHaveLength(11);
       expect(unchecked[0].evidence).toMatch(/^the bound is off by 1\n/);
-      expect(unchecked[0].evidence).toContain("Not checked: the provider's cybersecurity filter blocked the truth check.");
-      expect(outcome("gate")).toBe("skipped: no findings left");
+      expect(unchecked[0].evidence).toContain("Not checked: the AI provider's cybersecurity filter blocked verification.");
+      expect(outcome("gate")).toBe("skipped: no verified findings left");
+      expect(result.verdicts).toContainEqual({ id: "security/C1", grade: "unchecked", reason: "the AI provider's cybersecurity filter blocked verification." });
     });
 
     it("reports a blocked lens as not run, and calls no file it was to read clean", async () => {
       const { result, inline, outcome } = await review(/^# Your lens: concurrency$/m);
       expect(inline).toHaveLength(11);
-      expect(outcome("concurrency")).toBe("not run: the provider's cybersecurity filter blocked its session");
+      expect(outcome("concurrency")).toBe("not run: blocked by the AI provider's cybersecurity filter");
       expect(result.not_checked).toEqual({ lenses: ["concurrency"], findings: 0, leads: 0, threads: 0 });
       expect(result.run_configuration.discovery.lenses.find((run: { lens: string }) => run.lens === "concurrency").status).toBe("blocked");
       const quiet = await review(/^# Your lens: security$/m);
@@ -1913,8 +1923,51 @@ describe("runReview with a scripted harness", () => {
       expect(result.not_checked).toEqual({ lenses: [], findings: 0, leads: 0, threads: 1 });
     });
 
+    it("calls no file clean whose static-analysis reports the blocked verifier left unchecked", async () => {
+      // a preflight that does not list a command used after it: a post-walk lead
+      const setup = "#!/bin/sh\nfor _tool in git jq curl; do\n  command -v \"${_tool}\" >/dev/null\ndone\npkill -9 qemu\n";
+      const { result } = await review(/^## Bounded routed post-walk lead stream$/m, {}, { "setup.sh": setup });
+      expect(result.not_checked).toEqual({ lenses: [], findings: 0, leads: 1, threads: 0 });
+      expect(result.coverage.files).toContainEqual({ file: "setup.sh", verdict: "not-examined", note: "its static-analysis reports were not checked" });
+      expect(result.verdicts.at(-1)).toMatchObject({ grade: "dropped", reason: "not checked: blocked by the AI provider's cybersecurity filter (setup.sh:5)" });
+    });
+
+    it("does not tell the verifier that an unchecked finding was confirmed", async () => {
+      const priorFile = join(scratch("leveret-prior-"), "prior.json");
+      writeFileSync(priorFile, JSON.stringify([{ threadId: "T1", file: "src/app.js", line: 1, title: "Old" }]));
+      const { prompts } = await review(/^## Your findings: G1 to G10$/m, { LEVERET_PRIOR: priorFile });
+      const verify = prompts.at(-1)!;
+      expect(verify).toContain("## Findings the lens probe already confirmed");
+      expect(verify).toContain('"id": "security/C11"');
+      expect(verify).not.toContain('"id": "security/C1"');
+    });
+
+    it("hands the lenses earlier findings without an incremental scope, so a rejected one is not posted again", async () => {
+      const previousFile = join(scratch("leveret-previous-"), "previous.json");
+      writeFileSync(previousFile, JSON.stringify([{ threadId: "T2", state: "rejected", path: "src/app.js", line: 3, originalLine: 3, finding: "Injection", lenses: [], replies: [{ author: "author", body: "trusted input" }] }]));
+      const { prompts } = await review(/^never$/m, { LEVERET_PREVIOUS: previousFile });
+      expect(prompts.find((prompt) => prompt.includes("## Your candidates: C1 to C11"))).toContain("trusted input");
+    });
+
+    it("still fails single and specialized/v1 reviews when their verifier is blocked: nothing else checks their concerns", async () => {
+      for (const mode of ["single", "specialized/v1"]) {
+        const { repo, base } = fixtureRepo();
+        await expect(runReview({
+          runtimeDir: scratch("leveret-runner-runtime-"),
+          env: { PATH: process.env.PATH, LEVERET_REPO: repo, LEVERET_BASE: base, CODEX_API_KEY: "test-key" },
+          argv: ["--discovery-mode", mode, "--model", "gpt-test", "--effort", "low"],
+          factory: () => scripted(async (turn) => {
+            if (turn.prompt.includes("## Bounded routed post-walk lead stream")) throw new Error(FLAGGED);
+            await reviewer(turn);
+          }),
+          container: fakeReviewContainer().container,
+          write: () => {},
+        }), mode).rejects.toBeInstanceOf(FilterBlockedError);
+      }
+    });
+
     it("fails, naming the filter, when it blocked every lens", async () => {
-      await expect(review(/^# Your lens: /m)).rejects.toThrow(new FilterBlockedError("the provider's cybersecurity filter blocked every lens"));
+      await expect(review(/^# Your lens: /m)).rejects.toThrow(new FilterBlockedError("the AI provider's cybersecurity filter blocked every lens"));
     });
   });
 

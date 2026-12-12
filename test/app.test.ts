@@ -467,7 +467,7 @@ describe("acknowledgement messages", () => {
     const unchecked: ReportItem = { id: "U1", file: "a.ts", line: 3, title: "Race", tier: "nit", severity: "info", scope: "in-diff", evidence: "Not checked: x.", unchecked: true };
     const output: VerifyOutput = { ...verifyOutput, report: [unchecked], not_checked: { lenses: ["concurrency"], findings: 1, leads: 0, threads: 2 } };
     const md = renderWalkthrough(output, scanResult);
-    expect(md).toContain("⚠️ **Not checked:** 1 lens (`concurrency`), 1 finding, 2 previous findings. The provider's cybersecurity filter blocked the sessions.");
+    expect(md).toContain("⚠️ **Not checked:** 1 lens (`concurrency`), 1 finding, 2 previous findings. Blocked by the AI provider's cybersecurity filter.");
     expect(md).toContain("**No actionable findings in what was checked.**");
     expect(md).not.toContain("✅");
     expect(md).toContain("<summary>Findings not checked (1)</summary>\n\n- `a.ts:3`: Race\n");

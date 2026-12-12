@@ -145,7 +145,7 @@ import {
   type DiscoveryMode,
   type SpecializedDiscoveryResult,
 } from "./discovery-legs.js";
-import { addUsage, FILTER_BLOCKED_EXIT, FilterBlockedError, HARNESS_IDS, UNREPORTED_USAGE, ZERO_USAGE, type Counts, type Harness, type HarnessEvent, type ProcessLauncher, type Usage } from "./harness.js";
+import { addUsage, FilterBlockedError, HARNESS_IDS, UNREPORTED_USAGE, ZERO_USAGE, type Counts, type Harness, type HarnessEvent, type ProcessLauncher, type Usage } from "./harness.js";
 import { DEFAULT_HARNESS, EFFORT_LEVELS, type Effort, harnessEffort, modelLabel, HARNESS_LOGIN_VARS, HARNESS_PROVIDER_HOSTS, HARNESS_SETTINGS_DIR, harnessEnv, harnessTelemetry } from "./harness-env.js";
 import { ClaudeHarness } from "./harness-claude.js";
 import { CodexHarness, refreshCodexLogin } from "./harness-codex.js";
@@ -914,6 +914,9 @@ function measuredTool(tool: LeveretTool, options: RunPhaseOptions, attempt: numb
  */
 let socketCount = 0;
 
+/** Why a phase moves off a pool member. */
+type PoolExit = "rate_limited" | "start_failed" | "filter_blocked";
+
 export async function runPhase(options: RunPhaseOptions): Promise<unknown> {
   const phaseDeadline = Date.now() + options.deadlineMs;
   const { pool } = options;
@@ -921,18 +924,16 @@ export async function runPhase(options: RunPhaseOptions): Promise<unknown> {
   let attempts = 2;
   /** Why the last member a rate limit or failed start took out failed, reported when no member is left. */
   let outError: unknown;
-  /** Set once the provider's cybersecurity filter blocked an attempt: the phase then fails as blocked, whatever ended its other attempts. */
-  let blocked: FilterBlockedError | undefined;
   /** The members this phase moved off: it never goes back to one. */
   const tried = new Set<number>();
   for (let attempt = 1; attempt <= attempts; attempt++) {
     const context = { phase: options.phase, attempt };
     // A stopped phase starts no member: a start it aborts would take that member out.
     if (options.signal?.aborted) throw options.signal.reason ?? new Error("phase was aborted");
-    if (phaseDeadline <= Date.now()) throw blocked ?? new PhaseDeadlineError(options.deadlineMs);
+    if (phaseDeadline <= Date.now()) throw new PhaseDeadlineError(options.deadlineMs);
     // The pool's strategy picks each attempt's member among those no limit or failed start took out.
     const taken = pool.selector.take(pool.pool, tried);
-    if (!taken) throw blocked ?? outError ?? new Error(`phase ${options.phase}: every member of its ${pool.pool.strategy} pool is out after a rate limit or a failed start`);
+    if (!taken) throw outError ?? new Error(`phase ${options.phase}: every member of its ${pool.pool.strategy} pool is out after a rate limit or a failed start`);
     const { index, end } = taken;
     if (options.attemptCounter) options.attemptCounter.count = attempt;
     const member = pool.pool.routes[index]!;
@@ -947,10 +948,9 @@ export async function runPhase(options: RunPhaseOptions): Promise<unknown> {
      * Moves the phase on to another member: after a rate limit or a failed start, which take this one out, or after
      * the provider's filter, which blocks this session alone, so the phase leaves the provider and other sessions stay.
      */
-    const failOver = async (error: unknown, reason: "rate_limited" | "start_failed" | "filter_blocked") => {
-      if (reason === "filter_blocked") for (const at of sameProvider) tried.add(at);
-      else pool.selector.limit(member, reason);
-      tried.add(index);
+    const failOver = async (error: unknown, reason: PoolExit, leave: readonly number[]) => {
+      if (reason !== "filter_blocked") pool.selector.limit(member, reason);
+      for (const at of leave) tried.add(at);
       outError = error;
       attempts++;
       await options.audit?.record("lifecycle", "pool_failover", { ...served, reason }, context);
@@ -961,7 +961,7 @@ export async function runPhase(options: RunPhaseOptions): Promise<unknown> {
       ({ runtime, env } = await pool.open(member));
     } catch (error) {
       end();
-      await failOver(error, "start_failed");
+      await failOver(error, "start_failed", [index]);
       continue;
     }
     // the model as records name it
@@ -1112,28 +1112,28 @@ export async function runPhase(options: RunPhaseOptions): Promise<unknown> {
       await drainTerminal();
       // A result accepted before the deadline or a harness failure stands, unless the turn hit an API rate limit.
       if (submitted && !terminal?.rateLimited) return phaseResult;
-      const reported = terminal?.rateLimited
-        ? new Error(`phase ${options.phase} hit an API rate limit${terminal.error ? `: ${terminal.error}` : ""}`)
-        : error;
-      await options.audit?.record("lifecycle", "attempt_failed", { error: reported, assistant_text: assistantText, ...(terminal?.rateLimited ? { rate_limited: true } : {}), ...(terminal?.filterBlocked ? { filter_blocked: true } : {}) }, context);
       const stopped = options.signal?.aborted || error instanceof PhaseDeadlineError;
-      if (terminal?.filterBlocked) {
-        blocked = new FilterBlockedError(`phase ${options.phase} was blocked by the provider's cybersecurity filter: ${terminal.error}`);
-        // With no other provider the phase keeps its one retry: the filter is not deterministic, and about half of the
-        // sessions it blocked in production passed on an identical second attempt (#233).
-        if (!stopped && pool.selector.hasNext(pool.pool, new Set([...tried, ...sameProvider]))) {
-          await failOver(blocked, "filter_blocked");
-          continue;
-        }
-      }
-      // A failed start moves on only when another member is there to take; otherwise the phase keeps its retry.
-      if (!stopped && (terminal?.rateLimited || (!started && !terminal?.filterBlocked && pool.selector.hasNext(pool.pool, new Set([...tried, index]))))) {
-        await failOver(reported, terminal?.rateLimited ? "rate_limited" : "start_failed");
+      let reason: PoolExit | undefined;
+      let reported = error;
+      if (terminal?.rateLimited) {
+        reason = "rate_limited";
+        reported = new Error(`phase ${options.phase} hit an API rate limit${terminal.error ? `: ${terminal.error}` : ""}`);
+      } else if (terminal?.filterBlocked && !stopped) {
+        reason = "filter_blocked";
+        reported = new FilterBlockedError(`phase ${options.phase} was blocked by ${FILTER}: ${terminal.error}`);
+      } else if (!started) reason = "start_failed";
+      await options.audit?.record("lifecycle", "attempt_failed", { error: reported, assistant_text: assistantText, ...(terminal?.rateLimited ? { rate_limited: true } : {}), ...(terminal?.filterBlocked ? { filter_blocked: true } : {}) }, context);
+      // A failed start or a block moves on only when another member is there to take; otherwise the phase keeps its
+      // retry. After a block that is worth it: the filter is not deterministic, and about half of the sessions it
+      // blocked in production passed on an identical second attempt (#233).
+      const leave = reason === "filter_blocked" ? sameProvider : [index];
+      if (!stopped && reason && (reason === "rate_limited" || pool.selector.hasNext(pool.pool, new Set([...tried, ...leave])))) {
+        await failOver(reported, reason, leave);
         continue;
       }
       // A stopped phase moves on to no member, but the limit its turn hit still takes that member out.
       if (stopped && terminal?.rateLimited) pool.selector.limit(member, "rate_limited");
-      if (stopped || terminal?.rateLimited || attempt === attempts) throw options.signal?.aborted ? reported : blocked ?? reported;
+      if (stopped || terminal?.rateLimited || attempt === attempts) throw reported;
     } finally {
       end();
       clearTimeout(graceTimer);
@@ -1260,7 +1260,8 @@ export interface LensResult {
   };
 }
 
-const FILTER = "the provider's cybersecurity filter";
+const FILTER = "the AI provider's cybersecurity filter";
+const LEADS_UNCHECKED = "its static-analysis reports were not checked";
 /** A session's result, or undefined when the provider's cybersecurity filter blocked it. */
 const unlessBlocked = <T>(session: Promise<T>): Promise<T | undefined> => session.catch((error: unknown) => {
   if (error instanceof FilterBlockedError) return undefined;
@@ -1405,21 +1406,18 @@ export async function runLenses(options: LensOptions): Promise<LensResult> {
     const mine = previous.filter((item) => item.lenses.includes(lens.name));
     const lensSubmission = zodPhaseSubmission(lensReportSchema, (value) => parseLensReport(value, mine));
     let report: LensReport | undefined;
-    let blocked = false;
+    let status: LensRun["status"] = "failed";
     try {
-      report = await options.run(phase, lens.name, {
+      report = await unlessBlocked(options.run(phase, lens.name, {
         prompt: [options.brief, ...prewalk.list ? [`## Pre-walk file\n\n${prewalk.list}`] : [], ...mine.length ? [previousText(set, mine)] : []].join("\n\n"),
         instructions: instructions(lensSubmission, lensRole(set, lens), lensTools),
         tools: lensTools,
         submission: lensSubmission,
         signal,
         attemptCounter: attempts,
-      }, key) as LensReport;
+      }, key)) as LensReport | undefined;
+      status = report ? "completed" : "blocked";
       return report;
-    } catch (failure) {
-      if (!(failure instanceof FilterBlockedError)) throw failure;
-      blocked = true;
-      return undefined;
     } finally {
       // Gone as soon as its lens is done, so the concurrency bound also bounds the live lens containers.
       await options.release(key);
@@ -1428,7 +1426,7 @@ export async function runLenses(options: LensOptions): Promise<LensResult> {
         sha256: lens.sha256,
         route: served(phase, lens.name),
         web: options.web(lens.name),
-        status: report ? "completed" : blocked ? "blocked" : "failed",
+        status,
         attempts: attempts.count,
         duration_ms: Math.max(0, performance.now() - startedAt),
         usage: total(phase),
@@ -1444,7 +1442,7 @@ export async function runLenses(options: LensOptions): Promise<LensResult> {
   if (notRun.length && reports.size === 0) throw new FilterBlockedError(`${FILTER} blocked every lens`);
   const candidates = [...reports.values()].reduce((sum, report) => sum + report.candidates.length, 0);
   for (const [lens, report] of reports) progress?.step(`lens-${lens}`, { stage: "lenses", label: lens, counts: { out: report.candidates.length } });
-  for (const lens of notRun) progress?.step(`lens-${lens}`, { stage: "lenses", label: lens, note: `not run: ${FILTER} blocked its session` });
+  for (const lens of notRun) progress?.step(`lens-${lens}`, { stage: "lenses", label: lens, note: `not run: blocked by ${FILTER}` });
   progress?.stage("lenses", { state: "done", counts: { in: selected.length, out: candidates }, ...(notRun.length ? { note: `${notRun.length} not run: blocked by ${FILTER}` } : {}) });
   const unexamined = new Map<string, string[]>();
   const unseen = [...[...reports].map(([lens, report]) => [lens, report.not_checked ?? []] as const), ...notRun.map((lens) => [lens, options.reviewedFiles ?? options.changedFiles] as const)];
@@ -1535,8 +1533,9 @@ export async function runLenses(options: LensOptions): Promise<LensResult> {
     });
   }
   const gateWork = probeSlices(toGate.map((group, index) => ({ group, id: `G${index + 1}` })), LENS_DISCOVERY.gate_slice);
+  const noneLeft = unprobed.length ? "no verified findings left" : "no findings left";
   const gatePhases = gateWork.map((slice) => `gate-${slice[0]!.id}-${slice.at(-1)!.id}`);
-  progress?.stage("gate", gateWork.length ? { state: "running" } : { state: "skipped", note: "no findings left" });
+  progress?.stage("gate", gateWork.length ? { state: "running" } : { state: "skipped", note: noneLeft });
   const gated = await runScheduled(gateWork, options.scheduler, async (slice, index, signal) => {
     const ids = slice.map((item) => item.id);
     const submission = zodPhaseSubmission(gateSchema, (value) => parseGate(value, ids));
@@ -1559,7 +1558,7 @@ export async function runLenses(options: LensOptions): Promise<LensResult> {
   const ungated = gateWork.flatMap((slice, index) => (gated.outputs[index] ? [] : slice.map((item) => item.group)));
   const gate = new Map<string, GateVerdict>([
     ...gateRows.map(([group, row]) => [group[0]!.id, row] as const),
-    ...unprobed.map((group) => [group[0]!.id, { verdict: "unchecked", evidence: `${FILTER} blocked the truth check.` }] as const),
+    ...unprobed.map((group) => [group[0]!.id, { verdict: "unchecked", evidence: `${FILTER} blocked verification.` }] as const),
     ...ungated.map((group) => [group[0]!.id, { verdict: "unchecked", evidence: `${FILTER} blocked the reachability and consequence check.` }] as const),
   ]);
   const findings = lensFindings(rows, options.hunks, options.changedFiles, options.reviewedFiles, unexamined, same, gate);
@@ -1654,7 +1653,7 @@ export async function runLenses(options: LensOptions): Promise<LensResult> {
   const seconds = (ms: number) => `${Math.round(ms / 1000)}s`;
   const count = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
   const by = (route: StepRecord["route"]) => `${route.harness}/${route.model ?? "harness default"} at ${route.effectiveEffort ?? route.effort} effort`;
-  const notChecked = (n: number) => (n ? `; ${count(n, "cause")} not checked, in the summary: blocked by ${FILTER}` : "");
+  const notChecked = (n: number) => (n ? `; ${count(n, "finding")} not checked (see summary): blocked by ${FILTER}` : "");
   const coverage = [
     {
       lens: "selection",
@@ -1665,7 +1664,7 @@ export async function runLenses(options: LensOptions): Promise<LensResult> {
     ...names.map((name) => {
       const run = runs.find((item) => item.lens === name);
       if (!run) return { lens: name, outcome: `skipped by selection: ${decisions.find((decision) => decision.lens === name)!.reason}` };
-      if (run.status === "blocked") return { lens: name, outcome: `not run: ${FILTER} blocked its session` };
+      if (run.status === "blocked") return { lens: name, outcome: `not run: blocked by ${FILTER}` };
       const { prewalk } = run;
       return {
         lens: name,
@@ -1685,7 +1684,7 @@ export async function runLenses(options: LensOptions): Promise<LensResult> {
     },
     {
       lens: "gate",
-      outcome: gateWork.length === 0 ? "skipped: no findings left"
+      outcome: gateWork.length === 0 ? `skipped: ${noneLeft}`
         : `${toGate.length} causes in ${gated.outputs.length} sessions, ${seconds(gated.wall_duration_ms)}; ${[...new Set(gatePhases.map((phase) => by(served(phase, "probe"))))].join(", ")}; web ${options.web("probe").web}; ${tokens(gateUsage)} tokens; withheld ${withheld.unreachable} not reachable; ${withheld.undemonstrated} without a demonstrated consequence, in the summary${notChecked(ungated.length)}`,
     },
     {
@@ -2177,8 +2176,8 @@ export async function runReview(options: ReviewOptions): Promise<void> {
         rulings,
         patch,
       });
-      // the last review's findings matter only to a review of what changed since it
-      const previousFindings = scope && env.LEVERET_PREVIOUS ? parsePrevious(JSON.parse(await readFile(env.LEVERET_PREVIOUS, "utf8")), LENS_NAMES) : [];
+      // the App hands these over when an earlier review posted findings: a later push's, or one after partial reviews alone
+      const previousFindings = env.LEVERET_PREVIOUS ? parsePrevious(JSON.parse(await readFile(env.LEVERET_PREVIOUS, "utf8")), LENS_NAMES) : [];
       lenses = await runLenses({
         brief: brief(workItemContext.mode === "review-context" ? workItemContext.workItem : { context_mode: "diff-only", availability: "unavailable" }),
         // the host's own scan: selection cannot run the engines, and the static-analysis lens has nothing without reports
@@ -2318,6 +2317,7 @@ export async function runReview(options: ReviewOptions): Promise<void> {
       raised: specialized.concerns.filter((concern) => concern.raising_leg_ids.includes(plan.definition.id)).map((concern) => concern.id),
       disclosure: output.coverage,
     }));
+    const confirmed = lenses?.findings.report.filter((item) => !item.unchecked);
     const verifyPrompt = [
       contractText(await loadContract("verify", { repo, base: pinnedBase, rulingsRepo: trusted.root })),
       ...(specialized ? ["\n## Specialized accounting override\nConcern IDs are host-namespaced (for example `correctness:R1`), not bare `R` IDs. Preserve every supplied concern and post-walk lead ID exactly and emit one verdict for each.\n"] : []),
@@ -2335,11 +2335,11 @@ export async function runReview(options: ReviewOptions): Promise<void> {
       "Discovery is complete. Triage every supplied.items lead exactly once. Overflow IDs were not supplied and require no verdict. An actionable unmatched lead must use its lead ID as its report ID.",
       JSON.stringify(postWalkHandoff, null, 1),
       // the lens findings are published as the probe left them; a lead for the same defect must not post it twice
-      ...(lenses?.findings.report.length
+      ...(confirmed?.length
         ? [
             "\n## Findings the lens probe already confirmed (published as they are; do not judge them)\n",
             "A lead that is the same defect as one of these gets grade `dropped`, with a reason naming that finding's ID.",
-            JSON.stringify(lenses.findings.report.map(({ id, file, line, title }) => ({ id, file, line, title })), null, 1),
+            JSON.stringify(confirmed.map(({ id, file, line, title }) => ({ id, file, line, title })), null, 1),
           ]
         : []),
       javaContext,
@@ -2381,13 +2381,18 @@ export async function runReview(options: ReviewOptions): Promise<void> {
     const verifyBlocked = !verifySkipped && verified === undefined;
     let verify = verified ?? {
       report: [],
-      verdicts: postWalkLeads.supplied.items.map(({ id, file, range }) => ({ id, grade: "dropped", reason: `not checked: ${FILTER} blocked its session (${file}${range.start ? `:${range.start}` : ""})` })),
-      coverage: { lenses: [], files: [...new Set(leadExpectations.map((lead) => lead.file))].map((file) => ({ file, verdict: "not-examined", note: "its static-analysis reports were not checked" })) },
+      verdicts: postWalkLeads.supplied.items.map(({ id, file, range }) => ({ id, grade: "dropped", reason: `not checked: blocked by ${FILTER} (${file}${range.start ? `:${range.start}` : ""})` })),
+      coverage: { lenses: [], files: [...new Set(leadExpectations.map((lead) => lead.file))].map((file) => ({ file, verdict: "not-examined", note: LEADS_UNCHECKED })) },
     };
     let mergedVerify = completeVerificationCoverage(
       mergeVerificationCoverage(reviewOutput, verify, leadExpectations),
       changedFiles,
     );
+    if (verifyBlocked) {
+      const unread = new Set(leadExpectations.map((lead) => lead.file));
+      const files = mergedVerify.coverage.files.map((file) => (file.verdict === "considered-fine" && unread.has(file.file) ? { file: file.file, verdict: "not-examined" as const, note: LEADS_UNCHECKED } : file));
+      mergedVerify = { ...mergedVerify, coverage: { ...mergedVerify.coverage, files } };
+    }
     // the verifier's own findings: the lenses' join them below
     if (!verifySkipped) {
       const grades = new Map<string, number>();
@@ -2616,6 +2621,6 @@ export async function main(): Promise<void> {
 if (isEntryPoint(import.meta.url)) {
   main().catch((error) => {
     console.error(error);
-    process.exit(error instanceof FilterBlockedError ? FILTER_BLOCKED_EXIT : 1);
+    process.exit(1);
   });
 }

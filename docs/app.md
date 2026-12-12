@@ -345,15 +345,18 @@ The pieces, top to bottom:
   each stage counts the causes it withheld. A session OpenAI's cybersecurity filter blocks
   ("This content was flagged for possible cybersecurity risk") moves to a pool member on
   another provider when one is available; otherwise it is retried once on the same provider,
-  since the filter is not deterministic. One still blocked does not end the review: a blocked
+  since the filter is not deterministic. When that other member then fails to start or hits a
+  limit, the phase fails with that error: it does not return to the provider it left. A session
+  whose last attempt was blocked does not end the review: a blocked
   lens is `not run` in the coverage line, and no file it was to read counts as clean; the
   causes of a blocked probe or gate session go to the summary as "Findings not checked",
   never inline; a blocked verifier leaves the prior findings open and lists each post-walk
   lead as not checked. The summary then opens with what was not checked, and the review does
   not count as completed: the next one covers again everything since the last complete review,
-  and can run on the same head. Blocked selection, scout, merge and suggestion sessions are
-  handled like any other failure of theirs. The review fails, naming the filter, when every
-  lens is blocked, or any session of `single` or `specialized/v1`.
+  can run on the same head, and gets the findings already posted with their state, so a rejected
+  one is not posted again. Blocked selection, scout, merge and suggestion sessions are
+  handled like any other failure of theirs. The review fails, with the filter named in the runner's log, when
+  every lens is blocked, or any session of `single` or `specialized/v1`.
   Without a `merge` or `probe` pool, that step runs on the verifier's pool. The
   grouping reads text only, so a cheaper model serves it; the probe and the
   gate judge the code, and need a strong one. The verifier then runs only

@@ -79,11 +79,8 @@ export const isRateLimitError = (error?: string): boolean => Boolean(error && RA
 /** Whether a harness error message says OpenAI's cybersecurity filter refused the session. */
 export const isFilterError = (error?: string): boolean => Boolean(error && /\bflagged for possible cybersecurity risk\b/i.test(error));
 
-/** A phase its provider's cybersecurity filter blocked, with no route left to finish it on. */
+/** A phase whose last attempt its provider's cybersecurity filter blocked, with no route left to finish it on. */
 export class FilterBlockedError extends Error {}
-
-/** The runner's exit code when that filter ended the review, so the App can name the reason without the error's text. */
-export const FILTER_BLOCKED_EXIT = 77;
 
 export interface HarnessOpenOptions {
   /** The harness working directory. */

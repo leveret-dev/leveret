@@ -379,16 +379,13 @@ export function truthSlice(groups: ReadonlyArray<readonly Found[]>): { candidate
  * same verdict and evidence at its own location; `same` lists each group's findings by ID, representative first.
  * When the representative splits, the members join its first true part (else its first part); the other parts stand alone.
  */
-/** Which part of a split representative keeps its members: a defect before a cleanup, a true part before the rest. */
-const KEEP_ORDER: ReadonlyArray<TruthRow["verdict"]> = ["confirmed", "cleanup", "disclosed", "unsettled", "refuted"];
-
 export function truthRows(groups: ReadonlyArray<readonly Found[]>, rows: readonly TruthRow[]): { probed: Probed[]; same: string[][] } {
   const probed: Probed[] = [];
   const same: string[][] = [];
   const keeper = new Map<number, string>();
   for (const row of rows) {
     const number = Number(/^C(\d+)/.exec(row.id)![1]);
-    const rank = (id: string | undefined) => KEEP_ORDER.indexOf(rows.find((other) => other.id === id)?.verdict ?? "refuted");
+    const rank = (id: string | undefined) => ORDER[rows.find((other) => other.id === id)?.verdict ?? "refuted"];
     if (!keeper.has(number) || rank(row.id) < rank(keeper.get(number))) keeper.set(number, row.id);
   }
   for (const row of rows) {
@@ -701,6 +698,8 @@ export function lensFindings(
     const elsewhere = [...new Set(group.map(at))].filter((location) => location !== at(head));
     // a part of a split candidate stands on its own evidence: the candidate's scenario may hold the part the probe refuted
     const split = isSplit(head);
+    const unchecked = verdict.verdict === "unchecked";
+    const label = unchecked ? "Not checked" : shown(group) ? "Consequence" : "Consequence not demonstrated";
     return {
       id: head.id,
       file: head.file,
@@ -713,8 +712,8 @@ export function lensFindings(
       evidence: [
         row.evidence,
         ...(split ? [] : [`Scenario: ${candidate.scenario}`]),
-        ...(verdict.verdict === "unchecked" && !split ? [`Claimed consequence: ${candidate.consequence}`] : []),
-        `${shown(group) ? "Consequence" : verdict.verdict === "unchecked" ? "Not checked" : "Consequence not demonstrated"}: ${verdict.evidence}`,
+        ...(unchecked && !split ? [`Unverified consequence: ${candidate.consequence}`] : []),
+        `${label}: ${verdict.evidence}`,
         ...(verdict.introduced === "pre-existing" ? [`Before this change: ${verdict.origin}`] : []),
         ...(elsewhere.length ? [`Also at: ${elsewhere.map((location) => `\`${location}\``).join(", ")}.`] : []),
         `Reach: ${reachOf(group)}. Lenses: ${lenses.join(", ")}.`,
@@ -723,7 +722,7 @@ export function lensFindings(
       lenses,
       // where the review places it (render.ts): only a defect the change introduced goes inline
       ...(verdict.introduced ? { introduced: verdict.introduced, kind: verdict.kind } : {}),
-      ...(verdict.verdict === "unchecked" ? { unchecked: true as const } : {}),
+      ...(unchecked ? { unchecked: true as const } : {}),
     };
   });
   const joined = new Map(passed.flatMap((group) => group.slice(1).map((item) => [item.id, group[0]!.id] as const)));
@@ -740,6 +739,8 @@ export function lensFindings(
     const gateRow = gatedHeads.get(item.id);
     if (gateRow) return { id: item.id, grade: "priced-noise" as const, reason: `not reachable: ${gateRow.evidence}` };
     if (gatedMembers.has(item.id)) return { id: item.id, grade: "priced-noise" as const, reason: `the same problem as ${gatedMembers.get(item.id)}, withheld there` };
+    const own = gate.get(item.id);
+    if (own?.verdict === "unchecked") return { id: item.id, grade: "unchecked" as const, reason: own.evidence };
     if (TRUE.has(verdict)) return { id: item.id, grade: "actionable" as const };
     return { id: item.id, grade: verdict === "refuted" ? "false-positive" as const : "priced-noise" as const, reason: `${verdict}: ${evidence}` };
   });

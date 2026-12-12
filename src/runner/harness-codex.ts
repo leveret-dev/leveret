@@ -219,7 +219,7 @@ export class CodexHarness implements Harness {
         const turnUsage = usage ?? { ...UNREPORTED_USAGE };
         const providerError = errors.join("\n");
         const rateLimited = providerError ? isRateLimitError(providerError) : isRateLimitError(stderr);
-        const filterBlocked = !rateLimited && isFilterError(providerError || stderr);
+        const filterBlocked = !rateLimited && isFilterError(providerError);
         if (stopped && !rateLimited) {
           yield { type: "terminal", status: "interrupted", usage: turnUsage };
           return;

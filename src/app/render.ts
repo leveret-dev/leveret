@@ -98,8 +98,11 @@ const SECTIONS: ReadonlyArray<readonly [Section, string, string]> = [
   ["test-gap", "Test gaps", "test gap"],
   ["docs", "Documentation", "documentation finding"],
 ];
-const sectionOf = (r: ReportItem): Section | undefined =>
-  r.unchecked ? "unchecked" : r.kind === "test-gap" || r.kind === "docs" ? r.kind : r.introduced === "pre-existing" ? "pre-existing" : undefined;
+const sectionOf = (r: ReportItem): Section | undefined => {
+  if (r.unchecked) return "unchecked";
+  if (r.kind === "test-gap" || r.kind === "docs") return r.kind;
+  return r.introduced === "pre-existing" ? "pre-existing" : undefined;
+};
 /** Posted inline: an actionable defect the change introduced, on the diff. Everything else lives in the summary. */
 export const postsInline = (r: ReportItem) => !sectionOf(r) && r.scope !== "out-of-diff" && r.tier !== "nit";
 /** A list item with its evidence and fix as paragraphs of their own; one outside the diff says why it relates. */
@@ -131,7 +134,7 @@ function notCheckedLine({ lenses, findings, leads, threads }: NonNullable<Verify
     ...(leads ? [plural(leads, "static-analysis report")] : []),
     ...(threads ? [plural(threads, "previous finding")] : []),
   ];
-  return `⚠️ **Not checked:** ${parts.join(", ")}. The provider's cybersecurity filter blocked the sessions.`;
+  return `⚠️ **Not checked:** ${parts.join(", ")}. Blocked by the AI provider's cybersecurity filter.`;
 }
 
 /** The review's summary comment: actionable findings in sight, everything else in collapsed blocks. */
@@ -201,7 +204,8 @@ export function renderWalkthrough(
   }
   if (scan.preExisting > 0) filtered.push(`- ${plural(scan.preExisting, "pre-existing finding")} outside this PR's delta`);
   for (const verdict of v.verdicts) {
-    if (verdict.grade === "actionable") continue;
+    // an unchecked finding has its own section
+    if (verdict.grade === "actionable" || verdict.grade === "unchecked") continue;
     filteredCount += 1;
     filtered.push(`- \`${verdict.id}\`: ${GRADE_WORDS[verdict.grade] ?? words(verdict.grade)}${verdict.reason ? ` — ${verdict.reason}` : ""}`);
   }
@@ -312,7 +316,12 @@ export function doneMessage(v: VerifyOutput): string {
   const rest = [["nit", "nit"] as const, ...SECTIONS.map(([section, , word]) => [section, word] as const)]
     .filter(([key]) => counts.has(key)).map(([key, word]) => plural(counts.get(key)!, word)).join(", ");
   const heading = `🐇 **Review ${v.not_checked ? "incomplete" : "complete"}**`;
-  if (!tiers) return `${heading} — ${v.not_checked ? "no actionable findings in what was checked" : SECTIONS.some(([section]) => counts.has(section)) ? "no actionable defects introduced by this change" : "no actionable findings"}${rest ? ` (${rest} in the summary)` : ""}.`;
+  if (!tiers) {
+    let outcome = "no actionable findings";
+    if (v.not_checked) outcome = "no actionable findings in what was checked";
+    else if (SECTIONS.some(([section]) => counts.has(section))) outcome = "no actionable defects introduced by this change";
+    return `${heading} — ${outcome}${rest ? ` (${rest} in the summary)` : ""}.`;
+  }
   return `${heading} — ${tiers}${rest ? ` (plus ${rest} in the summary)` : ""}.`;
 }
 
