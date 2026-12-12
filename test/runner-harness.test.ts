@@ -13,7 +13,7 @@ import { SPECIALIZED_LEG_DEFINITIONS } from "../src/runner/discovery-legs.js";
 import { LENS_NAMES, LENS_SET } from "../src/runner/lenses.js";
 import { onePool, type Account, type LoadedRouting, type RoutedPhase, type RoutePool } from "../src/runner/experiment.js";
 import { accountVariables, LIMIT_COOLDOWN_MS, memberId, poolKey, PoolSelector, processEntry, reviewPools, type PoolData } from "../src/runner/pools.js";
-import { BACKOFF_GIVE_UP_MS, HarnessPool, loginFile, main, RESUME_PROMPT, runPhase, SILENT_MS, SUBMISSION_REMINDER, type HarnessId, runReview, sessionUsage, usageSummary, type HarnessRuntime, type PhaseUsage, type RunPhaseOptions, type ToolMetric } from "../src/runner/runner.js";
+import { BACKOFF_GIVE_UP_MS, HarnessPool, loginFile, main, FILTER_RESUME_PROMPT, RESUME_PROMPT, runPhase, SILENT_MS, SUBMISSION_REMINDER, type HarnessId, runReview, sessionUsage, usageSummary, type HarnessRuntime, type PhaseUsage, type RunPhaseOptions, type ToolMetric } from "../src/runner/runner.js";
 import { postsInline } from "../src/app/render.js";
 import { EGRESS_PROXY_ENV, type Container, type startContainer } from "../src/runner/container.js";
 import { BlockedError, limitOf, localLauncher, type Harness, type ProcessLauncher, type Usage } from "../src/runner/harness.js";
@@ -652,15 +652,15 @@ for (let i = 0; i < 200; i++) selector.take({ strategy: "round-robin", routes: [
 
   describe("when a rate limit stops a session and no other member is left", () => {
     type Step = "limited" | "worked, then limited" | "wrote, then limited" | "failed a tool call, then limited" | "worked for 20 minutes, then limited"
-      | "gives no event" | "gives no event or session" | "gives no event, then reports a limit" | "reasons for 25 minutes, then submits" | "runs a tool for 20 minutes, then submits" | "submits" | "ends" | "does not start" | "blocked by the filter";
+      | "gives no event" | "gives no event or session" | "gives no event, then reports a limit" | "reasons for 25 minutes, then submits" | "runs a tool for 20 minutes, then submits" | "submits" | "ends" | "does not start" | "blocked by the filter" | "blocked by the filter midway" | "blocked by the filter at once";
     /** A phase whose sessions take `steps` in turn, each `account:step`; its waits pass at once, in fake time. */
-    const phase = async (steps: Step[], { resumes = true, routes, error = "Selected model is at capacity", selector = new PoolSelector(undefined, () => Date.now(), 1), at, ...overrides }: Partial<RunPhaseOptions> & {
-      resumes?: boolean; routes?: RoutePool["routes"]; error?: string | ((turn: number) => string); selector?: PoolSelector; at?: number;
+    const phase = async (steps: Step[], { resumes = true, routes, strategy = "failover", error = "Selected model is at capacity", selector = new PoolSelector(undefined, () => Date.now(), 1), at, ...overrides }: Partial<RunPhaseOptions> & {
+      resumes?: boolean; routes?: RoutePool["routes"]; strategy?: RoutePool["strategy"]; error?: string | ((turn: number) => string); selector?: PoolSelector; at?: number;
     } = {}) => {
       const opened: Array<{ model?: string; resume?: string; prompt: string }> = [];
       const audited: Array<{ event: string; payload: Record<string, unknown> }> = [];
       const held: number[] = [];
-      const pool: RoutePool = { strategy: "failover", routes: routes ?? [CLAUDE_ROUTE] };
+      const pool: RoutePool = { strategy, routes: routes ?? [CLAUDE_ROUTE] };
       const submitting = scripted(async (turn) => { await turn.call("leveret_submit_phase", { ids: ["R1", "R2"] }); });
       const harness: Harness = {
         id: "claude",
@@ -693,6 +693,8 @@ for (let i = 0; i < 200; i++) selector.take({ strategy: "round-robin", routes: [
               if (step === "ends") return yield { type: "message", text: "done" }, yield { type: "terminal", status: "completed", usage };
               if (step === "does not start") return yield { type: "terminal", status: "failed", error: "no such session", usage };
               if (step === "blocked by the filter") return yield { type: "activity" }, yield { type: "terminal", status: "failed", error: "flagged", filterBlocked: true, usage };
+              if (step === "blocked by the filter at once") return yield { type: "terminal", status: "failed", error: "flagged", filterBlocked: true, usage, ...session };
+              if (step === "blocked by the filter midway") return yield { type: "activity" }, yield { type: "terminal", status: "failed", error: "flagged", filterBlocked: true, usage, ...session };
               // reasoning is no progress
               yield { type: "activity" };
               if (step === "worked, then limited") yield { type: "tool", name: "Read", status: "completed" };
@@ -812,6 +814,44 @@ for (let i = 0; i < 200; i++) selector.take({ strategy: "round-robin", routes: [
       const { opened, result } = await phase(["limited", "submits"], { routes, selector });
       expect(result).toEqual(done);
       expect(opened.map(({ model, resume }) => [model, resume])).toEqual([["opus", undefined], ["opus", "s1"]]);
+    });
+
+    it("resumes a session the filter blocked once, told to skip what tripped it, before any other retry", async () => {
+      const blocked = "blocked by the filter midway" as const;
+      const run = async (steps: Step[], options: Parameters<typeof phase>[1] = {}) => {
+        const filterResume = { used: false };
+        return { ...await phase(steps, { filterResume, ...options }), used: filterResume.used };
+      };
+      const passed = await run([blocked, "submits"]);
+      expect(passed).toMatchObject({ result: done, used: true });
+      expect(passed.opened.map(({ resume }) => resume)).toEqual([undefined, "s1"]);
+      expect(passed.opened[1]!.prompt).toBe(FILTER_RESUME_PROMPT);
+      // blocked again, midway or before it starts: one retry from the start is still there, and the phase then ends as blocked
+      for (const second of [blocked, "blocked by the filter at once"] as const) {
+        const again = await run([blocked, second, blocked, "submits"]);
+        expect(again.result).toMatchObject({ by: "cybersecurity filter" });
+        expect(again.opened.map(({ resume }) => resume)).toEqual([undefined, "s1", undefined]);
+        expect((await run([blocked, second, "submits"])).used).toBe(false);
+      }
+      // a resume that does not start is still the filter's block: the phase leaves the provider, whose members stay in
+      const sol = { ...CLAUDE_ROUTE, harness: "codex" as const, model: "sol" };
+      const selector = new PoolSelector();
+      const moved = await run([blocked, "does not start", "submits"], { routes: [sol, { ...sol, account: "b" }, CLAUDE_ROUTE], selector });
+      expect(moved.result).toEqual(done);
+      expect(moved.opened.map(({ model, resume }) => [model, resume])).toEqual([["sol", undefined], ["sol", "s1"], ["opus", undefined]]);
+      expect(selector.isOut(sol)).toBe(false);
+      // a limit on the resumed session keeps what it was told
+      const limited = await run([blocked, "limited", "submits"]);
+      expect(limited.opened.map(({ resume, prompt }) => [resume, prompt === FILTER_RESUME_PROMPT])).toEqual([[undefined, false], ["s1", true], ["s2", true]]);
+      // and a limit on the retry from the start that came after it resumes that retry as any other session
+      const fresh = await run([blocked, blocked, "limited", "submits"]);
+      expect(fresh.opened.map(({ resume, prompt }) => [resume, prompt === FILTER_RESUME_PROMPT])).toEqual([[undefined, false], ["s1", true], [undefined, false], ["s3", false]]);
+      expect(fresh.used).toBe(false);
+      // the resume goes to the blocked member, whichever the pool's strategy would take next
+      const turns = await run([blocked, "submits"], { routes: [sol, CLAUDE_ROUTE], strategy: "round-robin" });
+      expect(turns.opened.map(({ model, resume }) => [model, resume])).toEqual([["sol", undefined], ["sol", "s1"]]);
+      // a phase that must answer for everything starts again instead
+      expect((await phase([blocked, "submits"])).opened.map(({ resume }) => resume)).toEqual([undefined, undefined]);
     });
 
     it("comes back to a limited member of another provider after the filter blocks a session, unless it would not wait for it", async () => {
@@ -2311,17 +2351,20 @@ describe("runReview with a scripted harness", () => {
   describe("lenses/v1 with sessions the provider's cybersecurity filter blocks", () => {
     const FLAGGED = "This content was flagged for possible cybersecurity risk. If this seems wrong, rephrase.";
     /** A review whose security lens reports eleven causes, so the gate runs two sessions; the filter blocks every prompt `blocks` matches. */
-    const review = async (blocks: RegExp, env: Record<string, string> = {}, head: Record<string, string> = {}, error: string | ((prompt: string) => string) = FLAGGED, around = (session: () => Promise<void>) => session()) => {
+    const review = async (blocks: RegExp, env: Record<string, string> = {}, head: Record<string, string> = {}, error: string | ((prompt: string) => string | Error) = FLAGGED, around = (session: () => Promise<void>) => session()) => {
       const { repo, base } = fixtureRepo({ head });
       const prompts: string[] = [];
       const harness = scripted((turn) => around(async () => {
         prompts.push(turn.prompt);
-        if (blocks.test(turn.prompt)) throw new Error(typeof error === "string" ? error : error(turn.prompt));
+        if (blocks.test(turn.prompt)) {
+          const failure = typeof error === "string" ? error : error(turn.prompt);
+          throw typeof failure === "string" ? new Error(failure) : failure;
+        }
         const submit = async (result: Record<string, unknown>) => {
           const reply = await turn.call("leveret_submit_phase", result);
           if (reply.isError) throw new Error(reply.text);
         };
-        const lens = /^# Your lens: (\S+)$/m.exec(turn.prompt)?.[1];
+        const lens = /^# Your lens: (\S+)$/m.exec(turn.prompt)?.[1] ?? turn.options.resume;
         const gate = /^## Your findings: G(\d+) to G(\d+)$/m.exec(turn.prompt);
         const numbers = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, index) => from + index);
         if (turn.prompt.includes("# Selection: choose the lenses that run")) await submit({ lenses: [] });
@@ -2451,6 +2494,26 @@ describe("runReview with a scripted harness", () => {
       expect(waits.length).toBeGreaterThan(0);
       // the siblings ran once each, none restarted or aborted
       expect(prompts.filter((prompt) => /^# Your lens: security$/m.test(prompt))).toHaveLength(1);
+    }, 60_000);
+
+    it("resumes a blocked lens other than security, and says so in its coverage", async () => {
+      const lens = (prompt: string) => /^# Your lens: (\S+)$/m.exec(prompt)![1]!;
+      const { result, prompts, outcome } = await review(/^# Your lens: (?:concurrency|security)$/m, {}, {}, (prompt) => Object.assign(new Error(FLAGGED), { session: lens(prompt) }));
+      expect(result.not_checked.lenses).toEqual(["security"]);
+      expect(outcome("concurrency")).toMatch(/^0 candidates in .*; resumed after the AI provider's cybersecurity filter blocked it, so it can have skipped part of the change$/);
+      expect(outcome("cleanup")).not.toContain("resumed");
+      expect(prompts.filter((prompt) => prompt === FILTER_RESUME_PROMPT)).toHaveLength(1);
+      // its report lists no skipped file, so it vouches for none
+      expect(result.coverage.files).toContainEqual(expect.objectContaining({ note: expect.stringMatching(/^not examined by the .*concurrency/) }));
+      expect(JSON.stringify(result.coverage.files)).not.toContain("cleanup");
+    }, 60_000);
+
+    it("does not tell a lens with a previous finding to judge to skip anything", async () => {
+      const previousFile = join(scratch("leveret-previous-"), "previous.json");
+      writeFileSync(previousFile, JSON.stringify([{ threadId: "T1", state: "open", path: "src/app.js", line: 3, originalLine: 3, finding: "The bound is wrong.", lenses: ["concurrency"], replies: [] }]));
+      const { result, prompts } = await review(/^# Your lens: concurrency$/m, { LEVERET_PREVIOUS: previousFile }, {}, () => Object.assign(new Error(FLAGGED), { session: "concurrency" }));
+      expect(result.not_checked.lenses).toEqual(["concurrency"]);
+      expect(prompts).not.toContain(FILTER_RESUME_PROMPT);
     }, 60_000);
 
     it("names both causes when the filter and a limit each blocked a part", async () => {
