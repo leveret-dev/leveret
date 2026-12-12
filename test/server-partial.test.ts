@@ -49,7 +49,7 @@ it("does not record a partial review as completed: the next one covers the whole
     vi.restoreAllMocks();
     vi.unstubAllEnvs();
     for (const listener of process.listeners("SIGHUP")) if (!signals.has(listener)) process.off("SIGHUP", listener);
-    await rm(dir, { recursive: true, force: true });
+    await rm(dir, { recursive: true, force: true, maxRetries: 10 });
   });
   const repo = join(dir, "origin");
   const data = join(dir, "data");

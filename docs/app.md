@@ -355,7 +355,7 @@ The pieces, top to bottom:
   not count as completed: the next one covers again everything since the last complete review,
   can run on the same head, and gets the findings already posted with their state, so a rejected
   one is not posted again. Blocked selection, scout, merge and suggestion sessions are
-  handled like any other failure of theirs. The review fails, with the filter named in the runner's log, when
+  handled like any other failure of theirs. The review fails, with the filter named in its private trace, when
   every lens is blocked, or any session of `single` or `specialized/v1`.
   Without a `merge` or `probe` pool, that step runs on the verifier's pool. The
   grouping reads text only, so a cheaper model serves it; the probe and the

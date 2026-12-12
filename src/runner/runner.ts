@@ -2176,7 +2176,7 @@ export async function runReview(options: ReviewOptions): Promise<void> {
         rulings,
         patch,
       });
-      // the App hands these over when an earlier review posted findings: a later push's, or one after partial reviews alone
+      // the App hands these over when an earlier review posted findings
       const previousFindings = env.LEVERET_PREVIOUS ? parsePrevious(JSON.parse(await readFile(env.LEVERET_PREVIOUS, "utf8")), LENS_NAMES) : [];
       lenses = await runLenses({
         brief: brief(workItemContext.mode === "review-context" ? workItemContext.workItem : { context_mode: "diff-only", availability: "unavailable" }),

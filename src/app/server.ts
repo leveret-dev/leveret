@@ -485,9 +485,8 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
           if (prior.length > 0) {
             await writeFile(join(runnerWork, "prior.json"), JSON.stringify(prior, null, 1));
           }
-          // a review of what changed since the last one hands the lenses every earlier finding with its state (#104 section
-          // 2), as does one after partial reviews alone, which posted findings but left no completed review on record
-          const found = scope.mode === "incremental" || !lastCompleted ? parsePreviousFindings(threads, botLogin) : [];
+          // the lenses get every earlier finding with its state (#104 section 2), whatever this review's scope
+          const found = parsePreviousFindings(threads, botLogin);
           if (found.length > 0) await writeFile(join(runnerWork, "previous.json"), JSON.stringify(found, null, 1));
           previous = found;
         } catch (err) {
