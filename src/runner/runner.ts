@@ -82,9 +82,6 @@ import {
   engineReports,
   LENS_STAGE_SCHEMAS,
   parseSelection,
-  prewalkList,
-  prewalkRole,
-  prewalkSchema,
   selectionRole,
   selectionSchema,
   type LensDecision,
@@ -1419,7 +1416,6 @@ export interface LensRun extends StepRecord {
   candidates?: number;
   /** Its report comes from a session resumed after the filter blocked it, told to skip what tripped the filter. */
   filter_resumed?: true;
-  prewalk: StepRecord & { supplied: boolean };
 }
 
 export interface LensResult {
@@ -1441,7 +1437,7 @@ export interface LensResult {
   blockedBy: ReadonlySet<string>;
   runs: LensRun[];
   wall_duration_ms: number;
-  /** Selection, every scout and lens, every probe slice, the duplicate check and every gate slice, end to end. */
+  /** Selection, every lens, every probe slice, the duplicate check and every gate slice, end to end. */
   summed_worker_compute_ms: number;
   /** On a later push: the previous findings and each lens's verdict on them. */
   previous?: {
@@ -1484,46 +1480,9 @@ export async function runLenses(options: LensOptions): Promise<LensResult> {
     return { harness, model, effort, effectiveEffort, strategy, member, ...(account ? { account } : {}) };
   };
   const previous = options.previous ?? [];
-  const prewalkSubmission = zodPhaseSubmission(prewalkSchema, prewalkList);
   const runs: LensResult["runs"] = [];
   /** What blocked any session of a lens, or of a finding's checks. */
   const blockedBy = new Set<string>();
-  /**
-   * The pre-walk scout of one lens, on the `prewalk` route in a container of its own. Its list is a head start, so a
-   * scout that fails leaves the lens without one, recorded, rather than failing the review; an abort still stops it.
-   */
-  const scout = async (lens: Lens, signal: AbortSignal) => {
-    const phase = `prewalk-${lens.name}`;
-    const key = `lens/${lens.name}/prewalk`;
-    const startedAt = performance.now();
-    let list: string | undefined;
-    let error: string | undefined;
-    try {
-      list = await options.run(phase, "prewalk", {
-        prompt: options.brief,
-        instructions: instructions(prewalkSubmission, prewalkRole(set, lens)),
-        tools,
-        submission: prewalkSubmission,
-        signal,
-        optional: true,
-      }, key) as string;
-    } catch (failure) {
-      if (signal.aborted) throw failure;
-      error = String(failure);
-    } finally {
-      await options.release(key);
-    }
-    const record: LensRun["prewalk"] = {
-      route: served(phase, "prewalk"),
-      web: options.web("prewalk"),
-      supplied: list !== undefined,
-      duration_ms: Math.max(0, performance.now() - startedAt),
-      usage: total(phase),
-      ...(error ? { error } : {}),
-    };
-    await options.audit?.record("lifecycle", "prewalk_completed", { lens: lens.name, ...record }, { phase });
-    return { list, record };
-  };
   const names = set.lenses.map((lens) => lens.name);
   // Selection (#104 section 1): one session, in a container of its own, that chooses the lenses. It only narrows the
   // review: when it fails or its selection is refused, every lens the host has not decided runs.
@@ -1595,7 +1554,6 @@ export async function runLenses(options: LensOptions): Promise<LensResult> {
   const discovery = await runScheduled(selected, options.scheduler, async (lens, _index, signal) => {
     const phase = `lens-${lens.name}`;
     const key = `lens/${lens.name}`;
-    const prewalk = await scout(lens, signal);
     const lensTools = lens.name === ENGINE_LENS ? [...tools, ...options.engineTools] : tools;
     const attempts = { count: 0 };
     const filterResume = { used: false };
@@ -1606,7 +1564,7 @@ export async function runLenses(options: LensOptions): Promise<LensResult> {
     let status: LensRun["status"] = "failed";
     try {
       report = await unlessBlocked(options.run(phase, lens.name, {
-        prompt: [options.brief, ...prewalk.list ? [`## Pre-walk file\n\n${prewalk.list}`] : [], ...mine.length ? [previousText(set, mine)] : []].join("\n\n"),
+        prompt: [options.brief, ...mine.length ? [previousText(set, mine)] : []].join("\n\n"),
         instructions: instructions(lensSubmission, lensRole(set, lens), lensTools),
         tools: lensTools,
         submission: lensSubmission,
@@ -1631,7 +1589,6 @@ export async function runLenses(options: LensOptions): Promise<LensResult> {
         usage: total(phase),
         ...(report ? { candidates: report.candidates.length } : {}),
         ...(report && filterResume.used ? { filter_resumed: true } : {}),
-        prewalk: prewalk.record,
       };
       runs.push(run);
       await options.audit?.record("lifecycle", "lens_completed", run, { phase });
@@ -1867,11 +1824,9 @@ export async function runLenses(options: LensOptions): Promise<LensResult> {
       const run = runs.find((item) => item.lens === name);
       if (!run) return { lens: name, outcome: `skipped by selection: ${decisions.find((decision) => decision.lens === name)!.reason}` };
       if (run.status === "blocked") return { lens: name, outcome: `not run: blocked by ${blockers(blockedBy)}` };
-      const { prewalk } = run;
       return {
         lens: name,
         outcome: `${run.candidates} candidates in ${seconds(run.duration_ms)}; ${on(run.route)}; web ${run.web.web}; ${tokens(run.usage)} tokens`
-          + `; pre-walk list ${prewalk.supplied ? "supplied" : "not supplied"} by ${on(prewalk.route)} in ${seconds(prewalk.duration_ms)}, ${tokens(prewalk.usage)} tokens`
           + (run.filter_resumed ? `; resumed after the AI provider's ${FILTER} blocked it, so it can have skipped part of the change` : ""),
       };
     }),

@@ -7,14 +7,14 @@ import { CHANGE_REPO, CONTAINER_HOME } from "./run-dir.js";
 
 /**
  * The review lenses of the lens research (`docs/research/review-lenses/lenses/v6/`), run as discovery mode
- * `lenses/v1`: a selection session that chooses the lenses (#104 section 1), then per chosen lens a pre-walk scout
- * and the lens's own session, then the filter stages (#194), cheapest first: grouping by cause, one truth probe per
+ * `lenses/v1`: a selection session that chooses the lenses (#104 section 1), then per chosen lens a session of
+ * its own, then the filter stages (#194), cheapest first: grouping by cause, one truth probe per
  * cause, and gate sessions that test reachability and demonstrate the consequence of each remaining cause. The lens
  * set is host-owned data that ships with the package: every `*.md` in `agents/lenses/` is one lens, named after its
  * file, except the stage files. Adding a lens is adding its file; nothing in a reviewed checkout or PR text can.
  */
 export const LENS_DIR = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "agents", "lenses");
-const STAGE_FILES = { common: "COMMON.md", select: "SELECT.md", prewalk: "PREWALK.md", merge: "MERGE.md", probe: "PROBE.md", gate: "GATE.md", suggest: "SUGGEST.md", previous: "PREVIOUS.md" } as const;
+const STAGE_FILES = { common: "COMMON.md", select: "SELECT.md", merge: "MERGE.md", probe: "PROBE.md", gate: "GATE.md", suggest: "SUGGEST.md", previous: "PREVIOUS.md" } as const;
 const LENS_NAME = /^[a-z][a-z0-9-]*$/;
 /**
  * The tools that return the engines' output, and the one lens whose session gets them: no other lens leans on what
@@ -25,8 +25,8 @@ export const ENGINE_LENS = "static-analysis";
 /** How many distinct reports the host's own scan of the whole change made: the `ENGINE_LENS` lens runs only with one. */
 export const engineReports = (pack: { leads: { totalAfterSuppression: number; deduplicated: number } }): number =>
   pack.leads.totalAfterSuppression - pack.leads.deduplicated;
-/** Selection, the pre-walk scouts, the merge and the probe are agents of their own, as is the verifier: no lens may take their names. */
-const RESERVED = new Set(["verifier", "select", "prewalk", "merge", "probe", "gate", "suggest", "previous"]);
+/** Selection, the merge and the probe are agents of their own, as is the verifier: no lens may take their names. */
+const RESERVED = new Set(["verifier", "select", "merge", "probe", "gate", "suggest", "previous"]);
 
 export const LENS_DISCOVERY = { id: "lenses/v1", version: 1, method: "v6", probe_slice: 20, gate_slice: 10, merge_budget: 400_000 } as const;
 
@@ -34,7 +34,6 @@ export interface Lens { name: string; text: string; sha256: string }
 export interface LensSet {
   common: string;
   select: string;
-  prewalk: string;
   merge: string;
   probe: string;
   gate: string;
@@ -60,8 +59,8 @@ export function loadLensSet(dir = LENS_DIR): LensSet {
     return { name, text, sha256: sha256(text) };
   });
   if (lenses.length === 0) throw new Error(`no lens files in ${dir}`);
-  const [common, select, prewalk, merge, probe, gate, suggest, previous] = stages.map(read) as [string, string, string, string, string, string, string, string];
-  return { common, select, prewalk, merge, probe, gate, suggest, previous, lenses, sha256: sha256(JSON.stringify(files.map((file) => [file, read(file)]))) };
+  const [common, select, merge, probe, gate, suggest, previous] = stages.map(read) as [string, string, string, string, string, string, string];
+  return { common, select, merge, probe, gate, suggest, previous, lenses, sha256: sha256(JSON.stringify(files.map((file) => [file, read(file)]))) };
 }
 
 /** Read once: the lens names are agent names for routing and web access, which the config file checks too. */
@@ -530,7 +529,7 @@ const RETURN_NOTE = "Return through `leveret_submit_phase`: each candidate as on
  * The security lens on Claude Code runs Anthropic's own security review first: the bundled `security-review` skill,
  * on the change as `work/change/` presents it (`changeRepo`). Instructions are fixed before a pool member is
  * chosen, and a pool may fail over to another harness, so the paragraph names its harness. Only the lens session
- * gets it: selection and the pre-walk scouts read the lens file.
+ * gets it: selection reads the lens file.
  */
 export const CLAUDE_SECURITY_REVIEW = [
   "If you run in Claude Code, run its built-in security review before your own pass; for that review alone, it lifts the rule against review skills and subagents.",
@@ -603,25 +602,6 @@ export function selectionRole(set: LensSet, lenses: readonly Lens[]): string {
     "Return through `leveret_submit_phase` one item of `lenses` per lens below, with its `decision` and, for a skip, the `reason`.",
     ...lenses.map((lens) => `\n# Lens: ${lens.name}\n\n${whatCorrectMeans(lens.text)}`),
   ].join("\n");
-}
-
-/** The first line of every pre-walk list (PREWALK.md "Return"). */
-export const PREWALK_NOTICE = "> Pre-walk by a quick scout. Not complete, possibly wrong, and no limit on where the reviewer looks.";
-export const prewalkSchema = z.object({ list: text }).strict();
-
-/** A pre-walk scout's role: the method and the one lens it scouts for. */
-export function prewalkRole(set: LensSet, lens: Lens): string {
-  return [
-    set.prewalk,
-    "Return the list through `leveret_submit_phase` as `list`.",
-    `\n# The lens file you scout for: ${lens.name}\n\n${lens.text}`,
-  ].join("\n");
-}
-
-/** The list as the lens reviewer gets it: always under the scout's notice, whatever the scout wrote. */
-export function prewalkList(value: unknown): string {
-  const { list } = prewalkSchema.parse(value);
-  return list.trimStart().startsWith(PREWALK_NOTICE) ? list : `${PREWALK_NOTICE}\n\n${list}`;
 }
 
 /** The grouping's role (MERGE.md): which findings are one cause. */
@@ -765,4 +745,4 @@ export function lensFindings(
 }
 
 /** Each stage's submission schema, for the runner's tool identity as for the stages themselves. */
-export const LENS_STAGE_SCHEMAS = { select: selectionSchema, prewalk: prewalkSchema, lens: lensReportSchema, merge: causeSchema, probe: probeSchema, gate: gateSchema } as const;
+export const LENS_STAGE_SCHEMAS = { select: selectionSchema, lens: lensReportSchema, merge: causeSchema, probe: probeSchema, gate: gateSchema } as const;

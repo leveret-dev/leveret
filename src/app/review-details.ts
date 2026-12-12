@@ -116,7 +116,7 @@ const ms = (iso?: string): number | undefined => (iso ? Date.parse(iso) : undefi
 
 /**
  * A stage's state from its steps: running while any runs or some wait after others ended, failed only once all ended
- * (a stage tolerates some failures, such as a lens's scout).
+ * (a stage tolerates some failures, such as a grouping session's).
  */
 function derived(steps: readonly Step[]): StepState {
   if (steps.some((step) => step.state === "running")) return "running";
