@@ -335,8 +335,11 @@ The pieces, top to bottom:
   representative, with the other members' claims and evidence beside it; only
   `confirmed` and `cleanup` causes go on. A cause that somebody with write access already
   decided is `disclosed`, once the probe has named the decision's premise and found that it
-  holds at this head; otherwise the finding is published with the decision and why it does not
-  hold. No decision withholds a security or data-loss finding. Third, one gate session per ten causes (on the `probe` pool)
+  holds at this commit; otherwise the finding is published with the decision and why it does not
+  hold. The description of an author without write access discloses only the consequences it
+  states. No decision withholds a security or data-loss finding, except one that repeats a
+  finding a person already rejected, nor a cause another report of which was found true apart
+  from the decision. Third, one gate session per ten causes (on the `probe` pool)
   tests whether a single scenario both reaches the code and causes the consequence,
   reading the deployment in the checkout and weighing the same decisions. An unreachable
   cause is withheld, and so is one below High impact that needs a configuration the project
@@ -426,14 +429,14 @@ The pieces, top to bottom:
   keeps open with the reason, but only when a person commented after the bot last did.
   Once two people have replied, it answers only a comment that mentions the App.
   Threads stay open; one whose latest comment is the verification counts as resolved.
-- **Decisions and issues.** For the truth probe and the gate, the App also reads the
-  pull request's conversation comments and the replies in all its review threads, and those
-  of the pull requests and the comments on the issues its description names in the same repository. Only text by people
-  GitHub says have write access counts; bots' comments, Leveret's own included, do not. The
-  newest text is kept up to 64 KiB, this pull request's first and the issues' comments last. The issues'
-  own text goes into the brief, up to 32 KiB. At most twenty numbers are read. The
-  input says what was left out or could not be read, and a failed lookup does not fail the
-  review.
+- **Decisions.** For the truth probe and the gate, the App also reads what people with write
+  access wrote on the pull request and on the pull requests and issues its description names
+  in the same repository (at most twenty): conversation comments, review texts, replies in
+  review threads, and the named ones' own descriptions. GitHub says who has write access, for
+  at most fifty people a review, this pull request's first; a bot's text never counts. The
+  newest 100 of each kind are read, and up to 64 KiB kept: this pull request takes at most half
+  when others have text, and issues come last. The read ends after 60 seconds. The input says
+  what was left out or could not be read, and a failed lookup does not fail the review.
 - **Waiting for a quiet pull request.** A review starts only once its pull request has
   had no push, review request or reply on a finding for `review.settle` (2 minutes by
   default). A `@leveret-ai review` comment gets its 👀 reaction at once; the review

@@ -1658,7 +1658,6 @@ describe("runReview with a scripted harness", () => {
     writeFileSync(discussionFile, JSON.stringify({
       description_by_writer: true,
       sources: [{ number: 4, kind: "pull request", this_pull_request: false, comments: said("rejected: the bound is checked upstream"), threads: [], left_out: 2 }],
-      issues: [{ number: 5, title: "Totals are short", author: "someone", body: "the last item is missing", truncated: false }],
       not_read: [6],
     }));
     const workItem = await writeWorkItem(dirname(priorFile), createPullRequestWorkItem({ event: "pull_request", repository: "o/r", number: 7, action: "opened", title: "Totals", body: "Fixes #5 as in #4", authorLogin: "owner", baseRef: "main", baseSha: base, headSha: execFileSync("git", ["-C", repo, "rev-parse", "HEAD"], { encoding: "utf8" }).trim() }));
@@ -1719,9 +1718,6 @@ describe("runReview with a scripted harness", () => {
       expect(prompt).toMatch(/"not_read": \[\s*6\s*\]/);
     }
     for (const prompt of [lensPrompts.get("security"), selectPrompt, mergePrompt]) expect(prompt).not.toContain("the bound is checked upstream");
-    // every stage that reads the description gets the issues it names; selection reads neither
-    for (const prompt of [lensPrompts.get("security"), probePrompt, gatePrompt]) expect(prompt).toContain("the last item is missing");
-    expect(selectPrompt).not.toContain("the last item is missing");
     // the truth check sees the cause's representative with the other report beside it, and no lens's inventory
     expect(probePrompt).toContain('"title": "Loop stops one short"');
     expect(probePrompt).toContain('"also": [');

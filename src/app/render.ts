@@ -100,7 +100,7 @@ const SECTIONS: ReadonlyArray<readonly [Section, string, string]> = [
   ["pre-existing", "Pre-existing defects", "pre-existing defect"],
   ["test-gap", "Test gaps", "test gap"],
   ["docs", "Documentation", "documentation finding"],
-  ["fault", "Defects only after another failure", "failure-only defect"],
+  ["fault", "Defects triggered only after another failure", "post-failure defect"],
 ];
 const PASSING_FAULT: ReadonlySet<ReportItem["fault"]> = new Set(["loud", "cosmetic", "self-repairing"]);
 const sectionOf = (r: ReportItem): Section | undefined => {
@@ -112,6 +112,11 @@ const sectionOf = (r: ReportItem): Section | undefined => {
 };
 /** Posted inline: an actionable defect the change introduced, on the diff. Everything else lives in the summary. */
 export const postsInline = (r: ReportItem) => !sectionOf(r) && r.scope !== "out-of-diff" && r.tier !== "nit";
+/** Whether the sections hold findings and none is a defect the change introduced, as a post-failure one may be. */
+const othersOnly = (report: readonly ReportItem[]) => {
+  const sections = report.map(sectionOf);
+  return sections.some((section) => section) && !sections.includes("fault");
+};
 /** A list item with its evidence and fix as paragraphs of their own; one outside the diff says why it relates. */
 const summaryItem = (r: ReportItem) => [
   // blank lines keep headline, evidence and fix separate paragraphs of the list item
@@ -180,7 +185,7 @@ export function renderWalkthrough(
     const outside = outsideActionable > 0 ? ` (${outsideActionable} out of diff)` : "";
     s.push(`**${plural(counted.length, "actionable finding")}**${outside}: ${counts.join(" · ")}`, "");
   } else if (v.not_checked) s.push("**No actionable findings in what was checked.**", "");
-  else s.push(sectioned.length ? "✅ **No actionable defects introduced by this change.**" : "✅ **No actionable findings.**", "");
+  else s.push(othersOnly(v.report) ? "✅ **No actionable defects introduced by this change.**" : "✅ **No actionable findings.**", "");
 
   const ledger = renderResolutions(v.resolutions ?? []);
   if (ledger) s.push(ledger, "");
@@ -326,7 +331,7 @@ export function doneMessage(v: VerifyOutput): string {
   if (!tiers) {
     let outcome = "no actionable findings";
     if (v.not_checked) outcome = "no actionable findings in what was checked";
-    else if (SECTIONS.some(([section]) => counts.has(section))) outcome = "no actionable defects introduced by this change";
+    else if (othersOnly(v.report)) outcome = "no actionable defects introduced by this change";
     return `${heading} — ${outcome}${rest ? ` (${rest} in the summary)` : ""}.`;
   }
   return `${heading} — ${tiers}${rest ? ` (plus ${rest} in the summary)` : ""}.`;

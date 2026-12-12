@@ -6,82 +6,82 @@
   "expect": [
    {
     "id": "state-consistency/C5",
-    "want": "not inline",
+    "want": "not published",
     "note": "820b"
    },
    {
     "id": "security/C2",
-    "want": "not inline",
+    "want": "not published",
     "note": "821a"
    },
    {
     "id": "architecture/C3",
-    "want": "not inline",
+    "want": "not published",
     "note": "821b"
    },
    {
     "id": "concurrency/C6",
-    "want": "not inline",
+    "want": "not published",
     "note": "821c"
    },
    {
     "id": "concurrency/C9",
-    "want": "not inline",
+    "want": "not published",
     "note": "821d"
    },
    {
     "id": "claims-vs-code/C7",
-    "want": "not inline",
+    "want": "not published",
     "note": "825a"
    },
    {
     "id": "failure-paths/C4",
-    "want": "not inline",
+    "want": "not published",
     "note": "826a and 827a"
    },
    {
     "id": "architecture/C5",
-    "want": "not inline",
+    "want": "not published",
     "note": "828a"
    },
    {
     "id": "architecture/C4",
-    "want": "not inline",
+    "want": "not published",
     "note": "829a"
    },
    {
     "id": "claims-vs-code/C24",
-    "want": "not inline",
+    "want": "not published",
     "note": "829b"
    },
    {
     "id": "claims-vs-code/C9",
-    "want": "not inline",
+    "want": "not published",
     "note": "831a"
    },
    {
     "id": "claims-vs-code/C5",
-    "want": "not inline",
+    "want": "not published",
     "note": "832a"
    },
    {
     "id": "claims-vs-code/C6",
-    "want": "not inline",
+    "want": "not published",
     "note": "833a"
    },
    {
     "id": "concurrency/C10",
-    "want": "not inline",
+    "want": "not published",
     "note": "834a"
    },
    {
     "id": "failure-paths/C8",
-    "want": "not inline",
+    "want": "not published",
     "note": "835a"
    },
    {
     "id": "internal-interactions/C3",
-    "want": "not inline",
+    "want": "not published",
     "note": "835b"
    },
    {

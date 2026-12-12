@@ -160,7 +160,6 @@ export async function fetchReviewThreads(
   access: GitHubAccess,
   repo: string,
   pr: number,
-  writes: (login: string) => Promise<boolean> = (login) => canWrite(access, repo, login),
 ): Promise<unknown> {
   const threads = await queryReviewThreads(access, repo, pr) as ThreadNodes;
   const nodes = threads.data?.repository?.pullRequest?.reviewThreads?.nodes ?? [];
@@ -170,7 +169,7 @@ export async function fetchReviewThreads(
     ...nodes.map((t) => t.resolvedBy?.login ?? ""),
   ]);
   const writers = new Set((await Promise.all([...people].map(async (login) =>
-    login && await writes(login) ? [login] : []))).flat());
+    login && await canWrite(access, repo, login) ? [login] : []))).flat());
   const kept = (comment: ThreadComment) => comment?.author?.__typename === "Bot" || writers.has(comment?.author?.login ?? "");
   for (const t of nodes) {
     // only a writer's "Resolve conversation" rejects a finding
@@ -190,7 +189,6 @@ async function queryReviewThreads(access: GitHubAccess, repo: string, pr: number
       repository(owner: $owner, name: $name) {
         pullRequest(number: $pr) {
           reviewThreads(first: 100) {
-            totalCount
             nodes {
               id
               isResolved
@@ -198,9 +196,9 @@ async function queryReviewThreads(access: GitHubAccess, repo: string, pr: number
               path
               line
               originalLine
-              comments(first: 1) { nodes { databaseId author { __typename login } body createdAt } }
+              comments(first: 1) { nodes { databaseId author { __typename login } body } }
               latest: comments(last: 1) { nodes { author { __typename login } body } }
-              replies: comments(last: 100) { nodes { author { __typename login } body createdAt } }
+              replies: comments(last: 100) { nodes { author { __typename login } body } }
             }
           }
         }

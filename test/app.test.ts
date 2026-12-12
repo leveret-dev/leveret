@@ -423,9 +423,12 @@ describe("placement by origin and kind (#200)", () => {
     expect(listed.filter(postsInline)).toEqual([]);
     expect(posted.filter(postsInline)).toEqual(posted);
     const text = renderWalkthrough(all, scanResult);
-    expect(text).toContain("<summary>Defects only after another failure (3)</summary>");
+    expect(text).toContain("<summary>Defects triggered only after another failure (3)</summary>");
     for (const { title } of listed) expect(text).toContain(title);
-    expect(doneMessage({ ...v, report: listed })).toBe("🐇 **Review complete** — no actionable defects introduced by this change (3 failure-only defects in the summary).");
+    expect(doneMessage({ ...v, report: listed })).toBe("🐇 **Review complete** — no actionable findings (3 post-failure defects in the summary).");
+    // such a defect may come from the change, whatever else the summary lists
+    const mixed = [...listed, item("old", { introduced: "pre-existing", kind: "defect" })];
+    expect(renderWalkthrough({ ...v, report: mixed }, scanResult)).toContain("**No actionable findings.**");
   });
 
   it("posts inline only a defect the change introduced, or a finding without the fields", () => {

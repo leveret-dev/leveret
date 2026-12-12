@@ -1,151 +1,187 @@
 import type { Discussion } from "../runner/discussion.js";
-import { canWrite, fetchReviewThreads, type GitHubAccess } from "./github.js";
+import { canWrite, type GitHubAccess } from "./github.js";
 import { REVIEW_COMMAND } from "./webhook.js";
 
 /** Every truth and gate session carries the decisions: at most what the description itself may take (`work-item.ts`). */
 export const DECISIONS_MAX_BYTES = 64 * 1024;
-/** Every session carries the issues in its brief: about what the brief's patch may take (`BRIEF_PATCH_MAX_BYTES`). */
-export const ISSUES_MAX_BYTES = 32 * 1024;
-/** Each number costs up to three requests and the description's author chooses them; the rest is listed as not read. */
+/** Each number costs a request and the description's author chooses them; the rest is listed as not read. */
 const MAX_NAMED = 20;
+/** Each person costs a request, and anybody may comment. */
+const MAX_PEOPLE = 50;
 const MAX_ABOUT = 400;
+/** The whole read; the permission lookups keep the quarter that the texts may not use. */
+const DEADLINE_MS = 60_000;
 
 type Source = Discussion["sources"][number];
-type Issue = Discussion["issues"][number];
-interface Thread {
-  id: string;
-  path: string | null;
-  line: number | null;
-  originalLine?: number | null;
-  comments?: { nodes?: { author?: { __typename?: string } | null; body?: string }[] };
-  replies?: { nodes?: ({ author?: { __typename?: string; login?: string } | null; body?: string; createdAt?: string } | null)[] };
+interface Text { author: { __typename: string; login: string } | null; body: string; createdAt: string; lastEditedAt: string | null }
+/** The newest entries of a connection, and how many it has. */
+interface Newest<T> { totalCount: number; nodes: T[] }
+interface Thread { id: string; path: string; line: number | null; originalLine: number | null; opening: { nodes: Text[] }; comments: Newest<Text> }
+interface Item extends Text {
+  __typename: "Issue" | "PullRequest";
+  repository: { nameWithOwner: string };
+  comments: Newest<Text>;
+  reviews?: Newest<Text>;
+  reviewThreads?: Newest<Thread>;
 }
 
-/** The numbers of `repo`'s issues and pull requests that `body` names, in its order: `#1`, `owner/name#1` or a link, outside code. */
+const TEXT = "author { __typename login } body createdAt lastEditedAt";
+const ITEM = `${TEXT} repository { nameWithOwner } comments(last: 100) { totalCount nodes { ${TEXT} } }`;
+const QUERY = `query($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) {
+    issueOrPullRequest(number: $number) {
+      __typename
+      ... on Issue { ${ITEM} }
+      ... on PullRequest {
+        ${ITEM}
+        reviews(last: 100, states: [APPROVED, CHANGES_REQUESTED, COMMENTED, DISMISSED]) { totalCount nodes { ${TEXT} } }
+        reviewThreads(last: 100) {
+          totalCount
+          nodes { id path line originalLine opening: comments(first: 1) { nodes { ${TEXT} } } comments(last: 100) { totalCount nodes { ${TEXT} } } }
+        }
+      }
+    }
+  }
+}`;
+
+/** The numbers of `repo`'s issues and pull requests that `body` names, in its order: `#1`, `owner/name#1` or a link, outside code and HTML comments. */
 export function namedNumbers(body: string, repo: string): number[] {
-  const prose = body.replace(/```[\s\S]*?```|`[^`\n]*`/g, " ");
+  const prose = body.replace(/<!--[\s\S]*?(?:-->|$)|```[\s\S]*?```|`[^`\n]*`/g, " ");
   const named = prose.matchAll(/https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/(?:pull|issues)\/(\d{1,9})\b|(?<![\w./-])([\w.-]+\/[\w.-]+)#(\d{1,9})\b|(?<![\w&/#-])#(\d{1,9})\b/g);
   return [...new Set([...named].flatMap(([, linked, linkedNumber, other, otherNumber, number]) =>
     (linked ?? other ?? repo).toLowerCase() === repo.toLowerCase() ? [Number(linkedNumber ?? otherNumber ?? number)] : []))];
 }
 
-/** The newest of each source's comments and threads that fit `budget`, the first source served first; an item is kept whole or counted. */
+/**
+ * The newest texts and threads of each source that fit `budget`, each kept whole or counted. This pull request is served
+ * first, up to half of the budget when other sources have text, and takes what they leave.
+ */
 export function boundDecisions(sources: readonly Source[], budget = DECISIONS_MAX_BYTES): Source[] {
+  const items = sources.map((source) => [
+    ...source.comments.map((item) => ({ at: item.at, item })),
+    ...source.threads.map((item) => ({ at: item.replies.at(-1)?.at ?? "", item })),
+  ].sort((a, b) => b.at.localeCompare(a.at)).map(({ item }) => item));
+  const kept = new Set<object>();
   let left = budget;
-  return sources.map((source) => {
-    const kept: Source = { ...source, comments: [], threads: [] };
-    const items = [
-      ...source.comments.map((comment) => ({ at: comment.at, item: comment, keep: () => kept.comments.push(comment) })),
-      ...source.threads.map((thread) => ({ at: thread.replies.at(-1)?.at ?? "", item: thread, keep: () => kept.threads.push(thread) })),
-    ].sort((a, b) => b.at.localeCompare(a.at));
-    for (const { item, keep } of items) {
+  const serve = (index: number, share: number) => {
+    for (const item of items[index] ?? []) {
       const size = Buffer.byteLength(JSON.stringify(item));
-      if (size > left) kept.left_out += 1;
-      else {
-        left -= size;
-        keep();
-      }
+      if (kept.has(item) || size > share) continue;
+      kept.add(item);
+      share -= size;
+      left -= size;
     }
-    return kept;
+  };
+  const own = sources.findIndex((source) => source.this_pull_request);
+  if (items.some((list, index) => index !== own && list.length)) serve(own, left / 2);
+  sources.forEach((_, index) => { if (index !== own) serve(index, left); });
+  serve(own, left);
+  return sources.map((source, index) => {
+    const order = items[index]!.filter((item) => kept.has(item));
+    return {
+      ...source,
+      comments: order.filter((item) => "body" in item),
+      threads: order.filter((item) => "replies" in item),
+      left_out: source.left_out + items[index]!.length - order.length,
+    };
   });
 }
 
-/** The issues in the description's order, each cut to what the earlier ones left of `budget`. */
-export function boundIssues(issues: readonly Issue[], budget = ISSUES_MAX_BYTES): Issue[] {
-  let left = budget;
-  return issues.map((issue) => {
-    const original = Buffer.from(issue.body);
-    // a stream decode drops a character the cut splits
-    const body = original.length > left ? new TextDecoder().decode(original.subarray(0, left), { stream: true }) : issue.body;
-    left -= Buffer.byteLength(body);
-    return { ...issue, body, truncated: body.length < issue.body.length };
-  });
+/** The number's issue or pull request, or undefined when this repository has neither. */
+async function readItem(access: GitHubAccess, repo: string, number: number): Promise<Item | undefined> {
+  const [owner, name] = repo.split("/") as [string, string];
+  const octokit = await access.octokit();
+  const found = await octokit.graphql<{ repository: { issueOrPullRequest: Item | null } }>(QUERY, { owner, name, number })
+    .then((data) => data.repository.issueOrPullRequest, (error: { errors?: Array<{ type?: string; path?: unknown[] }> }) => {
+      if (error.errors?.length && error.errors.every(({ type, path }) => type === "NOT_FOUND" && path?.includes("issueOrPullRequest"))) return undefined;
+      throw error;
+    });
+  // a transferred issue answers from its new repository, which may be private
+  return found?.repository.nameWithOwner.toLowerCase() === repo.toLowerCase() ? found : undefined;
 }
 
 /**
- * The decisions and issues around a pull request, selected by code. Only text by people GitHub says have write access is
- * a decision; a bot's, Leveret's own included, is none. Never throws: what cannot be read is listed in `not_read`.
- * `before` hides what was written later, for a replay of an earlier review.
+ * The decisions around a pull request, selected by code. Only text by people GitHub says have write access is a
+ * decision; a bot's, Leveret's own included, is none. What cannot be read in time is listed in `not_read` or counted in
+ * `left_out`: only the caller's `signal` makes it throw. `before` hides what was written or edited later, for a replay
+ * of an earlier review.
  */
 export async function readDiscussion(
   access: GitHubAccess,
   repo: string,
   pr: number,
   description: { body: string; author: string },
-  before = "9999",
+  { before = "9999", signal, deadlineMs = DEADLINE_MS }: { before?: string; signal?: AbortSignal; deadlineMs?: number } = {},
 ): Promise<Discussion> {
-  const [owner, name] = repo.split("/") as [string, string];
-  const asked = new Map<string, Promise<boolean>>();
-  const writes = (login: string): Promise<boolean> => {
-    if (!asked.has(login)) asked.set(login, login ? canWrite(access, repo, login) : Promise.resolve(false));
-    return asked.get(login)!;
-  };
-
-  /** The comments of a pull request or an issue that people with write access wrote. */
-  const readComments = async (number: number): Promise<Source["comments"]> => {
-    const octokit = await access.octokit();
-    const comments: Source["comments"] = [];
-    for (const { user, created_at: at, body = "" } of await octokit.paginate(octokit.rest.issues.listComments, { owner, repo: name, issue_number: number, per_page: 100 })) {
-      if (!user || user.type === "Bot" || at >= before || !body.trim() || REVIEW_COMMAND.test(body.trim())) continue;
-      if (await writes(user.login)) comments.push({ author: user.login, at, body });
-    }
-    return comments;
-  };
-
-  const readPull = async (number: number): Promise<Source> => {
-    const [comments, response] = await Promise.all([
-      readComments(number),
-      fetchReviewThreads(access, repo, number, writes) as Promise<{ data?: { repository?: { pullRequest?: { reviewThreads?: { totalCount?: number; nodes?: Thread[] } } } } }>,
-    ]);
-    const found = response.data?.repository?.pullRequest?.reviewThreads;
-    const threads = (found?.nodes ?? []).flatMap((node) => {
-      const opening = node.comments?.nodes?.[0];
-      // fetchReviewThreads left the comments of bots and of people with write access
-      const replies = (node.replies?.nodes ?? []).flatMap((reply) =>
-        reply?.author?.login && reply.author.__typename !== "Bot" && (reply.createdAt ?? "") < before
-          ? [{ author: reply.author.login, at: reply.createdAt ?? "", body: reply.body ?? "" }] : []);
-      return replies.length ? [{
-        threadId: node.id,
-        path: node.path ?? "",
-        line: node.line ?? node.originalLine ?? null,
-        ...(opening?.author?.__typename === "Bot" ? { about: (opening.body ?? "").slice(0, MAX_ABOUT) } : {}),
-        replies,
-      }] : [];
+  // GitHub's throttling may wait for minutes and cannot be aborted: its request is left behind
+  const within = (ms: number) => {
+    const stop = AbortSignal.any([AbortSignal.timeout(ms), ...(signal ? [signal] : [])]);
+    const stopped = new Promise<never>((_, reject) => {
+      if (stop.aborted) reject(stop.reason);
+      stop.addEventListener("abort", () => reject(stop.reason), { once: true });
     });
-    return { number, kind: "pull request", this_pull_request: number === pr, comments, threads, left_out: Math.max(0, (found?.totalCount ?? 0) - (found?.nodes?.length ?? 0)) };
+    stopped.catch(() => {});
+    return <T>(work: Promise<T>): Promise<T> => Promise.race([work, stopped]);
   };
-
-  /** A named number: its pull request, its issue with the comments there, or nothing when this repository has neither. */
-  const readNamed = async (number: number): Promise<{ source?: Source; issue?: Issue }> => {
-    const octokit = await access.octokit();
-    const found = await octokit.rest.issues.get({ owner, repo: name, issue_number: number }).catch((error: { status?: number }) => {
-      if (error.status === 404 || error.status === 410) return undefined;
-      throw error;
-    });
-    // GitHub redirects a transferred issue to its new repository, which may be private
-    if (!found || !found.data.repository_url.toLowerCase().endsWith(`/repos/${repo.toLowerCase()}`)) return {};
-    const { data } = found;
-    if (data.pull_request) return { source: await readPull(number) };
-    return {
-      source: { number, kind: "issue", this_pull_request: false, comments: await readComments(number), threads: [], left_out: 0 },
-      issue: { number, title: data.title, author: data.user?.login ?? "ghost", body: data.body ?? "", truncated: false },
-    };
-  };
+  const beforeEnd = within(deadlineMs);
+  const beforeLookups = within(deadlineMs * 3 / 4);
 
   const named = namedNumbers(description.body, repo).filter((number) => number !== pr);
   const numbers = [pr, ...named.slice(0, MAX_NAMED)];
-  const [byWriter, read] = await Promise.all([
-    writes(description.author).catch(() => false),
-    Promise.allSettled(numbers.map(async (number) => (number === pr ? { source: await readPull(pr) } : await readNamed(number)) as { source?: Source; issue?: Issue })),
-  ]);
-  const values = read.flatMap((result) => (result.status === "fulfilled" ? [result.value] : []));
-  // one without a decision says nothing, unless something of it was left out
-  const sources = values.flatMap(({ source }) => (source && (source.comments.length || source.threads.length || source.left_out) ? [source] : []));
+  const read = await Promise.allSettled(numbers.map((number) => beforeLookups(readItem(access, repo, number))));
+  signal?.throwIfAborted();
+
+  const usable = (text: Text) => text.author?.__typename !== "Bot" && text.author?.login && text.body.trim() && !REVIEW_COMMAND.test(text.body.trim())
+    && text.createdAt < before && (text.lastEditedAt ?? "") < before;
+  const unread = (connection: Newest<unknown> | undefined) => (connection ? connection.totalCount - connection.nodes.length : 0);
+  const found = read.flatMap((result, index) => {
+    const item = result.status === "fulfilled" ? result.value : undefined;
+    if (!item) return [];
+    const own = numbers[index] === pr;
+    const { comments, reviews, reviewThreads } = item;
+    return [{
+      number: numbers[index]!,
+      own,
+      item,
+      // the brief has this pull request's own description
+      texts: [...(own ? [] : [item]), ...comments.nodes, ...reviews?.nodes ?? []].filter(usable),
+      threads: (reviewThreads?.nodes ?? []).map((thread) => ({ ...thread, texts: thread.comments.nodes.filter(usable) })),
+      left_out: unread(comments) + unread(reviews) + unread(reviewThreads) + (reviewThreads?.nodes ?? []).reduce((sum, thread) => sum + unread(thread.comments), 0),
+    }];
+  });
+
+  const people = [...new Set([
+    ...(description.author ? [description.author] : []),
+    ...found.flatMap(({ texts, threads }) => [...texts, ...threads.flatMap((thread) => thread.texts)].map((text) => text.author!.login)),
+  ])].slice(0, MAX_PEOPLE);
+  // a person without an answer is neither trusted nor taken for an outsider
+  const writes = new Map((await Promise.all(people.map((login) =>
+    beforeEnd(canWrite(access, repo, login)).then((answer) => [[login, answer] as const], () => [])))).flat());
+  signal?.throwIfAborted();
+
+  const sources = found.map(({ number, own, item, texts, threads, left_out }): Source => {
+    const written = (list: Text[]) => list.flatMap(({ author, createdAt: at, body }) => {
+      const answer = writes.get(author!.login);
+      if (answer === undefined) left_out += 1;
+      return answer ? [{ author: author!.login, at, body }] : [];
+    });
+    return {
+      number,
+      kind: item.__typename === "Issue" ? "issue" : "pull request",
+      this_pull_request: own,
+      comments: written(texts),
+      threads: threads.flatMap(({ id, path, line, originalLine, opening, texts: said }) => {
+        const replies = written(said);
+        const finding = opening.nodes[0];
+        return replies.length ? [{ threadId: id, path, line: line ?? originalLine, ...(finding?.author?.__typename === "Bot" ? { about: finding.body.slice(0, MAX_ABOUT) } : {}), replies }] : [];
+      }),
+      left_out,
+    };
+  }).filter((source) => source.comments.length || source.threads.length || source.left_out);
   return {
-    description_by_writer: byWriter,
+    description_by_writer: writes.get(description.author) ?? false,
     // findings are triaged on pull requests: an issue's discussion takes what room they leave
     sources: boundDecisions([...sources.filter(({ kind }) => kind === "pull request"), ...sources.filter(({ kind }) => kind === "issue")]),
-    issues: boundIssues(values.flatMap(({ issue }) => (issue ? [issue] : []))),
     not_read: [...numbers.filter((_, index) => read[index]!.status === "rejected"), ...named.slice(MAX_NAMED)],
   };
 }

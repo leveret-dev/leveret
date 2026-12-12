@@ -6,7 +6,7 @@
 // mount dist/.
 // It can run beside live reviews: one session at a time unless --sessions says more, results readable by their owner
 // only, and no finding's text on the terminal. A stopped run continues when started again with the same <out-dir>: each
-// finished session is kept in <out-dir>/<run-id>/. Use a new <out-dir> for another version of the contracts.
+// finished session is kept in <out-dir>/<run-id>/ and serves again for the same prompt.
 // shortcut: a re-review's previous findings are not rebuilt, so its replay judges only the new candidates
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -27,7 +27,7 @@ import { writeWorkItem } from "../src/work-item.js";
 
 /** One recorded review; `expect` names a lens candidate of it (`security/C1`) and where it must end: `published` is inline or in the
  * summary, for a run older than the gate's placement rules (#208) or a finding that belongs in the summary. */
-export interface Case { run: string; repo: string; pr: number; expect: Array<{ id: string; want: "inline" | "not inline" | "published"; note?: string }> }
+export interface Case { run: string; repo: string; pr: number; expect: Array<{ id: string; want: "inline" | "published" | "not published"; note?: string }> }
 
 /** A run's events with the payloads the archive keeps as blobs. */
 export async function readRun(dir: string): Promise<EventRecord[]> {
@@ -86,8 +86,6 @@ export function placement(result: Replayed, id: string): { published: boolean; i
 }
 
 async function replay(item: Case, runs: string, dir: string, argv: string[], token: string): Promise<Replayed> {
-  const done = await readFile(join(dir, "result.json"), "utf8").catch(() => undefined);
-  if (done !== undefined) return JSON.parse(done) as Replayed;
   // <year>/<month>/<day>/<run id>
   const [found] = await Array.fromAsync(glob(`*/*/*/${item.run}`, { cwd: runs }));
   if (!found) throw new Error(`no run ${item.run} under ${runs}`);
@@ -119,7 +117,7 @@ async function replay(item: Case, runs: string, dir: string, argv: string[], tok
       return join(host, name);
     };
     // only what people had written when this review ran
-    const discussion = await readDiscussion(tokenAccess(token), item.repo, item.pr, { body: body.value ?? "", author: author.value ?? "" }, events[0]!.wall_time);
+    const discussion = await readDiscussion(tokenAccess(token), item.repo, item.pr, { body: body.value ?? "", author: author.value ?? "" }, { before: events[0]!.wall_time });
     const prior = payload<unknown[]>("prior_findings");
     const scope = payload<{ mode: string }>("review_scope");
     const { GH_TOKEN: _token, ...inherited } = process.env;
@@ -169,7 +167,7 @@ async function main(): Promise<void> {
       console.log(`${item.repo}#${item.pr} ${item.run}: ${result.report.length} published, ${result.report.filter(postsInline).length} inline`);
       for (const { id, want, note } of item.expect) {
         const { published, inline, why } = placement(result, id);
-        const ok = want === "published" ? published : inline === (want === "inline");
+        const ok = { inline, published, "not published": !published }[want];
         if (!ok) failed++;
         console.log(`  ${ok ? "ok  " : "MISS"} ${id} want ${want}: ${why}${note ? ` (${note})` : ""}`);
       }

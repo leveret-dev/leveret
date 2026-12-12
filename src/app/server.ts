@@ -496,7 +496,7 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
       }
 
       const { body, author_login: author } = job.workItem.fields;
-      const discussion = access ? await readDiscussion(access, job.repo, job.pr, { body: body.value ?? "", author: author.value ?? "" }) : undefined;
+      const discussion = access ? await readDiscussion(access, job.repo, job.pr, { body: body.value ?? "", author: author.value ?? "" }, { signal: active?.signal }) : undefined;
       if (discussion) {
         await writeFile(join(runnerWork, "discussion.json"), JSON.stringify(discussion));
         if (discussion.not_read.length) log.warn("pull requests or issues of the discussion could not be read", { numbers: discussion.not_read });
@@ -504,7 +504,6 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
         await audit?.record("repository", "discussion", {
           ...discussion,
           sources: discussion.sources.map((source) => ({ ...source, comments: source.comments.length, threads: source.threads.length })),
-          issues: discussion.issues.map(({ number, truncated }) => ({ number, truncated })),
         });
       }
 
