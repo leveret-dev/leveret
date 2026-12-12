@@ -1,7 +1,7 @@
 import { execFile, spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
-import { currentAuditTrace } from "./audit.js";
+import { currentAuditTrace, redactAuditText } from "./audit.js";
 
 export interface ExecResult {
   code: number;
@@ -123,6 +123,14 @@ export function run(cmd: string, args: string[], cwd: string, opts?: RunOpts): P
       else resolve(result);
     });
   });
+}
+
+/** `run` that throws when the command fails, with the end of its stderr: git's own words name a full disk or a refused token. */
+export async function mustRun(cmd: string, args: string[], cwd: string, options?: RunOpts): Promise<void> {
+  const result = await run(cmd, args, cwd, options);
+  if (result.code === 0) return;
+  const detail = redactAuditText(result.stderr).replace(/\s+/g, " ").trim().slice(-200);
+  throw new Error(`${cmd} ${args[0] ?? ""} failed with exit ${result.code}${result.signal ? ` (${result.signal})` : ""}${detail ? `: ${detail}` : ""}`);
 }
 
 export interface StreamRunOpts extends RunOpts {

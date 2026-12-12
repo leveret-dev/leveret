@@ -43,7 +43,7 @@ import { formatLine, makeLogger } from "./log.js";
 import { materializeTrustedReviewState, versionedMemory, type TrustedMemoryOverlay, type TrustedReviewState } from "../trusted-state.js";
 import { isManualReview, preBodyReject, readCappedBody, REVIEW_RETRY_ACTION, reviewSkip, routeEvent, verifySignature, type Job } from "./webhook.js";
 import { relayChallengeAllowed, relayConfigFromEnv, verifyRelayDelivery } from "./relay.js";
-import { missingHostCommands, run, runStreaming, safeChildEnvironment, type RunOpts } from "../exec.js";
+import { missingHostCommands, mustRun, run, runStreaming, safeChildEnvironment } from "../exec.js";
 import { writeWorkItem } from "../work-item.js";
 import { DEFAULT_HARNESS, harnessTelemetry } from "../runner/harness-env.js";
 import { HARNESS_IDS } from "../runner/harness.js";
@@ -112,11 +112,6 @@ const configuration = configReloader(CONFIG_PATH, process.env, {
   },
 });
 const APP_CHILD_TIMEOUT_MS = 15 * 60_000;
-
-async function mustRun(cmd: string, args: string[], cwd: string, options?: RunOpts): Promise<void> {
-  const result = await run(cmd, args, cwd, options);
-  if (result.code !== 0) throw new Error(`${cmd} ${args[0] ?? ""} failed with exit ${result.code}${result.signal ? ` (${result.signal})` : ""}`);
-}
 
 /** deterministic-only fallback: engine findings become the report directly */
 function reportFromScan(result: ScanResult): VerifyOutput {
