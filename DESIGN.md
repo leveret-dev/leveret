@@ -163,7 +163,9 @@ punted for MVP.
 
 **Audit sessions are evidence, not resumable conversation state.** The standardized
 runner persists the normalized harness events of every phase and attempt beneath the
-host-owned audit run; harness sessions themselves are ephemeral. It never discovers sessions from the reviewed checkout. A
+host-owned audit run; a harness keeps a session's transcript only in the run's private home, for a resume after
+a limit within the same phase. It stays there until the container is removed, so phases that share a container could
+read it. It never discovers sessions from the reviewed checkout. A
 future per-PR conversation store may restore only trusted owner storage, re-verify,
 then route a human ruling into `learn`; audit artifacts remain untrusted evidence and
 are never automatic learning input. Cache eviction must still degrade to a fresh

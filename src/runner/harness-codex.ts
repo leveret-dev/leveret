@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { join, posix } from "node:path";
 import { HARNESS_SETTINGS_DIR, harnessTelemetry } from "./harness-env.js";
 import { createInterface } from "node:readline";
-import { appendTail, exitMessage, graceKill, isFilterError, isRateLimitError, localLauncher, STOP_HOOK, stopHookEnv, toml, UNREPORTED_USAGE, type Harness, type HarnessEvent, type HarnessOpenOptions, type HarnessSession, type ProcessLauncher, type Usage } from "./harness.js";
+import { appendTail, exitMessage, graceKill, isFilterError, limitOf, localLauncher, STOP_HOOK, stopHookEnv, toml, UNREPORTED_USAGE, type Harness, type HarnessEvent, type HarnessOpenOptions, type HarnessSession, type ProcessLauncher, type Usage } from "./harness.js";
 
 
 /**
@@ -27,7 +27,7 @@ export function codexArgs(o: HarnessOpenOptions): string[] {
   ];
   const telemetry = harnessTelemetry("codex", o.env);
   return [
-    "exec", "--json", "--ephemeral", "--skip-git-repo-check", "--ignore-rules",
+    "exec", "--json", "--skip-git-repo-check", "--ignore-rules",
     "-C", o.cwd,
     ...(o.model ? ["-m", o.model] : []),
     ...(o.effort ? ["-c", `model_reasoning_effort=${toml(o.effort === "off" ? "none" : o.effort)}`] : []),
@@ -51,6 +51,8 @@ export function codexArgs(o: HarnessOpenOptions): string[] {
     "-c", `mcp_servers.leveret={ ${mcp.join(", ")} }`,
     // Unset leaves analytics to Codex's own default.
     ...(telemetry === undefined ? [] : ["-c", `analytics.enabled=${telemetry}`]),
+    // The transcript a resume reads is in `$CODEX_HOME/sessions`: in the run's private home, removed with it.
+    ...(o.resume ? ["resume", o.resume] : []),
     "-",
   ];
 }
@@ -143,7 +145,7 @@ export function codexUsage(u: CodexUsage): Usage {
 const TOOL_ITEMS = new Set(["mcp_tool_call", "command_execution", "web_search", "file_change", "collab_tool_call"]);
 
 interface Item { id: string; type: string; text?: string; server?: string; tool?: string; status?: string; error?: unknown }
-interface CodexEvent { type: string; item?: Item; usage?: CodexUsage; error?: { message?: string }; message?: string }
+interface CodexEvent { type: string; thread_id?: string; item?: Item; usage?: CodexUsage; error?: { message?: string }; message?: string }
 
 const toolName = (item: Item) => item.type === "mcp_tool_call" ? `${item.server}.${item.tool}` : item.type;
 
@@ -176,6 +178,7 @@ export class CodexHarness implements Harness {
         child.stdin.end(prompt);
 
         let usage: Usage | undefined;
+        let thread: string | undefined;
         const errors: string[] = [];
         const started = new Set<string>();
         let drained = false;
@@ -185,6 +188,7 @@ export class CodexHarness implements Harness {
             let event: CodexEvent;
             try { event = JSON.parse(line) as CodexEvent; } catch { continue; }
             const item = event.item;
+            if (event.type === "thread.started") thread = event.thread_id;
             if (event.type === "turn.completed" && event.usage) {
               // Thread totals, not deltas: the last report covers the whole `codex exec` run.
               usage = codexUsage(event.usage);
@@ -204,6 +208,9 @@ export class CodexHarness implements Harness {
               }
             } else if (item?.type === "agent_message" && event.type === "item.completed" && item.text) {
               yield { type: "message", text: item.text };
+            } else if (item && item.type !== "error") {
+              // an `error` item is a notice of Codex's own, as the top-level "Reconnecting" ones are
+              yield { type: "activity" };
             }
           }
           drained = true;
@@ -216,12 +223,13 @@ export class CodexHarness implements Harness {
           running.delete(kill);
         }
 
+        const session = thread ? { session: thread } : {};
         const turnUsage = usage ?? { ...UNREPORTED_USAGE };
         const providerError = errors.join("\n");
-        const rateLimited = providerError ? isRateLimitError(providerError) : isRateLimitError(stderr);
+        const rateLimited = limitOf(providerError || stderr);
         const filterBlocked = !rateLimited && isFilterError(providerError);
         if (stopped && !rateLimited) {
-          yield { type: "terminal", status: "interrupted", usage: turnUsage };
+          yield { type: "terminal", status: "interrupted", usage: turnUsage, ...session };
           return;
         }
         if (exit.error) errors.push(exit.error.message);
@@ -231,7 +239,7 @@ export class CodexHarness implements Harness {
           return;
         }
         const error = [...(errors.length ? errors : ["Codex ended without turn.completed"]), stderr.trim()].filter(Boolean).join("\n");
-        yield { type: "terminal", status: "failed", error, ...(rateLimited ? { rateLimited: true } : {}), ...(filterBlocked ? { filterBlocked } : {}), usage: turnUsage };
+        yield { type: "terminal", status: "failed", error, ...(rateLimited ? { rateLimited } : {}), ...(filterBlocked ? { filterBlocked } : {}), usage: turnUsage, ...session };
       },
       async close() {
         for (const kill of running) kill();

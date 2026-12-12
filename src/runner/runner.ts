@@ -126,7 +126,7 @@ import { decisionsText, discussionSchema, type Discussion } from "./discussion.j
 import { selectionFacts, selectionFactsText, selectionLabelsText, type SelectionFacts } from "./selection-facts.js";
 import { checkSuggestion, parseSuggest, suggestSchema, suggestText, type Suggestion, type SuggestRow } from "./suggest.js";
 import { postsInline } from "../app/render.js";
-import { accountVariables, PoolSelector, reviewPools, withoutLogins } from "./pools.js";
+import { accountConcurrency, accountVariables, PoolSelector, reviewPools, withoutLogins } from "./pools.js";
 import { narrowWeb, operatorWeb, type Web, type WebPolicy } from "./web.js";
 import {
   SPECIALIZED_DISCOVERY,
@@ -144,7 +144,7 @@ import {
   type DiscoveryMode,
   type SpecializedDiscoveryResult,
 } from "./discovery-legs.js";
-import { addUsage, FilterBlockedError, HARNESS_IDS, UNREPORTED_USAGE, ZERO_USAGE, type Counts, type Harness, type HarnessEvent, type ProcessLauncher, type Usage } from "./harness.js";
+import { addUsage, BlockedError, FILTER, HARNESS_IDS, LIMITS, UNREPORTED_USAGE, ZERO_USAGE, type Counts, type Harness, type HarnessEvent, type ProcessLauncher, type Usage } from "./harness.js";
 import { DEFAULT_HARNESS, EFFORT_LEVELS, type Effort, harnessEffort, modelLabel, HARNESS_LOGIN_VARS, HARNESS_PROVIDER_HOSTS, HARNESS_SETTINGS_DIR, harnessEnv, harnessTelemetry } from "./harness-env.js";
 import { ClaudeHarness } from "./harness-claude.js";
 import { CodexHarness, refreshCodexLogin } from "./harness-codex.js";
@@ -182,6 +182,8 @@ export interface RuntimeConfig {
   deadlineMs: number;
   discoveryMode: DiscoveryMode;
   discoveryScheduler: DiscoveryScheduler;
+  /** The most sessions in flight on one account, across every review on the host. */
+  accountConcurrency: number;
   containerRuntime?: string;
   docs: Record<string, string>;
   /** The operator's web policy, before the trusted `.leveret.yml` narrows it. */
@@ -251,6 +253,7 @@ export function runtimeConfig(params: RunnerParams, env: Record<string, string |
     discoveryMode: mode,
     // lenses run side by side unless the host says otherwise: 9 at a time runs the 17 lenses in at most two rounds
     discoveryScheduler: discoveryScheduler(params.discoveryScheduler ?? env.LEVERET_DISCOVERY_SCHEDULER, params.discoveryConcurrency ?? env.LEVERET_DISCOVERY_CONCURRENCY ?? (mode === LENS_DISCOVERY.id ? "9" : undefined), mode === LENS_DISCOVERY.id ? "bounded-concurrent/v1" : "serial/v1"),
+    accountConcurrency: accountConcurrency(env.LEVERET_ACCOUNT_CONCURRENCY),
     ...(containerRuntime ? { containerRuntime } : {}),
     docs: parseDocs(params.docs ?? [], cwd),
     web: operatorWeb(params, env),
@@ -825,6 +828,23 @@ export class HarnessPool {
 /** What a turn that ends without a submission is told, once, in the same turn (`HarnessOpenOptions.reminder`). */
 export const SUBMISSION_REMINDER = `You ended your turn without calling \`${PHASE_SUBMISSION_TOOL}\`. Call it now with your result; produce nothing else.`;
 
+/** All a resumed session is sent: the harness puts it after the transcript it kept. */
+export const RESUME_PROMPT = `The AI provider interrupted this session. Continue from where it stopped, then submit your result with \`${PHASE_SUBMISSION_TOOL}\`.`;
+
+/** The wait before a rate-limited session is tried again: the first, doubled each time without progress up to the second (#240). */
+const BACKOFF_MS = { first: 30_000, most: 5 * 60_000 };
+/** How long after a review's last progress on a model its sessions, in any phase, give up on a limit there. */
+export const BACKOFF_GIVE_UP_MS = 30 * 60_000;
+/** The most a phase waits on limits in total, however much progress its session makes between them. */
+const PHASE_WAIT_MS = 60 * 60_000;
+/** A turn without an event for this long, and without a tool running, is stopped: its model does not answer. */
+export const SILENT_MS = 10 * 60_000;
+/**
+ * The least a phase has left after a limit, however close to its deadline that came: a resumed session needs time to
+ * finish, and a silent one must reach `SILENT_MS` before the deadline.
+ */
+const AFTER_LIMIT_MS = 15 * 60_000;
+
 /** How long a harness may keep its turn after an accepted submission before Leveret ends it (it reports usage only when the turn ends). */
 export const SUBMIT_GRACE_MS = 30_000;
 /** How long a turn aborted at its phase deadline may take to report its terminal event, and with it its usage. */
@@ -846,6 +866,8 @@ export interface RunPhaseOptions {
   audit?: AuditWriter;
   attemptCounter?: { count: number };
   signal?: AbortSignal;
+  /** The caller has a fallback that costs little: the phase fails at once when a limit leaves it no member. */
+  optional?: boolean;
   submitGraceMs?: number;
   terminalGraceMs?: number;
   /** Told of each session's inputs as it starts, and again with its submission once accepted (`OperatorProgress.session`). */
@@ -916,24 +938,103 @@ let socketCount = 0;
 /** Why a phase moves off a pool member. */
 type PoolExit = "rate_limited" | "start_failed" | "filter_blocked";
 
+/** How often a phase looks for room on a full account, plus up to as much again at random, so waiters do not move in step. */
+const SLOT_POLL_MS = 1_000;
+
+/** Waits `ms`, or throws the signal's reason as soon as it aborts. */
+function pause(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const stop = () => {
+      clearTimeout(timer);
+      reject(signal!.reason);
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", stop);
+      resolve();
+    }, ms);
+    if (signal?.aborted) stop();
+    else signal?.addEventListener("abort", stop, { once: true });
+  });
+}
+
 export async function runPhase(options: RunPhaseOptions): Promise<unknown> {
-  const phaseDeadline = Date.now() + options.deadlineMs;
+  let phaseDeadline = Date.now() + options.deadlineMs;
   const { pool } = options;
   const toolNames = phaseToolIdentityWithSubmission(options.tools, options.submission).names;
   let attempts = 2;
   /** Why the last member a rate limit or failed start took out failed, reported when no member is left. */
   let outError: unknown;
-  /** The members this phase moved off: it never goes back to one. */
-  const tried = new Set<number>();
+  /**
+   * The member a limit last stopped, which the phase comes back to once no other member is left: after a wait when
+   * that limit is still its last word (`wait`). A `long` limit is not waited for.
+   */
+  let limited: { index: number; wait: boolean; long: boolean } | undefined;
+  /** The session a limit stopped on each member, which the next attempt there resumes, where its harness can. */
+  const sessions = new Map<number, string>();
+  /** How long the phase has waited on limits, and its next wait. */
+  let waited = 0;
+  let nextWait = BACKOFF_MS.first;
+  /** Waits for something that is not the phase's work, so outside its deadline. */
+  const outsideDeadline = async (wait: () => Promise<void>): Promise<void> => {
+    const since = Date.now();
+    try {
+      await wait();
+    } finally {
+      phaseDeadline += Date.now() - since;
+    }
+  };
+  /** The members a failed start or the filter moved this phase off: it never goes back to one. */
+  const gone = new Set<number>();
+  /** Those a limit moved it off: they are open to it again once their cooldown ends, until the phase has used up its waiting. */
+  const left = new Set<number>();
+  const tried = () => new Set([...gone, ...[...left].filter((index) => waited >= PHASE_WAIT_MS || pool.selector.isOut(pool.pool.routes[index]!))]);
+  /** Takes a session's slot on a member of `members`, waiting while each one it could use is at its account's limit. */
+  const take = async (members: RoutePool, without: () => ReadonlySet<number>, context: { phase: string; attempt: number }) => {
+    let taken = pool.selector.take(members, without());
+    if (taken !== "full") return taken;
+    // This phase holds no session here, so the slot it waits for is another's.
+    const since = Date.now();
+    try {
+      await outsideDeadline(async () => {
+        while (taken === "full") {
+          await pause(SLOT_POLL_MS * (1 + Math.random()), options.signal);
+          taken = pool.selector.take(members, without()); // a cooldown may have ended meanwhile
+        }
+      });
+    } finally {
+      await options.audit?.record("lifecycle", "account_slot_wait", { waited_ms: Date.now() - since }, context).catch((error: unknown) => {
+        if (typeof taken === "object") taken.end();
+        throw error;
+      });
+    }
+    return taken as Exclude<typeof taken, "full">;
+  };
   for (let attempt = 1; attempt <= attempts; attempt++) {
     const context = { phase: options.phase, attempt };
     // A stopped phase starts no member: a start it aborts would take that member out.
     if (options.signal?.aborted) throw options.signal.reason ?? new Error("phase was aborted");
     if (phaseDeadline <= Date.now()) throw new PhaseDeadlineError(options.deadlineMs);
+    const giveUp = () => new BlockedError(`${(outError as Error).message} (gave up after ${Math.round(waited / 60_000)} minutes of waiting)`, LIMITS);
     // The pool's strategy picks each attempt's member among those no limit or failed start took out.
-    const taken = pool.selector.take(pool.pool, tried);
+    let taken = await take(pool.pool, tried, context);
+    if (!taken && limited) {
+      const { index, wait, long } = limited;
+      if (wait) {
+        const stalled = Date.now() - (pool.selector.stalledSince(pool.pool.routes[index]!) ?? Date.now());
+        const budget = long || options.optional ? 0 : Math.min(BACKOFF_GIVE_UP_MS - stalled, PHASE_WAIT_MS - waited);
+        if (budget <= 0) throw giveUp();
+        const ms = Math.min(nextWait * (1 + Math.random() / 5), BACKOFF_MS.most, budget);
+        await options.audit?.record("lifecycle", "rate_limit_backoff", { member: index, wait_ms: Math.round(ms), waited_ms: Math.round(waited), resumes: sessions.has(index) }, context);
+        await outsideDeadline(() => pause(ms, options.signal));
+        waited += ms;
+        nextWait = Math.min(nextWait * 2, BACKOFF_MS.most);
+      }
+      const again = await take({ strategy: "failover", routes: [pool.pool.routes[index]!] }, () => new Set(), context);
+      taken = again && { index, end: again.end };
+    }
     if (!taken) throw outError ?? new Error(`phase ${options.phase}: every member of its ${pool.pool.strategy} pool is out after a rate limit or a failed start`);
     const { index, end } = taken;
+    const resume = sessions.get(index);
     if (options.attemptCounter) options.attemptCounter.count = attempt;
     const member = pool.pool.routes[index]!;
     const route: ModelRoute = routeOf(member);
@@ -944,12 +1045,12 @@ export async function runPhase(options: RunPhaseOptions): Promise<unknown> {
     /** The pool's members on the attempt's provider, which its harness implies. */
     const sameProvider = pool.pool.routes.flatMap((item, at) => (item.harness === member.harness ? [at] : []));
     /**
-     * Moves the phase on to another member: after a rate limit or a failed start, which take this one out, or after
+     * Moves the phase on to another member: after a limit or a failed start, which take this one out, or after
      * the provider's filter, which blocks this session alone, so the phase leaves the provider and other sessions stay.
      */
     const failOver = async (error: unknown, reason: PoolExit, leave: readonly number[]) => {
-      if (reason !== "filter_blocked") pool.selector.limit(member, reason);
-      for (const at of leave) tried.add(at);
+      if (reason === "start_failed") pool.selector.limit(member, reason);
+      for (const at of leave) (reason === "rate_limited" ? left : gone).add(at);
       outError = error;
       attempts++;
       await options.audit?.record("lifecycle", "pool_failover", { ...served, reason }, context);
@@ -960,13 +1061,15 @@ export async function runPhase(options: RunPhaseOptions): Promise<unknown> {
       ({ runtime, env } = await pool.open(member));
     } catch (error) {
       end();
+      if (limited?.index === index) limited = undefined;
       await failOver(error, "start_failed", [index]);
       continue;
     }
     // the model as records name it
     const model = modelLabel(route.model, runtime.cli);
     // The turn prompt: the phase's instructions, then its input, after the standing instructions when work/ has no file for them.
-    const prompt = runtime.run.turnPrompt(`${options.instructions}\n${options.prompt}`);
+    // A resumed session has both in its transcript.
+    const prompt = resume ? RESUME_PROMPT : runtime.run.turnPrompt(`${options.instructions}\n${options.prompt}`);
     const promptSha = sha256(prompt);
     const inputs: SessionRecord = {
       step: options.phase,
@@ -986,6 +1089,24 @@ export async function runPhase(options: RunPhaseOptions): Promise<unknown> {
      * launching or logging in, which harnesses do on the turn) is a failed start.
      */
     let started = false;
+    let progressed = false;
+    const progress = () => {
+      progressed = true;
+      pool.selector.progressed(member);
+    };
+    /** When the model last did anything, and how many tools run. */
+    let lastStep = Date.now();
+    let running = 0;
+    /** Set when the model did not answer for `SILENT_MS`: a lack of capacity, unless the turn's end reports a limit itself. */
+    let silent = false;
+    let silenceTimer: ReturnType<typeof setTimeout> | undefined;
+    const heard = () => {
+      clearTimeout(silenceTimer);
+      if (running === 0) silenceTimer = setTimeout(() => {
+        silent = true;
+        turn.abort(new Error("the model does not answer"));
+      }, SILENT_MS);
+    };
     /** Set once the attempt has failed: a later submission would be accepted and then discarded. */
     let failed = false;
     let phaseResult: unknown;
@@ -1003,6 +1124,7 @@ export async function runPhase(options: RunPhaseOptions): Promise<unknown> {
         if (failed) throw new Error(`${PHASE_SUBMISSION_TOOL} came too late: this phase attempt already failed`);
         submitted = true;
         phaseResult = value;
+        progress();
         options.onSession?.({ ...inputs, result: sent });
         graceTimer = setTimeout(() => turn.abort(new Error("phase result submitted")), options.submitGraceMs ?? SUBMIT_GRACE_MS);
         // Tells the harness's Stop hook not to remind; written before the tool reply, so the next stop sees it. In
@@ -1022,6 +1144,12 @@ export async function runPhase(options: RunPhaseOptions): Promise<unknown> {
     const deadline = new AbortController();
     let session: Awaited<ReturnType<Harness["open"]>> | undefined;
     let consumed: Promise<void> | undefined;
+    /** The limit the turn hit, after taking out what it limits: the model, or the whole account. */
+    const hitLimit = () => {
+      const limit = terminal?.rateLimited ?? (silent ? "capacity" : undefined);
+      if (limit) pool.selector.limit(member, limit === "capacity" ? limit : "account");
+      return limit;
+    };
     const drainTerminal = async () => {
       if (!consumed || terminal) return;
       // Aborted at the deadline: the turn's terminal event carries its usage and rate-limit status, so wait for it, but not forever.
@@ -1044,6 +1172,7 @@ export async function runPhase(options: RunPhaseOptions): Promise<unknown> {
         sandbox: "container",
         web: runtime.web,
         prompt_sha256: promptSha,
+        ...(resume ? { resumed_session: resume } : {}),
         ...served,
       }, context);
       if (options.signal?.aborted) throw options.signal.reason ?? new Error("phase was aborted");
@@ -1064,6 +1193,7 @@ export async function runPhase(options: RunPhaseOptions): Promise<unknown> {
         },
         env,
         web: runtime.web,
+        ...(resume ? { resume } : {}),
         reminder: { flag: posix.join(harnessMcpDir, flag), prompt: SUBMISSION_REMINDER },
       });
       consumed = (async () => {
@@ -1074,8 +1204,14 @@ export async function runPhase(options: RunPhaseOptions): Promise<unknown> {
           return;
         }
         session = opened;
+        lastStep = Date.now();
+        heard();
         for await (const event of opened.runTurn(prompt, signal)) {
-          events.push(event);
+          if (event.type !== "activity") events.push(event);
+          if (event.type === "tool") running = Math.max(0, running + (event.status === "started" ? 1 : -1));
+          if (event.type !== "terminal") lastStep = Date.now();
+          if (event.type === "message" || (event.type === "tool" && event.status === "completed")) progress();
+          heard();
           if (event.type !== "terminal") started = true;
           if (event.type === "message") {
             assistantText = event.text;
@@ -1087,8 +1223,9 @@ export async function runPhase(options: RunPhaseOptions): Promise<unknown> {
               if (event.status === "failed") entry.failed++;
             }
             backgroundAudit(options.audit?.record("tools", "harness_tool", { tool: event.name, status: event.status }, context));
-          } else {
+          } else if (event.type === "terminal") {
             terminal = event;
+            clearTimeout(silenceTimer);
           }
         }
       })();
@@ -1096,10 +1233,8 @@ export async function runPhase(options: RunPhaseOptions): Promise<unknown> {
         deadline.abort();
         await session?.close();
       });
-      if (terminal?.rateLimited) {
-        throw new Error(`phase ${options.phase} hit an API rate limit${terminal.error ? `: ${terminal.error}` : ""}`);
-      }
       if (submitted) {
+        hitLimit();
         await options.audit?.record("result", "phase_submitted", { assistant_text: assistantText, result: phaseResult }, context);
         return phaseResult;
       }
@@ -1109,33 +1244,58 @@ export async function runPhase(options: RunPhaseOptions): Promise<unknown> {
     } catch (error) {
       failed = true;
       await drainTerminal();
-      // A result accepted before the deadline or a harness failure stands, unless the turn hit an API rate limit.
-      if (submitted && !terminal?.rateLimited) return phaseResult;
-      const stopped = options.signal?.aborted || error instanceof PhaseDeadlineError;
+      const limit = hitLimit();
+      // A result accepted before the deadline, a harness failure or a limit stands.
+      if (submitted) return phaseResult;
+      // A limit that ran the turn into its deadline is a limit: the phase goes on after it.
+      const stopped = options.signal?.aborted || (error instanceof PhaseDeadlineError && !limit);
       let reason: PoolExit | undefined;
       let reported = error;
-      if (terminal?.rateLimited) {
+      if (limit) {
         reason = "rate_limited";
-        reported = new Error(`phase ${options.phase} hit an API rate limit${terminal.error ? `: ${terminal.error}` : ""}`);
+        reported = new Error(terminal?.rateLimited
+          ? `phase ${options.phase} hit an API rate limit${terminal.error ? `: ${terminal.error}` : ""}`
+          : `phase ${options.phase} got no answer from its model in ${SILENT_MS / 60_000} minutes`);
+        const now = Date.now();
+        // a limit too long to wait for does not replace one on another member that may clear in time
+        const long = limit === "long";
+        if (!long || !limited || limited.index === index) limited = { index, wait: true, long };
+        // a resumed run that stopped before it named its session is still that session
+        const session = terminal?.session ?? resume;
+        if (session) sessions.set(index, session);
+        // the time since the model's last step went to the limit, not to the phase's work
+        waited += now - lastStep;
+        pool.selector.stall(member, lastStep);
+        phaseDeadline = Math.max(phaseDeadline + now - lastStep, now + Math.min(AFTER_LIMIT_MS, options.deadlineMs));
+        if (progressed) nextWait = BACKOFF_MS.first;
       } else if (terminal?.filterBlocked && !stopped) {
         reason = "filter_blocked";
-        reported = new FilterBlockedError(`phase ${options.phase} was blocked by ${FILTER}: ${terminal.error}`);
+        reported = new BlockedError(`phase ${options.phase} was blocked by the AI provider's ${FILTER}: ${terminal.error}`, FILTER);
       } else if (!started) reason = "start_failed";
-      await options.audit?.record("lifecycle", "attempt_failed", { error: reported, assistant_text: assistantText, ...(terminal?.rateLimited ? { rate_limited: true } : {}), ...(terminal?.filterBlocked ? { filter_blocked: true } : {}) }, context);
+      await options.audit?.record("lifecycle", "attempt_failed", { error: reported, assistant_text: assistantText, ...(limit ? { rate_limited: true } : {}), ...(terminal?.filterBlocked ? { filter_blocked: true } : {}) }, context);
       // A failed start or a block moves on only when another member is there to take; otherwise the phase keeps its
       // retry. After a block that is worth it: the filter is not deterministic, and about half of the sessions it
       // blocked in production passed on an identical second attempt (#233).
       const leave = reason === "filter_blocked" ? sameProvider : [index];
-      if (!stopped && reason && (reason === "rate_limited" || pool.selector.hasNext(pool.pool, new Set([...tried, ...leave])))) {
+      // Any other failure of a limited session itself ends it: a retry on its member starts anew, at once.
+      if (reason !== "rate_limited") {
+        sessions.delete(index);
+        if (limited?.index === index) limited = { ...limited, wait: false };
+      }
+      // One that would not resume does not cost the phase its retry.
+      if (resume && !started && !stopped && !limit) attempts++;
+      // After a block, the phase's own retry is worth more than a limit it would not wait for.
+      const canReturn = limited !== undefined && !leave.includes(limited.index)
+        && (reason === "start_failed" || (reason === "filter_blocked" && !limited.long && !options.optional));
+      if (!stopped && reason && (reason === "rate_limited" || canReturn || pool.selector.hasNext(pool.pool, new Set([...tried(), ...leave])))) {
         await failOver(reported, reason, leave);
         continue;
       }
-      // A stopped phase moves on to no member, but the limit its turn hit still takes that member out.
-      if (stopped && terminal?.rateLimited) pool.selector.limit(member, "rate_limited");
-      if (stopped || terminal?.rateLimited || attempt === attempts) throw reported;
+      if (stopped || attempt === attempts) throw reported;
     } finally {
       end();
       clearTimeout(graceTimer);
+      clearTimeout(silenceTimer);
       await drainTerminal();
       await session?.close().catch(() => {});
       await mcp.close();
@@ -1148,7 +1308,7 @@ export async function runPhase(options: RunPhaseOptions): Promise<unknown> {
         ...served,
         status,
         error: terminal?.error,
-        ...(terminal?.rateLimited ? { rate_limited: true } : {}),
+        ...(silent || terminal?.rateLimited ? { rate_limited: true } : {}),
         ...(terminal?.filterBlocked ? { filter_blocked: true } : {}),
         usage,
       }, context);
@@ -1225,7 +1385,7 @@ interface StepRecord {
 export interface LensRun extends StepRecord {
   lens: string;
   sha256: string;
-  /** `blocked`: the provider's cybersecurity filter blocked its session, so the lens did not run. */
+  /** `blocked`: the provider's cybersecurity filter or limits blocked its session, so the lens did not run. */
   status: "completed" | "failed" | "blocked";
   attempts: number;
   candidates?: number;
@@ -1245,8 +1405,10 @@ export interface LensResult {
   /** The committable fixes for inline findings, by finding ID (#206). */
   suggestions: Record<string, Suggestion>;
   coverage: Array<{ lens: string; outcome: string }>;
-  /** The lenses the provider's cybersecurity filter blocked. */
+  /** The lenses the provider blocked. */
   notRun: string[];
+  /** What blocked sessions that a lens, or a finding's checks, depended on (`BlockedError.by`). */
+  blockedBy: ReadonlySet<string>;
   runs: LensRun[];
   wall_duration_ms: number;
   /** Selection, every scout and lens, every probe slice, the duplicate check and every gate slice, end to end. */
@@ -1259,13 +1421,15 @@ export interface LensResult {
   };
 }
 
-const FILTER = "the AI provider's cybersecurity filter";
 const LEADS_UNCHECKED = "its static-analysis reports were not checked";
-/** A session's result, or undefined when the provider's cybersecurity filter blocked it. */
-const unlessBlocked = <T>(session: Promise<T>): Promise<T | undefined> => session.catch((error: unknown) => {
-  if (error instanceof FilterBlockedError) return undefined;
-  throw error;
+/** A session's result, or undefined when the provider blocked it (its cybersecurity filter or its limits), which `causes` then holds. */
+const unlessBlocked = <T>(session: Promise<T>, causes: Set<string>): Promise<T | undefined> => session.catch((error: unknown) => {
+  if (!(error instanceof BlockedError)) throw error;
+  causes.add(error.by);
+  return undefined;
 });
+/** What blocked the review's sessions, as the review says it. */
+const blockers = (causes: ReadonlySet<string>): string => `the AI provider's ${[FILTER, LIMITS].filter((cause) => causes.has(cause)).join(" and ")}`;
 
 /**
  * Lens discovery (`lenses/v1`, RUN.md of the lens research): one session per lens, each in a container of its own
@@ -1273,7 +1437,7 @@ const unlessBlocked = <T>(session: Promise<T>): Promise<T | undefined> => sessio
  * on what the one before left: grouping by cause in `merge` sessions; one truth probe per twenty causes, on the `probe`
  * route; and one gate session per ten causes left, on the `probe` route, that tests reachability and demonstrates the
  * consequence. Any failed lens, probe or gate session fails the review: a degraded run is never reported as complete.
- * One the provider's cybersecurity filter blocked does not, unless every lens was: the lens is reported as not run, and
+ * One the provider blocked (its cybersecurity filter, or a rate limit that did not clear) does not, unless every lens was: the lens is reported as not run, and
  * the probe's or gate's findings go to the summary as not checked. A failed grouping session falls back to grouping by nearby lines.
  */
 export async function runLenses(options: LensOptions): Promise<LensResult> {
@@ -1292,6 +1456,8 @@ export async function runLenses(options: LensOptions): Promise<LensResult> {
   const previous = options.previous ?? [];
   const prewalkSubmission = zodPhaseSubmission(prewalkSchema, prewalkList);
   const runs: LensResult["runs"] = [];
+  /** What blocked any session of a lens, or of a finding's checks. */
+  const blockedBy = new Set<string>();
   /**
    * The pre-walk scout of one lens, on the `prewalk` route in a container of its own. Its list is a head start, so a
    * scout that fails leaves the lens without one, recorded, rather than failing the review; an abort still stops it.
@@ -1309,6 +1475,7 @@ export async function runLenses(options: LensOptions): Promise<LensResult> {
         tools,
         submission: prewalkSubmission,
         signal,
+        optional: true,
       }, key) as string;
     } catch (failure) {
       if (signal.aborted) throw failure;
@@ -1414,7 +1581,7 @@ export async function runLenses(options: LensOptions): Promise<LensResult> {
         submission: lensSubmission,
         signal,
         attemptCounter: attempts,
-      }, key)) as LensReport | undefined;
+      }, key), blockedBy) as LensReport | undefined;
       status = report ? "completed" : "blocked";
       return report;
     } finally {
@@ -1438,11 +1605,11 @@ export async function runLenses(options: LensOptions): Promise<LensResult> {
   });
   const reports = new Map(selected.flatMap((lens, index) => (discovery.outputs[index] ? [[lens.name, discovery.outputs[index]] as const] : [])));
   const notRun = selected.map((lens) => lens.name).filter((lens) => !reports.has(lens));
-  if (notRun.length && reports.size === 0) throw new FilterBlockedError(`${FILTER} blocked every lens`);
+  if (notRun.length && reports.size === 0) throw new Error(`${blockers(blockedBy)} blocked every lens`);
   const candidates = [...reports.values()].reduce((sum, report) => sum + report.candidates.length, 0);
   for (const [lens, report] of reports) progress?.step(`lens-${lens}`, { stage: "lenses", label: lens, counts: { out: report.candidates.length } });
-  for (const lens of notRun) progress?.step(`lens-${lens}`, { stage: "lenses", label: lens, note: `not run: blocked by ${FILTER}` });
-  progress?.stage("lenses", { state: "done", counts: { in: selected.length, out: candidates }, ...(notRun.length ? { note: `${notRun.length} not run: blocked by ${FILTER}` } : {}) });
+  for (const lens of notRun) progress?.step(`lens-${lens}`, { stage: "lenses", label: lens, note: `not run: blocked by ${blockers(blockedBy)}` });
+  progress?.stage("lenses", { state: "done", counts: { in: selected.length, out: candidates }, ...(notRun.length ? { note: `${notRun.length} not run: blocked by ${blockers(blockedBy)}` } : {}) });
   const unexamined = new Map<string, string[]>();
   const unseen = [...[...reports].map(([lens, report]) => [lens, report.not_checked ?? []] as const), ...notRun.map((lens) => [lens, options.reviewedFiles ?? options.changedFiles] as const)];
   for (const [lens, files] of unseen) for (const file of files) unexamined.set(file, [...unexamined.get(file) ?? [], lens]);
@@ -1470,6 +1637,7 @@ export async function runLenses(options: LensOptions): Promise<LensResult> {
         instructions: instructions(submission, mergeRole(set)),
         tools,
         submission,
+        optional: true,
       }) as CauseAnswer;
       causes = placeCauses(causes, batch, answer);
     } catch (failure) {
@@ -1516,7 +1684,7 @@ export async function runLenses(options: LensOptions): Promise<LensResult> {
       tools,
       submission,
       signal,
-    })) as { probed: Probed[]; same: string[][] } | undefined;
+    }), blockedBy) as { probed: Probed[]; same: string[][] } | undefined;
     return checked ?? truthRows(slice, slice.map(([lead], at) => ({ id: `C${at + 1}`, verdict: "unchecked", evidence: lead!.candidate.reasoning })));
   });
   const rows = probed.outputs.flatMap((output) => output.probed);
@@ -1530,7 +1698,7 @@ export async function runLenses(options: LensOptions): Promise<LensResult> {
     const verdicts = new Map<string, number>();
     for (const row of rows) verdicts.set(row.row.verdict, (verdicts.get(row.row.verdict) ?? 0) + 1);
     progress?.stage("truth", {
-      state: "done", counts: { in: causes.length, out: fresh.length }, ...(unprobed.length ? { note: `${unprobed.length} not checked: blocked by ${FILTER}` } : {}),
+      state: "done", counts: { in: causes.length, out: fresh.length }, ...(unprobed.length ? { note: `${unprobed.length} not checked: blocked by ${blockers(blockedBy)}` } : {}),
       details: [
         { title: "Verdicts", items: [...verdicts].map(([verdict, n]) => ({ name: verdict, counts: { out: n } })) },
         { title: "Findings", items: rows.map((row) => ({ name: row.id, state: fresh.some((group) => group.includes(row)) ? "kept" as const : "withheld" as const, note: `${row.row.verdict}${row.row.same_as ? `, same as ${row.row.same_as}` : ""}: ${row.file}:${row.line}` })) },
@@ -1556,15 +1724,15 @@ export async function runLenses(options: LensOptions): Promise<LensResult> {
       tools,
       submission,
       signal,
-    })) as GateRow[] | undefined;
+    }), blockedBy) as GateRow[] | undefined;
     return gateRows?.map((row) => [slice.find((item) => item.id === row.group)!.group, row] as const);
   });
   const gateRows = gated.outputs.flatMap((output) => output ?? []);
   const ungated = gateWork.flatMap((slice, index) => (gated.outputs[index] ? [] : slice.map((item) => item.group)));
   const gate = new Map<string, GateVerdict>([
     ...gateRows.map(([group, row]) => [group[0]!.id, row] as const),
-    ...unprobed.map((group) => [group[0]!.id, { verdict: "unchecked", evidence: `${FILTER} blocked verification.` }] as const),
-    ...ungated.map((group) => [group[0]!.id, { verdict: "unchecked", evidence: `${FILTER} blocked the reachability and consequence check.` }] as const),
+    ...unprobed.map((group) => [group[0]!.id, { verdict: "unchecked", evidence: `${blockers(blockedBy)} blocked verification.` }] as const),
+    ...ungated.map((group) => [group[0]!.id, { verdict: "unchecked", evidence: `${blockers(blockedBy)} blocked the reachability and consequence check.` }] as const),
   ]);
   const findings = lensFindings(rows, options.hunks, options.changedFiles, options.reviewedFiles, unexamined, same, gate);
   const probeUsage = usageSummary(options.usage.filter((item) => probePhases.includes(item.phase))).total;
@@ -1575,7 +1743,7 @@ export async function runLenses(options: LensOptions): Promise<LensResult> {
     progress?.stage("gate", {
       state: "done",
       counts: { in: toGate.length, out: toGate.length - withheld.unreachable },
-      note: `${withheld.unreachable} withheld as not reachable, ${withheld.undemonstrated} without a demonstrated consequence (in the summary)${ungated.length ? `, ${ungated.length} not checked: blocked by ${FILTER}` : ""}`,
+      note: `${withheld.unreachable} withheld as not reachable, ${withheld.undemonstrated} without a demonstrated consequence (in the summary)${ungated.length ? `, ${ungated.length} not checked: blocked by ${blockers(blockedBy)}` : ""}`,
       details: [{
         title: "Verdicts",
         items: gateRows.map(([group, row]) => ({
@@ -1610,6 +1778,7 @@ export async function runLenses(options: LensOptions): Promise<LensResult> {
         tools,
         submission,
         signal,
+        optional: true,
       }) as SuggestRow[];
     } catch (failure) {
       await options.audit?.record("lifecycle", "suggest_failed", { findings: ids.length, error: String(failure) }, { phase: suggestPhases[index]! });
@@ -1657,40 +1826,40 @@ export async function runLenses(options: LensOptions): Promise<LensResult> {
   const tokens = (usage: Usage) => usage.input + usage.cachedInput + (usage.cacheWrite ?? 0) + usage.output;
   const seconds = (ms: number) => `${Math.round(ms / 1000)}s`;
   const count = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
-  const by = (route: StepRecord["route"]) => `${route.harness}/${route.model ?? "harness default"} at ${route.effectiveEffort ?? route.effort} effort`;
-  const notChecked = (n: number) => (n ? `; ${count(n, "finding")} not checked (see summary): blocked by ${FILTER}` : "");
+  const on = (route: StepRecord["route"]) => `${route.harness}/${route.model ?? "harness default"} at ${route.effectiveEffort ?? route.effort} effort`;
+  const notChecked = (groups: ReadonlyArray<readonly Probed[]>) => (groups.length ? `; ${count(groups.length, "finding")} not checked (see summary): blocked by ${blockers(blockedBy)}` : "");
   const coverage = [
     {
       lens: "selection",
       outcome: selection.status === "decided"
         ? `the host's rules chose ${selected.length} of ${names.length} lenses; no session ran`
-        : `${chosen ? `chose ${selected.length} of ${names.length} lenses` : "failed, so every undecided lens ran"} in ${seconds(selection.duration_ms)}; ${by(selection.route)}; ${tokens(selection.usage)} tokens`,
+        : `${chosen ? `chose ${selected.length} of ${names.length} lenses` : "failed, so every undecided lens ran"} in ${seconds(selection.duration_ms)}; ${on(selection.route)}; ${tokens(selection.usage)} tokens`,
     },
     ...names.map((name) => {
       const run = runs.find((item) => item.lens === name);
       if (!run) return { lens: name, outcome: `skipped by selection: ${decisions.find((decision) => decision.lens === name)!.reason}` };
-      if (run.status === "blocked") return { lens: name, outcome: `not run: blocked by ${FILTER}` };
+      if (run.status === "blocked") return { lens: name, outcome: `not run: blocked by ${blockers(blockedBy)}` };
       const { prewalk } = run;
       return {
         lens: name,
-        outcome: `${run.candidates} candidates in ${seconds(run.duration_ms)}; ${by(run.route)}; web ${run.web.web}; ${tokens(run.usage)} tokens`
-          + `; pre-walk list ${prewalk.supplied ? "supplied" : "not supplied"} by ${by(prewalk.route)} in ${seconds(prewalk.duration_ms)}, ${tokens(prewalk.usage)} tokens`,
+        outcome: `${run.candidates} candidates in ${seconds(run.duration_ms)}; ${on(run.route)}; web ${run.web.web}; ${tokens(run.usage)} tokens`
+          + `; pre-walk list ${prewalk.supplied ? "supplied" : "not supplied"} by ${on(prewalk.route)} in ${seconds(prewalk.duration_ms)}, ${tokens(prewalk.usage)} tokens`,
       };
     }),
     {
       lens: "probe",
       outcome: work.length === 0 ? "skipped: no candidates"
-        : `${causes.length} causes in ${probed.outputs.length} sessions, ${seconds(probed.wall_duration_ms)}; ${[...new Set(probePhases.map((phase) => by(served(phase, "probe"))))].join(", ")}; web ${options.web("probe").web}; ${tokens(probeUsage)} tokens; withheld ${withheld.refuted} refuted, ${withheld.unsettled} unsettled, ${withheld.disclosed} as already posted or disclosed${notChecked(unprobed.length)}`,
+        : `${causes.length} causes in ${probed.outputs.length} sessions, ${seconds(probed.wall_duration_ms)}; ${[...new Set(probePhases.map((phase) => on(served(phase, "probe"))))].join(", ")}; web ${options.web("probe").web}; ${tokens(probeUsage)} tokens; withheld ${withheld.refuted} refuted, ${withheld.unsettled} unsettled, ${withheld.disclosed} as already posted or disclosed${notChecked(unprobed)}`,
     },
     {
       lens: "merge",
       outcome: batches.length === 0 ? `skipped: fewer than two distinct findings among ${candidates}`
-        : `${causes.length} causes among ${candidates} findings in ${batches.length} sessions, ${seconds(mergeMs)}; ${[...new Set(mergePhases.map((phase) => by(served(phase, "merge"))))].join(", ")}; ${tokens(mergeUsage)} tokens${fellBack ? `; failed for ${fellBack} findings, grouped by location` : ""}; withheld ${withheld.joined} as copies of a cause`,
+        : `${causes.length} causes among ${candidates} findings in ${batches.length} sessions, ${seconds(mergeMs)}; ${[...new Set(mergePhases.map((phase) => on(served(phase, "merge"))))].join(", ")}; ${tokens(mergeUsage)} tokens${fellBack ? `; failed for ${fellBack} findings, grouped by location` : ""}; withheld ${withheld.joined} as copies of a cause`,
     },
     {
       lens: "gate",
       outcome: gateWork.length === 0 ? `skipped: ${noneLeft}`
-        : `${toGate.length} causes in ${gated.outputs.length} sessions, ${seconds(gated.wall_duration_ms)}; ${[...new Set(gatePhases.map((phase) => by(served(phase, "probe"))))].join(", ")}; web ${options.web("probe").web}; ${tokens(gateUsage)} tokens; withheld ${withheld.unreachable} not reachable; ${withheld.undemonstrated} without a demonstrated consequence, in the summary${notChecked(ungated.length)}`,
+        : `${toGate.length} causes in ${gated.outputs.length} sessions, ${seconds(gated.wall_duration_ms)}; ${[...new Set(gatePhases.map((phase) => on(served(phase, "probe"))))].join(", ")}; web ${options.web("probe").web}; ${tokens(gateUsage)} tokens; withheld ${withheld.unreachable} not reachable; ${withheld.undemonstrated} without a demonstrated consequence, in the summary${notChecked(ungated)}`,
     },
     {
       lens: "suggest",
@@ -1709,6 +1878,7 @@ export async function runLenses(options: LensOptions): Promise<LensResult> {
     suggestions,
     coverage,
     notRun,
+    blockedBy,
     runs,
     wall_duration_ms: Math.max(0, performance.now() - started),
     summed_worker_compute_ms: selection.duration_ms + discovery.summed_worker_compute_ms + mergeMs + probed.summed_worker_compute_ms + gated.summed_worker_compute_ms + suggested.summed_worker_compute_ms,
@@ -1796,7 +1966,7 @@ export async function runReview(options: ReviewOptions): Promise<void> {
   /** Each agent's pool (strategy and members, accounts by name); which member served each attempt is in the usage record. */
   const { pools, accounts } = reviewPools(routing, env);
   // The host's pool state, shared with every other review on the host.
-  const selector = new PoolSelector(env.LEVERET_POOL_STATE);
+  const selector = new PoolSelector(env.LEVERET_POOL_STATE, Date.now, runtime.accountConcurrency);
   const containerRuntime = options.container?.runtime ?? resolveSandbox({ runtime: runtime.containerRuntime }, (name) => onPath(name, env.PATH));
 
   const evidencePath = env.LEVERET_CHANGE_MANIFEST ?? join(runtimeDir, "change-evidence.v1.json");
@@ -2388,11 +2558,12 @@ export async function runReview(options: ReviewOptions): Promise<void> {
       submission: verifierSubmission,
     });
     // a lens review's findings are already checked, so a blocked verifier costs only the leads and the prior findings; another mode's concerns have no other check
-    const verified = await (verifying && lensMode ? unlessBlocked(verifying) : verifying);
+    const causes = new Set(lenses?.blockedBy);
+    const verified = await (verifying && lensMode ? unlessBlocked(verifying, causes) : verifying);
     const verifyBlocked = !verifySkipped && verified === undefined;
     let verify = verified ?? {
       report: [],
-      verdicts: postWalkLeads.supplied.items.map(({ id, file, range }) => ({ id, grade: "dropped", reason: `not checked: blocked by ${FILTER} (${file}${range.start ? `:${range.start}` : ""})` })),
+      verdicts: postWalkLeads.supplied.items.map(({ id, file, range }) => ({ id, grade: "dropped", reason: `not checked: blocked by ${blockers(causes)} (${file}${range.start ? `:${range.start}` : ""})` })),
       coverage: { lenses: [], files: [...new Set(leadExpectations.map((lead) => lead.file))].map((file) => ({ file, verdict: "not-examined", note: LEADS_UNCHECKED })) },
     };
     let mergedVerify = completeVerificationCoverage(
@@ -2408,7 +2579,7 @@ export async function runReview(options: ReviewOptions): Promise<void> {
     if (!verifySkipped) {
       const grades = new Map<string, number>();
       for (const verdict of mergedVerify.verdicts) grades.set(verdict.grade, (grades.get(verdict.grade) ?? 0) + 1);
-      progress.stage("verify", { counts: { out: mergedVerify.report.length }, ...(verifyBlocked ? { note: `not checked: blocked by ${FILTER}` } : {}), details: [{ title: "Verdicts", items: [...grades].map(([grade, n]) => ({ name: grade, counts: { out: n } })) }] });
+      progress.stage("verify", { counts: { out: mergedVerify.report.length }, ...(verifyBlocked ? { note: `not checked: blocked by ${blockers(causes)}` } : {}), details: [{ title: "Verdicts", items: [...grades].map(([grade, n]) => ({ name: grade, counts: { out: n } })) }] });
     }
     if (lenses) {
       const { verdicts, priced } = lenses.findings;
@@ -2450,6 +2621,7 @@ export async function runReview(options: ReviewOptions): Promise<void> {
       findings: lenses?.findings.report.filter((item) => item.unchecked).length ?? 0,
       leads: verifyBlocked ? leadExpectations.length : 0,
       threads: verifyBlocked ? priorThreadIds.length : 0,
+      by: blockers(causes),
     };
     if (unchecked.lenses.length || unchecked.findings || verifyBlocked) out.not_checked = unchecked;
     out.run_configuration = {

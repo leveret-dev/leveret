@@ -36,6 +36,8 @@ import { DEFAULT_PRICES, type PriceTable } from "./prices.js";
 const SERVER_CONFIG_SCHEMA = "leveret.server-config/v1";
 /** The review history's default retention. */
 export const HISTORY_DAYS = 30;
+/** The runner's default budget: the review's phases and their waits on a provider's limits, up to an hour each (#240). */
+export const RUNNER_TIMEOUT_MS = 180 * 60_000;
 
 const onOff = z.enum(["on", "off"]);
 const duration = z.string().refine((value) => (parseDuration(value) ?? 0) > 0, "a duration above zero, such as 30m, 2h or 90");
@@ -78,6 +80,8 @@ const configSchema = z.object({
       scheduler: z.string().min(1).optional(),
       concurrency: z.number().int().positive().optional(),
     }).strict().optional(),
+    /** The most model sessions in flight on one account, across every review on the host. */
+    accountConcurrency: z.number().int().positive().optional(),
     web: onOff.optional(),
     webAgents: z.partialRecord(agent, onOff).optional(),
     /**
@@ -157,6 +161,7 @@ function overlay(config: ServerConfig): Record<string, string | undefined> {
     LEVERET_DISCOVERY_MODE: review?.discovery?.mode,
     LEVERET_DISCOVERY_SCHEDULER: review?.discovery?.scheduler,
     LEVERET_DISCOVERY_CONCURRENCY: review?.discovery?.concurrency?.toString(),
+    LEVERET_ACCOUNT_CONCURRENCY: review?.accountConcurrency?.toString(),
     LEVERET_WEB: review?.web,
     LEVERET_WEB_AGENTS: review?.webAgents ? Object.entries(review.webAgents).map(([agent, web]) => `${agent}=${web}`).join(",") : undefined,
     LEVERET_CACHE: flag(review?.cache),

@@ -39,7 +39,7 @@ ${body}
 
 async function collect(events: AsyncIterable<HarnessEvent>): Promise<HarnessEvent[]> {
   const out: HarnessEvent[] = [];
-  for await (const event of events) out.push(event);
+  for await (const event of events) if (event.type !== "activity") out.push(event);
   return out;
 }
 
@@ -52,7 +52,7 @@ describe("CodexHarness", () => {
     expect(events.at(-1)).toMatchObject({ type: "terminal", status: "completed" });
     const rec = fake.record();
     expect(rec.argv).toEqual([
-      "exec", "--json", "--ephemeral", "--skip-git-repo-check", "--ignore-rules",
+      "exec", "--json", "--skip-git-repo-check", "--ignore-rules",
       "-C", dir,
       "-m", "gpt-6-luna",
       "-c", 'model_reasoning_effort="low"',
@@ -70,6 +70,15 @@ describe("CodexHarness", () => {
     expect(rec.cwd).toBe(dir);
     expect(rec.env).toEqual({ PATH: "/usr/bin:/bin", CODEX_API_KEY: "k", LEVERET_MCP_SOCKET: "/run/leveret/mcp.sock", LEVERET_MCP_TOKEN: "t", HOME: "/home/leveret", CODEX_HOME: "/home/leveret/.codex" });
     expect(rec.argv.join(" ")).not.toContain('"t"');
+  });
+
+  it("names the thread a rate limit stopped, and resumes it with the same arguments before the prompt", async () => {
+    const limited = fakeCodex(`out({ type: "thread.started", thread_id: "th-1" }); out({ type: "turn.failed", error: { message: "Selected model is at capacity. Please try a different model." } });`);
+    const events = await collect((await new CodexHarness(limited.command).open(open)).runTurn("x", new AbortController().signal));
+    expect(events.at(-1)).toMatchObject({ status: "failed", rateLimited: "capacity", session: "th-1" });
+    const { codexArgs } = await import("../src/runner/harness-codex.js");
+    const args = codexArgs(open);
+    expect(codexArgs({ ...open, resume: "th-1" })).toEqual([...args.slice(0, -1), "resume", "th-1", "-"]);
   });
 
   it("passes no -m without a model, so Codex uses its own default", async () => {
@@ -108,6 +117,17 @@ describe("CodexHarness", () => {
     const fake = fakeCodex(`out({ type: "turn.completed", usage: ${JSON.stringify(usage)} });`);
     await collect((await new CodexHarness(fake.command).open({ ...open, effort: undefined })).runTurn("x", new AbortController().signal));
     expect(fake.record().argv.some((arg) => arg.startsWith("model_reasoning_effort"))).toBe(false);
+  });
+
+  it("reports reasoning as activity, but none of Codex's own notices", async () => {
+    const fake = fakeCodex(`
+out({ type: "thread.started", thread_id: "th" });
+out({ type: "error", message: "Reconnecting... 1/5" });
+out({ type: "item.completed", item: { id: "e", type: "error", message: "non-fatal" } });
+out({ type: "item.completed", item: { id: "r", type: "reasoning", text: "thinking" } });`);
+    const types: string[] = [];
+    for await (const event of (await new CodexHarness(fake.command).open(open)).runTurn("x", new AbortController().signal)) types.push(event.type);
+    expect(types).toEqual(["activity", "terminal"]);
   });
 
   it("maps tool items, agent messages and usage, excluding cached and cache-write tokens from input", async () => {
@@ -160,10 +180,10 @@ process.exitCode = 1;
   });
 
   it("marks API rate-limit failures as rateLimited without letting unrelated stderr override a non-rate-limit error", async () => {
-    for (const msg of ["HTTP 429 Too Many Requests: rate limit exceeded", "rate_limit_exceeded", "insufficient_quota"]) {
+    for (const [msg, rateLimited] of [["HTTP 429 Too Many Requests: rate limit exceeded", "short"], ["rate_limit_exceeded", "short"], ["insufficient_quota", "long"]]) {
       const fake = fakeCodex(`out({ type: "turn.failed", error: { message: ${JSON.stringify(msg)} } });`);
       const events = await collect((await new CodexHarness(fake.command).open(open)).runTurn("x", new AbortController().signal));
-      expect(events, msg).toEqual([{ type: "terminal", status: "failed", error: msg, rateLimited: true, usage: { input: 0, cachedInput: 0, cacheWrite: 0, output: 0, reasoning: 0, unreported: true } }]);
+      expect(events, msg).toEqual([{ type: "terminal", status: "failed", error: msg, rateLimited, usage: { input: 0, cachedInput: 0, cacheWrite: 0, output: 0, reasoning: 0, unreported: true } }]);
     }
     const unrelated = fakeCodex(`out({ type: "turn.failed", error: { message: "invalid API key" } }); process.stderr.write("Reading /work/test/rate-limit.test.ts\\n");`);
     const [terminal] = await collect((await new CodexHarness(unrelated.command).open(open)).runTurn("x", new AbortController().signal));
@@ -181,7 +201,7 @@ setInterval(() => {}, 1000);`);
       events.push(event);
       if (event.type === "tool") abort.abort();
     }
-    expect(events.at(-1)).toMatchObject({ type: "terminal", status: "failed", rateLimited: true });
+    expect(events.at(-1)).toMatchObject({ type: "terminal", status: "failed", rateLimited: "short" });
   });
 
   it("marks a session OpenAI's cybersecurity filter blocked by its turn.failed event, never by stderr", async () => {
