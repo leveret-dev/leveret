@@ -113,7 +113,7 @@ export const REVIEW_RETRY_ACTION = "operator-retry";
 export const isManualReview = (action: string): boolean => action === REVIEW_COMMAND_ACTION || action === REVIEW_RETRY_ACTION;
 
 /** The whole comment must be the command: a mention, then `review`, nothing else. */
-const REVIEW_COMMAND = /^@([A-Za-z0-9-]+)\s+review$/i;
+export const REVIEW_COMMAND = /^@([A-Za-z0-9-]+)\s+review$/i;
 
 export interface PullRequest {
   number: number;

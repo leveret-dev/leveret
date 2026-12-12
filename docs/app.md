@@ -333,12 +333,17 @@ The pieces, top to bottom:
   fails, code joins a finding only to a group whose representative is on the same line
   of its file. Second, one truth probe per twenty causes (`probe` pool) checks each cause's
   representative, with the other members' claims and evidence beside it; only
-  `confirmed` and `cleanup` causes go on, and an author's earlier rejection of a cause
-  can mark it `disclosed`. Third, one gate session per ten causes (on the `probe` pool)
+  `confirmed` and `cleanup` causes go on. A cause that somebody with write access already
+  decided is `disclosed`, once the probe has named the decision's premise and found that it
+  holds at this head; otherwise the finding is published with the decision and why it does not
+  hold. No decision withholds a security or data-loss finding. Third, one gate session per ten causes (on the `probe` pool)
   tests whether a single scenario both reaches the code and causes the consequence,
-  reading the deployment in the checkout and weighing what people replied in Leveret's
-  threads. An unreachable cause is withheld; a cause whose consequence the gate cannot
-  demonstrate goes to the summary list, as do Low ones. For every reachable cause it also records whether the change introduced it or the
+  reading the deployment in the checkout and weighing the same decisions. An unreachable
+  cause is withheld, and so is one below High impact that needs a configuration the project
+  neither ships, documents nor offers in its interface; a cause whose consequence the gate cannot
+  demonstrate goes to the summary list, as do Low ones and a Medium one that needs an
+  independent failure and leaves nothing but a visible error, wrong wording or a state
+  that repairs itself. For every reachable cause it also records whether the change introduced it or the
   base already had it, citing the diff hunk or the base line, and whether it is a
   defect, a test gap or a documentation finding. Each cause is published once,
   with every location and lens, ranked by impact and then reach. The coverage line of
@@ -407,6 +412,14 @@ The pieces, top to bottom:
   keeps open with the reason, but only when a person commented after the bot last did.
   Once two people have replied, it answers only a comment that mentions the App.
   Threads stay open; one whose latest comment is the verification counts as resolved.
+- **Decisions and issues.** For the truth probe and the gate, the App also reads the
+  pull request's conversation comments and the replies in all its review threads, and those
+  of the pull requests its description names in the same repository. Only text by people
+  GitHub says have write access counts; bots' comments, Leveret's own included, do not. The
+  newest text is kept up to 64 KiB, this pull request's first. The issues the
+  description names go into the brief, up to 32 KiB. At most twenty numbers are read. The
+  input says what was left out or could not be read, and a failed lookup does not fail the
+  review.
 - **Waiting for a quiet pull request.** A review starts only once its pull request has
   had no push, review request or reply on a finding for `review.settle` (2 minutes by
   default). A `@leveret-ai review` comment gets its 👀 reaction at once; the review
@@ -990,7 +1003,7 @@ A custom
 `LEVERET_DISCOVERY_SCHEDULER`, `LEVERET_DISCOVERY_CONCURRENCY`, the paired
 `LEVERET_MODEL_ROUTING` / `LEVERET_MODEL_ROUTING_SHA256` (the routing file the server
 writes from `review.routes`, never an operator setting), `LEVERET_POOL_STATE`, optional
-`LEVERET_PRIOR`, `LEVERET_PREVIOUS`, `LEVERET_TRACE_DIR`, and `LEVERET_RUN_ID`, plus the `--harness`,
+`LEVERET_PRIOR`, `LEVERET_PREVIOUS`, `LEVERET_DISCUSSION`, `LEVERET_TRACE_DIR`, and `LEVERET_RUN_ID`, plus the `--harness`,
 `--model` and `--effort` arguments the configuration file sets, and must print the
 verify-output JSON (see `agents/verify.md`).
 

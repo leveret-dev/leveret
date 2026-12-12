@@ -24,6 +24,7 @@ import { analysisView, describeContainers } from "./review-details.js";
 import type { DetailItem } from "../runner/operator-progress.js";
 import { ReviewHistory } from "./review-history.js";
 import { CONFIG_VARIABLES, configReloader, routingOverlay, runnerArgv, type LoadedConfig } from "./config.js";
+import { readDiscussion } from "./discussion.js";
 import { bare, parsePreviousFindings, parsePriorThreads, resolvedThreads, threadReplies, type PreviousFinding, type PriorFinding } from "./incremental.js";
 import { majorChangeScope, prChange, reviewScope, scopeLifecycle, unchangedSinceReview, type PrChange, type ReviewScope } from "../review-scope.js";
 import {
@@ -499,6 +500,19 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
         }
       }
 
+      const { body, author_login: author } = job.workItem.fields;
+      const discussion = access ? await readDiscussion(access, job.repo, job.pr, { body: body.value ?? "", author: author.value ?? "" }) : undefined;
+      if (discussion) {
+        await writeFile(join(runnerWork, "discussion.json"), JSON.stringify(discussion));
+        if (discussion.not_read.length) log.warn("pull requests or issues of the discussion could not be read", { numbers: discussion.not_read });
+        // what was selected, without its text
+        await audit?.record("repository", "discussion", {
+          ...discussion,
+          pull_requests: discussion.pull_requests.map((pull) => ({ ...pull, comments: pull.comments.length, threads: pull.threads.length })),
+          issues: discussion.issues.map(({ number, truncated }) => ({ number, truncated })),
+        });
+      }
+
       // without the replies: the record holds no raw thread content
       await audit?.record("repository", "prior_findings", prior.map(({ replies: _replies, ...thread }) => thread));
       active?.signal.throwIfAborted();
@@ -553,6 +567,7 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
           LEVERET_GUIDANCE_SHA256: guidanceFile.sha256,
           LEVERET_REQUIRE_INDEXES: env.LEVERET_REQUIRE_INDEXES ?? "1",
           ...(prior.length > 0 ? { LEVERET_PRIOR: join(runnerWork, "prior.json") } : {}),
+          ...(discussion ? { LEVERET_DISCUSSION: join(runnerWork, "discussion.json") } : {}),
           ...(previous.length > 0 ? { LEVERET_PREVIOUS: join(runnerWork, "previous.json") } : {}),
           ...(scope.mode === "incremental" ? { LEVERET_SCOPE: scopePath } : {}),
           ...(active ? { LEVERET_OPERATOR_PROGRESS: progressPath, LEVERET_OPERATOR_RUN_ID: active.id } : {}),

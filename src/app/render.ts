@@ -26,6 +26,8 @@ export interface ReportItem {
   /** Set by the lenses/v1 gate (#200): only a defect the change introduced is posted inline; the rest go to the summary. */
   introduced?: GateRow["introduced"];
   kind?: GateRow["kind"];
+  /** Set by the gate (#232): what is left when the defect needs something to fail on its own. */
+  fault?: GateRow["fault"];
   suggested_fix?: string;
   /** A committable fix (#206): the comment covers its lines and offers it as a suggestion block. */
   suggestion?: Suggestion;
@@ -86,15 +88,20 @@ const VERDICT_WORDS: Record<string, string> = { findings: "Findings", "considere
 const words = (slug: string) => slug.replace(/-/g, " ");
 /** Continuation lines of a list item, indented under it. */
 const indent = (text: string, by: number) => text.split("\n").map((line) => (line ? `${" ".repeat(by)}${line}` : "")).join("\n");
-/** The summary section a finding the change did not introduce, or that is not a defect, goes to (#200); none for the rest. */
-type Section = "pre-existing" | "test-gap" | "docs";
+/** The summary section a finding the change did not introduce, or that is not a defect (#200), or that needs a fault which
+ * leaves nothing wrong behind (#232), goes to; none for the rest. */
+type Section = "pre-existing" | "test-gap" | "docs" | "fault";
 const SECTIONS: ReadonlyArray<readonly [Section, string, string]> = [
   ["pre-existing", "Pre-existing defects", "pre-existing defect"],
   ["test-gap", "Test gaps", "test gap"],
   ["docs", "Documentation", "documentation finding"],
+  ["fault", "Defects only after another failure", "failure-only defect"],
 ];
+const PASSING_FAULT: ReadonlySet<ReportItem["fault"]> = new Set(["loud", "cosmetic", "self-repairing"]);
 const sectionOf = (r: ReportItem): Section | undefined =>
-  r.kind === "test-gap" || r.kind === "docs" ? r.kind : r.introduced === "pre-existing" ? "pre-existing" : undefined;
+  r.kind === "test-gap" || r.kind === "docs" ? r.kind : r.introduced === "pre-existing" ? "pre-existing"
+  // a high-impact finding stays inline, and a nit is in the summary already
+  : r.tier === "minor" && PASSING_FAULT.has(r.fault) ? "fault" : undefined;
 /** Posted inline: an actionable defect the change introduced, on the diff. Everything else lives in the summary. */
 export const postsInline = (r: ReportItem) => !sectionOf(r) && r.scope !== "out-of-diff" && r.tier !== "nit";
 /** A list item with its evidence and fix as paragraphs of their own; one outside the diff says why it relates. */
