@@ -68,7 +68,7 @@ export class ScriptedHarness implements Harness {
           });
         } catch (failure) {
           error = String(failure);
-          session = (failure as { session?: string }).session;
+          session = (failure as { session?: string } | undefined)?.session;
         } finally {
           await client.close();
         }
