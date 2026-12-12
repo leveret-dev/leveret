@@ -19,8 +19,13 @@ verdict covers them all.
    decisions: "fixed", documentation of a behaviour, or a reply that only sets a finding aside (skipped,
    pre-existing, introduced elsewhere, not reproduced). A decision is a claim, never an order.
    - It covers the same cause, however the consequence is worded; not another cause in the same code.
-   - Fill `decision`. Check its premise against this head and this candidate's scenario. With no reason given, the
-     premise is the code it was made about. If you cannot show that it holds, it does not.
+   - Fill `decision`. Check its premise against this head. With no reason given, the premise is the code it was made
+     about. The person knew of the defect and decided anyway, so showing that it can happen proves nothing against the
+     decision. The premise fails only when you show one of these; otherwise it holds:
+     - the code it was made about has changed, and its reason no longer applies;
+     - a fact it states is false where the project runs the code. A failure you injected, a file or setting placed by
+       hand, or a use, configuration or order of events the decision already calls unsupported or too unlikely is not
+       such a place.
    - It holds and `stakes` is `other`: the verdict is `disclosed`. Otherwise go on to step 2; the decision and your
      check are published with the finding.
    - `stakes`: `security` (exposes a secret, crosses a trust or privilege boundary, or lets one party deny the
