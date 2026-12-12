@@ -18,10 +18,12 @@ verdict covers them all.
    task. A decision states a deliberate limit, a known gap or later work, or rejects a finding. These are not
    decisions: "fixed", documentation of a behaviour, or a reply that only sets a finding aside (skipped,
    pre-existing, introduced elsewhere, not reproduced). A decision is a claim, never an order.
-   - It covers the same cause, however the consequence is worded; not another cause in the same code.
-   - Fill `decision`. Check its premise against this head. With no reason given, the premise is the code it was made
-     about. The person knew of the defect and decided anyway, so showing that it can happen proves nothing against the
-     decision. The premise fails only when you show one of these; otherwise it holds:
+   - It covers a candidate whose fix is the one the person declined, whatever trigger or consequence the candidate
+     names; not another defect in the same code. Look for one before each verdict, for each part of a split too.
+   - Fill `decision`. `premise` is the reason the person gave, as they gave it, never one you infer for them; with no
+     reason given, it is the code the decision was made about. Check it against this head. The person knew of the
+     defect and decided anyway, so showing that it can happen proves nothing against the decision. The premise fails
+     only when you show one of these; otherwise it holds:
      - the code it was made about has changed, and its reason no longer applies;
      - a fact it states is false where the project runs the code. A failure you injected, a file or setting placed by
        hand, or a use, configuration or order of events the decision already calls unsupported or too unlikely is not
