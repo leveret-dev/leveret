@@ -31,6 +31,8 @@ export function codexArgs(o: HarnessOpenOptions): string[] {
     "-C", o.cwd,
     ...(o.model ? ["-m", o.model] : []),
     ...(o.effort ? ["-c", `model_reasoning_effort=${toml(o.effort === "off" ? "none" : o.effort)}`] : []),
+    // Codex prints no reasoning without it, and short headings with it: the API gives out no more
+    "-c", 'model_reasoning_summary="detailed"',
     // Codex's read-only sandbox needs user namespaces (bubblewrap), which a container with every capability
     // dropped and the default seccomp profile refuses, so every shell command would fail there. Inside the
     // container, its read-only mounts, dropped capabilities and network lock are the sandbox instead.

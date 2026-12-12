@@ -58,6 +58,7 @@ describe("ClaudeHarness", () => {
       "-p", "--output-format", "stream-json", "--verbose",
       "--model", "claude-haiku-5-5",
       "--effort", "low",
+      "--thinking-display=summarized",
       // Only the user source, the per-run CLAUDE_CONFIG_DIR: Leveret's standing CLAUDE.md and nothing of the checkout.
       "--setting-sources", "user",
       "--strict-mcp-config",

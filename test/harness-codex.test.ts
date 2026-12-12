@@ -56,6 +56,7 @@ describe("CodexHarness", () => {
       "-C", dir,
       "-m", "gpt-6-luna",
       "-c", 'model_reasoning_effort="low"',
+      "-c", 'model_reasoning_summary="detailed"',
       "-c", 'sandbox_mode="danger-full-access"',
       "-c", 'approval_policy="never"',
       "-c", "project_root_markers=[]",
