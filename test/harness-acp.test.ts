@@ -171,7 +171,6 @@ handlers["session/set_config_option"] = (m) => reply(m.id, { configOptions: m.pa
     const fake = fakeAgent(`handlers["session/prompt"] = (m) => { notify({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: ${JSON.stringify(text)} } }); reply(m.id, { stopReason: "end_turn" }); };`);
     const session = await new AntigravityHarness(fake.command).open(open);
     expect(await collect(session.runTurn("x", never))).toEqual([
-      { type: "message", text },
       { type: "terminal", status: "failed", error: "generating and executing: Error 400, Message: API key not valid.", usage: UNREPORTED },
     ]);
     await session.close();
@@ -192,7 +191,6 @@ handlers["session/set_config_option"] = (m) => reply(m.id, { configOptions: m.pa
     const fake = fakeAgent(`handlers["session/prompt"] = (m) => { notify({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: ${JSON.stringify(text)} } }); reply(m.id, { stopReason: "end_turn" }); };`);
     const session = await new AntigravityHarness(fake.command).open(open);
     expect(await collect(session.runTurn("x", never))).toEqual([
-      { type: "message", text },
       { type: "terminal", status: "failed", error: "Error 429, Status: RESOURCE_EXHAUSTED, Message: Quota exceeded.", rateLimited: "long", usage: UNREPORTED },
     ]);
     await session.close();

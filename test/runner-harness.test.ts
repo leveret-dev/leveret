@@ -868,6 +868,10 @@ for (let i = 0; i < 200; i++) selector.take({ strategy: "round-robin", routes: [
       const { result, opened } = await phase(Array.from({ length: 30 }, () => "gives no event" as const), { routes, deadlineMs: 45 * 60_000 });
       expect(result).toMatchObject({ by: "rate or capacity limits" });
       expect(opened).toHaveLength(6);
+      // a member it has not tried yet is still taken after that hour
+      const seven = ["a", "b", "c", "d", "e", "f", "g"].map((account) => ({ ...CLAUDE_ROUTE, account }));
+      const last = await phase([...Array.from({ length: 6 }, () => "gives no event" as const), "submits"], { routes: seven, deadlineMs: 45 * 60_000 });
+      expect([last.result, last.opened.length]).toEqual([done, 7]);
     });
 
     it("stops waiting at once when the review is cancelled", async () => {

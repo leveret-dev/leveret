@@ -180,10 +180,10 @@ process.exitCode = 1;
   });
 
   it("marks API rate-limit failures as rateLimited without letting unrelated stderr override a non-rate-limit error", async () => {
-    for (const msg of ["HTTP 429 Too Many Requests: rate limit exceeded", "rate_limit_exceeded", "insufficient_quota"]) {
+    for (const [msg, rateLimited] of [["HTTP 429 Too Many Requests: rate limit exceeded", "short"], ["rate_limit_exceeded", "short"], ["insufficient_quota", "long"]]) {
       const fake = fakeCodex(`out({ type: "turn.failed", error: { message: ${JSON.stringify(msg)} } });`);
       const events = await collect((await new CodexHarness(fake.command).open(open)).runTurn("x", new AbortController().signal));
-      expect(events, msg).toEqual([{ type: "terminal", status: "failed", error: msg, rateLimited: expect.stringMatching(/^(?:short|long)$/), usage: { input: 0, cachedInput: 0, cacheWrite: 0, output: 0, reasoning: 0, unreported: true } }]);
+      expect(events, msg).toEqual([{ type: "terminal", status: "failed", error: msg, rateLimited, usage: { input: 0, cachedInput: 0, cacheWrite: 0, output: 0, reasoning: 0, unreported: true } }]);
     }
     const unrelated = fakeCodex(`out({ type: "turn.failed", error: { message: "invalid API key" } }); process.stderr.write("Reading /work/test/rate-limit.test.ts\\n");`);
     const [terminal] = await collect((await new CodexHarness(unrelated.command).open(open)).runTurn("x", new AbortController().signal));

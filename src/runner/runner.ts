@@ -985,9 +985,9 @@ export async function runPhase(options: RunPhaseOptions): Promise<unknown> {
   };
   /** The members a failed start or the filter moved this phase off: it never goes back to one. */
   const gone = new Set<number>();
-  /** Those a limit moved it off: they are open to it again once their cooldown ends. */
+  /** Those a limit moved it off: they are open to it again once their cooldown ends, until the phase has used up its waiting. */
   const left = new Set<number>();
-  const tried = () => new Set([...gone, ...[...left].filter((index) => pool.selector.isOut(pool.pool.routes[index]!))]);
+  const tried = () => new Set([...gone, ...[...left].filter((index) => waited >= PHASE_WAIT_MS || pool.selector.isOut(pool.pool.routes[index]!))]);
   /** Takes a session's slot on a member of `members`, waiting while each one it could use is at its account's limit. */
   const take = async (members: RoutePool, without: ReadonlySet<number>, context: { phase: string; attempt: number }) => {
     let taken = pool.selector.take(members, without);
@@ -1015,7 +1015,6 @@ export async function runPhase(options: RunPhaseOptions): Promise<unknown> {
     if (options.signal?.aborted) throw options.signal.reason ?? new Error("phase was aborted");
     if (phaseDeadline <= Date.now()) throw new PhaseDeadlineError(options.deadlineMs);
     const giveUp = () => new BlockedError(`${(outError as Error).message} (gave up after ${Math.round(waited / 60_000)} minutes of waiting)`, LIMITS);
-    if (waited >= PHASE_WAIT_MS) throw giveUp();
     // The pool's strategy picks each attempt's member among those no limit or failed start took out.
     let taken = await take(pool.pool, tried(), context);
     // the limited member itself, once its cooldown is over
@@ -1092,12 +1091,9 @@ export async function runPhase(options: RunPhaseOptions): Promise<unknown> {
      * launching or logging in, which harnesses do on the turn) is a failed start.
      */
     let started = false;
-    /** When the model last wrote, completed a tool call or submitted, or the turn started: every wait on it starts again then. */
-    let progressAt = Date.now();
     let progressed = false;
     const progress = () => {
       progressed = true;
-      progressAt = Date.now();
       pool.selector.progressed(member);
     };
     /** When the model last did anything, and how many tools run. */
@@ -1210,7 +1206,7 @@ export async function runPhase(options: RunPhaseOptions): Promise<unknown> {
           return;
         }
         session = opened;
-        lastStep = progressAt = Date.now();
+        lastStep = Date.now();
         heard();
         for await (const event of opened.runTurn(prompt, signal)) {
           if (event.type !== "activity") events.push(event);
@@ -1268,7 +1264,7 @@ export async function runPhase(options: RunPhaseOptions): Promise<unknown> {
         if (!long || !limited || limited.index === index) limited = { index, wait: true, session: terminal?.session, long };
         // the time since the model's last step went to the limit, not to the phase's work
         waited += now - lastStep;
-        pool.selector.stall(member, progressAt);
+        pool.selector.stall(member, lastStep);
         phaseDeadline = Math.max(phaseDeadline + now - lastStep, now + Math.min(AFTER_LIMIT_MS, options.deadlineMs));
         if (progressed) nextWait = BACKOFF_MS.first;
       } else if (terminal?.filterBlocked && !stopped) {

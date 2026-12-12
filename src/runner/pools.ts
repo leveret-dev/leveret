@@ -316,7 +316,7 @@ export class PoolSelector {
   }
 
   /**
-   * A limit stopped a session on `member` that last made progress at `since`: the model is stalled from then, or from
+   * A limit stopped a session on `member` whose model last answered at `since`: the model is stalled from then, or from
    * another session's later progress on it.
    */
   stall(member: PoolMember, since: number): void {

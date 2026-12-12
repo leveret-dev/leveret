@@ -318,7 +318,7 @@ setInterval(() => {}, 1000);`);
   it("tells a lack of capacity from a short and a long limit on the account", () => {
     const kinds = {
       capacity: ["Selected model is at capacity", "Overloaded", "API Error: 529", "503 The model is overloaded", "You've hit your usage limit\nSelected model is at capacity"],
-      short: ["429 Too Many Requests", "Rate limit reached. Please try again in 6m0s"],
+      short: ["429 Too Many Requests", "Rate limit reached. Please try again in 6m0s", "Error 429, Status: RESOURCE_EXHAUSTED, Message: Quota exceeded for quota metric 'Requests' and limit 'Requests per minute'"],
       long: ["insufficient_quota", "You exceeded your current quota", "You've hit your usage limit. Try again in 3 days.", "You've hit your session limit · resets 3pm (UTC)"],
     };
     for (const [kind, errors] of Object.entries(kinds)) for (const error of errors) expect(limitOf(error), error).toBe(kind);
