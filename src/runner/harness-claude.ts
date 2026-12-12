@@ -28,6 +28,8 @@ export function claudeArgs(o: HarnessOpenOptions): string[] {
     // without a model, Claude Code runs its own default
     ...(o.model ? ["--model", o.model] : []),
     ...(o.effort ? ["--effort", o.effort] : []),
+    // its default prints thinking blocks without their text, which the review's transcript keeps
+    "--thinking-display=summarized",
     // Only the user source, whose directory is the per-run CLAUDE_CONFIG_DIR: it loads Leveret's standing
     // CLAUDE.md there and nothing else of ours (settings.json, rules, agents, skills and commands are pinned read-only in the container).
     "--setting-sources", "user",

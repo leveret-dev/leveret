@@ -786,7 +786,8 @@ Each container also carries the end of its output: the last 300 lines, at most 2
 
 - Claude Code, Codex and Grok write JSON events, and Antigravity writes ACP messages. The App turns
   them into a transcript: messages, reasoning, tool calls with short arguments, results in a line,
-  and, for Claude Code and Codex, subagent starts and ends with a count.
+  and, for Claude Code and Codex, subagent starts and ends with a count. Reasoning is what the
+  provider gives out: a summary from Claude, short headings from Codex.
 - Any other line, such as a harness's stderr, stays plain text. So does the log of a container
   that runs its own command, such as an engine or an egress proxy.
 
