@@ -463,6 +463,18 @@ describe("acknowledgement messages", () => {
     expect(doneMessage({ ...verifyOutput, report: [] })).toBe("🐇 **Review complete** — no actionable findings.");
   });
 
+  it("says what the provider's filter kept from being checked, lists those findings without a tier, and posts none inline", () => {
+    const unchecked: ReportItem = { id: "U1", file: "a.ts", line: 3, title: "Race", tier: "nit", severity: "info", scope: "in-diff", evidence: "Not checked: x.", unchecked: true };
+    const output: VerifyOutput = { ...verifyOutput, report: [unchecked], not_checked: { lenses: ["concurrency"], findings: 1, leads: 0, threads: 2 } };
+    const md = renderWalkthrough(output, scanResult);
+    expect(md).toContain("⚠️ **Not checked:** 1 lens (`concurrency`), 1 finding, 2 previous findings. The provider's cybersecurity filter blocked the sessions.");
+    expect(md).toContain("**No actionable findings in what was checked.**");
+    expect(md).not.toContain("✅");
+    expect(md).toContain("<summary>Findings not checked (1)</summary>\n\n- `a.ts:3`: Race\n");
+    expect(renderInline(output)).toEqual([]);
+    expect(doneMessage(output)).toBe("🐇 **Review incomplete** — no actionable findings in what was checked (1 unchecked finding in the summary).");
+  });
+
   it("the failure edit says what broke instead of vanishing", async () => {
     const { failMessage } = await import("../src/app/render.js");
     expect(failMessage(new Error("runner exploded"), "run-1", "@leveret-acme")).toBe(

@@ -26,6 +26,8 @@ export interface ReportItem {
   /** Set by the lenses/v1 gate (#200): only a defect the change introduced is posted inline; the rest go to the summary. */
   introduced?: GateRow["introduced"];
   kind?: GateRow["kind"];
+  /** The provider's filter blocked a session that checks it: listed in the summary, never inline. */
+  unchecked?: boolean;
   suggested_fix?: string;
   /** A committable fix (#206): the comment covers its lines and offers it as a suggestion block. */
   suggestion?: Suggestion;
@@ -41,6 +43,8 @@ export interface VerifyOutput {
     lenses: { lens: string; outcome: string }[];
     files: { file: string; verdict: string; note?: string }[];
   };
+  /** What the provider's cybersecurity filter kept from being checked; unset when it blocked nothing that matters. */
+  not_checked?: { lenses: string[]; findings: number; leads: number; threads: number };
   run_configuration?: {
     capabilities?: {
       lsp?: boolean;
@@ -87,14 +91,15 @@ const words = (slug: string) => slug.replace(/-/g, " ");
 /** Continuation lines of a list item, indented under it. */
 const indent = (text: string, by: number) => text.split("\n").map((line) => (line ? `${" ".repeat(by)}${line}` : "")).join("\n");
 /** The summary section a finding the change did not introduce, or that is not a defect, goes to (#200); none for the rest. */
-type Section = "pre-existing" | "test-gap" | "docs";
+type Section = "unchecked" | "pre-existing" | "test-gap" | "docs";
 const SECTIONS: ReadonlyArray<readonly [Section, string, string]> = [
+  ["unchecked", "Findings not checked", "unchecked finding"],
   ["pre-existing", "Pre-existing defects", "pre-existing defect"],
   ["test-gap", "Test gaps", "test gap"],
   ["docs", "Documentation", "documentation finding"],
 ];
 const sectionOf = (r: ReportItem): Section | undefined =>
-  r.kind === "test-gap" || r.kind === "docs" ? r.kind : r.introduced === "pre-existing" ? "pre-existing" : undefined;
+  r.unchecked ? "unchecked" : r.kind === "test-gap" || r.kind === "docs" ? r.kind : r.introduced === "pre-existing" ? "pre-existing" : undefined;
 /** Posted inline: an actionable defect the change introduced, on the diff. Everything else lives in the summary. */
 export const postsInline = (r: ReportItem) => !sectionOf(r) && r.scope !== "out-of-diff" && r.tier !== "nit";
 /** A list item with its evidence and fix as paragraphs of their own; one outside the diff says why it relates. */
@@ -106,7 +111,8 @@ const summaryItem = (r: ReportItem) => [
   indent(visibleEvidence(r.evidence), 2),
   ...(r.suggested_fix ? ["", indent(`**Suggested fix:** ${r.suggested_fix}`, 2)] : []),
 ];
-const headline = (r: ReportItem) => `- ${LABEL[r.tier]} — \`${r.file}:${r.line}\`: ${r.title}`;
+// an unchecked finding has no impact yet, so no tier
+const headline = (r: ReportItem) => `- ${r.unchecked ? "" : `${LABEL[r.tier]} — `}\`${r.file}:${r.line}\`: ${r.title}`;
 const details = (summary: string, body: string[]) => ["<details>", `<summary>${summary}</summary>`, "", ...body, "", "</details>", ""];
 
 function scopeLine(scope: ReviewScope): string {
@@ -116,6 +122,16 @@ function scopeLine(scope: ReviewScope): string {
     return `Reviewed ${range} (full re-review — over half of the PR changed since the last review).`;
   }
   return `Reviewed ${range} (full review · ${plural(scope.files.length, "file")}).`;
+}
+
+function notCheckedLine({ lenses, findings, leads, threads }: NonNullable<VerifyOutput["not_checked"]>): string {
+  const parts = [
+    ...(lenses.length ? [`${lenses.length} ${lenses.length === 1 ? "lens" : "lenses"} (${lenses.map((lens) => `\`${lens}\``).join(", ")})`] : []),
+    ...(findings ? [plural(findings, "finding")] : []),
+    ...(leads ? [plural(leads, "static-analysis report")] : []),
+    ...(threads ? [plural(threads, "previous finding")] : []),
+  ];
+  return `⚠️ **Not checked:** ${parts.join(", ")}. The provider's cybersecurity filter blocked the sessions.`;
 }
 
 /** The review's summary comment: actionable findings in sight, everything else in collapsed blocks. */
@@ -135,6 +151,7 @@ export function renderWalkthrough(
   const sectioned = SECTIONS.map(([section, heading]) => [heading, sorted.filter((r) => sectionOf(r) === section)] as const).filter(([, items]) => items.length > 0);
   const s: string[] = ["## 🐇 Leveret review", ""];
   if (scope) s.push(scopeLine(scope), "");
+  if (v.not_checked) s.push(notCheckedLine(v.not_checked), "");
 
   // inline comments carry the in-diff findings; the summary lists them only when GitHub rejected those comments
   if (!inlinePosted && actionable.length > 0) {
@@ -152,7 +169,8 @@ export function renderWalkthrough(
       .map(([tier, n]) => `${LABEL[tier]} (${n})`);
     const outside = outsideActionable > 0 ? ` (${outsideActionable} out of diff)` : "";
     s.push(`**${plural(counted.length, "actionable finding")}**${outside}: ${counts.join(" · ")}`, "");
-  } else s.push(sectioned.length ? "✅ **No actionable defects introduced by this change.**" : "✅ **No actionable findings.**", "");
+  } else if (v.not_checked) s.push("**No actionable findings in what was checked.**", "");
+  else s.push(sectioned.length ? "✅ **No actionable defects introduced by this change.**" : "✅ **No actionable findings.**", "");
 
   const ledger = renderResolutions(v.resolutions ?? []);
   if (ledger) s.push(ledger, "");
@@ -293,8 +311,9 @@ export function doneMessage(v: VerifyOutput): string {
     .join(", ");
   const rest = [["nit", "nit"] as const, ...SECTIONS.map(([section, , word]) => [section, word] as const)]
     .filter(([key]) => counts.has(key)).map(([key, word]) => plural(counts.get(key)!, word)).join(", ");
-  if (!tiers) return `🐇 **Review complete** — ${SECTIONS.some(([section]) => counts.has(section)) ? "no actionable defects introduced by this change" : "no actionable findings"}${rest ? ` (${rest} in the summary)` : ""}.`;
-  return `🐇 **Review complete** — ${tiers}${rest ? ` (plus ${rest} in the summary)` : ""}.`;
+  const heading = `🐇 **Review ${v.not_checked ? "incomplete" : "complete"}**`;
+  if (!tiers) return `${heading} — ${v.not_checked ? "no actionable findings in what was checked" : SECTIONS.some(([section]) => counts.has(section)) ? "no actionable defects introduced by this change" : "no actionable findings"}${rest ? ` (${rest} in the summary)` : ""}.`;
+  return `${heading} — ${tiers}${rest ? ` (plus ${rest} in the summary)` : ""}.`;
 }
 
 /** `mention` is the App's `@login`, when known, for the retry command. */

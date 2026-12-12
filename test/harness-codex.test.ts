@@ -184,6 +184,13 @@ setInterval(() => {}, 1000);`);
     expect(events.at(-1)).toMatchObject({ type: "terminal", status: "failed", rateLimited: true });
   });
 
+  it("marks a session OpenAI's cybersecurity filter blocked, not one whose stderr only quotes the message", async () => {
+    const run = async (body: string) => (await collect((await new CodexHarness(fakeCodex(body).command).open(open)).runTurn("x", new AbortController().signal))).at(-1);
+    const message = "This content was flagged for possible cybersecurity risk. If this seems wrong, try rephrasing your request.";
+    expect(await run(`out({ type: "turn.failed", error: { message: ${JSON.stringify(message)} } });`)).toMatchObject({ status: "failed", error: message, filterBlocked: true });
+    expect(await run(`out({ type: "turn.failed", error: { message: "model overloaded" } }); process.stderr.write(${JSON.stringify(message)});`)).not.toHaveProperty("filterBlocked");
+  });
+
   it("reports a clean exit without turn.completed as failed", async () => {
     const fake = fakeCodex("");
     const events = await collect((await new CodexHarness(fake.command).open(open)).runTurn("x", new AbortController().signal));

@@ -334,7 +334,7 @@ file that the runner writes on the read-only MCP mount when it accepts a submiss
 the contained harness cannot forge it. `grok -p` runs a `Stop` hook but ignores its reply, so a
 Grok turn that completes without that flag is resumed instead (`--resume` of the turn's own
 `--session-id`), once, with the reminder as its prompt. A phase that still ends without a submission is
-retried once; one that exceeds its deadline or is aborted is not. A turn aborted at its deadline gets a bounded grace to report its
+retried once, as is one the provider's cybersecurity filter blocked when its pool has no other provider available; one that exceeds its deadline or is aborted is not. A turn aborted at its deadline gets a bounded grace to report its
 terminal event, so a timed-out phase keeps its token usage.
 
 **Tools over MCP.** Leveret's tools (scan, diff, context, AST search, memory, Java
