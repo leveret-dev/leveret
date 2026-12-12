@@ -115,7 +115,10 @@ const APP_CHILD_TIMEOUT_MS = 15 * 60_000;
 
 async function mustRun(cmd: string, args: string[], cwd: string, options?: RunOpts): Promise<void> {
   const result = await run(cmd, args, cwd, options);
-  if (result.code !== 0) throw new Error(`${cmd} ${args[0] ?? ""} failed with exit ${result.code}${result.signal ? ` (${result.signal})` : ""}`);
+  if (result.code === 0) return;
+  // git's own words name the cause (a full disk, a refused token); they reach the log and the pull request
+  const detail = redactAuditText(result.stderr).replace(/\s+/g, " ").trim().slice(-200);
+  throw new Error(`${cmd} ${args[0] ?? ""} failed with exit ${result.code}${result.signal ? ` (${result.signal})` : ""}${detail ? `: ${detail}` : ""}`);
 }
 
 /** deterministic-only fallback: engine findings become the report directly */
