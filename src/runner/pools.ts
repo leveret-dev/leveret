@@ -158,8 +158,8 @@ process.once("exit", () => {
  * Picks the member for each session, across a review's phases and, through the host's state file, across every
  * review on the host: a member a limit took out stays out for `LIMIT_COOLDOWN_MS`, for every pool that has it. A
  * failed start takes a member out of this review alone: its cause may be the host's (a container runtime restarting).
- * Without a file, or while the file cannot be used, the state lives in this process. It also keeps the review's clocks
- * of the time its sessions waited on each model (#240).
+ * Without a file, or while the file cannot be used, the state lives in this process. It also keeps since when
+ * each model has stalled this review (#240).
  */
 export class PoolSelector {
   /** The limits this process recorded, and the turns it took since the file was last written. */
@@ -167,7 +167,8 @@ export class PoolSelector {
   /** This process's sessions in flight: the truth for its entries in the state, whatever the file holds. */
   private readonly open: string[];
   private readonly failed = new Map<string, number>();
-  private readonly waits = new Map<string, { total: number; until: number }>();
+  private readonly lastProgress = new Map<string, number>();
+  private readonly stalled = new Map<string, number>();
   private warned = false;
 
   /** `limitPerAccount`: how many sessions may be in flight on one account (`memberKey`), over all its models and efforts. */
@@ -314,21 +315,23 @@ export class PoolSelector {
     }
   }
 
-  /** Records that a session waited on `member` from `from` to `to`, which may lie ahead. Sessions that wait at once count once. */
-  waiting(member: PoolMember, from: number, to: number): void {
-    const { total, until } = this.waits.get(modelKey(member)) ?? { total: 0, until: -Infinity };
-    this.waits.set(modelKey(member), { total: total + Math.max(0, to - Math.max(from, until)), until: Math.max(until, to) });
+  /**
+   * A limit stopped a session on `member` that last made progress at `since`: the model is stalled from then, or from
+   * another session's later progress on it.
+   */
+  stall(member: PoolMember, since: number): void {
+    const key = modelKey(member);
+    if (!this.stalled.has(key)) this.stalled.set(key, Math.max(since, this.lastProgress.get(key) ?? -Infinity));
   }
 
-  /** How long this review's sessions have waited on `member` since one of them last made progress there. */
-  waited(member: PoolMember): number {
-    const { total, until } = this.waits.get(modelKey(member)) ?? { total: 0, until: -Infinity };
-    return total - Math.max(0, until - this.now());
+  /** Since when no session of this review has made progress on `member`'s model, if a limit stopped one there. */
+  stalledSince(member: PoolMember): number | undefined {
+    return this.stalled.get(modelKey(member));
   }
 
-  /** A session made progress on `member`: its clock starts again. */
   progressed(member: PoolMember): void {
-    this.waits.delete(modelKey(member));
+    this.lastProgress.set(modelKey(member), this.now());
+    this.stalled.delete(modelKey(member));
   }
 }
 

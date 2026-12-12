@@ -66,33 +66,32 @@ export function graceKill(child: ChildProcessWithoutNullStreams, graceMs: number
   };
 }
 
+/**
+ * What kind of limit stopped a turn: a model without capacity, or a limit on the account, `long` when it is a quota or
+ * a usage window, which no session waits for.
+ */
+export type Limit = "capacity" | "short" | "long";
+
 export type HarnessEvent =
   | { type: "tool"; name: string; status: "started" | "completed" | "failed" }
   | { type: "message"; text: string }
-  | { type: "terminal"; status: "completed" | "interrupted" | "failed"; error?: string; rateLimited?: boolean; filterBlocked?: boolean; usage: Usage;
-      /** When the limit ends, in milliseconds since the epoch, when the harness reports it. */
-      resetsAt?: number;
+  /** Any other output of the model, such as its reasoning: it answers. */
+  | { type: "activity" }
+  | { type: "terminal"; status: "completed" | "interrupted" | "failed"; error?: string; rateLimited?: Limit; filterBlocked?: boolean; usage: Usage;
       /** The session the turn ran in, for `HarnessOpenOptions.resume`; absent when the harness cannot resume one. */
       session?: string };
 
-const RATE_LIMIT_RE = /(?:\b(?:rate[-_ ]?limit(?:ed|ing|[_ ]?(?:exceeded|error|hit|reached|rejected))|too[-_ ]?many[-_ ]?requests|quota[-_ ]?exceeded|insufficient[-_ ]?quota|exceeded (?:your |the )?(?:current )?quota|resource[-_ ]?exhausted|usage limit|hit your (?:\w+ )?limit|http(?:\/\d(?:\.\d)?)?\s*429|status(?:\s*code)?\s*[:=]?\s*429|error\s*[:=]?\s*429)\b|"(?:status|statusCode|code)"\s*:\s*429\b)/i;
+const RATE_LIMIT_RE = /(?:\b(?:rate[-_ ]?limit(?:ed|ing|[_ ]?(?:exceeded|error|hit|reached|rejected))|too[-_ ]?many[-_ ]?requests|resource[-_ ]?exhausted|http(?:\/\d(?:\.\d)?)?\s*429|status(?:\s*code)?\s*[:=]?\s*429|error\s*[:=]?\s*429)\b|"(?:status|statusCode|code)"\s*:\s*429\b)/i;
 
-/** Whether a harness error message says a model has no capacity, which limits that model and not the account. */
-export const isCapacityError = (error?: string): boolean => Boolean(error && /\b(?:at capacity|overloaded(?:_error)?|(?:http|status(?: code)?|error|code)"?\s*[:=]?\s*529)\b/i.test(error));
+const CAPACITY_RE = /\b(?:at capacity|overloaded(?:_error)?|(?:http|status(?: code)?|error|code)"?\s*[:=]?\s*529)\b/i;
+const LONG_LIMIT_RE = /\b(?:quota[-_ ]?exceeded|insufficient[-_ ]?quota|exceeded (?:your |the )?(?:current )?quota|usage limit|hit your (?:\w+ )?limit)\b/i;
 
-/** Whether a harness error message indicates an API rate limit, quota exhaustion or a model without capacity. */
-export const isRateLimitError = (error?: string): boolean => Boolean(error && RATE_LIMIT_RE.test(error)) || isCapacityError(error);
-
-const UNIT_MS = { d: 86_400_000, h: 3_600_000, m: 60_000, s: 1_000 };
-/**
- * How long a limit lasts, by its error message: endless for an exhausted quota, and for a usage limit that names the
- * time of its reset, whose format differs by provider. Zero when the message names no time.
- */
-export function limitMs(error: string): number {
-  if (/insufficient[-_ ]?quota/i.test(error)) return Infinity;
-  const [, span] = /\b(?:again|resets?) in (?:about )?((?:[\d.]+\s*(?:ms|[dhms])[a-z]*[\s,]*(?:and )?)+)/i.exec(error) ?? [];
-  if (span) return [...span.matchAll(/([\d.]+)\s*(?:ms|([dhms]))/gi)].reduce((sum, [, n, unit]) => sum + Number(n) * (unit ? UNIT_MS[unit.toLowerCase() as "d"] : 1), 0);
-  return /usage limit|hit your (?:\w+ )?limit/i.test(error) && /\bagain at\b|\bresets?\b|\|\d{10}/i.test(error) ? Infinity : 0;
+/** The limit a provider's error message reports, if it reports one; capacity wins when it names both kinds. */
+export function limitOf(error?: string): Limit | undefined {
+  if (!error) return undefined;
+  if (CAPACITY_RE.test(error)) return "capacity";
+  if (LONG_LIMIT_RE.test(error)) return "long";
+  return RATE_LIMIT_RE.test(error) ? "short" : undefined;
 }
 
 /** Whether a harness error message says OpenAI's cybersecurity filter refused the session. */

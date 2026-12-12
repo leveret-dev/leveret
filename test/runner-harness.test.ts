@@ -16,7 +16,7 @@ import { accountVariables, LIMIT_COOLDOWN_MS, memberId, poolKey, PoolSelector, p
 import { BACKOFF_GIVE_UP_MS, HarnessPool, loginFile, main, RESUME_PROMPT, runPhase, SILENT_MS, SUBMISSION_REMINDER, type HarnessId, runReview, sessionUsage, usageSummary, type HarnessRuntime, type PhaseUsage, type RunPhaseOptions, type ToolMetric } from "../src/runner/runner.js";
 import { postsInline } from "../src/app/render.js";
 import { EGRESS_PROXY_ENV, type Container, type startContainer } from "../src/runner/container.js";
-import { BlockedError, localLauncher, type Harness, type ProcessLauncher, type Usage } from "../src/runner/harness.js";
+import { BlockedError, limitOf, localLauncher, type Harness, type ProcessLauncher, type Usage } from "../src/runner/harness.js";
 import { operatorPhase } from "../src/runner/operator-progress.js";
 import { grokConfig } from "../src/runner/harness-grok.js";
 import type { LeveretTool } from "../src/runner/tools.js";
@@ -145,7 +145,7 @@ function accountHarness(limited: (token: string) => boolean, tokens: string[], d
         async *runTurn(prompt, signal) {
           await new Promise((resolve) => setTimeout(resolve, delayMs));
           if (limited(token)) {
-            yield { type: "terminal", status: "failed", error: "Claude API rate limit rejected (five_hour)", rateLimited: true, usage: { input: 0, cachedInput: 0, output: 0 } };
+            yield { type: "terminal", status: "failed", error: "Claude API rate limit rejected (five_hour)", rateLimited: "short", usage: { input: 0, cachedInput: 0, output: 0 } };
             return;
           }
           yield* inner.runTurn(prompt, signal);
@@ -651,10 +651,10 @@ for (let i = 0; i < 200; i++) selector.take({ strategy: "round-robin", routes: [
 
   describe("when a rate limit stops a session and no other member is left", () => {
     type Step = "limited" | "worked, then limited" | "wrote, then limited" | "failed a tool call, then limited" | "worked for 20 minutes, then limited"
-      | "gives no event" | "runs a tool for 20 minutes, then submits" | "submits" | "ends" | "does not start";
+      | "gives no event" | "gives no event, then reports a limit" | "reasons for 25 minutes, then submits" | "runs a tool for 20 minutes, then submits" | "submits" | "ends" | "does not start";
     /** A phase whose sessions take `steps` in turn, each `account:step`; its waits pass at once, in fake time. */
-    const phase = async (steps: Step[], { resumes = true, routes, error = "Selected model is at capacity", resetsIn, selector = new PoolSelector(undefined, () => Date.now(), 1), at, ...overrides }: Partial<RunPhaseOptions> & {
-      resumes?: boolean; routes?: RoutePool["routes"]; error?: string | ((turn: number) => string); resetsIn?: number; selector?: PoolSelector; at?: number;
+    const phase = async (steps: Step[], { resumes = true, routes, error = "Selected model is at capacity", selector = new PoolSelector(undefined, () => Date.now(), 1), at, ...overrides }: Partial<RunPhaseOptions> & {
+      resumes?: boolean; routes?: RoutePool["routes"]; error?: string | ((turn: number) => string); selector?: PoolSelector; at?: number;
     } = {}) => {
       const opened: Array<{ model?: string; resume?: string; prompt: string }> = [];
       const audited: Array<{ event: string; payload: Record<string, unknown> }> = [];
@@ -670,10 +670,17 @@ for (let i = 0; i < 200; i++) selector.take({ strategy: "round-robin", routes: [
             async *runTurn(prompt, signal) {
               opened.push({ model: openOpts.model, ...(openOpts.resume ? { resume: openOpts.resume } : {}), prompt });
               const usage = { input: 10, cachedInput: 0, output: 1 };
+              const text = typeof error === "string" ? error : error(opened.length);
               const session = resumes ? { session: `s${opened.length}` } : {};
-              if (step === "gives no event") {
+              if (step.startsWith("gives no event")) {
                 await Promise.all([aborted(signal), vi.advanceTimersByTimeAsync(SILENT_MS)]);
-                return yield { type: "terminal", status: "interrupted", usage, ...session };
+                if (step === "gives no event") return yield { type: "terminal", status: "interrupted", usage, ...session };
+              }
+              if (step === "reasons for 25 minutes, then submits") {
+                for (let minutes = 0; minutes < 25; minutes += 5) {
+                  await vi.advanceTimersByTimeAsync(5 * 60_000);
+                  yield { type: "activity" };
+                }
               }
               if (step === "runs a tool for 20 minutes, then submits") {
                 yield { type: "tool", name: "Bash", status: "started" };
@@ -683,8 +690,8 @@ for (let i = 0; i < 200; i++) selector.take({ strategy: "round-robin", routes: [
               if (step.endsWith("submits")) return yield* inner.runTurn(prompt, signal);
               if (step === "ends") return yield { type: "message", text: "done" }, yield { type: "terminal", status: "completed", usage };
               if (step === "does not start") return yield { type: "terminal", status: "failed", error: "no such session", usage };
-              // the harness's own report of the limit is a message too, and no progress
-              yield { type: "message", text: "API Error: 429" };
+              // reasoning is no progress
+              yield { type: "activity" };
               if (step === "worked, then limited") yield { type: "tool", name: "Read", status: "completed" };
               if (step === "failed a tool call, then limited") yield { type: "tool", name: "Read", status: "failed" };
               if (step === "wrote, then limited") yield { type: "message", text: "The bound is off by one." };
@@ -693,7 +700,7 @@ for (let i = 0; i < 200; i++) selector.take({ strategy: "round-robin", routes: [
                 await vi.advanceTimersByTimeAsync(2 * SILENT_MS);
                 yield { type: "tool", name: "Bash", status: "completed" };
               }
-              yield { type: "terminal", status: "failed", error: typeof error === "string" ? error : error(opened.length), rateLimited: true, usage, ...(resetsIn === undefined ? {} : { resetsAt: Date.now() + resetsIn }), ...session };
+              yield { type: "terminal", status: "failed", error: text, rateLimited: limitOf(text)!, usage, ...session };
             },
             close: () => inner.close(),
           };
@@ -786,7 +793,7 @@ for (let i = 0; i < 200; i++) selector.take({ strategy: "round-robin", routes: [
       for (const error of ["Selected model is at capacity", "Overloaded", "API Error: 529 overloaded_error", "503 The model is overloaded. Please try again later.", "429 Too Many Requests\nSelected model is at capacity"]) {
         expect(await models(error), error).toEqual([["opus", undefined], ["sonnet", undefined]]);
       }
-      for (const error of ["429 Too Many Requests", "You've hit your usage limit."]) expect(await models(error), error).toEqual([["opus", undefined], ["opus", "s1"]]);
+      for (const error of ["429 Too Many Requests", "Rate limit reached. Please try again in 1.898s"]) expect(await models(error), error).toEqual([["opus", undefined], ["opus", "s1"]]);
     });
 
     it("goes back to a member a limit took out once its cooldown is over", async () => {
@@ -800,7 +807,7 @@ for (let i = 0; i < 200; i++) selector.take({ strategy: "round-robin", routes: [
       expect(unstarted.opened.map(({ model }) => model)).toEqual(["opus", "sonnet", "sonnet"]);
     });
 
-    it("counts a message as progress, but neither a failed tool call nor the harness's own report of the limit", async () => {
+    it("counts a message as progress, but neither a failed tool call nor reasoning", async () => {
       expect((await phase(["limited", "limited", "wrote, then limited", "submits"])).waits).toEqual([30_000, 60_000, 30_000]);
       expect((await phase(["limited", "limited", "failed a tool call, then limited", "submits"])).waits).toEqual([30_000, 60_000, 120_000]);
     });
@@ -829,19 +836,10 @@ for (let i = 0; i < 200; i++) selector.take({ strategy: "round-robin", routes: [
       expect(opened).toHaveLength(1);
     });
 
-    it("gives up at once on a limit that outlasts the wait, and waits for a shorter one", async () => {
-      const usage = "You've hit your usage limit. Upgrade to Pro or";
-      for (const error of ["insufficient_quota", `${usage} try again in 3 days 4 hours 12 minutes.`, "Rate limit reached. Please try again in 2h3m", `${usage} try again at Dec 14th, 2026 3:05 PM.`, "You've hit your session limit · resets 3pm (UTC)"]) {
-        const { result, opened } = await phase(["limited"], { error });
-        expect(result, error).toBeInstanceOf(BlockedError);
-        expect(opened, error).toHaveLength(1);
-      }
-      expect((await phase(["limited"], { error: "429", resetsIn: 3 * 60 * 60_000 })).opened).toHaveLength(1);
-      expect((await phase(["limited", "submits"], { error: "You've hit your limit · resets 3pm (UTC)", resetsIn: 10 * 60_000 })).result).toEqual(done);
-      for (const error of ["Rate limit reached. Please try again in 1.898s", "Rate limit reached. Please try again in 6m0s", usage]) {
-        expect((await phase(["limited", "submits"], { error })).result, error).toEqual(done);
-      }
-      // a longer one on the last member does not stop the wait for a shorter one on another
+    it("gives up at once on a long limit, unless a shorter one on another member may clear", async () => {
+      const { result, opened: tried } = await phase(["limited"], { error: "insufficient_quota" });
+      expect(result).toBeInstanceOf(BlockedError);
+      expect(tried).toHaveLength(1);
       const routes = [{ ...CLAUDE_ROUTE, account: "a" }, { ...CLAUDE_ROUTE, model: "sonnet", account: "b" }];
       const { opened } = await phase(["limited", "limited", "submits"], { routes, error: (turn) => (turn === 1 ? "Overloaded" : "insufficient_quota") });
       expect(opened.map(({ model, resume }) => [model, resume])).toEqual([["opus", undefined], ["sonnet", undefined], ["opus", "s1"]]);
@@ -856,31 +854,20 @@ for (let i = 0; i < 200; i++) selector.take({ strategy: "round-robin", routes: [
       expect(silent.audited.find(({ event }) => event === "attempt_failed")!.payload).toMatchObject({ rate_limited: true, error: new Error("phase review got no answer from its model in 10 minutes") });
       const moved = await phase(["gives no event", "submits"], { deadlineMs, routes: [CLAUDE_ROUTE, { ...CLAUDE_ROUTE, model: "sonnet" }] });
       expect(moved.opened.map(({ model }) => model)).toEqual(["opus", "sonnet"]);
-      const busy = await phase(["runs a tool for 20 minutes, then submits"], { deadlineMs });
-      expect([busy.result, busy.opened.length]).toEqual([done, 1]);
+      for (const step of ["runs a tool for 20 minutes, then submits", "reasons for 25 minutes, then submits"] as const) {
+        const busy = await phase([step], { deadlineMs: 60 * 60_000 });
+        expect([busy.result, busy.opened.length], step).toEqual([done, 1]);
+      }
+      // a limit the stopped turn reports itself takes out what it limits: here the account, so the other model too
+      const reported = await phase(["gives no event, then reports a limit", "submits"], { deadlineMs, error: "429 Too Many Requests", routes: [CLAUDE_ROUTE, { ...CLAUDE_ROUTE, model: "sonnet" }] });
+      expect(reported.opened.map(({ model }) => model)).toEqual(["opus", "opus"]);
     });
 
-    it("deletes the transcripts of its sessions when it ends, whether it succeeded or not, and no other session's", async () => {
-      for (const ends of [true, false]) {
-        const runtime = await scriptedRuntime(scripted(async () => {}));
-        const sessions = join(runtime.run.home, ".codex", "sessions", "2026", "12", "12");
-        mkdirSync(sessions, { recursive: true });
-        writeFileSync(join(sessions, "rollout-2026-12-12-other.jsonl"), "");
-        let turns = 0;
-        const submitting = scripted(async (turn) => { await turn.call("leveret_submit_phase", { ids: ["R1", "R2"] }); });
-        const harness: Harness = { id: "codex", async open(openOpts) {
-          const inner = await submitting.open(openOpts);
-          return { ...inner, async *runTurn(prompt, signal) {
-            const session = `th-${++turns}`;
-            writeFileSync(join(sessions, `rollout-2026-12-12-${session}.jsonl`), "transcript");
-            if (ends && turns === 2) for await (const event of inner.runTurn(prompt, signal)) yield event.type === "terminal" ? { ...event, session } : event;
-            else yield { type: "terminal", status: "interrupted", usage: { input: 0, cachedInput: 0, output: 0 }, session };
-          } };
-        } };
-        await runPhase(phaseOptions({ ...runtime, harness })).catch(() => {});
-        expect(turns).toBe(2);
-        expect(readdirSync(sessions)).toEqual(["rollout-2026-12-12-other.jsonl"]);
-      }
+    it("stops going round a pool of silent members after an hour", async () => {
+      const routes = ["a", "b", "c"].map((account) => ({ ...CLAUDE_ROUTE, account }));
+      const { result, opened } = await phase(Array.from({ length: 30 }, () => "gives no event" as const), { routes, deadlineMs: 45 * 60_000 });
+      expect(result).toMatchObject({ by: "rate or capacity limits" });
+      expect(opened).toHaveLength(6);
     });
 
     it("stops waiting at once when the review is cancelled", async () => {
@@ -1169,7 +1156,7 @@ for (let i = 0; i < 200; i++) selector.take({ strategy: "round-robin", routes: [
         return {
           async *runTurn(prompt, signal) {
             if (openOpts.model !== "gpt-last") {
-              yield { type: "terminal", status: "failed", error: "429 Too Many Requests", rateLimited: true, usage: { input: 0, cachedInput: 0, output: 0 } };
+              yield { type: "terminal", status: "failed", error: "429 Too Many Requests", rateLimited: "short", usage: { input: 0, cachedInput: 0, output: 0 } };
               return;
             }
             yield* inner.runTurn(prompt, signal);
@@ -1250,7 +1237,7 @@ for (let i = 0; i < 200; i++) selector.take({ strategy: "round-robin", routes: [
         const inner = await submitting.open(openOpts);
         return {
           async *runTurn(prompt, signal) {
-            for await (const event of inner.runTurn(prompt, signal)) yield event.type === "terminal" ? { ...event, status: "failed", error: "HTTP/1.1 429 Too Many Requests", rateLimited: true } : event;
+            for await (const event of inner.runTurn(prompt, signal)) yield event.type === "terminal" ? { ...event, status: "failed", error: "HTTP/1.1 429 Too Many Requests", rateLimited: "short" } : event;
           },
           close: () => inner.close(),
         };
@@ -2619,7 +2606,7 @@ describe("runReview with a scripted harness", () => {
       async open(openOpts) {
         const session = await inner.open(openOpts);
         return openOpts.model === "gpt-busy"
-          ? { async *runTurn() { yield { type: "terminal", status: "failed", error: "429", rateLimited: true, usage: { input: 0, cachedInput: 0, output: 0 } }; }, close: () => session.close() }
+          ? { async *runTurn() { yield { type: "terminal", status: "failed", error: "429", rateLimited: "short", usage: { input: 0, cachedInput: 0, output: 0 } }; }, close: () => session.close() }
           : session;
       },
     };

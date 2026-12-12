@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { posix } from "node:path";
 import { createInterface } from "node:readline";
 import { HARNESS_SETTINGS_DIR } from "./harness-env.js";
-import { addUsage, appendTail, exitMessage, graceKill, isRateLimitError, localLauncher, toml, UNREPORTED_USAGE, type Harness, type HarnessEvent, type HarnessOpenOptions, type HarnessSession, type ProcessLauncher, type Usage } from "./harness.js";
+import { addUsage, appendTail, exitMessage, graceKill, limitOf, localLauncher, toml, UNREPORTED_USAGE, type Harness, type HarnessEvent, type HarnessOpenOptions, type HarnessSession, type ProcessLauncher, type Usage } from "./harness.js";
 
 /** The name of Leveret's MCP server in Grok's config; its tools are `leveret__<tool>`. */
 const MCP_SERVER = "leveret";
@@ -180,6 +180,8 @@ export class GrokHarness implements Harness {
           } else if (event.type === "assistant") {
             const text = (event.message?.content ?? []).map((block) => (block.type === "text" ? block.text ?? "" : "")).join("");
             if (text) yield { type: "message", text };
+          } else if (event.type === "thinking") {
+            yield { type: "activity" };
           } else if (event.type === "tool_call" && event.tool_call && event.call_id) {
             let name = started.get(event.call_id);
             if (name === undefined) {
@@ -202,7 +204,7 @@ export class GrokHarness implements Harness {
 
       const turnUsage: Usage = { ...usage ?? UNREPORTED_USAGE, ...(model ? { reportedModel: model } : {}) };
       const providerError = errors.join("\n");
-      const rateLimited = providerError ? isRateLimitError(providerError) : isRateLimitError(stderr);
+      const rateLimited = limitOf(providerError || stderr);
       if (stopped && !rateLimited) {
         yield { type: "terminal", status: "interrupted", usage: turnUsage };
         return;
@@ -215,7 +217,7 @@ export class GrokHarness implements Harness {
       }
       // A run that fails, is cancelled or is stopped by a hook writes no result line.
       const error = [...(errors.length ? errors : ["Grok ended without a result"]), stderr.trim()].filter(Boolean).join("\n");
-      yield { type: "terminal", status: "failed", error, ...(rateLimited ? { rateLimited: true } : {}), usage: turnUsage };
+      yield { type: "terminal", status: "failed", error, ...(rateLimited ? { rateLimited } : {}), usage: turnUsage };
     }
     return {
       /**

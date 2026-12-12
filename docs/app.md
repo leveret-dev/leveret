@@ -583,20 +583,20 @@ accounts:                        # where each secret lives, never the secret its
   seconds at first, doubled each time up to 5 minutes, and 30 seconds again once the session has
   made progress (a message, a successful tool call or a submission). Claude Code, Codex and Grok
   Build then resume the same session, which keeps its work and the provider's prompt cache;
-  Antigravity starts it again. A model that gives no event for 10 minutes, with no tool running,
+  Antigravity starts it again. A model that gives no output for 10 minutes, with no tool running,
   counts as one without capacity. Neither the wait nor the silence before a limit counts against
   `runner.phaseMaxTime`, and the phase has at least 15 minutes left after it (or its whole
   `runner.phaseMaxTime`, when that is shorter); both count against `runner.timeout`. Each wait is
   one `rate_limit_backoff` event in the audit trace.
-- **Giving up on a limit.** The review's sessions wait on one model for at most 30 minutes, over
-  all its phases, since one of them last made progress on it; after that, a session tries it once
-  and gives up at once when it is still limited. A phase waits at most 60 minutes in total. A
-  limit that outlasts the time left (an exhausted quota, a usage limit that names its reset) is
-  not waited for. Pre-walk scouts, grouping and fix suggestions never wait, since the review goes
-  on without them. In `lenses/v1`, the part of a session that gave up is reported as not checked,
-  as for a session the cybersecurity filter blocked, and the rest of the review is posted; in
-  `single` and `specialized/v1`, or when every lens gives up, the review fails. To resume, the
-  harness keeps its transcript in the run's private home; it is deleted when the phase ends.
+- **Giving up on a limit.** The review's sessions, in every phase, give up on a limited model 30
+  minutes after one of them last made progress on it; after that, a session tries it once and
+  gives up at once when it is still limited. A phase waits at most 60 minutes in total. A long
+  limit (an exhausted quota or a usage window) is not waited for. Pre-walk scouts, grouping and
+  fix suggestions never wait, since the review goes on without them. In `lenses/v1`, the part of
+  a session that gave up is reported as not checked, as for a session the cybersecurity filter
+  blocked, and the rest of the review is posted; in `single` and `specialized/v1`, or when every
+  lens gives up, the review fails. To resume, the harness keeps its transcript in the run's
+  private home until the container is removed; phases that share a container could read it.
 - **Accounts.** An account names a harness login variable and where its value lives: `env`, a
   variable of the server's environment, or `file`, a regular file only its owner can read
   (mode 0600). The value replaces every login variable the host sets for that harness. A

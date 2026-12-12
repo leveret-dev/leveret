@@ -13,6 +13,7 @@ import { createGuidanceResult, writeGuidanceResult, SEMANTIC_DATA_SHA256, SEMANT
 import { CAVEAT_CARD_SET_SHA256 } from "../src/caveat-cards.js";
 import { executableIdentity, runStreaming } from "../src/exec.js";
 import { scan } from "../src/scan.js";
+import { RUNNER_TIMEOUT_MS } from "../src/app/config.js";
 import type { ScanResult } from "../src/findings.js";
 import { ENGINES } from "../src/engines/registry.js";
 import { loadProfile } from "../src/profile.js";
@@ -213,7 +214,7 @@ export type ReplayScan = typeof scan;
 function commandRunner(command: string): ReplayRunner {
   const [file, ...args] = command.trim().split(/\s+/);
   if (!file) throw new Error("runner command is empty");
-  return async ({ cwd, env }) => { const result = await runStreaming(file, args, cwd, { env, timeoutMs: 100 * 60_000, maxBuffer: 64 * 1024 * 1024 }); return { code: result.code, stdout: result.stdout, stderr: result.stderr, signal: result.signal, timedOut: result.timedOut }; };
+  return async ({ cwd, env }) => { const result = await runStreaming(file, args, cwd, { env, timeoutMs: RUNNER_TIMEOUT_MS, maxBuffer: 64 * 1024 * 1024 }); return { code: result.code, stdout: result.stdout, stderr: result.stderr, signal: result.signal, timedOut: result.timedOut }; };
 }
 
 export type InvalidCode = "missing-commit" | "base-mismatch" | "head-mismatch" | "missing-context" | "failed-precondition" | "runner-failure" | "incomplete-result" | "capability-mismatch" | "configuration-mismatch" | "incomplete-audit" | "orchestration-failure";

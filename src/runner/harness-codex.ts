@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { join, posix } from "node:path";
 import { HARNESS_SETTINGS_DIR, harnessTelemetry } from "./harness-env.js";
 import { createInterface } from "node:readline";
-import { appendTail, exitMessage, graceKill, isFilterError, isRateLimitError, localLauncher, STOP_HOOK, stopHookEnv, toml, UNREPORTED_USAGE, type Harness, type HarnessEvent, type HarnessOpenOptions, type HarnessSession, type ProcessLauncher, type Usage } from "./harness.js";
+import { appendTail, exitMessage, graceKill, isFilterError, limitOf, localLauncher, STOP_HOOK, stopHookEnv, toml, UNREPORTED_USAGE, type Harness, type HarnessEvent, type HarnessOpenOptions, type HarnessSession, type ProcessLauncher, type Usage } from "./harness.js";
 
 
 /**
@@ -208,6 +208,9 @@ export class CodexHarness implements Harness {
               }
             } else if (item?.type === "agent_message" && event.type === "item.completed" && item.text) {
               yield { type: "message", text: item.text };
+            } else if (item && item.type !== "error") {
+              // an `error` item is a notice of Codex's own, as the top-level "Reconnecting" ones are
+              yield { type: "activity" };
             }
           }
           drained = true;
@@ -223,7 +226,7 @@ export class CodexHarness implements Harness {
         const session = thread ? { session: thread } : {};
         const turnUsage = usage ?? { ...UNREPORTED_USAGE };
         const providerError = errors.join("\n");
-        const rateLimited = providerError ? isRateLimitError(providerError) : isRateLimitError(stderr);
+        const rateLimited = limitOf(providerError || stderr);
         const filterBlocked = !rateLimited && isFilterError(providerError);
         if (stopped && !rateLimited) {
           yield { type: "terminal", status: "interrupted", usage: turnUsage, ...session };
@@ -232,11 +235,11 @@ export class CodexHarness implements Harness {
         if (exit.error) errors.push(exit.error.message);
         else if (exit.code !== 0) errors.push(exitMessage("codex", exit.code, exit.signal));
         if (errors.length === 0 && usage) {
-          yield { type: "terminal", status: "completed", usage, ...session };
+          yield { type: "terminal", status: "completed", usage };
           return;
         }
         const error = [...(errors.length ? errors : ["Codex ended without turn.completed"]), stderr.trim()].filter(Boolean).join("\n");
-        yield { type: "terminal", status: "failed", error, ...(rateLimited ? { rateLimited: true } : {}), ...(filterBlocked ? { filterBlocked } : {}), usage: turnUsage, ...session };
+        yield { type: "terminal", status: "failed", error, ...(rateLimited ? { rateLimited } : {}), ...(filterBlocked ? { filterBlocked } : {}), usage: turnUsage, ...session };
       },
       async close() {
         for (const kill of running) kill();

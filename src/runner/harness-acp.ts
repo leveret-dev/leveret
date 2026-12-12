@@ -2,7 +2,7 @@ import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import { realpathSync } from "node:fs";
 import { posix } from "node:path";
 import { createInterface } from "node:readline";
-import { appendTail, exitMessage, graceKill, isRateLimitError, localLauncher, UNREPORTED_USAGE, type Harness, type HarnessEvent, type HarnessOpenOptions, type HarnessSession, type ProcessLauncher, type Usage } from "./harness.js";
+import { appendTail, exitMessage, graceKill, limitOf, localLauncher, UNREPORTED_USAGE, type Harness, type HarnessEvent, type HarnessOpenOptions, type HarnessSession, type ProcessLauncher, type Usage } from "./harness.js";
 
 /** The name Leveret's MCP server gets in `session/new`; tool calls on it are pre-approved. */
 export const ACP_MCP_SERVER = "leveret";
@@ -219,6 +219,11 @@ export class AcpHarness implements Harness {
         case "agent_message_chunk": {
           const content = record(update.content);
           if (content.type === "text" && typeof content.text === "string") current.text += content.text;
+          current.push({ type: "activity" });
+          break;
+        }
+        case "agent_thought_chunk": {
+          current.push({ type: "activity" });
           break;
         }
         case "usage_update": {
@@ -336,17 +341,15 @@ export class AcpHarness implements Harness {
         ...(current.peakContext ? { peakContext: current.peakContext } : {}),
       };
       const providerError = [current.error, error?.message].filter(Boolean).join("\n");
-      // Structured turnError is authoritative; transport/exit errors still fall back to stderr.
-      const rateLimited = current.error
-        ? isRateLimitError(current.error)
-        : isRateLimitError(error?.message) || isRateLimitError(stderr);
+      // The agent's own error is authoritative; only a turn its exit ended falls back to stderr.
+      const rateLimited = limitOf(current.error ?? (exit ? undefined : error?.message) ?? stderr);
       if ((cancelled || stopReason === "cancelled") && !rateLimited) {
         push({ type: "terminal", status: "interrupted", usage });
       } else if (!error && !current.error && stopReason === "end_turn") {
         push({ type: "terminal", status: "completed", usage });
       } else {
         const fullError = [providerError || `the agent stopped with ${String(stopReason)}`, stderr.trim()].filter(Boolean).join("\n");
-        push({ type: "terminal", status: "failed", error: fullError, ...(rateLimited ? { rateLimited: true } : {}), usage });
+        push({ type: "terminal", status: "failed", error: fullError, ...(rateLimited ? { rateLimited } : {}), usage });
       }
     };
 

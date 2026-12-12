@@ -39,7 +39,7 @@ ${body}
 
 async function collect(events: AsyncIterable<HarnessEvent>): Promise<HarnessEvent[]> {
   const out: HarnessEvent[] = [];
-  for await (const event of events) out.push(event);
+  for await (const event of events) if (event.type !== "activity") out.push(event);
   return out;
 }
 
@@ -75,7 +75,7 @@ describe("CodexHarness", () => {
   it("names the thread a rate limit stopped, and resumes it with the same arguments before the prompt", async () => {
     const limited = fakeCodex(`out({ type: "thread.started", thread_id: "th-1" }); out({ type: "turn.failed", error: { message: "Selected model is at capacity. Please try a different model." } });`);
     const events = await collect((await new CodexHarness(limited.command).open(open)).runTurn("x", new AbortController().signal));
-    expect(events.at(-1)).toMatchObject({ status: "failed", rateLimited: true, session: "th-1" });
+    expect(events.at(-1)).toMatchObject({ status: "failed", rateLimited: "capacity", session: "th-1" });
     const { codexArgs } = await import("../src/runner/harness-codex.js");
     const args = codexArgs(open);
     expect(codexArgs({ ...open, resume: "th-1" })).toEqual([...args.slice(0, -1), "resume", "th-1", "-"]);
@@ -119,6 +119,17 @@ describe("CodexHarness", () => {
     expect(fake.record().argv.some((arg) => arg.startsWith("model_reasoning_effort"))).toBe(false);
   });
 
+  it("reports reasoning as activity, but none of Codex's own notices", async () => {
+    const fake = fakeCodex(`
+out({ type: "thread.started", thread_id: "th" });
+out({ type: "error", message: "Reconnecting... 1/5" });
+out({ type: "item.completed", item: { id: "e", type: "error", message: "non-fatal" } });
+out({ type: "item.completed", item: { id: "r", type: "reasoning", text: "thinking" } });`);
+    const types: string[] = [];
+    for await (const event of (await new CodexHarness(fake.command).open(open)).runTurn("x", new AbortController().signal)) types.push(event.type);
+    expect(types).toEqual(["activity", "terminal"]);
+  });
+
   it("maps tool items, agent messages and usage, excluding cached and cache-write tokens from input", async () => {
     const fake = fakeCodex(`
 out({ type: "thread.started", thread_id: "th" });
@@ -148,7 +159,7 @@ out({ type: "turn.completed", usage: ${JSON.stringify(usage)} });
       { type: "tool", name: "web_search", status: "started" },
       { type: "tool", name: "web_search", status: "completed" },
       { type: "message", text: "Done." },
-      { type: "terminal", status: "completed", session: expect.any(String), usage: { input: 300, cachedInput: 600, cacheWrite: 100, output: 50, reasoning: 20 } },
+      { type: "terminal", status: "completed", usage: { input: 300, cachedInput: 600, cacheWrite: 100, output: 50, reasoning: 20 } },
     ]);
   });
 
@@ -172,7 +183,7 @@ process.exitCode = 1;
     for (const msg of ["HTTP 429 Too Many Requests: rate limit exceeded", "rate_limit_exceeded", "insufficient_quota"]) {
       const fake = fakeCodex(`out({ type: "turn.failed", error: { message: ${JSON.stringify(msg)} } });`);
       const events = await collect((await new CodexHarness(fake.command).open(open)).runTurn("x", new AbortController().signal));
-      expect(events, msg).toEqual([{ type: "terminal", status: "failed", error: msg, rateLimited: true, usage: { input: 0, cachedInput: 0, cacheWrite: 0, output: 0, reasoning: 0, unreported: true } }]);
+      expect(events, msg).toEqual([{ type: "terminal", status: "failed", error: msg, rateLimited: expect.stringMatching(/^(?:short|long)$/), usage: { input: 0, cachedInput: 0, cacheWrite: 0, output: 0, reasoning: 0, unreported: true } }]);
     }
     const unrelated = fakeCodex(`out({ type: "turn.failed", error: { message: "invalid API key" } }); process.stderr.write("Reading /work/test/rate-limit.test.ts\\n");`);
     const [terminal] = await collect((await new CodexHarness(unrelated.command).open(open)).runTurn("x", new AbortController().signal));
@@ -190,7 +201,7 @@ setInterval(() => {}, 1000);`);
       events.push(event);
       if (event.type === "tool") abort.abort();
     }
-    expect(events.at(-1)).toMatchObject({ type: "terminal", status: "failed", rateLimited: true });
+    expect(events.at(-1)).toMatchObject({ type: "terminal", status: "failed", rateLimited: "short" });
   });
 
   it("marks a session OpenAI's cybersecurity filter blocked by its turn.failed event, never by stderr", async () => {

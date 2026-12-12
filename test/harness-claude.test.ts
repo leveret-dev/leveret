@@ -3,7 +3,7 @@ import { chmodSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it, vi } from "vitest";
-import { isRateLimitError, localLauncher, STOP_HOOK, type HarnessEvent, type HarnessOpenOptions, type ProcessLauncher } from "../src/runner/harness.js";
+import { limitOf, localLauncher, STOP_HOOK, type HarnessEvent, type HarnessOpenOptions, type ProcessLauncher } from "../src/runner/harness.js";
 import { ClaudeHarness, claudeArgs } from "../src/runner/harness-claude.js";
 
 const dir = mkdtempSync(join(tmpdir(), "leveret-claude-test-"));
@@ -38,7 +38,7 @@ ${body}
 
 async function collect(events: AsyncIterable<HarnessEvent>): Promise<HarnessEvent[]> {
   const out: HarnessEvent[] = [];
-  for await (const event of events) out.push(event);
+  for await (const event of events) if (event.type !== "activity") out.push(event);
   return out;
 }
 
@@ -109,47 +109,30 @@ describe("ClaudeHarness", () => {
     expect(hook(false)).toBe("");
   });
 
-  it("resumes the session a rate limit stopped, and counts only what the resumed run used: Claude Code reports the session's total", async () => {
-    const count = (inputTokens: number, outputTokens: number) => ({ inputTokens, outputTokens, cacheReadInputTokens: 10 * inputTokens, cacheCreationInputTokens: 0 });
-    const result = (modelUsage: unknown, more: object = {}) => emit({ ...success, session_id: "s-1", modelUsage, ...more });
-    const limited = fakeClaude(`if (process.argv.some((arg) => arg === "--resume=s-1")) { ${result({ opus: count(180, 18), haiku: count(5, 1) })} } else { ${result({ opus: count(30, 3), haiku: count(5, 1) }, { is_error: true, api_error_status: 529, result: "Overloaded" })} }`);
-    const harness = new ClaudeHarness(limited.command);
-    const [first] = await collect((await harness.open(open)).runTurn("x", new AbortController().signal));
-    expect(first).toMatchObject({ status: "failed", rateLimited: true, session: "s-1", usage: { input: 35, cachedInput: 350, output: 4 } });
-    const [second] = await collect((await harness.open({ ...open, resume: "s-1" })).runTurn("go on", new AbortController().signal));
-    expect(second).toMatchObject({ status: "completed", usage: { input: 150, cachedInput: 1500, output: 15 } });
-    expect((second as { usage: { models: Array<{ model: string }> } }).usage.models.map(({ model }) => model)).toEqual(["opus"]);
+  it("names the session from its first event however the run ends, and counts a resumed run by its calls, never the session's total", async () => {
+    const init = emit({ type: "system", subtype: "init", session_id: "s-1" });
+    const call = emit({ type: "assistant", message: { id: "m1", model: "opus", content: [{ type: "text", text: "hi" }], usage: { input_tokens: 10, output_tokens: 2 } } });
+    const total = (more: object = {}) => emit({ ...success, session_id: "s-1", modelUsage: { opus: { inputTokens: 40, outputTokens: 4, cacheReadInputTokens: 0, cacheCreationInputTokens: 0 } }, ...more });
+    const run = async (body: string, resume?: string) => {
+      const abort = new AbortController();
+      let terminal: HarnessEvent | undefined;
+      for await (const event of (await new ClaudeHarness(fakeClaude(`${init}\n${call}\n${body}`).command, 100).open({ ...open, resume })).runTurn("x", abort.signal)) {
+        if (body === "setInterval(() => {}, 1000);" && event.type === "message") abort.abort();
+        terminal = event;
+      }
+      return terminal;
+    };
+    expect(await run(total({ is_error: true, api_error_status: 529, result: "Overloaded" }))).toMatchObject({ status: "failed", rateLimited: "capacity", session: "s-1", usage: { input: 40, output: 4 } });
+    expect(await run("setInterval(() => {}, 1000);")).toMatchObject({ status: "interrupted", session: "s-1", usage: { input: 10, output: 2 } });
+    expect(await run(total(), "s-1")).toMatchObject({ status: "completed", session: "s-1", usage: { input: 10, output: 2 } });
   });
 
-  it("names the session from its first event however the run ends, and counts a killed run once", async () => {
-    const usage = (n: number) => ({ inputTokens: n, outputTokens: n, cacheReadInputTokens: 0, cacheCreationInputTokens: 0, thinkingTokens: n });
-    const init = emit({ type: "system", subtype: "init", session_id: "s-1" });
-    const call = emit({ type: "assistant", message: { id: "m1", model: "opus", content: [{ type: "text", text: "hi" }], usage: { input_tokens: 10, output_tokens: 10 } } });
-    const total = (n: number) => emit({ ...success, session_id: "s-1", usage: { input_tokens: 99, output_tokens: 99 }, modelUsage: { opus: usage(n) } });
-    // each run resumes the last: killed after a call of 10 tokens, then totals of 25, 25 again, and a crash
-    const runs = join(dir, "resumed-runs");
-    const fake = fakeClaude(`${init}
-const fs = await import("node:fs");
-const run = fs.existsSync(${JSON.stringify(runs)}) ? Number(fs.readFileSync(${JSON.stringify(runs)}, "utf8")) : 0;
-fs.writeFileSync(${JSON.stringify(runs)}, String(run + 1));
-if (run === 0) { ${call} setInterval(() => {}, 1000); }
-else if (run === 3) process.exitCode = 1;
-else { ${total(25)} }`);
-    const harness = new ClaudeHarness(fake.command, 100);
-    const terminals: HarnessEvent[] = [];
-    for (let run = 0; run < 4; run++) {
-      const abort = new AbortController();
-      for await (const event of (await harness.open({ ...open, ...(run ? { resume: "s-1" } : {}) })).runTurn("x", abort.signal)) {
-        if (event.type === "message") abort.abort();
-        if (event.type === "terminal") terminals.push(event);
-      }
-    }
-    expect(terminals).toMatchObject([
-      { status: "interrupted", session: "s-1", usage: { input: 10, output: 10 } },
-      { status: "completed", session: "s-1", usage: { input: 15, output: 15 } },
-      { status: "completed", session: "s-1", usage: { input: 0, cachedInput: 0, output: 0 } },
-      { status: "failed", session: "s-1" },
-    ]);
+  it("reports thinking as activity, and drops Claude Code's own messages", async () => {
+    const fake = fakeClaude(emit(assistant("m1", [{ type: "thinking", thinking: "hm" }]), { type: "system", subtype: "api_retry" },
+      { type: "assistant", message: { id: "m2", model: "<synthetic>", content: [{ type: "text", text: "API Error: Request rejected (429)" }] } }, success));
+    const types: string[] = [];
+    for await (const event of (await new ClaudeHarness(fake.command).open(open)).runTurn("x", new AbortController().signal)) types.push(event.type);
+    expect(types).toEqual(["activity", "terminal"]);
   });
 
   it("leaves effort unset when none is given", () => {
@@ -302,9 +285,9 @@ process.exitCode = 1;`);
     expect(await collect((await new ClaudeHarness(allowed.command).open(open)).runTurn("x", new AbortController().signal)))
       .toEqual([{ type: "terminal", status: "completed", usage: { input: 1, cachedInput: 2, cacheWrite: 3, output: 4, compactions: [] } }]);
 
-    const rejected = fakeClaude(emit({ type: "rate_limit_event", rate_limit_info: { status: "rejected", rateLimitType: "five_hour", resetsAt: 1_765_560_000 } }, { ...success, is_error: true, result: "You've hit your limit" }));
+    const rejected = fakeClaude(emit({ type: "rate_limit_event", rate_limit_info: { status: "rejected", rateLimitType: "five_hour" } }, { ...success, is_error: true, result: "You've hit your limit" }));
     expect(await collect((await new ClaudeHarness(rejected.command).open(open)).runTurn("x", new AbortController().signal)))
-      .toEqual([{ type: "terminal", status: "failed", error: "Claude API rate limit rejected (five_hour)\nYou've hit your limit", rateLimited: true, resetsAt: 1_765_560_000_000, usage: { input: 1, cachedInput: 2, cacheWrite: 3, output: 4, compactions: [] } }]);
+      .toEqual([{ type: "terminal", status: "failed", error: "Claude API rate limit rejected (five_hour)\nYou've hit your limit", rateLimited: "long", usage: { input: 1, cachedInput: 2, cacheWrite: 3, output: 4, compactions: [] } }]);
 
     // a run that went on past the rejection, as with usage credits, succeeded
     const went = fakeClaude(emit({ type: "rate_limit_event", rate_limit_info: { status: "rejected", rateLimitType: "five_hour" } }, success));
@@ -313,13 +296,13 @@ process.exitCode = 1;`);
 
     const http429 = fakeClaude(emit({ ...success, is_error: true, api_error_status: 429, result: "overloaded" }));
     expect(await collect((await new ClaudeHarness(http429.command).open(open)).runTurn("x", new AbortController().signal)))
-      .toEqual([{ type: "terminal", status: "failed", error: "overloaded", rateLimited: true, usage: { input: 1, cachedInput: 2, cacheWrite: 3, output: 4, compactions: [] } }]);
+      .toEqual([{ type: "terminal", status: "failed", error: "overloaded", rateLimited: "capacity", usage: { input: 1, cachedInput: 2, cacheWrite: 3, output: 4, compactions: [] } }]);
 
     const noResult = fakeClaude(emit({ type: "rate_limit_event", rate_limit_info: { status: "rejected" } }));
     expect(await collect((await new ClaudeHarness(noResult.command).open(open)).runTurn("x", new AbortController().signal)))
-      .toEqual([{ type: "terminal", status: "failed", error: "Claude API rate limit rejected", rateLimited: true, usage: { input: 0, cachedInput: 0, cacheWrite: 0, output: 0, reasoning: 0, unreported: true, compactions: [] } }]);
+      .toEqual([{ type: "terminal", status: "failed", error: "Claude API rate limit rejected", rateLimited: "long", usage: { input: 0, cachedInput: 0, cacheWrite: 0, output: 0, reasoning: 0, unreported: true, compactions: [] } }]);
 
-    // An abort (such as submitGraceMs) after a rate_limit_event rejection still reports rateLimited: true.
+    // An abort (such as submitGraceMs) after a rate_limit_event rejection still reports the limit.
     const abortedAfterReject = fakeClaude(`${emit({ type: "rate_limit_event", rate_limit_info: { status: "rejected", rateLimitType: "five_hour" } }, assistant("m1", [{ type: "tool_use", id: "t1", name: "Grep", input: {} }]))}
 process.on("SIGTERM", () => {});
 setInterval(() => {}, 1000);`);
@@ -329,15 +312,24 @@ setInterval(() => {}, 1000);`);
       abortEvents.push(event);
       if (event.type === "tool") abort.abort();
     }
-    expect(abortEvents.at(-1)).toMatchObject({ type: "terminal", status: "failed", rateLimited: true, error: expect.stringContaining("Claude API rate limit rejected (five_hour)") });
+    expect(abortEvents.at(-1)).toMatchObject({ type: "terminal", status: "failed", rateLimited: "long", error: expect.stringContaining("Claude API rate limit rejected (five_hour)") });
+  });
+
+  it("tells a lack of capacity from a short and a long limit on the account", () => {
+    const kinds = {
+      capacity: ["Selected model is at capacity", "Overloaded", "API Error: 529", "503 The model is overloaded", "You've hit your usage limit\nSelected model is at capacity"],
+      short: ["429 Too Many Requests", "Rate limit reached. Please try again in 6m0s"],
+      long: ["insufficient_quota", "You exceeded your current quota", "You've hit your usage limit. Try again in 3 days.", "You've hit your session limit · resets 3pm (UTC)"],
+    };
+    for (const [kind, errors] of Object.entries(kinds)) for (const error of errors) expect(limitOf(error), error).toBe(kind);
   });
 
   it("classifies provider rate-limit and quota error codes accurately without matching ordinary paths", () => {
     for (const hit of ["rate_limit_exceeded", "rate_limit_error", "insufficient_quota", "quota_exceeded", "resource-exhausted", "HTTP/1.1 429", '{"status": 429}', "Error: 429"]) {
-      expect(isRateLimitError(hit), hit).toBe(true);
+      expect(limitOf(hit), hit).toBeDefined();
     }
     for (const miss of ["Error: failed to read docs/rate-limit.md", "invalid API key", "the rate limiter dropped a token"]) {
-      expect(isRateLimitError(miss), miss).toBe(false);
+      expect(limitOf(miss), miss).toBeUndefined();
     }
   });
 

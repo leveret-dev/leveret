@@ -43,7 +43,7 @@ ${body}
 
 async function collect(events: AsyncIterable<HarnessEvent>): Promise<HarnessEvent[]> {
   const out: HarnessEvent[] = [];
-  for await (const event of events) out.push(event);
+  for await (const event of events) if (event.type !== "activity") out.push(event);
   return out;
 }
 
@@ -192,6 +192,12 @@ ${result}`);
     ]);
   });
 
+  it("reports thinking as activity", async () => {
+    const types: string[] = [];
+    for await (const event of (await new GrokHarness(fakeGrok(`out({ type: "thinking", subtype: "delta", text: "hmm" });\n${result}`).command).open(open)).runTurn("x", never)) types.push(event.type);
+    expect(types).toEqual(["activity", "terminal"]);
+  });
+
   it("names the session a limit stopped, and resumes it when asked", async () => {
     const fake = fakeGrok(`if (process.argv[2] === "--resume") { ${result} } else { out({ type: "result", subtype: "error", is_error: true, errors: ["429 Too Many Requests"] }); }`);
     const harness = new GrokHarness(fake.command);
@@ -207,7 +213,7 @@ ${result}`);
   it("marks API rate-limit failures as rateLimited", async () => {
     const fake = fakeGrok(`out({ type: "result", subtype: "error", is_error: true, errors: ["429 Too Many Requests"], usage: {} });`);
     expect(await collect((await new GrokHarness(fake.command).open(open)).runTurn("x", never))).toEqual([
-      { type: "terminal", status: "failed", error: "429 Too Many Requests", rateLimited: true, session: expect.any(String), usage: { input: 0, cachedInput: 0, cacheWrite: 0, output: 0, reasoning: 0 } },
+      { type: "terminal", status: "failed", error: "429 Too Many Requests", rateLimited: "short", session: expect.any(String), usage: { input: 0, cachedInput: 0, cacheWrite: 0, output: 0, reasoning: 0 } },
     ]);
   });
 

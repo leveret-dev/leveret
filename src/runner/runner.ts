@@ -2,7 +2,7 @@
 import { missingHostCommands, run, safeChildEnvironment } from "../exec.js";
 import { createHash, randomUUID } from "node:crypto";
 import { constants, existsSync, writeFileSync } from "node:fs";
-import { access, chmod, chown, mkdir, mkdtemp, open, readdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
+import { access, chmod, chown, mkdir, mkdtemp, open, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import { homedir, hostname, tmpdir } from "node:os";
 import { basename, dirname, join, posix, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
@@ -145,7 +145,7 @@ import {
   type DiscoveryMode,
   type SpecializedDiscoveryResult,
 } from "./discovery-legs.js";
-import { addUsage, BlockedError, FILTER, HARNESS_IDS, isCapacityError, isRateLimitError, limitMs, LIMITS, UNREPORTED_USAGE, ZERO_USAGE, type Counts, type Harness, type HarnessEvent, type ProcessLauncher, type Usage } from "./harness.js";
+import { addUsage, BlockedError, FILTER, HARNESS_IDS, LIMITS, UNREPORTED_USAGE, ZERO_USAGE, type Counts, type Harness, type HarnessEvent, type ProcessLauncher, type Usage } from "./harness.js";
 import { DEFAULT_HARNESS, EFFORT_LEVELS, type Effort, harnessEffort, modelLabel, HARNESS_LOGIN_VARS, HARNESS_PROVIDER_HOSTS, HARNESS_SETTINGS_DIR, harnessEnv, harnessTelemetry } from "./harness-env.js";
 import { ClaudeHarness } from "./harness-claude.js";
 import { CodexHarness, refreshCodexLogin } from "./harness-codex.js";
@@ -834,7 +834,7 @@ export const RESUME_PROMPT = `The AI provider interrupted this session. Continue
 
 /** The wait before a rate-limited session is tried again: the first, doubled each time without progress up to the second (#240). */
 const BACKOFF_MS = { first: 30_000, most: 5 * 60_000 };
-/** How long a review's sessions wait on one model, over every phase, since one of them last made progress there, before they give up. */
+/** How long after a review's last progress on a model its sessions, in any phase, give up on a limit there. */
 export const BACKOFF_GIVE_UP_MS = 30 * 60_000;
 /** The most a phase waits on limits in total, however much progress its session makes between them. */
 const PHASE_WAIT_MS = 60 * 60_000;
@@ -958,24 +958,7 @@ function pause(ms: number, signal?: AbortSignal): Promise<void> {
   });
 }
 
-/** Deletes what a harness kept of session `id` in its settings directory: the files and directories named after it. */
-async function deleteTranscript({ id: harness, run: { home } }: HarnessRuntime, id: string): Promise<void> {
-  const entries = await readdir(join(home, HARNESS_SETTINGS_DIR[harness]), { recursive: true, withFileTypes: true }).catch(() => []);
-  // best effort: the run's home is removed with the run
-  await Promise.all(entries.filter((entry) => entry.name.includes(id)).map((entry) => rm(join(entry.parentPath, entry.name), { recursive: true, force: true }).catch(() => {})));
-}
-
 export async function runPhase(options: RunPhaseOptions): Promise<unknown> {
-  /** The sessions the phase's turns ran in, whose transcripts only the phase itself may resume. */
-  const sessions = new Map<string, HarnessRuntime>();
-  try {
-    return await runAttempts(options, sessions);
-  } finally {
-    await Promise.all([...sessions].map(([id, runtime]) => deleteTranscript(runtime, id)));
-  }
-}
-
-async function runAttempts(options: RunPhaseOptions, sessions: Map<string, HarnessRuntime>): Promise<unknown> {
   let phaseDeadline = Date.now() + options.deadlineMs;
   const { pool } = options;
   const toolNames = phaseToolIdentityWithSubmission(options.tools, options.submission).names;
@@ -984,10 +967,10 @@ async function runAttempts(options: RunPhaseOptions, sessions: Map<string, Harne
   let outError: unknown;
   /**
    * The session a limit last stopped, which the phase comes back to once no other member is left: after a wait when
-   * that limit is still its last word (`wait`), and by resuming it when its harness can. `until`: when the limit ends,
-   * as far as the provider named it.
+   * that limit is still its last word (`wait`), and by resuming it when its harness can. A `long` limit
+   * is not waited for.
    */
-  let limited: { index: number; wait: boolean; session?: string; until: number } | undefined;
+  let limited: { index: number; wait: boolean; session?: string; long: boolean } | undefined;
   /** How long the phase has waited on limits, and its next wait. */
   let waited = 0;
   let nextWait = BACKOFF_MS.first;
@@ -1031,19 +1014,20 @@ async function runAttempts(options: RunPhaseOptions, sessions: Map<string, Harne
     // A stopped phase starts no member: a start it aborts would take that member out.
     if (options.signal?.aborted) throw options.signal.reason ?? new Error("phase was aborted");
     if (phaseDeadline <= Date.now()) throw new PhaseDeadlineError(options.deadlineMs);
+    const giveUp = () => new BlockedError(`${(outError as Error).message} (gave up after ${Math.round(waited / 60_000)} minutes of waiting)`, LIMITS);
+    if (waited >= PHASE_WAIT_MS) throw giveUp();
     // The pool's strategy picks each attempt's member among those no limit or failed start took out.
     let taken = await take(pool.pool, tried(), context);
     // the limited member itself, once its cooldown is over
     let resume = taken && taken.index === limited?.index ? limited.session : undefined;
     if (!taken && limited) {
-      const { index, wait, session, until } = limited;
+      const { index, wait, session, long } = limited;
       if (wait) {
-        const onMember = pool.pool.routes[index]!;
-        const budget = options.optional ? 0 : Math.min(BACKOFF_GIVE_UP_MS - pool.selector.waited(onMember), PHASE_WAIT_MS - waited);
-        if (budget <= 0 || until - Date.now() > budget) throw new BlockedError(`${(outError as Error).message} (gave up after ${Math.round(waited / 60_000)} minutes of waiting)`, LIMITS);
+        const stalled = Date.now() - (pool.selector.stalledSince(pool.pool.routes[index]!) ?? Date.now());
+        const budget = long || options.optional ? 0 : Math.min(BACKOFF_GIVE_UP_MS - stalled, PHASE_WAIT_MS - waited);
+        if (budget <= 0) throw giveUp();
         const ms = Math.min(nextWait * (1 + Math.random() / 5), BACKOFF_MS.most, budget);
         await options.audit?.record("lifecycle", "rate_limit_backoff", { member: index, wait_ms: Math.round(ms), waited_ms: Math.round(waited), resumes: session !== undefined }, context);
-        pool.selector.waiting(onMember, Date.now(), Date.now() + ms);
         await outsideDeadline(() => pause(ms, options.signal));
         waited += ms;
         nextWait = Math.min(nextWait * 2, BACKOFF_MS.most);
@@ -1108,16 +1092,18 @@ async function runAttempts(options: RunPhaseOptions, sessions: Map<string, Harne
      * launching or logging in, which harnesses do on the turn) is a failed start.
      */
     let started = false;
-    /** Whether the model wrote, completed a tool call or submitted: its model works, so every wait on it starts again. */
+    /** When the model last wrote, completed a tool call or submitted, or the turn started: every wait on it starts again then. */
+    let progressAt = Date.now();
     let progressed = false;
     const progress = () => {
       progressed = true;
+      progressAt = Date.now();
       pool.selector.progressed(member);
     };
     /** When the model last did anything, and how many tools run. */
     let lastStep = Date.now();
     let running = 0;
-    /** Set when the model did not answer for `SILENT_MS`, which counts as a lack of capacity. */
+    /** Set when the model did not answer for `SILENT_MS`: a lack of capacity, unless the turn's end reports a limit itself. */
     let silent = false;
     let silenceTimer: ReturnType<typeof setTimeout> | undefined;
     const heard = () => {
@@ -1164,13 +1150,11 @@ async function runAttempts(options: RunPhaseOptions, sessions: Map<string, Harne
     const deadline = new AbortController();
     let session: Awaited<ReturnType<Harness["open"]>> | undefined;
     let consumed: Promise<void> | undefined;
-    /** The limit the turn hit, in words, after taking out what it limits: the model, or the whole account. */
-    const hitLimit = (): string | undefined => {
-      if (!silent && !terminal?.rateLimited) return undefined;
-      pool.selector.limit(member, silent || isCapacityError(terminal?.error) ? "capacity" : "account");
-      return silent
-        ? `phase ${options.phase} got no answer from its model in ${SILENT_MS / 60_000} minutes`
-        : `phase ${options.phase} hit an API rate limit${terminal?.error ? `: ${terminal.error}` : ""}`;
+    /** The limit the turn hit, after taking out what it limits: the model, or the whole account. */
+    const hitLimit = () => {
+      const limit = terminal?.rateLimited ?? (silent ? "capacity" : undefined);
+      if (limit) pool.selector.limit(member, limit === "capacity" ? limit : "account");
+      return limit;
     };
     const drainTerminal = async () => {
       if (!consumed || terminal) return;
@@ -1226,15 +1210,13 @@ async function runAttempts(options: RunPhaseOptions, sessions: Map<string, Harne
           return;
         }
         session = opened;
-        lastStep = Date.now();
+        lastStep = progressAt = Date.now();
         heard();
         for await (const event of opened.runTurn(prompt, signal)) {
-          events.push(event);
-          // a harness may report the limit as a message: no work of the model's
-          const report = event.type === "message" && isRateLimitError(event.text);
+          if (event.type !== "activity") events.push(event);
           if (event.type === "tool") running = Math.max(0, running + (event.status === "started" ? 1 : -1));
-          if (event.type !== "terminal" && !report) lastStep = Date.now();
-          if ((event.type === "message" && !report) || (event.type === "tool" && event.status === "completed")) progress();
+          if (event.type !== "terminal") lastStep = Date.now();
+          if (event.type === "message" || (event.type === "tool" && event.status === "completed")) progress();
           heard();
           if (event.type !== "terminal") started = true;
           if (event.type === "message") {
@@ -1247,7 +1229,7 @@ async function runAttempts(options: RunPhaseOptions, sessions: Map<string, Harne
               if (event.status === "failed") entry.failed++;
             }
             backgroundAudit(options.audit?.record("tools", "harness_tool", { tool: event.name, status: event.status }, context));
-          } else {
+          } else if (event.type === "terminal") {
             terminal = event;
             clearTimeout(silenceTimer);
           }
@@ -1277,14 +1259,16 @@ async function runAttempts(options: RunPhaseOptions, sessions: Map<string, Harne
       let reported = error;
       if (limit) {
         reason = "rate_limited";
-        reported = new Error(limit);
+        reported = new Error(terminal?.rateLimited
+          ? `phase ${options.phase} hit an API rate limit${terminal.error ? `: ${terminal.error}` : ""}`
+          : `phase ${options.phase} got no answer from its model in ${SILENT_MS / 60_000} minutes`);
         const now = Date.now();
-        const until = silent || isCapacityError(terminal?.error) ? now : terminal?.resetsAt ?? now + limitMs(terminal?.error ?? "");
         // a limit too long to wait for does not replace one on another member that may clear in time
-        if (!limited || limited.index === index || until - now <= BACKOFF_GIVE_UP_MS) limited = { index, wait: true, session: terminal?.session, until };
+        const long = limit === "long";
+        if (!long || !limited || limited.index === index) limited = { index, wait: true, session: terminal?.session, long };
         // the time since the model's last step went to the limit, not to the phase's work
         waited += now - lastStep;
-        pool.selector.waiting(member, lastStep, now);
+        pool.selector.stall(member, progressAt);
         phaseDeadline = Math.max(phaseDeadline + now - lastStep, now + Math.min(AFTER_LIMIT_MS, options.deadlineMs));
         if (progressed) nextWait = BACKOFF_MS.first;
       } else if (terminal?.filterBlocked && !stopped) {
@@ -1311,7 +1295,6 @@ async function runAttempts(options: RunPhaseOptions, sessions: Map<string, Harne
       clearTimeout(graceTimer);
       clearTimeout(silenceTimer);
       await drainTerminal();
-      if (terminal?.session) sessions.set(terminal.session, runtime);
       await session?.close().catch(() => {});
       await mcp.close();
       const usage: Usage = terminal?.usage ?? { ...UNREPORTED_USAGE };

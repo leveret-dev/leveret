@@ -36,6 +36,8 @@ import { DEFAULT_PRICES, type PriceTable } from "./prices.js";
 const SERVER_CONFIG_SCHEMA = "leveret.server-config/v1";
 /** The review history's default retention. */
 export const HISTORY_DAYS = 30;
+/** The runner's default budget: the review's phases and their waits on a provider's limits, up to an hour each (#240). */
+export const RUNNER_TIMEOUT_MS = 180 * 60_000;
 
 const onOff = z.enum(["on", "off"]);
 const duration = z.string().refine((value) => (parseDuration(value) ?? 0) > 0, "a duration above zero, such as 30m, 2h or 90");
