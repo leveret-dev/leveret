@@ -66,8 +66,8 @@ const entrySchema = poolSchema;
 const accountsField = { accounts: z.record(z.string().min(1), accountSchema).optional() };
 /** The phases of single and specialized/v1 discovery, which a routed file must all name. */
 export const LEG_PHASES = ["correctness", "test-honesty", "contract-operability", "verifier"] as const;
-/** The steps of lens discovery before each lens: selection, then a pre-walk scout per lens. */
-export const LENS_STEPS = ["select", "prewalk"] as const;
+/** The steps of lens discovery before the lenses. */
+export const LENS_STEPS = ["select"] as const;
 /** The steps of lens discovery after the lenses: the probe, then the same/different check (`merge`); each runs on the verifier's route and web policy unless given its own. */
 export const VERIFIER_STEPS = ["merge", "probe"] as const;
 /** Every agent a route or a web policy can name: the legs, the verifier, the lens steps and each lens (a lens may share a leg's name). */
@@ -209,7 +209,7 @@ export async function loadModelRouting(
   const pools: Partial<Record<RoutedPhase, RoutePool>> = Object.fromEntries(ROUTED_PHASES.filter((phase) => !steps.includes(phase)).map((phase) => [phase,
     config.mode === "fixed" ? config.route : config.routes[phase] ?? onePool(fallback)]));
   for (const step of VERIFIER_STEPS) pools[step] = (config.mode === "routed" ? config.routes[step] : undefined) ?? pools.verifier;
-  // Selection and the scouts run on their own pools, or else on the small model of the harness every other agent
+  // Selection runs on its own pool, or else on the small model of the harness every other agent
   // runs on by default (a fixed pool's first member's, or the runner's); never on a lens's pool.
   const small = stepDefault(config.mode === "fixed" ? config.route.routes[0]!.harness : fallback.harness);
   for (const step of LENS_STEPS) {

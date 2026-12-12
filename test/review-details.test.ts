@@ -652,9 +652,9 @@ describe("pipeline", () => {
 
   it("keeps a stage running past a failed step while others still wait, and fails it once all ended", () => {
     const stage = (steps: Step[]) => pipeline({ plan: ["lenses"], stages: {}, steps, finished: false }).find((item) => item.id === "lenses")!.state;
-    // a lens's scout may fail and its lens still run
-    expect(stage([step("prewalk-a", "lenses", "failed"), step("lens-a", "lenses", "pending")])).toBe("running");
-    expect(stage([step("prewalk-a", "lenses", "failed"), step("lens-a", "lenses", "done")])).toBe("failed");
+    // one session may fail and the rest still run
+    expect(stage([step("lens-b", "lenses", "failed"), step("lens-a", "lenses", "pending")])).toBe("running");
+    expect(stage([step("lens-b", "lenses", "failed"), step("lens-a", "lenses", "done")])).toBe("failed");
     expect(stage([step("lens-a", "lenses", "skipped"), step("lens-b", "lenses", "skipped")])).toBe("skipped");
   });
 

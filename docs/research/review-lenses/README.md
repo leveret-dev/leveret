@@ -84,7 +84,8 @@ already been fixed).
 - **Each version changes several things at once.**
 - **Cost and volume.** v8 on one 1,870-line change used 76 agent sessions and would hand the author 109
   findings.
-- **The pre-walk and the lookup rule have no measured effect** and are still in the pipeline.
+- **The pre-walk and the lookup rule have no measured effect.** The lookup rule is still in the pipeline; the
+  pre-walk was removed from it on 2026-12-12 (see [Pre-walk in production](#pre-walk-in-production)).
 
 ### What the critics recommend
 
@@ -549,6 +550,25 @@ three Andaru PRs were checked against what the project did afterwards
 - 51 of the 67 candidates are unchanged on `main`. Measured by what the project chose to do, the lens
   over-reports.
 
+### Pre-walk in production
+
+Sixty-eight production reviews from 2026-12-10 to 2026-12-12, with the scouts on GPT-6 Luna at high effort and the
+lenses on GPT-6.2 Sol and Claude Opus 5.5 at medium effort. Thirty-eight lenses in nine of the reviews ran without
+a list, because a rate limit stopped their scout. They are compared with what the other lenses of the same reviews
+predict, scaled by each lens's own average.
+
+| Mean per lens | Without a list | Predicted with a list |
+|---|---|---|
+| Candidates | 13.3 | 12.8 |
+| Candidates that rest on a file outside the diff | 4.4 | 4.7 |
+| Candidates published | 4.3 | 3.4 |
+| Files opened outside the diff | 10.4 | 13.4 |
+| Lens time | 337 s | 326 s |
+
+The lenses did use the lists: they opened 73% of the listed files outside the diff. Without a list they found as much.
+The scouts cost 1.2% of a review's estimated API price, and each delayed its lens by 76 seconds (median). The sample
+is small and not random, since the missing lists cluster in reviews that met rate limits.
+
 ## What the evidence supports
 
 1. **A fan-out of narrow reviewers matched more key findings than one broad review**: 42 against 19 on Andaru.
@@ -662,7 +682,7 @@ independent of what the tools happened to flag. Shipped in `lenses/v1` as `agent
 - An outside judgement of findings that are not in an answer key. The probe does not provide one: it proves 88% of what it is given, and only four findings outside a key have been triaged by anyone else.
 - A probe step that names each premise a claim rests on (what a value holds, who can reach a path) and reads the code that settles it.
 - For the `cleanup` lens, search for duplicates by what a helper computes, not by its name.
-- Whether the pre-walk and the lookup rule earn their cost; neither has a measured effect so far.
+- Whether the lookup rule earns its cost; it has no measured effect so far.
 
 ## Findings filed from these runs
 

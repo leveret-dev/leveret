@@ -19,9 +19,6 @@ to production code.
 3. **Leave the diff.** The defects worth a dedicated reviewer are mostly invisible in the changed lines. For every
    row of the inventory, find and read the other side: the code that calls it, consumes its result, shares its
    state, does the same job elsewhere, or tests it.
-   Your task may name a **pre-walk file**: a list of files that a quick scout thought relevant to your lens. It
-   is a head start and nothing more. It is not complete, it may be wrong, and it sets no limit on where you
-   look. Do your own search as if it were absent, and use the list to catch what your search missed.
 4. **Check every row against every obligation** in the lens file, and write the verdict per row. Think each
    one through properly: most missed defects are obligations declared fine after a quick look. When you judge
    that an obligation holds, say what makes it hold.
