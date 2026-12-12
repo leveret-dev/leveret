@@ -143,6 +143,7 @@ import {
   type DiscoveryMode,
   type SpecializedDiscoveryResult,
 } from "./discovery-legs.js";
+import { contextNeed, fitWindow, isContextOverflow, targetBytes } from "./context-window.js";
 import { addUsage, HARNESS_IDS, UNREPORTED_USAGE, ZERO_USAGE, type Counts, type Harness, type HarnessEvent, type ProcessLauncher, type Usage } from "./harness.js";
 import { DEFAULT_HARNESS, EFFORT_LEVELS, type Effort, harnessEffort, modelLabel, HARNESS_LOGIN_VARS, HARNESS_PROVIDER_HOSTS, HARNESS_SETTINGS_DIR, harnessEnv, harnessTelemetry } from "./harness-env.js";
 import { ClaudeHarness } from "./harness-claude.js";
@@ -317,6 +318,8 @@ export interface PhaseUsage extends Usage {
   /** The route's effort, and the level the harness ran at after the host's cap and the harness's map (`harnessEffort`). */
   effort: Effort;
   effectiveEffort: Effort;
+  /** The context window the attempt ran on (`fitWindow`); absent: the harness's default. */
+  contextWindow?: number;
   status: "completed" | "interrupted" | "failed" | "missing";
   /** The pool member the attempt ran on: its pool's strategy, its index and account name. */
   strategy: RoutePool["strategy"];
@@ -844,6 +847,12 @@ export interface RunPhaseOptions {
   deadlineMs: number;
   audit?: AuditWriter;
   attemptCounter?: { count: number };
+  /**
+   * The bytes of the scoped files the session reads. Given, the session runs on the smallest context window that fits
+   * its estimated need (`contextNeed`; the standing instructions are short and the tool margin covers them), and an
+   * attempt that runs out of context is retried on the next larger window.
+   */
+  evidenceBytes?: number;
   signal?: AbortSignal;
   submitGraceMs?: number;
   terminalGraceMs?: number;
@@ -921,6 +930,8 @@ export async function runPhase(options: RunPhaseOptions): Promise<unknown> {
   let outError: unknown;
   /** The members this phase moved off: it never goes back to one. */
   const tried = new Set<number>();
+  /** Per model, the largest window an attempt ran out of: later attempts on that model run on a larger one. */
+  const overflowed = new Map<string, number>();
   for (let attempt = 1; attempt <= attempts; attempt++) {
     const context = { phase: options.phase, attempt };
     // A stopped phase starts no member: a start it aborts would take that member out.
@@ -959,6 +970,9 @@ export async function runPhase(options: RunPhaseOptions): Promise<unknown> {
     // The turn prompt: the phase's instructions, then its input, after the standing instructions when work/ has no file for them.
     const prompt = runtime.run.turnPrompt(`${options.instructions}\n${options.prompt}`);
     const promptSha = sha256(prompt);
+    const contextWindow = options.evidenceBytes === undefined
+      ? undefined
+      : fitWindow(route.harness, route.model, contextNeed({ promptBytes: Buffer.byteLength(prompt), evidenceBytes: options.evidenceBytes }), overflowed.get(`${route.harness}/${route.model}`));
     const inputs: SessionRecord = {
       step: options.phase,
       attempt,
@@ -1032,6 +1046,7 @@ export async function runPhase(options: RunPhaseOptions): Promise<unknown> {
         model,
         effort: route.effort,
         effective_effort: effectiveEffort,
+        ...(contextWindow ? { context_window: contextWindow } : {}),
         sandbox: "container",
         web: runtime.web,
         prompt_sha256: promptSha,
@@ -1049,6 +1064,7 @@ export async function runPhase(options: RunPhaseOptions): Promise<unknown> {
         home: runtime.run.harness.home,
         model: route.model,
         effort: effectiveEffort,
+        contextWindow,
         mcp: {
           ...runtime.mcpCommand,
           env: { LEVERET_MCP_SOCKET: posix.join(harnessMcpDir, socket), LEVERET_MCP_TOKEN: mcp.token },
@@ -1107,6 +1123,14 @@ export async function runPhase(options: RunPhaseOptions): Promise<unknown> {
         : error;
       await options.audit?.record("lifecycle", "attempt_failed", { error: reported, assistant_text: assistantText, ...(terminal?.rateLimited ? { rate_limited: true } : {}) }, context);
       const stopped = options.signal?.aborted || error instanceof PhaseDeadlineError;
+      // Out of context, often before any event: not a failed start. The model runs again on its next larger window,
+      // while it has one, and the phase keeps its ordinary retry.
+      if (!stopped && !terminal?.rateLimited && contextWindow && isContextOverflow(terminal?.error) && fitWindow(route.harness, route.model, 0, contextWindow)) {
+        overflowed.set(`${route.harness}/${route.model}`, contextWindow);
+        attempts++;
+        await options.audit?.record("lifecycle", "context_window_raised", { context_window: contextWindow }, context);
+        continue;
+      }
       // A failed start moves on only when another member is there to take; otherwise the phase keeps its retry.
       if (!stopped && (terminal?.rateLimited || (!started && pool.selector.hasNext(pool.pool, new Set([...tried, index]))))) {
         await failOver(reported, terminal?.rateLimited ? "rate_limited" : "start_failed");
@@ -1123,7 +1147,7 @@ export async function runPhase(options: RunPhaseOptions): Promise<unknown> {
       await mcp.close();
       const usage: Usage = terminal?.usage ?? { ...UNREPORTED_USAGE };
       const status = terminal?.status ?? "missing";
-      options.usage.push({ phase: options.phase, attempt, harness: route.harness, model, effort: route.effort, effectiveEffort, status, ...served, ...usage });
+      options.usage.push({ phase: options.phase, attempt, harness: route.harness, model, effort: route.effort, effectiveEffort, ...(contextWindow ? { contextWindow } : {}), status, ...served, ...usage });
       await options.audit?.record("provider", "response_metadata", {
         harness: route.harness,
         model,
@@ -1176,6 +1200,8 @@ export interface LensOptions {
   changedFiles: readonly string[];
   /** The files the lenses were assigned, when a later push narrows the review; default: every changed file. */
   reviewedFiles?: readonly string[];
+  /** The bytes of the files the lenses review, which sizes each lens session's context window (`RunPhaseOptions.evidenceBytes`). */
+  evidenceBytes?: number;
   /** Head-side changed lines per file: only a finding on one of them can anchor inline. */
   hunks: ReadonlyMap<string, ReadonlyArray<readonly [number, number]>>;
   /** The PR's still-open review threads (`LEVERET_PRIOR`), which the probe must not post again. */
@@ -1196,7 +1222,8 @@ export interface LensOptions {
 
 /** One step's record: the route (and pool member) that served it, its web policy, and how long and how much it took. */
 interface StepRecord {
-  route: ModelRoute & { effectiveEffort?: Effort; strategy?: RoutePool["strategy"]; member?: number; account?: string };
+  /** `raisedFrom`: the smaller windows earlier attempts of the step ran out of. */
+  route: ModelRoute & { effectiveEffort?: Effort; contextWindow?: number; raisedFrom?: number[]; strategy?: RoutePool["strategy"]; member?: number; account?: string };
   web: { web: Web; source: string };
   duration_ms: number;
   usage: Usage;
@@ -1255,8 +1282,9 @@ export async function runLenses(options: LensOptions): Promise<LensResult> {
   const served = (phase: string, agent: string): StepRecord["route"] => {
     const last = options.usage.findLast((item) => item.phase === phase);
     if (!last) return options.route(agent);
-    const { harness, model, effort, effectiveEffort, strategy, member, account } = last;
-    return { harness, model, effort, effectiveEffort, strategy, member, ...(account ? { account } : {}) };
+    const { harness, model, effort, effectiveEffort, contextWindow, strategy, member, account } = last;
+    const raisedFrom = [...new Set(options.usage.flatMap((item) => item.phase === phase && item.harness === harness && item.model === model && item.contextWindow && contextWindow && item.contextWindow < contextWindow ? [item.contextWindow] : []))];
+    return { harness, model, effort, effectiveEffort, ...(contextWindow ? { contextWindow } : {}), ...(raisedFrom.length ? { raisedFrom } : {}), strategy, member, ...(account ? { account } : {}) };
   };
   const previous = options.previous ?? [];
   const prewalkSubmission = zodPhaseSubmission(prewalkSchema, prewalkList);
@@ -1380,6 +1408,7 @@ export async function runLenses(options: LensOptions): Promise<LensResult> {
         instructions: instructions(lensSubmission, lensRole(set, lens), lensTools),
         tools: lensTools,
         submission: lensSubmission,
+        evidenceBytes: options.evidenceBytes,
         signal,
         attemptCounter: attempts,
       }, key) as LensReport;
@@ -1605,7 +1634,7 @@ export async function runLenses(options: LensOptions): Promise<LensResult> {
   const tokens = (usage: Usage) => usage.input + usage.cachedInput + (usage.cacheWrite ?? 0) + usage.output;
   const seconds = (ms: number) => `${Math.round(ms / 1000)}s`;
   const count = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
-  const by = (route: StepRecord["route"]) => `${route.harness}/${route.model ?? "harness default"} at ${route.effectiveEffort ?? route.effort} effort`;
+  const by = (route: StepRecord["route"]) => `${route.harness}/${route.model ?? "harness default"} at ${route.effectiveEffort ?? route.effort} effort${route.contextWindow ? `, ${route.contextWindow / 1000}K window${route.raisedFrom ? ` (raised from ${route.raisedFrom.map((window) => `${window / 1000}K`).join(", ")})` : ""}` : ""}`;
   const coverage = [
     {
       lens: "selection",
@@ -2144,6 +2173,8 @@ export async function runReview(options: ReviewOptions): Promise<void> {
         release: (key) => pool!.release(key),
         changedFiles: evidence.manifest.files.map((file) => file.path),
         reviewedFiles: targets,
+        // an unknown size leaves the window to the harness
+        evidenceBytes: targetBytes(targetFiles),
         hunks: new Map(evidence.manifest.files.map((file) => [file.path, file.hunks.map((hunk) => [hunk.newStart, hunk.newStart + Math.max(hunk.newLines, 1) - 1] as const)])),
         // the people's replies are the verifier's to weigh (#141): the probe only matches the threads
         prior: prior && JSON.stringify((JSON.parse(prior) as Array<Record<string, unknown>>).map(({ replies: _replies, awaitingReply: _awaiting, ...thread }) => thread)),

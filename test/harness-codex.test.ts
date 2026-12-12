@@ -78,6 +78,13 @@ describe("CodexHarness", () => {
     expect(codexArgs(open)).toContain("-m");
   });
 
+  it("sets the session's context window only when one was chosen", async () => {
+    const { codexArgs } = await import("../src/runner/harness-codex.js");
+    const args = codexArgs({ ...open, contextWindow: 272_000 });
+    expect(args.slice(args.indexOf("model_context_window=272000") - 1, args.indexOf("model_context_window=272000") + 1)).toEqual(["-c", "model_context_window=272000"]);
+    expect(codexArgs(open).join(" ")).not.toContain("model_context_window");
+  });
+
   it("turns hooks on, with no trust bypass, only when a reminder is set", async () => {
     const { codexArgs, codexEnv } = await import("../src/runner/harness-codex.js");
     const reminder = { flag: "/run/leveret/p1.sock.submitted", prompt: "call the submission tool" };

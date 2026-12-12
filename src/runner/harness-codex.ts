@@ -31,6 +31,8 @@ export function codexArgs(o: HarnessOpenOptions): string[] {
     "-C", o.cwd,
     ...(o.model ? ["-m", o.model] : []),
     ...(o.effort ? ["-c", `model_reasoning_effort=${toml(o.effort === "off" ? "none" : o.effort)}`] : []),
+    // Codex compacts at 9/10 of the window it is given (`fitWindow`).
+    ...(o.contextWindow ? ["-c", `model_context_window=${o.contextWindow}`] : []),
     // Codex's read-only sandbox needs user namespaces (bubblewrap), which a container with every capability
     // dropped and the default seccomp profile refuses, so every shell command would fail there. Inside the
     // container, its read-only mounts, dropped capabilities and network lock are the sandbox instead.

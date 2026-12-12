@@ -320,6 +320,96 @@ describe("runPhase through a harness", () => {
     expect(harness.opened[0]!.effort).toBe("high");
   });
 
+  it("runs a sized session on the smallest window that fits and retries one that ran out of context on the next larger", async () => {
+    const windows: Array<number | undefined> = [];
+    let turns = 0;
+    let overflows = 2;
+    const inner = scripted(async (turn) => { await turn.call("leveret_submit_phase", { ids: ["R1", "R2"] }); });
+    const harness: Harness = {
+      id: "codex",
+      async open(openOpts) {
+        windows.push(openOpts.contextWindow);
+        const session = await inner.open(openOpts);
+        return {
+          async *runTurn(prompt, signal) {
+            // the first turns run out of context
+            if (++turns <= overflows) {
+              yield { type: "terminal", status: "failed", error: "Codex ran out of room in the model's context window. Start a new thread or clear earlier history before retrying.", usage: { input: 0, cachedInput: 0, output: 0 } };
+              return;
+            }
+            yield* session.runTurn(prompt, signal);
+          },
+          close: () => session.close(),
+        };
+      },
+    };
+    const runtime = await scriptedRuntime(harness);
+    const sol = { pool: onePool({ harness: "codex", model: "gpt-6.2-sol", effort: "medium" }), selector: new PoolSelector(), open: async () => ({ runtime, env: runtime.env }) };
+    const data = scratch("leveret-runner-audit-");
+    const audit = (await createAuditRun(auditConfig(data, { LEVERET_TRACE_ROOT: join(data, "traces"), LEVERET_TRACE_SINKS: "private" }), "run-window"))!;
+    const options = phaseOptions(runtime, { pool: sol, evidenceBytes: 4_000, audit });
+    await expect(runPhase(options)).resolves.toEqual({ ids: ["R1", "R2"] });
+    expect(windows).toEqual([272_000, 500_000, 872_000]);
+    expect(options.usage.map((item) => [item.attempt, item.contextWindow, item.status])).toEqual([[1, 272_000, "failed"], [2, 500_000, "failed"], [3, 872_000, "completed"]]);
+    const { runDir } = await audit.finalize("complete");
+    const records = readFileSync(join(runDir!, "app.ndjson"), "utf8").trim().split("\n").map((line) => JSON.parse(line));
+    expect(records.filter((record) => record.event === "request_metadata").map((record) => record.payload.context_window)).toEqual([272_000, 500_000, 872_000]);
+    expect(records.filter((record) => record.event === "context_window_raised").map((record) => record.payload.context_window)).toEqual([272_000, 500_000]);
+
+    // a session sized past the small window starts on the larger one; an unsized session is left to the harness
+    windows.length = 0;
+    turns = 2;
+    await runPhase(phaseOptions(runtime, { pool: sol, evidenceBytes: 800_000 }));
+    turns = 2;
+    await runPhase(phaseOptions(runtime, { pool: sol }));
+    // the prompt counts as well: a large prompt alone starts on the larger window
+    turns = 2;
+    await runPhase(phaseOptions(runtime, { pool: sol, evidenceBytes: 0, prompt: "x".repeat(800_000) }));
+    expect(windows).toEqual([500_000, undefined, 500_000]);
+
+    // out of context on the largest window: the ordinary retry stays on it, never falling back to the harness's default
+    windows.length = 0;
+    turns = 0;
+    overflows = 4;
+    await expect(runPhase(phaseOptions(runtime, { pool: sol, evidenceBytes: 4_000 }))).rejects.toThrow(/ran out of room/);
+    expect(windows).toEqual([272_000, 500_000, 872_000, 872_000]);
+  });
+
+  it("raises the window, not the member, when a two-member pool's first turn overflows before any event, and keeps the ordinary retry", async () => {
+    const seen: Array<[string | undefined, number | undefined]> = [];
+    let turns = 0;
+    const inner = scripted(async (turn) => { await turn.call("leveret_submit_phase", { ids: ["R1", "R2"] }); });
+    const harness: Harness = {
+      id: "codex",
+      async open(openOpts) {
+        seen.push([openOpts.model, openOpts.contextWindow]);
+        const session = await inner.open(openOpts);
+        return {
+          async *runTurn(prompt, signal) {
+            turns++;
+            // the first turn overflows; the second ends without a submission; the third submits
+            if (turns === 1) {
+              yield { type: "terminal", status: "failed", error: "Codex ran out of room in the model's context window.", usage: { input: 0, cachedInput: 0, output: 0 } };
+              return;
+            }
+            if (turns === 2) {
+              yield { type: "message", text: "no submission" };
+              yield { type: "terminal", status: "completed", usage: { input: 0, cachedInput: 0, output: 0 } };
+              return;
+            }
+            yield* session.runTurn(prompt, signal);
+          },
+          close: () => session.close(),
+        };
+      },
+    };
+    const runtime = await scriptedRuntime(harness);
+    const pool: RoutePool = { strategy: "failover", routes: [{ harness: "codex", model: "gpt-6.2-sol", effort: "medium" }, { harness: "codex", model: "gpt-6-luna", effort: "medium" }] };
+    const options = phaseOptions(runtime, { pool: { pool, selector: new PoolSelector(), open: async () => ({ runtime, env: runtime.env }) }, evidenceBytes: 4_000 });
+    await expect(runPhase(options)).resolves.toEqual({ ids: ["R1", "R2"] });
+    expect(seen).toEqual([["gpt-6.2-sol", 272_000], ["gpt-6.2-sol", 500_000], ["gpt-6.2-sol", 500_000]]);
+  });
+
   it("retries a turn that ends without a submission once, then fails and keeps the assistant text in the audit", async () => {
     const data = scratch("leveret-runner-audit-");
     const audit = (await createAuditRun(auditConfig(data, { LEVERET_TRACE_ROOT: join(data, "traces"), LEVERET_TRACE_SINKS: "private" }), "run-missing"))!;
