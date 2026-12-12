@@ -4,7 +4,7 @@ import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { ALWAYS_RUN, BRIEF_PATCH_MAX_BYTES, briefPatch, briefPatchMayFit, CLAUDE_SECURITY_REVIEW, combine, engineReports, gateText, LENS_NAMES, causeBatches, causeText, identical, leadOf, nearbyCauses, parseCauses, placeCauses, truthRows, truthSlice, type Found, LENS_SET, lensBrief, lensFindings, lensRole, loadLensSet, parseGate, parseLensReport, parsePrevious, parseProbe, parseSelection, PREWALK_NOTICE, prewalkList, probedRows, probeSlices, published, whatCorrectMeans, type Candidate, type LensReport, type GateRow, type PreviousFinding, type Probed, type ProbeRow } from "../src/runner/lenses.js";
+import { ALWAYS_RUN, BRIEF_PATCH_MAX_BYTES, briefPatch, briefPatchMayFit, CLAUDE_SECURITY_REVIEW, combine, engineReports, gateText, LENS_NAMES, causeBatches, causeText, identical, leadOf, nearbyCauses, parseCauses, placeCauses, truthRows, truthSlice, type Found, LENS_SET, isUnchecked, lensBrief, lensFindings, lensRole, loadLensSet, parseGate, parseLensReport, parsePrevious, parseProbe, parseSelection, PREWALK_NOTICE, prewalkList, probedRows, probeSlices, sortGroups, published, whatCorrectMeans, type Candidate, type LensReport, type GateRow, type PreviousFinding, type Probed, type ProbeRow } from "../src/runner/lenses.js";
 import { renderInline } from "../src/app/render.js";
 import { loadModelRouting } from "../src/runner/experiment.js";
 import { ZERO_USAGE } from "../src/runner/harness.js";
@@ -381,6 +381,21 @@ describe("probe and combine", () => {
         expect(parse({ verdict: "disclosed", decision: { ...decision, stakes } })).toThrow("no decision withholds");
         expect(parse({ verdict: "confirmed", decision: { ...decision, stakes } })).not.toThrow();
       }
+    });
+
+    it("never withholds or moves a finding nobody could check, whatever its twin says", () => {
+      const twin = probed("security", "C1", { verdict: "disclosed", decision });
+      const blocked = probed("local-logic", "C1", { verdict: "confirmed" });
+      blocked.row = { ...blocked.row, verdict: "unchecked" };
+      const same = [["security/C1", "local-logic/C1"]];
+      const { disclosed, fresh } = sortGroups([twin, blocked], same);
+      expect(disclosed).toEqual([]);
+      // no session found it true, so the gate does not judge it as if one had
+      expect(fresh.map(isUnchecked)).toEqual([true]);
+      const { report } = lensFindings([twin, blocked], new Map([["src/a.ts", [[1, 9]] as const]]), ["src/a.ts"], undefined, undefined, same, new Map([[fresh[0]![0]!.id, { verdict: "unchecked", evidence: "blocked" }]]));
+      expect(report).toMatchObject([{ id: "local-logic/C1", unchecked: true }]);
+      expect(report[0]).not.toHaveProperty("fault");
+      expect(sortGroups([twin, blocked, probed("cleanup", "C1", { verdict: "disclosed", posted_thread: "T1" })], [[...same[0]!, "cleanup/C1"]]).disclosed).toHaveLength(1);
     });
 
     it("takes a finding as posted only in a thread that is open", () => {
@@ -1006,6 +1021,12 @@ describe("re-review of a later push", () => {
     expect(() => parseProbe(sameAs({ same_as: "P9" }), slice, previous)).toThrow("C1 is the same as unknown P9");
     expect(() => parseProbe(sameAs({ same_as: "P1", reopened: true }), slice, previous)).toThrow("C1 reopens P1, which is still open");
     expect(() => parseProbe(sameAs({ reopened: true }), slice, previous)).toThrow("C1 is reopened without same_as");
+    // a rejection that does not withhold the finding does not keep it back as a repeat either
+    const decision = { where: "T3", says: "only root", premise: "p", check: "c", holds: true, stakes: "security" };
+    for (const failed of [decision, { ...decision, holds: false, stakes: "other" }]) {
+      expect(() => parseProbe(sameAs({ same_as: "P3", decision: failed }), slice, previous)).toThrow("whose rejection does not withhold it");
+      expect(() => parseProbe(sameAs({ same_as: "P3", decision: failed, reopened: true }), slice, previous)).not.toThrow();
+    }
   });
 
   it("forces the lenses of open findings, briefs each lens on its own, keeps repeats from publication, and publishes a reopened finding as such", async () => {

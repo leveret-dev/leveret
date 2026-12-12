@@ -221,6 +221,7 @@ export function parseProbe(value: unknown, slice: readonly Candidate[], previous
       if (row.same_as === undefined) return row.reopened ? [`${row.id} is reopened without same_as`] : [];
       const earlier = previous.find((item) => item.id === row.same_as);
       if (!earlier) return [`${row.id} is the same as unknown ${row.same_as}`];
+      if (earlier.state === "rejected" && !row.reopened && row.decision && TRUE.has(row.verdict)) return [`${row.id} repeats ${earlier.id}, whose rejection does not withhold it, and needs reopened`];
       return row.reopened && earlier.state === "open" ? [`${row.id} reopens ${earlier.id}, which is still open`] : [];
     }),
   ];
@@ -228,30 +229,36 @@ export function parseProbe(value: unknown, slice: readonly Candidate[], previous
   return rows;
 }
 
-/** A probe row with the candidate's location filled in, under an ID unique across lenses (`security/C3a`). */
-export interface Probed { id: string; lens: string; candidate: Candidate; row: ProbeRow; file: string; line: number; title: string; reach: Candidate["reach"] }
+/** A probe's row, or the host's for a candidate whose probe session the provider's filter blocked (`unchecked`). */
+export type TruthRow = Omit<ProbeRow, "verdict"> & { verdict: ProbeRow["verdict"] | "unchecked" };
 
-export function probedRows(lens: string, slice: readonly Candidate[], rows: readonly ProbeRow[]): Probed[] {
+/** A probe row with the candidate's location filled in, under an ID unique across lenses (`security/C3a`). */
+export interface Probed { id: string; lens: string; candidate: Candidate; row: TruthRow; file: string; line: number; title: string; reach: Candidate["reach"] }
+
+export function probedRows(lens: string, slice: readonly Candidate[], rows: readonly TruthRow[]): Probed[] {
   return rows.map((row) => {
     const candidate = slice.find((item) => item.id === row.id.replace(/[a-z]$/, ""))!;
     return { id: `${lens}/${row.id}`, lens, candidate, row, file: row.file ?? candidate.file, line: row.line ?? candidate.line, title: row.title ?? candidate.title, reach: row.reach ?? candidate.reach };
   });
 }
 
-/** The rows that pass the truth stage: true defects, and true cleanup claims. */
-const TRUE: ReadonlySet<ProbeRow["verdict"]> = new Set(["confirmed", "cleanup"]);
+/** The rows that pass the truth stage: true defects, true cleanup claims, and those no session could check. */
+const TRUE: ReadonlySet<TruthRow["verdict"]> = new Set(["confirmed", "cleanup", "unchecked"]);
+/** A group no truth session found true, with a member none could check: it skips the gate and goes to the summary as not checked. */
+export const isUnchecked = (group: readonly Probed[]): boolean =>
+  group.some((item) => item.row.verdict === "unchecked") && !group.some((item) => item.row.verdict === "confirmed" || item.row.verdict === "cleanup");
 /** A true row that repeats a previous finding, not reopened: its thread, or its verdict, already says it. */
 export const isRepeat = (probed: Probed): boolean => probed.row.same_as !== undefined && !probed.row.reopened && TRUE.has(probed.row.verdict);
 /** A part of a candidate the probe split: it stands on its own title and evidence. */
 const isSplit = (probed: Probed): boolean => probed.row.id !== probed.candidate.id;
-const ORDER: Record<ProbeRow["verdict"], number> = { confirmed: 0, cleanup: 1, disclosed: 2, unsettled: 3, refuted: 4 };
+const ORDER: Record<TruthRow["verdict"], number> = { confirmed: 0, cleanup: 1, unchecked: 2, disclosed: 3, unsettled: 4, refuted: 5 };
 const byVerdict = (a: Probed, b: Probed) => ORDER[a.row.verdict] - ORDER[b.row.verdict];
 /** The rows that take part in combining, a defect before a cleanup: the true ones, repeats included (one source's
  * `same_as` speaks for its whole group), and the disclosed ones, which withhold any finding they are the same problem as. */
 export const published = (probed: readonly Probed[]): Probed[] => probed.filter((item) => TRUE.has(item.row.verdict) || item.row.verdict === "disclosed").sort(byVerdict);
 const isDisclosed = (probed: Probed): boolean => probed.row.verdict === "disclosed";
-/** A true security or data-loss finding: no decision, on it or on a twin of it, withholds it. */
-const isExempt = (probed: Probed): boolean => TRUE.has(probed.row.verdict) && probed.row.decision !== undefined && probed.row.decision.stakes !== "other";
+/** A true security or data-loss finding, or one whose stakes nobody could check: no decision, on it or on a twin of it, withholds it. */
+const isExempt = (probed: Probed): boolean => probed.row.verdict === "unchecked" || (TRUE.has(probed.row.verdict) && probed.row.decision !== undefined && probed.row.decision.stakes !== "other");
 
 const at = (item: Probed) => `${item.file}:${item.line}`;
 const normal = (value: string) => value.trim().toLowerCase().replace(/\s+/g, " ");
@@ -404,16 +411,13 @@ export function truthSlice(groups: ReadonlyArray<readonly Found[]>): { candidate
  * same verdict and evidence at its own location; `same` lists each group's findings by ID, representative first.
  * When the representative splits, the members join its first true part (else its first part); the other parts stand alone.
  */
-/** Which part of a split representative keeps its members: a defect before a cleanup, a true part before the rest. */
-const KEEP_ORDER: ReadonlyArray<ProbeRow["verdict"]> = ["confirmed", "cleanup", "disclosed", "unsettled", "refuted"];
-
-export function truthRows(groups: ReadonlyArray<readonly Found[]>, rows: readonly ProbeRow[]): { probed: Probed[]; same: string[][] } {
+export function truthRows(groups: ReadonlyArray<readonly Found[]>, rows: readonly TruthRow[]): { probed: Probed[]; same: string[][] } {
   const probed: Probed[] = [];
   const same: string[][] = [];
   const keeper = new Map<number, string>();
   for (const row of rows) {
     const number = Number(/^C(\d+)/.exec(row.id)![1]);
-    const rank = (id: string | undefined) => KEEP_ORDER.indexOf(rows.find((other) => other.id === id)?.verdict ?? "refuted");
+    const rank = (id: string | undefined) => ORDER[rows.find((other) => other.id === id)?.verdict ?? "refuted"];
     if (!keeper.has(number) || rank(row.id) < rank(keeper.get(number))) keeper.set(number, row.id);
   }
   for (const row of rows) {
@@ -481,6 +485,8 @@ const gateRowSchema = z.object({
 });
 export const gateSchema = z.object({ rows: z.array(gateRowSchema) }).strict();
 export type GateRow = z.infer<typeof gateRowSchema>;
+/** The gate's row for a group, or the host's for one the provider's filter kept from its checks, with which one as `evidence`. */
+export type GateVerdict = Omit<GateRow, "group" | "verdict"> & { verdict: GateRow["verdict"] | "unchecked" };
 
 /** What is wrong with a slice's rows: a duplicate, one outside the slice, or one missing. */
 export const rowGaps = (given: readonly string[], expected: readonly string[]): string[] => [
@@ -684,8 +690,8 @@ const REACH_ORDER: ReadonlyArray<Candidate["reach"]> = ["default", "supported", 
 /**
  * The published findings: the causes that pass every stage, each published once under its representative with every
  * member's location and lens, at the impact the gate demonstrated (a cleanup is a nit). A cause whose consequence the
- * gate could not demonstrate is still published, in the summary list, after the demonstrated ones; only an unreachable
- * one is withheld. `gate` holds the gate's row for each group `sortGroups` leaves fresh, by its head's ID. Shaped as the
+ * gate could not demonstrate is still published, in the summary list, after the demonstrated ones, as is one no session
+ * could check (`unchecked`); only an unreachable one is withheld. `gate` holds the gate's row for each group `sortGroups` leaves fresh, by its head's ID. Shaped as the
  * verifier's result, so publication is unchanged. `reviewedFiles` are the files the lenses were given; the rest of the
  * change is left for coverage to mark not examined. `withheld` counts causes, except `joined`, the findings folded
  * into another's cause.
@@ -699,7 +705,7 @@ export function lensFindings(
   unexamined: ReadonlyMap<string, readonly string[]> = new Map(),
   /** The duplicate check's groups (`combine`). */
   same: ReadonlyArray<readonly string[]> = [],
-  gate: ReadonlyMap<string, GateRow> = new Map(),
+  gate: ReadonlyMap<string, GateVerdict> = new Map(),
 ) {
   const { repeats, disclosed, fresh } = sortGroups(probed, same);
   const verdictOf = (group: readonly Probed[]) => {
@@ -727,6 +733,8 @@ export function lensFindings(
     // a part of a split candidate stands on its own evidence: the candidate's scenario may hold the part the probe refuted
     const split = isSplit(head);
     const decision = group.find((item) => item.row.decision)?.row.decision;
+    const unchecked = verdict.verdict === "unchecked";
+    const label = unchecked ? "Not checked" : shown(group) ? "Consequence" : "Consequence not demonstrated";
     return {
       id: head.id,
       file: head.file,
@@ -739,7 +747,8 @@ export function lensFindings(
       evidence: [
         row.evidence,
         ...(split ? [] : [`Scenario: ${candidate.scenario}`]),
-        `${shown(group) ? "Consequence" : "Consequence not demonstrated"}: ${verdict.evidence}`,
+        ...(unchecked && !split ? [`Unverified consequence: ${candidate.consequence}`] : []),
+        `${label}: ${verdict.evidence}`,
         ...(decision ? [`Earlier decision (${decision.where}): ${decision.says}${decision.holds ? "" : `\n\nThis does not hold at this head: ${decision.check}`}`] : []),
         ...(verdict.introduced === "pre-existing" ? [`Before this change: ${verdict.origin}`] : []),
         ...(elsewhere.length ? [`Also at: ${elsewhere.map((location) => `\`${location}\``).join(", ")}.`] : []),
@@ -750,6 +759,7 @@ export function lensFindings(
       // where the review places it (render.ts): only a defect the change introduced goes inline, and not one that needs a passing fault
       ...(verdict.introduced ? { introduced: verdict.introduced, kind: verdict.kind } : {}),
       ...(verdict.fault ? { fault: verdict.fault } : {}),
+      ...(unchecked ? { unchecked: true as const } : {}),
     };
   });
   const joined = new Map(passed.flatMap((group) => group.slice(1).map((item) => [item.id, group[0]!.id] as const)));
@@ -766,6 +776,8 @@ export function lensFindings(
     const gateRow = gatedHeads.get(item.id);
     if (gateRow) return { id: item.id, grade: "priced-noise" as const, reason: `not reachable: ${gateRow.evidence}` };
     if (gatedMembers.has(item.id)) return { id: item.id, grade: "priced-noise" as const, reason: `the same problem as ${gatedMembers.get(item.id)}, withheld there` };
+    const own = gate.get(item.id);
+    if (own?.verdict === "unchecked") return { id: item.id, grade: "unchecked" as const, reason: own.evidence };
     if (TRUE.has(verdict)) return { id: item.id, grade: "actionable" as const };
     return { id: item.id, grade: verdict === "refuted" ? "false-positive" as const : "priced-noise" as const, reason: `${verdict}: ${evidence}` };
   });
@@ -784,7 +796,7 @@ export function lensFindings(
     disclosed: repeats.length + disclosed.length,
     joined: combine(probed, same).reduce((sum, group) => sum + group.length - 1, 0),
     unreachable: gated.length,
-    undemonstrated: passed.filter((group) => !shown(group)).length,
+    undemonstrated: passed.filter((group) => verdictOf(group).verdict === "undemonstrated").length,
   };
   return { report, verdicts, files, priced, withheld: counts };
 }

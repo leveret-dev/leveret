@@ -8,7 +8,7 @@ what its consequence is; do not judge those here.
 ## Input
 
 The review brief and your candidates, named in your task, and the decisions people with write access wrote in
-comments and thread replies, on this pull request and on those its description names. Each candidate carries its location, scenario,
+comments and thread replies, on this pull request and on the pull requests and issues its description names. Each candidate carries its location, scenario,
 consequence and the lens reviewer's reasoning: the evidence it cites. A candidate reported more than once lists the
 other reports under `also`, each with its location, claim and reasoning: more evidence for the one cause. Your
 verdict covers them all.
@@ -17,7 +17,8 @@ verdict covers them all.
 
 1. **Check what people already decided.** Read the spec, its review tables included, and the decisions. A
    decision states a deliberate limit, a known gap or work left for later, or rejects a finding. A claim that
-   something was fixed is not one, nor is documentation that describes a behaviour. When one covers the
+   something was fixed is not one, nor is documentation that describes a behaviour, nor a reply that only sets a
+   finding aside: skipped, pre-existing, introduced elsewhere, not reproduced. When one covers the
    candidate's cause, fill `decision`: `where` it stands, what it `says`, its `premise` (the fact about the code or
    its use that it rests on), your `check` of that premise at this head, whether it `holds`, and the `stakes`.
    - It covers its cause however the consequence is worded. A different cause in the same code is not covered.
@@ -61,4 +62,5 @@ the candidate's `file:line`, title and Reach; give them only to correct them, or
 When your task lists previous findings (a later push to a pull request already reviewed), mark a row that is the
 same defect as one of them with `same_as` and its id. Such a row is a repeat and is not published again, unless
 the previous finding was `fixed` or `rejected` and your check brings evidence the earlier verdict did not have:
-then also set `reopened`. An `open` finding is never reopened; its thread is still there.
+then also set `reopened`. A rejection that does not withhold the row under step 1 is such a case, and so is a defect
+your check shows when the replies only set the finding aside. An `open` finding is never reopened; its thread is still there.

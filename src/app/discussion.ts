@@ -10,7 +10,7 @@ export const ISSUES_MAX_BYTES = 32 * 1024;
 const MAX_NAMED = 20;
 const MAX_ABOUT = 400;
 
-type Pull = Discussion["pull_requests"][number];
+type Source = Discussion["sources"][number];
 type Issue = Discussion["issues"][number];
 interface Thread {
   id: string;
@@ -29,14 +29,14 @@ export function namedNumbers(body: string, repo: string): number[] {
     (linked ?? other ?? repo).toLowerCase() === repo.toLowerCase() ? [Number(linkedNumber ?? otherNumber ?? number)] : []))];
 }
 
-/** The newest of each pull request's comments and threads that fit `budget`, the first pull request served first; an item is kept whole or counted. */
-export function boundDecisions(pulls: readonly Pull[], budget = DECISIONS_MAX_BYTES): Pull[] {
+/** The newest of each source's comments and threads that fit `budget`, the first source served first; an item is kept whole or counted. */
+export function boundDecisions(sources: readonly Source[], budget = DECISIONS_MAX_BYTES): Source[] {
   let left = budget;
-  return pulls.map((pull) => {
-    const kept: Pull = { ...pull, comments: [], threads: [] };
+  return sources.map((source) => {
+    const kept: Source = { ...source, comments: [], threads: [] };
     const items = [
-      ...pull.comments.map((comment) => ({ at: comment.at, item: comment, keep: () => kept.comments.push(comment) })),
-      ...pull.threads.map((thread) => ({ at: thread.replies.at(-1)?.at ?? "", item: thread, keep: () => kept.threads.push(thread) })),
+      ...source.comments.map((comment) => ({ at: comment.at, item: comment, keep: () => kept.comments.push(comment) })),
+      ...source.threads.map((thread) => ({ at: thread.replies.at(-1)?.at ?? "", item: thread, keep: () => kept.threads.push(thread) })),
     ].sort((a, b) => b.at.localeCompare(a.at));
     for (const { item, keep } of items) {
       const size = Buffer.byteLength(JSON.stringify(item));
@@ -81,17 +81,22 @@ export async function readDiscussion(
     return asked.get(login)!;
   };
 
-  const readPull = async (number: number): Promise<Pull> => {
+  /** The comments of a pull request or an issue that people with write access wrote. */
+  const readComments = async (number: number): Promise<Source["comments"]> => {
     const octokit = await access.octokit();
-    const [written, response] = await Promise.all([
-      octokit.paginate(octokit.rest.issues.listComments, { owner, repo: name, issue_number: number, per_page: 100 }),
-      fetchReviewThreads(access, repo, number, writes) as Promise<{ data?: { repository?: { pullRequest?: { reviewThreads?: { totalCount?: number; nodes?: Thread[] } } } } }>,
-    ]);
-    const comments: Pull["comments"] = [];
-    for (const { user, created_at: at, body = "" } of written) {
+    const comments: Source["comments"] = [];
+    for (const { user, created_at: at, body = "" } of await octokit.paginate(octokit.rest.issues.listComments, { owner, repo: name, issue_number: number, per_page: 100 })) {
       if (!user || user.type === "Bot" || at >= before || !body.trim() || REVIEW_COMMAND.test(body.trim())) continue;
       if (await writes(user.login)) comments.push({ author: user.login, at, body });
     }
+    return comments;
+  };
+
+  const readPull = async (number: number): Promise<Source> => {
+    const [comments, response] = await Promise.all([
+      readComments(number),
+      fetchReviewThreads(access, repo, number, writes) as Promise<{ data?: { repository?: { pullRequest?: { reviewThreads?: { totalCount?: number; nodes?: Thread[] } } } } }>,
+    ]);
     const found = response.data?.repository?.pullRequest?.reviewThreads;
     const threads = (found?.nodes ?? []).flatMap((node) => {
       const opening = node.comments?.nodes?.[0];
@@ -107,11 +112,11 @@ export async function readDiscussion(
         replies,
       }] : [];
     });
-    return { number, this_pull_request: number === pr, comments, threads, left_out: Math.max(0, (found?.totalCount ?? 0) - (found?.nodes?.length ?? 0)) };
+    return { number, kind: "pull request", this_pull_request: number === pr, comments, threads, left_out: Math.max(0, (found?.totalCount ?? 0) - (found?.nodes?.length ?? 0)) };
   };
 
-  /** A named number: its pull request, its issue, or nothing when this repository has neither. */
-  const readNamed = async (number: number): Promise<{ pull?: Pull; issue?: Issue }> => {
+  /** A named number: its pull request, its issue with the comments there, or nothing when this repository has neither. */
+  const readNamed = async (number: number): Promise<{ source?: Source; issue?: Issue }> => {
     const octokit = await access.octokit();
     const found = await octokit.rest.issues.get({ owner, repo: name, issue_number: number }).catch((error: { status?: number }) => {
       if (error.status === 404 || error.status === 410) return undefined;
@@ -120,21 +125,26 @@ export async function readDiscussion(
     // GitHub redirects a transferred issue to its new repository, which may be private
     if (!found || !found.data.repository_url.toLowerCase().endsWith(`/repos/${repo.toLowerCase()}`)) return {};
     const { data } = found;
-    if (data.pull_request) return { pull: await readPull(number) };
-    return { issue: { number, title: data.title, author: data.user?.login ?? "ghost", body: data.body ?? "", truncated: false } };
+    if (data.pull_request) return { source: await readPull(number) };
+    return {
+      source: { number, kind: "issue", this_pull_request: false, comments: await readComments(number), threads: [], left_out: 0 },
+      issue: { number, title: data.title, author: data.user?.login ?? "ghost", body: data.body ?? "", truncated: false },
+    };
   };
 
   const named = namedNumbers(description.body, repo).filter((number) => number !== pr);
   const numbers = [pr, ...named.slice(0, MAX_NAMED)];
   const [byWriter, read] = await Promise.all([
     writes(description.author).catch(() => false),
-    Promise.allSettled(numbers.map(async (number) => (number === pr ? { pull: await readPull(pr) } : await readNamed(number)) as { pull?: Pull; issue?: Issue })),
+    Promise.allSettled(numbers.map(async (number) => (number === pr ? { source: await readPull(pr) } : await readNamed(number)) as { source?: Source; issue?: Issue })),
   ]);
   const values = read.flatMap((result) => (result.status === "fulfilled" ? [result.value] : []));
+  // one without a decision says nothing, unless something of it was left out
+  const sources = values.flatMap(({ source }) => (source && (source.comments.length || source.threads.length || source.left_out) ? [source] : []));
   return {
     description_by_writer: byWriter,
-    // one without a decision says nothing, unless something of it was left out
-    pull_requests: boundDecisions(values.flatMap(({ pull }) => (pull && (pull.comments.length || pull.threads.length || pull.left_out) ? [pull] : []))),
+    // findings are triaged on pull requests: an issue's discussion takes what room they leave
+    sources: boundDecisions([...sources.filter(({ kind }) => kind === "pull request"), ...sources.filter(({ kind }) => kind === "issue")]),
     issues: boundIssues(values.flatMap(({ issue }) => (issue ? [issue] : []))),
     not_read: [...numbers.filter((_, index) => read[index]!.status === "rejected"), ...named.slice(MAX_NAMED)],
   };

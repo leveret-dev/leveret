@@ -347,7 +347,21 @@ The pieces, top to bottom:
   base already had it, citing the diff hunk or the base line, and whether it is a
   defect, a test gap or a documentation finding. Each cause is published once,
   with every location and lens, ranked by impact and then reach. The coverage line of
-  each stage counts the causes it withheld.
+  each stage counts the causes it withheld. A session OpenAI's cybersecurity filter blocks
+  ("This content was flagged for possible cybersecurity risk") moves to a pool member on
+  another provider when one is available; otherwise it is retried once on the same provider,
+  since the filter is not deterministic. When that other member then fails to start or hits a
+  limit, the phase fails with that error: it does not return to the provider it left. A session
+  whose last attempt was blocked does not end the review: a blocked
+  lens is `not run` in the coverage line, and no file it was to read counts as clean; the
+  causes of a blocked probe or gate session go to the summary as "Findings not checked",
+  never inline; a blocked verifier leaves the prior findings open and lists each post-walk
+  lead as not checked. The summary then opens with what was not checked, and the review does
+  not count as completed: the next one covers again everything since the last complete review,
+  can run on the same head, and gets the findings already posted with their state, so a rejected
+  one is not posted again. Blocked selection, scout, merge and suggestion sessions are
+  handled like any other failure of theirs. The review fails, with the filter named in its private trace, when
+  every lens is blocked, or any session of `single` or `specialized/v1`.
   Without a `merge` or `probe` pool, that step runs on the verifier's pool. The
   grouping reads text only, so a cheaper model serves it; the probe and the
   gate judge the code, and need a strong one. The verifier then runs only
@@ -384,7 +398,7 @@ The pieces, top to bottom:
   finding appears in one place only. Later pushes still read comments in the earlier
   wording: a trailing `Lenses: a, b.` sentence and a `🐇 Verified at` reply.
 - **Later pushes.** A pull request Leveret has not reviewed yet gets its whole change
-  reviewed. Once a review completes, the review cache keeps the pull request's own
+  reviewed. Once a review completes with nothing left unchecked, the review cache keeps the pull request's own
   change at that head, per file. A later push is reviewed only on the files whose own
   change differs from it, compared without line numbers so that a rebase that leaves
   the change alone is not a change; the agents get those files and the interdiff, and
@@ -414,10 +428,10 @@ The pieces, top to bottom:
   Threads stay open; one whose latest comment is the verification counts as resolved.
 - **Decisions and issues.** For the truth probe and the gate, the App also reads the
   pull request's conversation comments and the replies in all its review threads, and those
-  of the pull requests its description names in the same repository. Only text by people
+  of the pull requests and the comments on the issues its description names in the same repository. Only text by people
   GitHub says have write access counts; bots' comments, Leveret's own included, do not. The
-  newest text is kept up to 64 KiB, this pull request's first. The issues the
-  description names go into the brief, up to 32 KiB. At most twenty numbers are read. The
+  newest text is kept up to 64 KiB, this pull request's first and the issues' comments last. The issues'
+  own text goes into the brief, up to 32 KiB. At most twenty numbers are read. The
   input says what was left out or could not be read, and a failed lookup does not fail the
   review.
 - **Waiting for a quiet pull request.** A review starts only once its pull request has
@@ -555,7 +569,8 @@ accounts:                        # where each secret lives, never the secret its
   and effort) with the fewest sessions in flight on the host. A usage or rate limit takes that member's account (its harness and
   account, or the host's login for its harness) out for 15 minutes, for every member and phase
   on it, and the session moves on; `failover` returns to an earlier member once its time is
-  up. A member that fails to start (its account's secret missing, its container or harness
+  up. A session the provider's cybersecurity filter blocks also moves on, to a member on
+  another harness, but takes no member out. A member that fails to start (its account's secret missing, its container or harness
   not starting) is out for 15 minutes too, but only that member (other models on its account
   stay in), and for this review only. A phase never goes back to a member
   it moved off; with every other member out, it tries the one limited longest ago, and fails
@@ -1142,6 +1157,13 @@ code under a running review. Both share `$LEVERET_DATA`:
   neither instance removes the other's. Owner processes are compared by pid, so both instances
   must run in the same pid namespace (the case under one systemd).
 
+Each instance also has a directory of its own for checkouts and other working files,
+`/var/lib/leveret-tmp/<port>`, which the unit sets as `TMPDIR` and empties at each start, so a
+killed server leaves none behind. It is on disk because `/tmp` is a RAM disk on many hosts and a
+checkout can take a gigabyte. It must be outside `$LEVERET_DATA`: the review cache rejects a
+checkout inside its data directory. Keep the path short, because the sockets under it must fit in
+100 bytes.
+
 `server.port` must not be set in `config.yml`: each instance takes its port from the unit. One
 dashboard service (see [Operator dashboard](#operator-dashboard)) shows the reviews of both
 instances, the draining one included. The
@@ -1167,7 +1189,10 @@ WorkingDirectory=/opt/leveret-%i
 EnvironmentFile=/etc/leveret/env
 EnvironmentFile=/etc/leveret/env.%i
 Environment=PORT=%i
+Environment=TMPDIR=/var/lib/leveret-tmp/%i
 ExecStart=/usr/bin/node /opt/leveret-%i/dist/app/server.js
+# a container that a killed server left may still write here: what it holds must not stop the start
+ExecStartPre=/bin/sh -c 'rm -rf "$TMPDIR"; mkdir -p -m 700 "$TMPDIR"'
 ExecStartPre=/bin/sh /opt/leveret-%i/scripts/handover-journal.sh %i start
 ExecStopPost=-/bin/sh /opt/leveret-%i/scripts/handover-journal.sh %i stop
 Restart=on-failure

@@ -11,7 +11,7 @@ The review brief and your groups, named in your task. Each member carries its lo
 reviewer's consequence and reasoning, and `truth`: the evidence that showed it true. A member marked `cleanup`
 claims unused, duplicated, superseded or over-built code rather than wrong behaviour. One with a `decision` was
 decided before, and the truth check found that the decision does not withhold it. Your task also lists the comments
-and thread replies of people with write access, on this pull request and on those its description names.
+and thread replies of people with write access, on this pull request and on the pull requests and issues its description names.
 
 ## 1. Reachability
 
@@ -32,6 +32,13 @@ unvalidated further in.
   `unreachable`, with `setup: unlisted` and the Impact it would have. For a reachable group, `setup` is `default`
   when the witness needs no other configuration, else the `file:line` that ships, documents or offers the one it
   needs. A High consequence is exempt: demonstrate it, with `setup: unlisted` when you found no such place.
+- A hostile scenario whose actor already holds the privilege that the attack would gain or misuse is `unreachable`,
+  such as root replacing a file only root can write. Name who can take each step: a step that someone with less
+  privilege can take keeps it reachable.
+- What the project's own rules say it supports or defends against is such a constraint too. Read them as the base
+  revision states them (`git show <base>:<path>`): its instruction files for contributors and agents, and the
+  documents those point to for findings, security or support. They define who and what can arise, never whether a
+  problem that does arise matters.
 - A scenario that hostile input, a configuration with such a place, a concurrent request, a later change within the
   stated contract, or a failure of something the code depends on can produce is reachable.
 - A cleanup claim is reachable when the code it names ships.
