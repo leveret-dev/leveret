@@ -832,6 +832,9 @@ export const SUBMISSION_REMINDER = `You ended your turn without calling \`${PHAS
 /** All a resumed session is sent: the harness puts it after the transcript it kept. */
 export const RESUME_PROMPT = `The AI provider interrupted this session. Continue from where it stopped, then submit your result with \`${PHASE_SUBMISSION_TOOL}\`.`;
 
+/** What a session the provider's cybersecurity filter stopped is sent as it resumes. The submission names what it skipped, so nothing passes as checked. */
+export const FILTER_RESUME_PROMPT = `It seems you tripped the cybersecurity filter. This is not a security review, so skip whatever tripped the filter and resume the review. Then submit your result with \`${PHASE_SUBMISSION_TOOL}\`, and name in it what you skipped as not checked.`;
+
 /** The wait before a rate-limited session is tried again: the first, doubled each time without progress up to the second (#240). */
 const BACKOFF_MS = { first: 30_000, most: 5 * 60_000 };
 /** How long after a review's last progress on a model its sessions, in any phase, give up on a limit there. */
@@ -972,6 +975,9 @@ export async function runPhase(options: RunPhaseOptions): Promise<unknown> {
   let limited: { index: number; wait: boolean; long: boolean } | undefined;
   /** The session a limit stopped on each member, which the next attempt there resumes, where its harness can. */
   const sessions = new Map<number, string>();
+  /** The member whose session the filter stopped, for the next attempt to resume: once a phase, before any other retry. */
+  let flagged: number | undefined;
+  let filterResumed = false;
   /** How long the phase has waited on limits, and its next wait. */
   let waited = 0;
   let nextWait = BACKOFF_MS.first;
@@ -1017,7 +1023,13 @@ export async function runPhase(options: RunPhaseOptions): Promise<unknown> {
     if (phaseDeadline <= Date.now()) throw new PhaseDeadlineError(options.deadlineMs);
     const giveUp = () => new BlockedError(`${(outError as Error).message} (gave up after ${Math.round(waited / 60_000)} minutes of waiting)`, LIMITS);
     // The pool's strategy picks each attempt's member among those no limit or failed start took out.
-    let taken = await take(pool.pool, tried, context);
+    const only = async (index: number) => {
+      const again = await take({ strategy: "failover", routes: [pool.pool.routes[index]!] }, () => new Set(), context);
+      return again && { index, end: again.end };
+    };
+    const afterFilter = flagged !== undefined;
+    let taken = flagged === undefined ? await take(pool.pool, tried, context) : await only(flagged);
+    flagged = undefined;
     if (!taken && limited) {
       const { index, wait, long } = limited;
       if (wait) {
@@ -1030,8 +1042,7 @@ export async function runPhase(options: RunPhaseOptions): Promise<unknown> {
         waited += ms;
         nextWait = Math.min(nextWait * 2, BACKOFF_MS.most);
       }
-      const again = await take({ strategy: "failover", routes: [pool.pool.routes[index]!] }, () => new Set(), context);
-      taken = again && { index, end: again.end };
+      taken = await only(index);
     }
     if (!taken) throw outError ?? new Error(`phase ${options.phase}: every member of its ${pool.pool.strategy} pool is out after a rate limit or a failed start`);
     const { index, end } = taken;
@@ -1070,7 +1081,7 @@ export async function runPhase(options: RunPhaseOptions): Promise<unknown> {
     const model = modelLabel(route.model, runtime.cli);
     // The turn prompt: the phase's instructions, then its input, after the standing instructions when work/ has no file for them.
     // A resumed session has both in its transcript.
-    const prompt = resume ? RESUME_PROMPT : runtime.run.turnPrompt(`${options.instructions}\n${options.prompt}`);
+    const prompt = resume ? (afterFilter ? FILTER_RESUME_PROMPT : RESUME_PROMPT) : runtime.run.turnPrompt(`${options.instructions}\n${options.prompt}`);
     const promptSha = sha256(prompt);
     const inputs: SessionRecord = {
       step: options.phase,
@@ -1274,6 +1285,14 @@ export async function runPhase(options: RunPhaseOptions): Promise<unknown> {
         reported = new BlockedError(`phase ${options.phase} was blocked by the AI provider's ${FILTER}: ${terminal.error}`, FILTER);
       } else if (!started) reason = "start_failed";
       await options.audit?.record("lifecycle", "attempt_failed", { error: reported, assistant_text: assistantText, ...(limit ? { rate_limited: true } : {}), ...(terminal?.filterBlocked ? { filter_blocked: true } : {}) }, context);
+      // The security lens is a security review: its session is not told to skip that.
+      if (reason === "filter_blocked" && terminal?.session && !filterResumed && options.phase !== "lens-security") {
+        filterResumed = true;
+        flagged = index;
+        sessions.set(index, terminal.session);
+        attempts++;
+        continue;
+      }
       // A failed start or a block moves on only when another member is there to take; otherwise the phase keeps its
       // retry. After a block that is worth it: the filter is not deterministic, and about half of the sessions it
       // blocked in production passed on an identical second attempt (#233).

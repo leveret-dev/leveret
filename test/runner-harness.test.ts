@@ -13,7 +13,7 @@ import { SPECIALIZED_LEG_DEFINITIONS } from "../src/runner/discovery-legs.js";
 import { LENS_NAMES, LENS_SET } from "../src/runner/lenses.js";
 import { onePool, type Account, type LoadedRouting, type RoutedPhase, type RoutePool } from "../src/runner/experiment.js";
 import { accountVariables, LIMIT_COOLDOWN_MS, memberId, poolKey, PoolSelector, processEntry, reviewPools, type PoolData } from "../src/runner/pools.js";
-import { BACKOFF_GIVE_UP_MS, HarnessPool, loginFile, main, RESUME_PROMPT, runPhase, SILENT_MS, SUBMISSION_REMINDER, type HarnessId, runReview, sessionUsage, usageSummary, type HarnessRuntime, type PhaseUsage, type RunPhaseOptions, type ToolMetric } from "../src/runner/runner.js";
+import { BACKOFF_GIVE_UP_MS, HarnessPool, loginFile, main, FILTER_RESUME_PROMPT, RESUME_PROMPT, runPhase, SILENT_MS, SUBMISSION_REMINDER, type HarnessId, runReview, sessionUsage, usageSummary, type HarnessRuntime, type PhaseUsage, type RunPhaseOptions, type ToolMetric } from "../src/runner/runner.js";
 import { postsInline } from "../src/app/render.js";
 import { EGRESS_PROXY_ENV, type Container, type startContainer } from "../src/runner/container.js";
 import { BlockedError, limitOf, localLauncher, type Harness, type ProcessLauncher, type Usage } from "../src/runner/harness.js";
@@ -651,7 +651,7 @@ for (let i = 0; i < 200; i++) selector.take({ strategy: "round-robin", routes: [
 
   describe("when a rate limit stops a session and no other member is left", () => {
     type Step = "limited" | "worked, then limited" | "wrote, then limited" | "failed a tool call, then limited" | "worked for 20 minutes, then limited"
-      | "gives no event" | "gives no event or session" | "gives no event, then reports a limit" | "reasons for 25 minutes, then submits" | "runs a tool for 20 minutes, then submits" | "submits" | "ends" | "does not start" | "blocked by the filter";
+      | "gives no event" | "gives no event or session" | "gives no event, then reports a limit" | "reasons for 25 minutes, then submits" | "runs a tool for 20 minutes, then submits" | "submits" | "ends" | "does not start" | "blocked by the filter" | "blocked by the filter midway";
     /** A phase whose sessions take `steps` in turn, each `account:step`; its waits pass at once, in fake time. */
     const phase = async (steps: Step[], { resumes = true, routes, error = "Selected model is at capacity", selector = new PoolSelector(undefined, () => Date.now(), 1), at, ...overrides }: Partial<RunPhaseOptions> & {
       resumes?: boolean; routes?: RoutePool["routes"]; error?: string | ((turn: number) => string); selector?: PoolSelector; at?: number;
@@ -692,6 +692,7 @@ for (let i = 0; i < 200; i++) selector.take({ strategy: "round-robin", routes: [
               if (step === "ends") return yield { type: "message", text: "done" }, yield { type: "terminal", status: "completed", usage };
               if (step === "does not start") return yield { type: "terminal", status: "failed", error: "no such session", usage };
               if (step === "blocked by the filter") return yield { type: "activity" }, yield { type: "terminal", status: "failed", error: "flagged", filterBlocked: true, usage };
+              if (step === "blocked by the filter midway") return yield { type: "activity" }, yield { type: "terminal", status: "failed", error: "flagged", filterBlocked: true, usage, ...session };
               // reasoning is no progress
               yield { type: "activity" };
               if (step === "worked, then limited") yield { type: "tool", name: "Read", status: "completed" };
@@ -811,6 +812,30 @@ for (let i = 0; i < 200; i++) selector.take({ strategy: "round-robin", routes: [
       const { opened, result } = await phase(["limited", "submits"], { routes, selector });
       expect(result).toEqual(done);
       expect(opened.map(({ model, resume }) => [model, resume])).toEqual([["opus", undefined], ["opus", "s1"]]);
+    });
+
+    it("resumes a session the filter blocked once, told to skip what tripped it, before any other retry", async () => {
+      const blocked = "blocked by the filter midway" as const;
+      const passed = await phase([blocked, "submits"]);
+      expect(passed.result).toEqual(done);
+      expect(passed.opened.map(({ resume }) => resume)).toEqual([undefined, "s1"]);
+      expect(passed.opened[1]!.prompt).toBe(FILTER_RESUME_PROMPT);
+      // blocked again: the retry from the start is still there, and the phase then ends as blocked
+      const again = await phase([blocked, blocked, blocked, "submits"]);
+      expect(again.result).toMatchObject({ by: "cybersecurity filter" });
+      expect(again.opened.map(({ resume }) => resume)).toEqual([undefined, "s1", undefined]);
+      // another provider's member comes after the resume, and the pool's order does not move the resume elsewhere
+      const routes = [{ ...CLAUDE_ROUTE, harness: "codex" as const, model: "sol" }, CLAUDE_ROUTE];
+      const moved = await phase([blocked, blocked, "submits"], { routes });
+      expect(moved.result).toEqual(done);
+      expect(moved.opened.map(({ model, resume }) => [model, resume])).toEqual([["sol", undefined], ["sol", "s1"], ["opus", undefined]]);
+      // a limit on the resumed session resumes it as any other
+      const limited = await phase([blocked, "limited", "submits"]);
+      expect(limited.opened.map(({ resume }) => resume)).toEqual([undefined, "s1", "s2"]);
+      expect(limited.opened[2]!.prompt).toBe(RESUME_PROMPT);
+      // the security lens is a security review
+      const security = await phase([blocked, "submits"], { phase: "lens-security" });
+      expect(security.opened.map(({ resume }) => resume)).toEqual([undefined, undefined]);
     });
 
     it("comes back to a limited member of another provider after the filter blocks a session, unless it would not wait for it", async () => {
