@@ -225,7 +225,8 @@ App, `@leveret-<your-handle> review` for your own). The comment must be the ment
 and the word `review` alone. Leveret answers only users with write, maintain or admin
 access to the repository; comments from bots and anyone else, and comments on issues,
 are ignored. It reacts with 👀 to the comment and reviews the pull request's current
-head as a normal review job, with the usual incremental rules. The command works
+head as a normal review job, with the usual incremental rules. A merged pull request
+can be reviewed this way too; one closed without merging cannot. The command works
 whether `auto` is on or off, and it overrides `review.skipTitle`.
 
 `review.enabled: false` always wins: Leveret neither reviews nor posts anything, not
@@ -682,7 +683,7 @@ instance since that instance started. It shows the repository, PR, trigger, elap
 and containers. Cancel interrupts running commands and waits for their cleanup.
 Once publication starts, cancel is unavailable. Retry fetches the PR's current
 head and runs a full review. It requires
-working GitHub access for that PR. A closed PR or expired relay credential makes
+working GitHub access for that PR. A PR closed without merging or an expired relay credential makes
 retry unavailable.
 
 `GET /api/reviews/<review ID>` (operator token only) answers one review's details: its

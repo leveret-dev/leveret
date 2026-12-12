@@ -587,7 +587,7 @@ describe("manual review command (#171)", () => {
   const route = (payload: object) => routeEvent("issue_comment", payload as never, "d-1");
 
   /** A fake installation: the collaborator permission it answers, and every call it saw. */
-  const fakeAccess = (permission: string | Error, state = "open") => {
+  const fakeAccess = (permission: string | Error, state = "open", merged = false) => {
     const calls: string[] = [];
     const octokit = {
       rest: {
@@ -598,7 +598,7 @@ describe("manual review command (#171)", () => {
         } },
         pulls: { get: async () => {
           calls.push("pulls.get");
-          return { data: { ...pr, state } };
+          return { data: { ...pr, state, merged } };
         } },
       },
     };
@@ -618,7 +618,7 @@ describe("manual review command (#171)", () => {
     expect(route({ ...comment("@leveret-ai review"), action: "edited" })).toBeNull();
   });
 
-  it("a write-access mention of this App reviews the current head of an open pull request", async () => {
+  it("a write-access mention of this App reviews the current head of an open or merged pull request", async () => {
     const { reviewForCommand } = await import("../src/app/github.js");
     for (const permission of ["admin", "write"]) {
       const { access, calls } = fakeAccess(permission);
@@ -631,6 +631,8 @@ describe("manual review command (#171)", () => {
     expect(await reviewForCommand(route(comment("@Leveret-AI review")) as never, fakeAccess("write").access)).toMatchObject({ kind: "review" });
     const closed = fakeAccess("write", "closed");
     expect(await reviewForCommand(route(comment("@leveret-ai review")) as never, closed.access)).toBeNull();
+    const merged = fakeAccess("write", "closed", true);
+    expect(await reviewForCommand(route(comment("@leveret-ai review")) as never, merged.access)).toMatchObject({ kind: "review", headSha: pr.head.sha, baseSha: pr.base.sha });
   });
 
   it("review threads keep only the comments of bots and of people with write access", async () => {
@@ -689,7 +691,7 @@ describe("manual review command (#171)", () => {
     expect(calls).toEqual([]);
   });
 
-  it("retries the current head of the same open pull request as a manual review", async () => {
+  it("retries the current head of the same open or merged pull request as a manual review", async () => {
     const { reviewForRetry } = await import("../src/app/github.js");
     const { reviewSkip, routeEvent } = await import("../src/app/webhook.js");
     const previous = routeEvent("pull_request", { action: "opened", pull_request: { ...pr, head: { sha: "a".repeat(40) } } });
@@ -702,6 +704,11 @@ describe("manual review command (#171)", () => {
     expect(reviewSkip({ enabled: false, auto: true }, retry.action, "test")).not.toBeNull();
     expect(calls).toEqual(["pulls.get"]);
     await expect(reviewForRetry(previous, fakeAccess("write", "closed").access)).resolves.toBeNull();
+    // merged: a person's request still runs, also after the quiet period; an automatic one does not
+    const merged = fakeAccess("write", "closed", true).access;
+    await expect(reviewForRetry(previous, merged)).resolves.toMatchObject({ action: "operator-retry" });
+    await expect(reviewForRetry(previous, merged, { ...previous, action: "review-command" })).resolves.toMatchObject({ action: "review-command" });
+    await expect(reviewForRetry(previous, merged, previous)).resolves.toBeNull();
   });
 
   it("review.auto false skips automatic events but not the command; enabled false wins and stays silent", async () => {
