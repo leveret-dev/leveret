@@ -1223,6 +1223,9 @@ TimeoutStopSec=190min
 WantedBy=multi-user.target
 ```
 
+A unit installed with a shorter `TimeoutStopSec` needs the new value, and a `systemctl daemon-reload`, before an instance
+runs with the default `runner.timeout` of 3 hours: the deploy script does not change the unit.
+
 To move from `leveret.service`:
 
 1. Copy the checkout to both instances: `cp -a /opt/leveret /opt/leveret-8090` and

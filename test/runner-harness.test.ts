@@ -651,7 +651,7 @@ for (let i = 0; i < 200; i++) selector.take({ strategy: "round-robin", routes: [
 
   describe("when a rate limit stops a session and no other member is left", () => {
     type Step = "limited" | "worked, then limited" | "wrote, then limited" | "failed a tool call, then limited" | "worked for 20 minutes, then limited"
-      | "gives no event" | "gives no event, then reports a limit" | "reasons for 25 minutes, then submits" | "runs a tool for 20 minutes, then submits" | "submits" | "ends" | "does not start" | "blocked by the filter";
+      | "gives no event" | "gives no event or session" | "gives no event, then reports a limit" | "reasons for 25 minutes, then submits" | "runs a tool for 20 minutes, then submits" | "submits" | "ends" | "does not start" | "blocked by the filter";
     /** A phase whose sessions take `steps` in turn, each `account:step`; its waits pass at once, in fake time. */
     const phase = async (steps: Step[], { resumes = true, routes, error = "Selected model is at capacity", selector = new PoolSelector(undefined, () => Date.now(), 1), at, ...overrides }: Partial<RunPhaseOptions> & {
       resumes?: boolean; routes?: RoutePool["routes"]; error?: string | ((turn: number) => string); selector?: PoolSelector; at?: number;
@@ -674,6 +674,7 @@ for (let i = 0; i < 200; i++) selector.take({ strategy: "round-robin", routes: [
               const session = resumes ? { session: `s${opened.length}` } : {};
               if (step.startsWith("gives no event")) {
                 await Promise.all([aborted(signal), vi.advanceTimersByTimeAsync(SILENT_MS)]);
+                if (step === "gives no event or session") return yield { type: "terminal", status: "interrupted", usage };
                 if (step === "gives no event") return yield { type: "terminal", status: "interrupted", usage, ...session };
               }
               if (step === "reasons for 25 minutes, then submits") {
@@ -786,6 +787,26 @@ for (let i = 0; i < 200; i++) selector.take({ strategy: "round-robin", routes: [
       const back = await phase(["limited", "does not start", "submits"], { routes });
       expect(back.result).toEqual(done);
       expect(back.opened.map(({ model, resume }) => [model, resume])).toEqual([["opus", undefined], ["sonnet", undefined], ["opus", "s1"]]);
+    });
+
+    it("keeps the session of each limited member, also through a resumed run that never names it", async () => {
+      const routes = [{ ...CLAUDE_ROUTE, account: "a" }, { ...CLAUDE_ROUTE, model: "sonnet", account: "b" }];
+      const both = await phase(["limited", "worked for 20 minutes, then limited", "submits"], { routes, deadlineMs: 60 * 60_000 });
+      expect(both.opened.map(({ model, resume }) => [model, resume])).toEqual([["opus", undefined], ["sonnet", undefined], ["opus", "s1"]]);
+      const silent = await phase(["worked, then limited", "gives no event or session", "submits"], { deadlineMs: 60 * 60_000 });
+      expect(silent.opened.map(({ resume }) => resume)).toEqual([undefined, "s1", "s1"]);
+    });
+
+    it("takes a limited member whose cooldown ends while the phase waits for a slot on another", async () => {
+      const routes = [{ ...CLAUDE_ROUTE, account: "a" }, { ...CLAUDE_ROUTE, model: "sonnet", account: "b" }];
+      const selector = new PoolSelector(undefined, () => Date.now(), 1);
+      const full = selector.take({ strategy: "failover", routes: [routes[1]!] });
+      const running = phase(["limited", "submits"], { routes, selector, deadlineMs: 60 * 60_000 });
+      const ticking = setInterval(() => { if (vi.isFakeTimers()) void vi.advanceTimersByTimeAsync(60_000); }, 5);
+      const { opened, result } = await running.finally(() => clearInterval(ticking));
+      if (typeof full === "object") full.end();
+      expect(result).toEqual(done);
+      expect(opened.map(({ model, resume }) => [model, resume])).toEqual([["opus", undefined], ["opus", "s1"]]);
     });
 
     it("comes back to a limited member of another provider after the filter blocks a session, unless it would not wait for it", async () => {
@@ -901,7 +922,7 @@ for (let i = 0; i < 200; i++) selector.take({ strategy: "round-robin", routes: [
   });
 
   describe("the account limit", () => {
-    const one = (account: string, model = "opus"): RoutePool => ({ strategy: "failover", routes: [{ ...CLAUDE_ROUTE, model, account }] });
+    const one = (account: string, model = "opus", effort = CLAUDE_ROUTE.effort): RoutePool => ({ strategy: "failover", routes: [{ ...CLAUDE_ROUTE, model, effort, account }] });
     const two: RoutePool = { strategy: "failover", routes: [{ ...CLAUDE_ROUTE, account: "a" }, { ...CLAUDE_ROUTE, account: "b" }] };
     const taken = (value: ReturnType<PoolSelector["take"]>) => {
       if (!value || value === "full") throw new Error(`no session taken: ${value}`);
@@ -919,7 +940,7 @@ for (let i = 0; i < 200; i++) selector.take({ strategy: "round-robin", routes: [
       const [first, second] = [new PoolSelector(state, Date.now, 2), new PoolSelector(state, Date.now, 2)];
       const held = taken(first.take(one("a")));
       taken(second.take(one("a", "sonnet")));
-      expect([first.take(one("a", "haiku")), second.take(one("a"))]).toEqual(["full", "full"]);
+      expect([first.take(one("a", "haiku")), second.take(one("a", "opus", "low"))]).toEqual(["full", "full"]);
       expect(taken(second.take(one("b"))).index).toBe(0);
       held.end();
       expect(taken(second.take(one("a", "haiku"))).index).toBe(0);

@@ -966,11 +966,12 @@ export async function runPhase(options: RunPhaseOptions): Promise<unknown> {
   /** Why the last member a rate limit or failed start took out failed, reported when no member is left. */
   let outError: unknown;
   /**
-   * The session a limit last stopped, which the phase comes back to once no other member is left: after a wait when
-   * that limit is still its last word (`wait`), and by resuming it when its harness can. A `long` limit
-   * is not waited for.
+   * The member a limit last stopped, which the phase comes back to once no other member is left: after a wait when
+   * that limit is still its last word (`wait`). A `long` limit is not waited for.
    */
-  let limited: { index: number; wait: boolean; session?: string; long: boolean } | undefined;
+  let limited: { index: number; wait: boolean; long: boolean } | undefined;
+  /** The session a limit stopped on each member, which the next attempt there resumes, where its harness can. */
+  const sessions = new Map<number, string>();
   /** How long the phase has waited on limits, and its next wait. */
   let waited = 0;
   let nextWait = BACKOFF_MS.first;
@@ -989,8 +990,8 @@ export async function runPhase(options: RunPhaseOptions): Promise<unknown> {
   const left = new Set<number>();
   const tried = () => new Set([...gone, ...[...left].filter((index) => waited >= PHASE_WAIT_MS || pool.selector.isOut(pool.pool.routes[index]!))]);
   /** Takes a session's slot on a member of `members`, waiting while each one it could use is at its account's limit. */
-  const take = async (members: RoutePool, without: ReadonlySet<number>, context: { phase: string; attempt: number }) => {
-    let taken = pool.selector.take(members, without);
+  const take = async (members: RoutePool, without: () => ReadonlySet<number>, context: { phase: string; attempt: number }) => {
+    let taken = pool.selector.take(members, without());
     if (taken !== "full") return taken;
     // This phase holds no session here, so the slot it waits for is another's.
     const since = Date.now();
@@ -998,7 +999,7 @@ export async function runPhase(options: RunPhaseOptions): Promise<unknown> {
       await outsideDeadline(async () => {
         while (taken === "full") {
           await pause(SLOT_POLL_MS * (1 + Math.random()), options.signal);
-          taken = pool.selector.take(members, without);
+          taken = pool.selector.take(members, without()); // a cooldown may have ended meanwhile
         }
       });
     } finally {
@@ -1016,27 +1017,25 @@ export async function runPhase(options: RunPhaseOptions): Promise<unknown> {
     if (phaseDeadline <= Date.now()) throw new PhaseDeadlineError(options.deadlineMs);
     const giveUp = () => new BlockedError(`${(outError as Error).message} (gave up after ${Math.round(waited / 60_000)} minutes of waiting)`, LIMITS);
     // The pool's strategy picks each attempt's member among those no limit or failed start took out.
-    let taken = await take(pool.pool, tried(), context);
-    // the limited member itself, once its cooldown is over
-    let resume = taken && taken.index === limited?.index ? limited.session : undefined;
+    let taken = await take(pool.pool, tried, context);
     if (!taken && limited) {
-      const { index, wait, session, long } = limited;
+      const { index, wait, long } = limited;
       if (wait) {
         const stalled = Date.now() - (pool.selector.stalledSince(pool.pool.routes[index]!) ?? Date.now());
         const budget = long || options.optional ? 0 : Math.min(BACKOFF_GIVE_UP_MS - stalled, PHASE_WAIT_MS - waited);
         if (budget <= 0) throw giveUp();
         const ms = Math.min(nextWait * (1 + Math.random() / 5), BACKOFF_MS.most, budget);
-        await options.audit?.record("lifecycle", "rate_limit_backoff", { member: index, wait_ms: Math.round(ms), waited_ms: Math.round(waited), resumes: session !== undefined }, context);
+        await options.audit?.record("lifecycle", "rate_limit_backoff", { member: index, wait_ms: Math.round(ms), waited_ms: Math.round(waited), resumes: sessions.has(index) }, context);
         await outsideDeadline(() => pause(ms, options.signal));
         waited += ms;
         nextWait = Math.min(nextWait * 2, BACKOFF_MS.most);
-        resume = session;
       }
-      const again = await take({ strategy: "failover", routes: [pool.pool.routes[index]!] }, new Set(), context);
+      const again = await take({ strategy: "failover", routes: [pool.pool.routes[index]!] }, () => new Set(), context);
       taken = again && { index, end: again.end };
     }
     if (!taken) throw outError ?? new Error(`phase ${options.phase}: every member of its ${pool.pool.strategy} pool is out after a rate limit or a failed start`);
     const { index, end } = taken;
+    const resume = sessions.get(index);
     if (options.attemptCounter) options.attemptCounter.count = attempt;
     const member = pool.pool.routes[index]!;
     const route: ModelRoute = routeOf(member);
@@ -1261,7 +1260,10 @@ export async function runPhase(options: RunPhaseOptions): Promise<unknown> {
         const now = Date.now();
         // a limit too long to wait for does not replace one on another member that may clear in time
         const long = limit === "long";
-        if (!long || !limited || limited.index === index) limited = { index, wait: true, session: terminal?.session, long };
+        if (!long || !limited || limited.index === index) limited = { index, wait: true, long };
+        // a resumed run that stopped before it named its session is still that session
+        const session = terminal?.session ?? resume;
+        if (session) sessions.set(index, session);
         // the time since the model's last step went to the limit, not to the phase's work
         waited += now - lastStep;
         pool.selector.stall(member, lastStep);
@@ -1276,8 +1278,11 @@ export async function runPhase(options: RunPhaseOptions): Promise<unknown> {
       // retry. After a block that is worth it: the filter is not deterministic, and about half of the sessions it
       // blocked in production passed on an identical second attempt (#233).
       const leave = reason === "filter_blocked" ? sameProvider : [index];
-      // Any other failure of the limited session itself ends it: a retry on its member starts anew, at once.
-      if (limited?.index === index && reason !== "rate_limited") limited = { ...limited, wait: false, session: undefined };
+      // Any other failure of a limited session itself ends it: a retry on its member starts anew, at once.
+      if (reason !== "rate_limited") {
+        sessions.delete(index);
+        if (limited?.index === index) limited = { ...limited, wait: false };
+      }
       // One that would not resume does not cost the phase its retry.
       if (resume && !started && !stopped && !limit) attempts++;
       // After a block, the phase's own retry is worth more than a limit it would not wait for.
