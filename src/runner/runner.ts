@@ -1292,7 +1292,10 @@ export async function runPhase(options: RunPhaseOptions): Promise<unknown> {
         // a session that would not resume is still the one the filter blocked: its member stays in
         reason = "filter_blocked";
         reported = resuming.error;
-      } else if (!started) reason = "start_failed";
+      } else if (!started && attempt === attempts && !resume) {
+        // a harness that ends at once fails like any other while the phase has its retry, which a refused resume leaves it
+        reason = "start_failed";
+      }
       await options.audit?.record("lifecycle", "attempt_failed", { error: reported, assistant_text: assistantText, ...(limit ? { rate_limited: true } : {}), ...(terminal?.filterBlocked ? { filter_blocked: true } : {}) }, context);
       if (reason === "filter_blocked" && terminal?.session && options.filterResume && !flagged) {
         flagged = { index, error: reported, resumed: false, kept: true };

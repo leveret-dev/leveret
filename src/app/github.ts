@@ -1,7 +1,7 @@
 import { App, Octokit } from "octokit";
 import type { InlineComment } from "./render.js";
 import { bare } from "./incremental.js";
-import { REVIEW_COMMAND_ACTION, REVIEW_RETRY_ACTION, reviewJobFor, type Job } from "./webhook.js";
+import { isManualReview, REVIEW_COMMAND_ACTION, REVIEW_RETRY_ACTION, reviewJobFor, type Job } from "./webhook.js";
 
 // Thin GitHub App client: everything interesting happens in render/webhook/runner;
 // this file only moves bytes to the API.
@@ -239,6 +239,9 @@ export async function fileAtCommit(access: GitHubAccess, repo: string, ref: stri
   }
 }
 
+/** An open PR is reviewed, and a merged one only when a person asks; one closed unmerged never is. */
+const reviewable = (pr: { state: string; merged: boolean }, asked: boolean): boolean => pr.state === "open" || (asked && pr.merged);
+
 /** Turn a `@<app> review` comment into a review of the PR's current head, or null.
  * It must mention this App, and its author must hold write, maintain or admin on
  * the repository (GitHub reports maintain as `write`). The review job reacts to
@@ -252,7 +255,7 @@ export async function reviewForCommand(
   const octokit = await access.octokit();
   const [owner, name] = job.repo.split("/") as [string, string];
   const { data: pr } = await octokit.rest.pulls.get({ owner, repo: name, pull_number: job.pr });
-  if (pr.state !== "open") return null;
+  if (!reviewable(pr, true)) return null;
   return { ...reviewJobFor(pr, REVIEW_COMMAND_ACTION, "issue_comment", job.deliveryId, job.installationId), commentId: job.commentId, requestedBy: job.author };
 }
 
@@ -267,7 +270,8 @@ export async function reviewForRetry(
   try {
     const client = await access.octokit();
     const { data: pr } = await client.rest.pulls.get({ owner, repo, pull_number: job.pr });
-    if (pr.state !== "open" || pr.number !== job.pr || pr.base.repo.full_name.toLowerCase() !== job.repo.toLowerCase()) return null;
+    const asked = !as || isManualReview(as.action);
+    if (!reviewable(pr, asked) || pr.number !== job.pr || pr.base.repo.full_name.toLowerCase() !== job.repo.toLowerCase()) return null;
     if (!as) return reviewJobFor(pr, REVIEW_RETRY_ACTION, "operator", undefined, job.installationId);
     const { action, event, deliveryId, commentId, requestedBy } = as;
     return { ...reviewJobFor(pr, action, event, deliveryId, job.installationId), ...(commentId ? { commentId } : {}), ...(requestedBy ? { requestedBy } : {}) };

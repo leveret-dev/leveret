@@ -225,7 +225,8 @@ App, `@leveret-<your-handle> review` for your own). The comment must be the ment
 and the word `review` alone. Leveret answers only users with write, maintain or admin
 access to the repository; comments from bots and anyone else, and comments on issues,
 are ignored. It reacts with 👀 to the comment and reviews the pull request's current
-head as a normal review job, with the usual incremental rules. The command works
+head as a normal review job, with the usual incremental rules. A merged pull request
+can be reviewed this way too; one closed without merging cannot. The command works
 whether `auto` is on or off, and it overrides `review.skipTitle`.
 
 `review.enabled: false` always wins: Leveret neither reviews nor posts anything, not
@@ -578,8 +579,9 @@ accounts:                        # where each secret lives, never the secret its
   on it, and the session moves on. A model without capacity is out alone, at every effort: the
   other models on its account stay in. `failover` returns to an earlier member once its time is
   up. A session the provider's cybersecurity filter blocks, and that is not resumed, also moves on, to a member on
-  another harness, but takes no member out. A member that fails to start (its account's secret missing, its container or harness
-  not starting) is out for 15 minutes too, but only that member (other models on its account
+  another harness, but takes no member out. A harness that ends before it does anything uses the phase's
+  retry, like any other failure; a session that will not resume starts over on the same member without using it. A member that fails to start (its account's secret missing, its container not starting,
+  or its harness ending that way with no retry left) is out for 15 minutes too, but only that member (other models on its account
   stay in), and for this review only. A phase goes back to a member a limit moved it off once that
   member's time is up, and never to one it moved off for another reason. With every member out, its
   first session tries the one limited longest ago; once it has moved off them all it waits for the
@@ -698,7 +700,7 @@ instance since that instance started. It shows the repository, PR, trigger, elap
 and containers. Cancel interrupts running commands and waits for their cleanup.
 Once publication starts, cancel is unavailable. Retry fetches the PR's current
 head and runs a full review. It requires
-working GitHub access for that PR. A closed PR or expired relay credential makes
+working GitHub access for that PR. A PR closed without merging or an expired relay credential makes
 retry unavailable.
 
 `GET /api/reviews/<review ID>` (operator token only) answers one review's details: its
@@ -801,7 +803,8 @@ Each container also carries the end of its output: the last 300 lines, at most 2
 
 - Claude Code, Codex and Grok write JSON events, and Antigravity writes ACP messages. The App turns
   them into a transcript: messages, reasoning, tool calls with short arguments, results in a line,
-  and, for Claude Code and Codex, subagent starts and ends with a count.
+  and, for Claude Code and Codex, subagent starts and ends with a count. Reasoning is what the
+  provider gives out: a summary from Claude, short headings from Codex.
 - Any other line, such as a harness's stderr, stays plain text. So does the log of a container
   that runs its own command, such as an engine or an egress proxy.
 
