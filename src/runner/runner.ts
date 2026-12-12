@@ -1280,7 +1280,9 @@ export async function runPhase(options: RunPhaseOptions): Promise<unknown> {
       if (limited?.index === index && reason !== "rate_limited") limited = { ...limited, wait: false, session: undefined };
       // One that would not resume does not cost the phase its retry.
       if (resume && !started && !stopped && !limit) attempts++;
-      const canReturn = limited !== undefined && limited.index !== index && reason === "start_failed";
+      // After a block, the phase's own retry is worth more than a limit it would not wait for.
+      const canReturn = limited !== undefined && !leave.includes(limited.index)
+        && (reason === "start_failed" || (reason === "filter_blocked" && !limited.long && !options.optional));
       if (!stopped && reason && (reason === "rate_limited" || canReturn || pool.selector.hasNext(pool.pool, new Set([...tried(), ...leave])))) {
         await failOver(reported, reason, leave);
         continue;

@@ -651,7 +651,7 @@ for (let i = 0; i < 200; i++) selector.take({ strategy: "round-robin", routes: [
 
   describe("when a rate limit stops a session and no other member is left", () => {
     type Step = "limited" | "worked, then limited" | "wrote, then limited" | "failed a tool call, then limited" | "worked for 20 minutes, then limited"
-      | "gives no event" | "gives no event, then reports a limit" | "reasons for 25 minutes, then submits" | "runs a tool for 20 minutes, then submits" | "submits" | "ends" | "does not start";
+      | "gives no event" | "gives no event, then reports a limit" | "reasons for 25 minutes, then submits" | "runs a tool for 20 minutes, then submits" | "submits" | "ends" | "does not start" | "blocked by the filter";
     /** A phase whose sessions take `steps` in turn, each `account:step`; its waits pass at once, in fake time. */
     const phase = async (steps: Step[], { resumes = true, routes, error = "Selected model is at capacity", selector = new PoolSelector(undefined, () => Date.now(), 1), at, ...overrides }: Partial<RunPhaseOptions> & {
       resumes?: boolean; routes?: RoutePool["routes"]; error?: string | ((turn: number) => string); selector?: PoolSelector; at?: number;
@@ -690,6 +690,7 @@ for (let i = 0; i < 200; i++) selector.take({ strategy: "round-robin", routes: [
               if (step.endsWith("submits")) return yield* inner.runTurn(prompt, signal);
               if (step === "ends") return yield { type: "message", text: "done" }, yield { type: "terminal", status: "completed", usage };
               if (step === "does not start") return yield { type: "terminal", status: "failed", error: "no such session", usage };
+              if (step === "blocked by the filter") return yield { type: "activity" }, yield { type: "terminal", status: "failed", error: "flagged", filterBlocked: true, usage };
               // reasoning is no progress
               yield { type: "activity" };
               if (step === "worked, then limited") yield { type: "tool", name: "Read", status: "completed" };
@@ -785,6 +786,17 @@ for (let i = 0; i < 200; i++) selector.take({ strategy: "round-robin", routes: [
       const back = await phase(["limited", "does not start", "submits"], { routes });
       expect(back.result).toEqual(done);
       expect(back.opened.map(({ model, resume }) => [model, resume])).toEqual([["opus", undefined], ["sonnet", undefined], ["opus", "s1"]]);
+    });
+
+    it("comes back to a limited member of another provider after the filter blocks a session, unless it would not wait for it", async () => {
+      const routes = [CLAUDE_ROUTE, { ...CLAUDE_ROUTE, harness: "codex" as const, model: "sol" }];
+      const models = async (error?: string) => {
+        const { result, opened } = await phase(["limited", "blocked by the filter", "submits"], { routes, ...(error ? { error } : {}) });
+        expect(result).toEqual(done);
+        return opened.map(({ model, resume }) => [model, resume]);
+      };
+      expect(await models()).toEqual([["opus", undefined], ["sol", undefined], ["opus", "s1"]]);
+      expect(await models("insufficient_quota")).toEqual([["opus", undefined], ["sol", undefined], ["sol", undefined]]);
     });
 
     it("takes out one model for a lack of capacity, and every model of the account for a limit on the account", async () => {
