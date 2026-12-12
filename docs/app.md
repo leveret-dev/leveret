@@ -562,8 +562,8 @@ accounts:                        # where each secret lives, never the secret its
   another harness, but takes no member out. A member that fails to start (its account's secret missing, its container or harness
   not starting) is out for 15 minutes too, but only that member (other models on its account
   stay in), and for this review only. A phase never goes back to a member
-  it moved off; with every other member out, it tries the one limited longest ago, and fails
-  once it has moved off them all. Every review on the host shares the limit times, round-robin
+  it moved off; with every other member out, it tries the one limited longest ago, and once it
+  has moved off them all it waits for the last one a limit stopped, or fails when none was. Every review on the host shares the limit times, round-robin
   turns and in-flight sessions through one file, `$LEVERET_DATA/pool-state.json`, updated under
   a lock, so a round-robin pool keeps rotating from one review to the next and survives a
   reload or restart for the members that remain. A review's in-flight sessions leave the file
@@ -575,6 +575,17 @@ accounts:                        # where each secret lives, never the secret its
   for a slot: the wait does not count against `runner.phaseMaxTime`, but it does count against
   `runner.timeout`, and the audit trace records it as one `account_slot_wait` event. Without a usable
   state file, the limit applies within each review.
+- **Rate limits.** A session that hits a usage or rate limit, or a model without capacity, moves
+  to another usable member of its pool. Without one, the phase gives back its slot and waits: 30
+  seconds at first, doubled each time up to 5 minutes, and 30 seconds again once the session has
+  called a tool. Claude Code and Codex then resume the same session, which keeps its work and the
+  provider's prompt cache; Grok Build and Antigravity start it again. The wait does not count
+  against `runner.phaseMaxTime`, and the phase has at least 5 minutes left after it; it does count
+  against `runner.timeout`. Each wait is one `rate_limit_backoff` event in the audit trace. A session
+  that makes no progress in 30 minutes of waiting gives up: in `lenses/v1` its part is reported as
+  not checked, as for a session the cybersecurity filter blocked, and the rest of the review is
+  posted; in `single` and `specialized/v1`, or when every lens gives up, the review fails. To resume,
+  the harness keeps its transcript in the run's private home, which is removed with the run.
 - **Accounts.** An account names a harness login variable and where its value lives: `env`, a
   variable of the server's environment, or `file`, a regular file only its owner can read
   (mode 0600). The value replaces every login variable the host sets for that harness. A
@@ -985,7 +996,7 @@ API keys pass through to the harness from the server's environment:
 `CLAUDE_CODE_OAUTH_TOKEN_2` and `CLAUDE_CODE_OAUTH_TOKEN_3` (each from `claude setup-token`):
 they make a `failover` pool for every phase on a single Claude route without an account:
 the harness gets only the first; when a phase hits a usage or rate limit, the review
-retries that phase on the next account, and later sessions skip the limited one until its
+moves that phase to the next account, and later sessions skip the limited one until its
 15 minutes are up, across reviews. `ANTHROPIC_API_KEY` disables the failover. The
 configuration file's routes and accounts express the same, for any harness.
 Without any of the harness's variables, the runner gives the harness a

@@ -37,7 +37,7 @@ const reportSchema = z.object({ id: text, ...findingFields }).strict().superRefi
 
 const verdictSchema = z.object({
   id: text,
-  /** `unchecked` is the host's: the provider's filter blocked a session that checks the finding. */
+  /** `unchecked` is the host's: the provider blocked a session that checks the finding. */
   grade: z.enum(["actionable", "priced-noise", "false-positive", "dropped", "unchecked"]),
   reason: text.optional(),
 }).strict().superRefine((verdict, ctx) => {

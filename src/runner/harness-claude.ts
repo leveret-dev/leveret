@@ -33,7 +33,8 @@ export function claudeArgs(o: HarnessOpenOptions): string[] {
     "--setting-sources", "user",
     "--strict-mcp-config",
     `--mcp-config=${JSON.stringify(mcp)}`,
-    "--no-session-persistence",
+    // The transcript a resume reads is in the per-run CLAUDE_CONFIG_DIR: in the run's private home, removed with it.
+    ...(o.resume ? [`--resume=${o.resume}`] : []),
     "--permission-mode", "bypassPermissions",
     `--disallowedTools=${disallowed.join(",")}`,
     // `--settings` applies whatever the setting sources; the user source has no settings.json of ours.
@@ -71,8 +72,20 @@ interface ApiUsage {
 
 interface ModelUsage { inputTokens: number; cacheReadInputTokens: number; cacheCreationInputTokens: number; outputTokens: number; thinkingTokens?: number; contextWindow?: number }
 
+/** What a resumed session used since `before`: Claude Code reports the whole session's `modelUsage`, earlier runs included. */
+function usedSince(before: Record<string, ModelUsage>, total: Record<string, ModelUsage>): Record<string, ModelUsage> {
+  const counts = ["inputTokens", "cacheReadInputTokens", "cacheCreationInputTokens", "outputTokens"] as const;
+  return Object.fromEntries(Object.entries(total).flatMap(([model, now]) => {
+    const was = before[model];
+    if (!was) return [[model, now]];
+    const left = { ...now, ...Object.fromEntries(counts.map((key) => [key, Math.max(0, now[key] - was[key])])) };
+    if (now.thinkingTokens !== undefined) left.thinkingTokens = Math.max(0, now.thinkingTokens - (was.thinkingTokens ?? 0));
+    return counts.some((key) => left[key] > 0) ? [[model, left]] : [];
+  }));
+}
+
 /** The stream-json `result` event, the last line of a `claude -p` run. */
-interface ResultMessage { type: "result"; subtype: string; is_error: boolean; api_error_status?: number | null; result?: string; errors?: string[]; usage?: ApiUsage; modelUsage?: Record<string, ModelUsage> }
+interface ResultMessage { type: "result"; session_id?: string; subtype: string; is_error: boolean; api_error_status?: number | null; result?: string; errors?: string[]; usage?: ApiUsage; modelUsage?: Record<string, ModelUsage> }
 
 function apiUsage(usage: ApiUsage): Counts {
   return {
@@ -142,10 +155,10 @@ function resultEvent(result: ResultMessage, aborted: boolean, seen: Seen, observ
   const resultError = result.subtype === "success"
     ? (result.is_error ? result.result || "error" : undefined)
     : [result.subtype, ...(result.errors ?? [])].filter(Boolean).join(": ");
-  const rateLimited = Boolean(rateLimitRejected) || result.api_error_status === 429 || isRateLimitError(resultError);
+  const rateLimited = Boolean(rateLimitRejected) || [429, 529].includes(result.api_error_status ?? 0) || isRateLimitError(resultError);
   if (rateLimited) {
     const error = [rateLimitRejected, resultError].filter(Boolean).join("\n") || "Claude API rate limit exceeded";
-    return { type: "terminal", status: "failed", error, rateLimited: true, usage };
+    return { type: "terminal", status: "failed", error, rateLimited: true, usage, ...(result.session_id ? { session: result.session_id } : {}) };
   }
   if (result.subtype === "success" && !result.is_error) return { type: "terminal", status: "completed", usage };
   if (aborted) return { type: "terminal", status: "interrupted", usage };
@@ -162,10 +175,12 @@ type StreamMessage =
 
 export class ClaudeHarness implements Harness {
   readonly id = "claude" as const;
+  /** The `modelUsage` each session last reported, for the run that resumes it. */
+  private readonly reported = new Map<string, Record<string, ModelUsage>>();
   constructor(private readonly command = "claude", private readonly killGraceMs = 5_000, private readonly launcher: ProcessLauncher = localLauncher) {}
 
   async open(options: HarnessOpenOptions): Promise<HarnessSession> {
-    const { command, killGraceMs, launcher } = this;
+    const { command, killGraceMs, launcher, reported } = this;
     const running = new Set<() => void>();
     return {
       async *runTurn(prompt: string, signal: AbortSignal): AsyncIterable<HarnessEvent> {
@@ -241,6 +256,11 @@ export class ClaudeHarness implements Harness {
               if (Number.isSafeInteger(tokens) && Number(tokens) >= 0 && seen.compactions.length < 100) seen.compactions.push(Number(tokens));
             } else if (message.type === "result") {
               result = message;
+              if (message.session_id && message.modelUsage) {
+                const before = options.resume === message.session_id ? reported.get(message.session_id) : undefined;
+                reported.set(message.session_id, message.modelUsage);
+                if (before) result = { ...message, modelUsage: usedSince(before, message.modelUsage) };
+              }
             }
           }
           drained = true;

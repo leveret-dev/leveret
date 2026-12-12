@@ -75,7 +75,7 @@ it("does not record a partial review as completed: the next one covers the whole
 const first = !existsSync(${JSON.stringify(log)});
 const previous = process.env.LEVERET_PREVIOUS ? JSON.parse(readFileSync(process.env.LEVERET_PREVIOUS, "utf8")).map((item) => item.state) : [];
 appendFileSync(${JSON.stringify(log)}, JSON.stringify({ scoped: "LEVERET_SCOPE" in process.env, previous }) + "\\n");
-console.log(JSON.stringify({ report: [], verdicts: [], coverage: { lenses: [], files: [] }, run_configuration: {}, ...(first ? { not_checked: { lenses: ["concurrency"], findings: 0, leads: 0, threads: 0 } } : {}) }));
+console.log(JSON.stringify({ report: [], verdicts: [], coverage: { lenses: [], files: [] }, run_configuration: {}, ...(first ? { not_checked: { lenses: ["concurrency"], findings: 0, leads: 0, threads: 0, by: "the AI provider's rate limit" } } : {}) }));
 `);
   const config = join(dir, "config.yml");
   const key = join(dir, "key.pem");

@@ -1,6 +1,6 @@
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import { isFilterError, type Harness, type HarnessEvent, type HarnessOpenOptions, type HarnessSession, type Usage } from "../src/runner/harness.js";
+import { isFilterError, isRateLimitError, type Harness, type HarnessEvent, type HarnessOpenOptions, type HarnessSession, type Usage } from "../src/runner/harness.js";
 import { MCP_SOCKET_URL, unixSocketFetch } from "../src/runner/mcp-socket.js";
 
 export interface ToolReply { isError: boolean; text: string }
@@ -71,7 +71,7 @@ export class ScriptedHarness implements Harness {
         }
         yield* events;
         const status = signal.aborted ? "interrupted" : error ? "failed" : "completed";
-        yield { type: "terminal", status, usage, ...(error ? { error } : {}), ...(isFilterError(error) ? { filterBlocked: true } : {}) };
+        yield { type: "terminal", status, usage, ...(error ? { error } : {}), ...(isFilterError(error) ? { filterBlocked: true } : {}), ...(isRateLimitError(error) ? { rateLimited: true } : {}) };
       },
       async close() {},
     };

@@ -52,7 +52,7 @@ describe("CodexHarness", () => {
     expect(events.at(-1)).toMatchObject({ type: "terminal", status: "completed" });
     const rec = fake.record();
     expect(rec.argv).toEqual([
-      "exec", "--json", "--ephemeral", "--skip-git-repo-check", "--ignore-rules",
+      "exec", "--json", "--skip-git-repo-check", "--ignore-rules",
       "-C", dir,
       "-m", "gpt-6-luna",
       "-c", 'model_reasoning_effort="low"',
@@ -70,6 +70,15 @@ describe("CodexHarness", () => {
     expect(rec.cwd).toBe(dir);
     expect(rec.env).toEqual({ PATH: "/usr/bin:/bin", CODEX_API_KEY: "k", LEVERET_MCP_SOCKET: "/run/leveret/mcp.sock", LEVERET_MCP_TOKEN: "t", HOME: "/home/leveret", CODEX_HOME: "/home/leveret/.codex" });
     expect(rec.argv.join(" ")).not.toContain('"t"');
+  });
+
+  it("names the thread a rate limit stopped, and resumes it with the same arguments before the prompt", async () => {
+    const limited = fakeCodex(`out({ type: "thread.started", thread_id: "th-1" }); out({ type: "turn.failed", error: { message: "Selected model is at capacity. Please try a different model." } });`);
+    const events = await collect((await new CodexHarness(limited.command).open(open)).runTurn("x", new AbortController().signal));
+    expect(events.at(-1)).toMatchObject({ status: "failed", rateLimited: true, session: "th-1" });
+    const { codexArgs } = await import("../src/runner/harness-codex.js");
+    const args = codexArgs(open);
+    expect(codexArgs({ ...open, resume: "th-1" })).toEqual([...args.slice(0, -1), "resume", "th-1", "-"]);
   });
 
   it("passes no -m without a model, so Codex uses its own default", async () => {

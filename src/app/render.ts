@@ -26,7 +26,7 @@ export interface ReportItem {
   /** Set by the lenses/v1 gate (#200): only a defect the change introduced is posted inline; the rest go to the summary. */
   introduced?: GateRow["introduced"];
   kind?: GateRow["kind"];
-  /** The provider's filter blocked a session that checks it: listed in the summary, never inline. */
+  /** The provider blocked a session that checks it: listed in the summary, never inline. */
   unchecked?: boolean;
   suggested_fix?: string;
   /** A committable fix (#206): the comment covers its lines and offers it as a suggestion block. */
@@ -43,8 +43,8 @@ export interface VerifyOutput {
     lenses: { lens: string; outcome: string }[];
     files: { file: string; verdict: string; note?: string }[];
   };
-  /** What the provider's cybersecurity filter kept from being checked; unset when it blocked nothing that matters. */
-  not_checked?: { lenses: string[]; findings: number; leads: number; threads: number };
+  /** What the provider kept from being checked, and `by` what of it (its cybersecurity filter, its rate limit); unset when it blocked nothing that matters. */
+  not_checked?: { lenses: string[]; findings: number; leads: number; threads: number; by: string };
   run_configuration?: {
     capabilities?: {
       lsp?: boolean;
@@ -127,14 +127,14 @@ function scopeLine(scope: ReviewScope): string {
   return `Reviewed ${range} (full review · ${plural(scope.files.length, "file")}).`;
 }
 
-function notCheckedLine({ lenses, findings, leads, threads }: NonNullable<VerifyOutput["not_checked"]>): string {
+function notCheckedLine({ lenses, findings, leads, threads, by }: NonNullable<VerifyOutput["not_checked"]>): string {
   const parts = [
     ...(lenses.length ? [`${lenses.length} ${lenses.length === 1 ? "lens" : "lenses"} (${lenses.map((lens) => `\`${lens}\``).join(", ")})`] : []),
     ...(findings ? [plural(findings, "finding")] : []),
     ...(leads ? [plural(leads, "static-analysis report")] : []),
     ...(threads ? [plural(threads, "previous finding")] : []),
   ];
-  return `⚠️ **Not checked:** ${parts.join(", ")}. Blocked by the AI provider's cybersecurity filter.`;
+  return `⚠️ **Not checked:** ${parts.join(", ")}. Blocked by ${by}.`;
 }
 
 /** The review's summary comment: actionable findings in sight, everything else in collapsed blocks. */

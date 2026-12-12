@@ -69,18 +69,30 @@ export function graceKill(child: ChildProcessWithoutNullStreams, graceMs: number
 export type HarnessEvent =
   | { type: "tool"; name: string; status: "started" | "completed" | "failed" }
   | { type: "message"; text: string }
-  | { type: "terminal"; status: "completed" | "interrupted" | "failed"; error?: string; rateLimited?: boolean; filterBlocked?: boolean; usage: Usage };
+  | { type: "terminal"; status: "completed" | "interrupted" | "failed"; error?: string; rateLimited?: boolean; filterBlocked?: boolean; usage: Usage;
+      /** The session the turn ran in, for `HarnessOpenOptions.resume`; absent when the harness cannot resume one. */
+      session?: string };
 
-const RATE_LIMIT_RE = /(?:\b(?:rate[-_ ]?limit(?:ed|ing|[_ ]?(?:exceeded|error|hit|reached|rejected))|too[-_ ]?many[-_ ]?requests|quota[-_ ]?exceeded|insufficient[-_ ]?quota|exceeded (?:your |the )?(?:current )?quota|resource[-_ ]?exhausted|usage limit|hit your (?:usage )?limit|http(?:\/\d(?:\.\d)?)?\s*429|status(?:\s*code)?\s*[:=]?\s*429|error\s*[:=]?\s*429)\b|"(?:status|statusCode|code)"\s*:\s*429\b)/i;
+const RATE_LIMIT_RE = /(?:\b(?:rate[-_ ]?limit(?:ed|ing|[_ ]?(?:exceeded|error|hit|reached|rejected))|too[-_ ]?many[-_ ]?requests|quota[-_ ]?exceeded|insufficient[-_ ]?quota|exceeded (?:your |the )?(?:current )?quota|resource[-_ ]?exhausted|usage limit|hit your (?:usage )?limit|at capacity|overloaded_error|http(?:\/\d(?:\.\d)?)?\s*429|status(?:\s*code)?\s*[:=]?\s*429|error\s*[:=]?\s*429)\b|"(?:status|statusCode|code)"\s*:\s*429\b)/i;
 
-/** Whether a harness error message indicates an API rate limit or quota exhaustion. */
+/** Whether a harness error message indicates an API rate limit, quota exhaustion or a model without capacity. */
 export const isRateLimitError = (error?: string): boolean => Boolean(error && RATE_LIMIT_RE.test(error));
 
 /** Whether a harness error message says OpenAI's cybersecurity filter refused the session. */
 export const isFilterError = (error?: string): boolean => Boolean(error && /\bflagged for possible cybersecurity risk\b/i.test(error));
 
-/** A phase whose last attempt its provider's cybersecurity filter blocked, with no route left to finish it on. */
-export class FilterBlockedError extends Error {}
+/** A phase the AI provider kept from finishing, with no route left to finish it on; `by` names what blocked it, as the review says it. */
+export class BlockedError extends Error {
+  constructor(message: string, readonly by: string) { super(message); }
+}
+/** A phase whose last attempt its provider's cybersecurity filter blocked. */
+export class FilterBlockedError extends BlockedError {
+  constructor(message: string) { super(message, "the AI provider's cybersecurity filter"); }
+}
+/** A phase whose provider's rate limit outlasted the backoff (#240). */
+export class RateLimitedError extends BlockedError {
+  constructor(message: string) { super(message, "the AI provider's rate limit"); }
+}
 
 export interface HarnessOpenOptions {
   /** The harness working directory. */
@@ -96,6 +108,11 @@ export interface HarnessOpenOptions {
   env: Record<string, string>;
   /** `off` turns the harness's own web tools off (default `on`); the container's egress proxy blocks the rest. */
   web?: "on" | "off";
+  /**
+   * A session an earlier turn ended (`terminal.session`) to continue, from the transcript the harness keeps in `home`.
+   * Every other option must be that turn's, so that the provider still finds its prompt in the cache.
+   */
+  resume?: string;
   /**
    * When the model ends its turn while `flag` (a path the harness sees) does not exist, the harness continues
    * once with `prompt`: Claude Code and Codex in the same turn (a Stop hook), Grok by resuming the turn's session.

@@ -63,7 +63,6 @@ describe("ClaudeHarness", () => {
       "--strict-mcp-config",
       // The server inherits its variables (the bearer token) from the claude process, never from argv, which `ps` shows.
       `--mcp-config=${JSON.stringify({ mcpServers: { leveret: { type: "stdio", command: "/usr/bin/node", args: ["/opt/leveret/mcp-stdio.js"] } } })}`,
-      "--no-session-persistence",
       "--permission-mode", "bypassPermissions",
       // The login directory and /proc (the processes' environments) are denied by path: `//` marks an absolute path.
       "--disallowedTools=Read(//home/leveret/.claude/**),Read(//proc/**),Read(//dev/fd/**)",
@@ -108,6 +107,18 @@ describe("ClaudeHarness", () => {
     expect(hook(true)).toBe("");
     writeFileSync(flag, "");
     expect(hook(false)).toBe("");
+  });
+
+  it("resumes the session a rate limit stopped, and counts only what the resumed run used: Claude Code reports the session's total", async () => {
+    const count = (inputTokens: number, outputTokens: number) => ({ inputTokens, outputTokens, cacheReadInputTokens: 10 * inputTokens, cacheCreationInputTokens: 0 });
+    const result = (modelUsage: unknown, more: object = {}) => emit({ ...success, session_id: "s-1", modelUsage, ...more });
+    const limited = fakeClaude(`if (process.argv.some((arg) => arg === "--resume=s-1")) { ${result({ opus: count(180, 18), haiku: count(5, 1) })} } else { ${result({ opus: count(30, 3), haiku: count(5, 1) }, { is_error: true, api_error_status: 529, result: "Overloaded" })} }`);
+    const harness = new ClaudeHarness(limited.command);
+    const [first] = await collect((await harness.open(open)).runTurn("x", new AbortController().signal));
+    expect(first).toMatchObject({ status: "failed", rateLimited: true, session: "s-1", usage: { input: 35, cachedInput: 350, output: 4 } });
+    const [second] = await collect((await harness.open({ ...open, resume: "s-1" })).runTurn("go on", new AbortController().signal));
+    expect(second).toMatchObject({ status: "completed", usage: { input: 150, cachedInput: 1500, output: 15 } });
+    expect((second as { usage: { models: Array<{ model: string }> } }).usage.models.map(({ model }) => model)).toEqual(["opus"]);
   });
 
   it("leaves effort unset when none is given", () => {

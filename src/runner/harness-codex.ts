@@ -27,7 +27,7 @@ export function codexArgs(o: HarnessOpenOptions): string[] {
   ];
   const telemetry = harnessTelemetry("codex", o.env);
   return [
-    "exec", "--json", "--ephemeral", "--skip-git-repo-check", "--ignore-rules",
+    "exec", "--json", "--skip-git-repo-check", "--ignore-rules",
     "-C", o.cwd,
     ...(o.model ? ["-m", o.model] : []),
     ...(o.effort ? ["-c", `model_reasoning_effort=${toml(o.effort === "off" ? "none" : o.effort)}`] : []),
@@ -51,6 +51,8 @@ export function codexArgs(o: HarnessOpenOptions): string[] {
     "-c", `mcp_servers.leveret={ ${mcp.join(", ")} }`,
     // Unset leaves analytics to Codex's own default.
     ...(telemetry === undefined ? [] : ["-c", `analytics.enabled=${telemetry}`]),
+    // The transcript a resume reads is in `$CODEX_HOME/sessions`: in the run's private home, removed with it.
+    ...(o.resume ? ["resume", o.resume] : []),
     "-",
   ];
 }
@@ -143,7 +145,7 @@ export function codexUsage(u: CodexUsage): Usage {
 const TOOL_ITEMS = new Set(["mcp_tool_call", "command_execution", "web_search", "file_change", "collab_tool_call"]);
 
 interface Item { id: string; type: string; text?: string; server?: string; tool?: string; status?: string; error?: unknown }
-interface CodexEvent { type: string; item?: Item; usage?: CodexUsage; error?: { message?: string }; message?: string }
+interface CodexEvent { type: string; thread_id?: string; item?: Item; usage?: CodexUsage; error?: { message?: string }; message?: string }
 
 const toolName = (item: Item) => item.type === "mcp_tool_call" ? `${item.server}.${item.tool}` : item.type;
 
@@ -176,6 +178,7 @@ export class CodexHarness implements Harness {
         child.stdin.end(prompt);
 
         let usage: Usage | undefined;
+        let thread: string | undefined;
         const errors: string[] = [];
         const started = new Set<string>();
         let drained = false;
@@ -185,6 +188,7 @@ export class CodexHarness implements Harness {
             let event: CodexEvent;
             try { event = JSON.parse(line) as CodexEvent; } catch { continue; }
             const item = event.item;
+            if (event.type === "thread.started") thread = event.thread_id;
             if (event.type === "turn.completed" && event.usage) {
               // Thread totals, not deltas: the last report covers the whole `codex exec` run.
               usage = codexUsage(event.usage);
@@ -231,7 +235,7 @@ export class CodexHarness implements Harness {
           return;
         }
         const error = [...(errors.length ? errors : ["Codex ended without turn.completed"]), stderr.trim()].filter(Boolean).join("\n");
-        yield { type: "terminal", status: "failed", error, ...(rateLimited ? { rateLimited: true } : {}), ...(filterBlocked ? { filterBlocked } : {}), usage: turnUsage };
+        yield { type: "terminal", status: "failed", error, ...(rateLimited ? { rateLimited: true } : {}), ...(filterBlocked ? { filterBlocked } : {}), usage: turnUsage, ...(thread ? { session: thread } : {}) };
       },
       async close() {
         for (const kill of running) kill();
