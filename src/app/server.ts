@@ -485,8 +485,8 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
           if (prior.length > 0) {
             await writeFile(join(runnerWork, "prior.json"), JSON.stringify(prior, null, 1));
           }
-          // a review of what changed since the last one hands the lenses every earlier finding with its state (#104 section 2)
-          const found = scope.mode === "incremental" ? parsePreviousFindings(threads, botLogin) : [];
+          // the lenses get every earlier finding with its state (#104 section 2), whatever this review's scope
+          const found = parsePreviousFindings(threads, botLogin);
           if (found.length > 0) await writeFile(join(runnerWork, "previous.json"), JSON.stringify(found, null, 1));
           previous = found;
         } catch (err) {
@@ -662,7 +662,8 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
       }
       cacheConfiguration.artifacts = cache.decisions;
       cache.stage(resultKey, verify);
-      cacheCompletion = {
+      // a partial review is not the last completed one: the next review covers again all that changed since that one
+      cacheCompletion = verify.not_checked ? undefined : {
         base,
         head: job.headSha,
         range: boundary.range ?? `${base}..${job.headSha}`,

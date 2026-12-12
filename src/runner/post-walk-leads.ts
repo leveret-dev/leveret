@@ -105,7 +105,7 @@ interface BuildOptions {
 }
 
 interface VerifyResult {
-  verdicts: Array<{ id: string; grade: "actionable" | "priced-noise" | "false-positive" | "dropped"; reason?: string }>;
+  verdicts: Array<{ id: string; grade: "actionable" | "priced-noise" | "false-positive" | "dropped" | "unchecked"; reason?: string }>;
   report: Array<{ id: string }>;
 }
 

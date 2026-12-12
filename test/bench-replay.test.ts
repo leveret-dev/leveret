@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -124,6 +124,23 @@ describe("frozen full replay", () => {
     expect(runner).toHaveBeenCalledTimes(1);
   });
 
+
+  it("counts a run the provider's filter left partly unchecked as invalid, and commits no completed review", async () => {
+    const fixture = repository();
+    const cacheRoot = join(fixture.root, "cache");
+    const run = (runner: ReplayRunner) => runTrial(plan(fixture.base, fixture.head), [row([{ kind: "contains", path: "target.txt", text: "defect-present" }])], {
+      repo: fixture.repo, traceRoot: join(fixture.root, "traces"), cacheRoot, runner, scanFn: (async () => scanResult) as never,
+    });
+    const completed = () => readdirSync(cacheRoot, { recursive: true }).filter((path) => String(path).endsWith("last-completed.json"));
+    const partial = await run(async (context) => {
+      const done = await completeRunner(context);
+      return { ...done, stdout: JSON.stringify({ ...JSON.parse(done.stdout), not_checked: { lenses: ["security"], findings: 0, leads: 0, threads: 0 } }) };
+    });
+    expect(partial).toMatchObject({ status: "invalid", phase: "runner", reason: { code: "incomplete-result" } });
+    expect(completed()).toEqual([]);
+    expect((await run(completeRunner)).status).toBe("complete");
+    expect(completed()).toHaveLength(1);
+  });
 
   it("requires trusted memory path and SHA-256 together", async () => {
     const fixture = repository();

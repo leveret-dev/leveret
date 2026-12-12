@@ -342,7 +342,21 @@ The pieces, top to bottom:
   base already had it, citing the diff hunk or the base line, and whether it is a
   defect, a test gap or a documentation finding. Each cause is published once,
   with every location and lens, ranked by impact and then reach. The coverage line of
-  each stage counts the causes it withheld.
+  each stage counts the causes it withheld. A session OpenAI's cybersecurity filter blocks
+  ("This content was flagged for possible cybersecurity risk") moves to a pool member on
+  another provider when one is available; otherwise it is retried once on the same provider,
+  since the filter is not deterministic. When that other member then fails to start or hits a
+  limit, the phase fails with that error: it does not return to the provider it left. A session
+  whose last attempt was blocked does not end the review: a blocked
+  lens is `not run` in the coverage line, and no file it was to read counts as clean; the
+  causes of a blocked probe or gate session go to the summary as "Findings not checked",
+  never inline; a blocked verifier leaves the prior findings open and lists each post-walk
+  lead as not checked. The summary then opens with what was not checked, and the review does
+  not count as completed: the next one covers again everything since the last complete review,
+  can run on the same head, and gets the findings already posted with their state, so a rejected
+  one is not posted again. Blocked selection, scout, merge and suggestion sessions are
+  handled like any other failure of theirs. The review fails, with the filter named in its private trace, when
+  every lens is blocked, or any session of `single` or `specialized/v1`.
   Without a `merge` or `probe` pool, that step runs on the verifier's pool. The
   grouping reads text only, so a cheaper model serves it; the probe and the
   gate judge the code, and need a strong one. The verifier then runs only
@@ -379,7 +393,7 @@ The pieces, top to bottom:
   finding appears in one place only. Later pushes still read comments in the earlier
   wording: a trailing `Lenses: a, b.` sentence and a `🐇 Verified at` reply.
 - **Later pushes.** A pull request Leveret has not reviewed yet gets its whole change
-  reviewed. Once a review completes, the review cache keeps the pull request's own
+  reviewed. Once a review completes with nothing left unchecked, the review cache keeps the pull request's own
   change at that head, per file. A later push is reviewed only on the files whose own
   change differs from it, compared without line numbers so that a rebase that leaves
   the change alone is not a change; the agents get those files and the interdiff, and
@@ -542,7 +556,8 @@ accounts:                        # where each secret lives, never the secret its
   and effort) with the fewest sessions in flight on the host. A usage or rate limit takes that member's account (its harness and
   account, or the host's login for its harness) out for 15 minutes, for every member and phase
   on it, and the session moves on; `failover` returns to an earlier member once its time is
-  up. A member that fails to start (its account's secret missing, its container or harness
+  up. A session the provider's cybersecurity filter blocks also moves on, to a member on
+  another harness, but takes no member out. A member that fails to start (its account's secret missing, its container or harness
   not starting) is out for 15 minutes too, but only that member (other models on its account
   stay in), and for this review only. A phase never goes back to a member
   it moved off; with every other member out, it tries the one limited longest ago, and fails
