@@ -78,6 +78,8 @@ const configSchema = z.object({
       scheduler: z.string().min(1).optional(),
       concurrency: z.number().int().positive().optional(),
     }).strict().optional(),
+    /** The most model sessions in flight on one account, across every review on the host. */
+    accountConcurrency: z.number().int().positive().optional(),
     web: onOff.optional(),
     webAgents: z.partialRecord(agent, onOff).optional(),
     /**
@@ -157,6 +159,7 @@ function overlay(config: ServerConfig): Record<string, string | undefined> {
     LEVERET_DISCOVERY_MODE: review?.discovery?.mode,
     LEVERET_DISCOVERY_SCHEDULER: review?.discovery?.scheduler,
     LEVERET_DISCOVERY_CONCURRENCY: review?.discovery?.concurrency?.toString(),
+    LEVERET_ACCOUNT_CONCURRENCY: review?.accountConcurrency?.toString(),
     LEVERET_WEB: review?.web,
     LEVERET_WEB_AGENTS: review?.webAgents ? Object.entries(review.webAgents).map(([agent, web]) => `${agent}=${web}`).join(",") : undefined,
     LEVERET_CACHE: flag(review?.cache),

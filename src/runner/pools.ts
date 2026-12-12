@@ -11,6 +11,16 @@ import { ROUTED_PHASES, type Account, type LoadedRouting, type PoolMember, type 
  */
 export const LIMIT_COOLDOWN_MS = 15 * 60_000;
 
+/** How many sessions may be in flight on one account across the host, unless `LEVERET_ACCOUNT_CONCURRENCY` says otherwise (#239). */
+const DEFAULT_ACCOUNT_CONCURRENCY = 8;
+
+export function accountConcurrency(value: string | undefined): number {
+  if (value === undefined) return DEFAULT_ACCOUNT_CONCURRENCY;
+  const limit = Number(value);
+  if (!Number.isSafeInteger(limit) || limit < 1) throw new Error(`LEVERET_ACCOUNT_CONCURRENCY must be an integer of at least 1, not ${value}`);
+  return limit;
+}
+
 /**
  * What a limit takes out, across sessions, phases and reviews: a member's credential (its harness and account, or the
  * host's login for that harness), since providers limit accounts. Every member on that credential goes out with it.
@@ -112,8 +122,8 @@ function readPoolData(file: string, now: number): PoolData {
   // a limit from the future (a clock stepped back) is dropped rather than kept out for longer than the cooldown
   const limited = record(data.limited, (at): at is number => typeof at === "number" && at <= now && now - at < LIMIT_COOLDOWN_MS);
   const turns = record(data.turns, (turn): turn is number => Number.isSafeInteger(turn) && (turn as number) >= 0);
-  // shortcut: a gone runner's pid that another process reuses keeps its sessions counted until that process exits too;
-  // record each runner's start time with its pid if that skews load-balance in practice.
+  // shortcut: a gone runner's pid that another process reuses keeps its sessions counted, and their slots of the account
+  // limit taken, until that process exits too; record each runner's start time with its pid if that happens in practice.
   // in-flight keys are member ids (four fields); an older file's credential keys are dropped
   const inFlight = Object.fromEntries(Object.entries(record(data.inFlight, Array.isArray))
     .filter(([key]) => { try { return (JSON.parse(key) as unknown[]).length === 4; } catch { return false; } })
@@ -138,8 +148,11 @@ export class PoolSelector {
   private readonly memory: PoolData = { limited: {}, turns: {}, inFlight: {} };
   private readonly failed = new Map<string, number>();
   private warned = false;
+  /** The members this selector has sessions in flight on, one entry a session: what its own state starts from when the file fails. */
+  private readonly held: string[] = [];
 
-  constructor(private readonly file?: string, private readonly now = Date.now) {}
+  /** `limitPerAccount`: how many sessions may be in flight on one account (`memberKey`), over all its models and efforts. */
+  constructor(private readonly file?: string, private readonly now = Date.now, private readonly limitPerAccount = DEFAULT_ACCOUNT_CONCURRENCY) {}
 
   /**
    * Applies `change` to the state, read and written back under the file's lock. Best effort: the state only steers
@@ -161,6 +174,7 @@ export class PoolSelector {
     } catch (error) {
       if (!this.warned) process.stderr.write(`leveret: pool state ${file} is unusable, so this review keeps its own: ${(error as Error).message}\n`);
       this.warned = true;
+      for (const key of this.held) (this.memory.inFlight[key] ??= []).push(process.pid);
       return change(this.memory);
     }
   }
@@ -169,18 +183,31 @@ export class PoolSelector {
     return Math.max(data.limited[memberKey(member)] ?? -Infinity, this.failed.get(memberId(member)) ?? -Infinity);
   }
 
+  /** Whether `member`'s account has no room for another session, whichever of its models and efforts the others run. */
+  private full(data: PoolData, member: PoolMember): boolean {
+    const account = memberKey(member);
+    const sessions = Object.entries(data.inFlight)
+      .filter(([id]) => JSON.stringify((JSON.parse(id) as unknown[]).slice(0, 2)) === account)
+      .reduce((sum, [, pids]) => sum + pids.length, 0);
+    return sessions >= this.limitPerAccount;
+  }
+
   /**
    * The index of the member the next session runs on, never one in `tried` (those this phase already moved off).
+   * A member whose account is full is passed over; `full` when that leaves none of the members the phase could use.
    * When every member is out, a phase that has tried none yet gets the one limited longest ago rather than none (a
    * limit may have cleared early); one that has tried a member gets none, rather than a turn on each limited one.
    */
-  private choose(data: PoolData, pool: RoutePool, tried: ReadonlySet<number>): number | undefined {
+  private choose(data: PoolData, pool: RoutePool, tried: ReadonlySet<number>): number | "full" | undefined {
     const { routes } = pool;
     const left = routes.map((member, index) => ({ member, index })).filter(({ index }) => !tried.has(index));
     if (left.length === 0) return undefined;
     const at = ({ member }: { member: PoolMember }) => this.limitedAt(data, member);
-    const open = left.filter((item) => this.now() - at(item) >= LIMIT_COOLDOWN_MS);
-    if (open.length === 0) return tried.size > 0 ? undefined : left.reduce((oldest, item) => at(item) < at(oldest) ? item : oldest).index;
+    const usable = left.filter((item) => this.now() - at(item) >= LIMIT_COOLDOWN_MS);
+    if (usable.length === 0 && tried.size > 0) return undefined;
+    const open = (usable.length > 0 ? usable : left).filter(({ member }) => !this.full(data, member));
+    if (open.length === 0) return "full";
+    if (usable.length === 0) return open.reduce((oldest, item) => at(item) < at(oldest) ? item : oldest).index;
     if (pool.strategy === "failover") return open[0]!.index;
     if (pool.strategy === "load-balance") {
       const load = ({ member }: { member: PoolMember }) => data.inFlight[memberId(member)]?.length ?? 0;
@@ -202,17 +229,18 @@ export class PoolSelector {
 
   /**
    * Picks the member the next session runs on and counts the session in flight on it, in one step, until `end` is
-   * called. Undefined once every member is in `tried`.
+   * called. Undefined once every member is in `tried`; `full` while each one it could use is at its account's limit.
    */
-  take(pool: RoutePool, tried: ReadonlySet<number> = new Set()): { index: number; end: () => void } | undefined {
+  take(pool: RoutePool, tried: ReadonlySet<number> = new Set()): { index: number; end: () => void } | "full" | undefined {
     const index = this.update((data) => {
       const chosen = this.choose(data, pool, tried);
-      if (chosen !== undefined) (data.inFlight[memberId(pool.routes[chosen]!)] ??= []).push(process.pid);
+      if (typeof chosen === "number") (data.inFlight[memberId(pool.routes[chosen]!)] ??= []).push(process.pid);
       return chosen;
     });
-    if (index === undefined) return undefined;
+    if (typeof index !== "number") return index;
     if (this.file) holding.add(this.file);
     const key = memberId(pool.routes[index]!);
+    this.held.push(key);
     let ended = false;
     const end = () => {
       if (ended) return;
@@ -223,6 +251,7 @@ export class PoolSelector {
         if (at >= 0) pids.splice(at, 1);
         if (pids.length === 0) delete data.inFlight[key];
       });
+      this.held.splice(this.held.indexOf(key), 1);
     };
     return { index, end };
   }

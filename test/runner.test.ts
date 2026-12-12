@@ -87,6 +87,8 @@ describe("runner configuration and tools", () => {
       limits: { memory: "4g" },
     });
     expect(runtimeConfig({}, { LEVERET_CONTAINER_MEMORY: "2g", LEVERET_CONTAINER_CPUS: "1" }).limits).toEqual({ memory: "2g", cpus: "1" });
+    expect([runtimeConfig({}, {}).accountConcurrency, runtimeConfig({}, { LEVERET_ACCOUNT_CONCURRENCY: "3" }).accountConcurrency]).toEqual([8, 3]);
+    for (const value of ["0", "1.5", "", "many"]) expect(() => runtimeConfig({}, { LEVERET_ACCOUNT_CONCURRENCY: value })).toThrow(/LEVERET_ACCOUNT_CONCURRENCY/);
     expect(() => runtimeConfig({}, { LEVERET_CONTAINER_MEMORY: "0" })).toThrow(/LEVERET_CONTAINER_MEMORY/);
     // A bad telemetry setting for any harness refuses before a run directory or container exists.
     expect(() => runtimeConfig({}, { LEVERET_GROK_TELEMETRY: "maybe" })).toThrow(/LEVERET_GROK_TELEMETRY must be/);

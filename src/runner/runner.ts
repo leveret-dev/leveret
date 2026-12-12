@@ -127,7 +127,7 @@ import {
 import { selectionFacts, selectionFactsText, selectionLabelsText, type SelectionFacts } from "./selection-facts.js";
 import { checkSuggestion, parseSuggest, suggestSchema, suggestText, type Suggestion, type SuggestRow } from "./suggest.js";
 import { postsInline } from "../app/render.js";
-import { accountVariables, PoolSelector, reviewPools, withoutLogins } from "./pools.js";
+import { accountConcurrency, accountVariables, PoolSelector, reviewPools, withoutLogins } from "./pools.js";
 import { narrowWeb, operatorWeb, type Web, type WebPolicy } from "./web.js";
 import {
   SPECIALIZED_DISCOVERY,
@@ -183,6 +183,8 @@ export interface RuntimeConfig {
   deadlineMs: number;
   discoveryMode: DiscoveryMode;
   discoveryScheduler: DiscoveryScheduler;
+  /** The most sessions in flight on one account, across every review on the host. */
+  accountConcurrency: number;
   containerRuntime?: string;
   docs: Record<string, string>;
   /** The operator's web policy, before the trusted `.leveret.yml` narrows it. */
@@ -252,6 +254,7 @@ export function runtimeConfig(params: RunnerParams, env: Record<string, string |
     discoveryMode: mode,
     // lenses run side by side unless the host says otherwise: 9 at a time runs the 17 lenses in at most two rounds
     discoveryScheduler: discoveryScheduler(params.discoveryScheduler ?? env.LEVERET_DISCOVERY_SCHEDULER, params.discoveryConcurrency ?? env.LEVERET_DISCOVERY_CONCURRENCY ?? (mode === LENS_DISCOVERY.id ? "9" : undefined), mode === LENS_DISCOVERY.id ? "bounded-concurrent/v1" : "serial/v1"),
+    accountConcurrency: accountConcurrency(env.LEVERET_ACCOUNT_CONCURRENCY),
     ...(containerRuntime ? { containerRuntime } : {}),
     docs: parseDocs(params.docs ?? [], cwd),
     web: operatorWeb(params, env),
@@ -917,8 +920,27 @@ let socketCount = 0;
 /** Why a phase moves off a pool member. */
 type PoolExit = "rate_limited" | "start_failed" | "filter_blocked";
 
+/** How often a phase looks for room on a full account, plus up to as much again at random, so waiters do not move in step. */
+const SLOT_POLL_MS = 1_000;
+
+/** Waits `ms`, or throws the signal's reason as soon as it aborts. */
+function pause(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const stop = () => {
+      clearTimeout(timer);
+      reject(signal!.reason);
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", stop);
+      resolve();
+    }, ms);
+    if (signal?.aborted) stop();
+    else signal?.addEventListener("abort", stop, { once: true });
+  });
+}
+
 export async function runPhase(options: RunPhaseOptions): Promise<unknown> {
-  const phaseDeadline = Date.now() + options.deadlineMs;
+  let phaseDeadline = Date.now() + options.deadlineMs;
   const { pool } = options;
   const toolNames = phaseToolIdentityWithSubmission(options.tools, options.submission).names;
   let attempts = 2;
@@ -932,7 +954,21 @@ export async function runPhase(options: RunPhaseOptions): Promise<unknown> {
     if (options.signal?.aborted) throw options.signal.reason ?? new Error("phase was aborted");
     if (phaseDeadline <= Date.now()) throw new PhaseDeadlineError(options.deadlineMs);
     // The pool's strategy picks each attempt's member among those no limit or failed start took out.
-    const taken = pool.selector.take(pool.pool, tried);
+    let taken = pool.selector.take(pool.pool, tried);
+    if (taken === "full") {
+      // This phase holds no session here, so the slot it waits for is another's. The wait is not the phase's time.
+      const since = Date.now();
+      try {
+        while (taken === "full") {
+          await pause(SLOT_POLL_MS * (1 + Math.random()), options.signal);
+          taken = pool.selector.take(pool.pool, tried);
+        }
+      } finally {
+        const waited = Date.now() - since;
+        phaseDeadline += waited;
+        await options.audit?.record("lifecycle", "account_slot_wait", { waited_ms: waited }, context);
+      }
+    }
     if (!taken) throw outError ?? new Error(`phase ${options.phase}: every member of its ${pool.pool.strategy} pool is out after a rate limit or a failed start`);
     const { index, end } = taken;
     if (options.attemptCounter) options.attemptCounter.count = attempt;
@@ -1789,7 +1825,7 @@ export async function runReview(options: ReviewOptions): Promise<void> {
   /** Each agent's pool (strategy and members, accounts by name); which member served each attempt is in the usage record. */
   const { pools, accounts } = reviewPools(routing, env);
   // The host's pool state, shared with every other review on the host.
-  const selector = new PoolSelector(env.LEVERET_POOL_STATE);
+  const selector = new PoolSelector(env.LEVERET_POOL_STATE, Date.now, runtime.accountConcurrency);
   const containerRuntime = options.container?.runtime ?? resolveSandbox({ runtime: runtime.containerRuntime }, (name) => onPath(name, env.PATH));
 
   const evidencePath = env.LEVERET_CHANGE_MANIFEST ?? join(runtimeDir, "change-evidence.v1.json");

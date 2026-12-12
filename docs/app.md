@@ -489,6 +489,8 @@ review:
   effort: medium
   maxEffort: medium              # every route runs at this or lower, where its harness allows
   discovery: { mode: specialized/v1, scheduler: bounded-concurrent/v1, concurrency: 3 }
+  accountConcurrency: 8          # sessions in flight on one account, over all reviews on the host
+                                 # (LEVERET_ACCOUNT_CONCURRENCY)
   web: on
   webAgents: { correctness: off }
   routes:                        # each a pool; specialized/v1 or lenses/v1 (a lens, select, prewalk, merge and probe are phases too); unlisted phases use the default route (merge and probe: the verifier's)
@@ -566,6 +568,13 @@ accounts:                        # where each secret lives, never the secret its
   a lock, so a round-robin pool keeps rotating from one review to the next and survives a
   reload or restart for the members that remain. A review's in-flight sessions leave the file
   when they end, when its runner exits, or once its runner process is gone.
+- **Account limit.** At most `review.accountConcurrency` (`LEVERET_ACCOUNT_CONCURRENCY`, default 8)
+  sessions run at once on one account (a harness and account, or the host's login for that
+  harness), over all its models and efforts and over every review on the host. Every strategy
+  passes over a full member for one with room. When every usable member is full, the phase waits
+  for a slot: the wait does not count against `runner.phaseMaxTime`, but it does count against
+  `runner.timeout`, and the audit trace records it as one `account_slot_wait` event. Without a usable
+  state file, the limit applies within each review.
 - **Accounts.** An account names a harness login variable and where its value lives: `env`, a
   variable of the server's environment, or `file`, a regular file only its owner can read
   (mode 0600). The value replaces every login variable the host sets for that harness. A
@@ -854,6 +863,7 @@ configuration file's `review.harness`, `review.model` and `review.effort` as the
 | `--discovery-scheduler` | `LEVERET_DISCOVERY_SCHEDULER` | `serial/v1` |
 | `--discovery-scheduler` (`lenses/v1`) | `LEVERET_DISCOVERY_SCHEDULER` | `bounded-concurrent/v1` |
 | `--discovery-concurrency` | `LEVERET_DISCOVERY_CONCURRENCY` | `9` in `lenses/v1`, otherwise `3` (1 to 16; `bounded-concurrent/v1` only). In `lenses/v1` it also caps the live lens containers: with `LEVERET_CONTAINER_MEMORY` each, plus the verifier's and Serena's, they must fit the host |
+| none | `LEVERET_ACCOUNT_CONCURRENCY` | `8` (at least 1): the most sessions in flight on one account, over every review that shares `LEVERET_POOL_STATE` |
 | `--docs name=path` | none | none; repeatable, mounts local documentation read-only |
 | `--web` | `LEVERET_WEB` | `on` for every agent (`off`: see [Web access](#web-access)) |
 | `--web-agent name=on\|off` | `LEVERET_WEB_AGENTS` (comma list, `verifier=off,correctness=off`) | none; repeatable, overrides `--web` for one agent |
@@ -1002,7 +1012,7 @@ A custom
 `LEVERET_EVIDENCE_PACK` and its required `LEVERET_EVIDENCE_PACK_SHA256`,
 `LEVERET_GUIDANCE` and its required `LEVERET_GUIDANCE_SHA256`,
 `LEVERET_WORK_ITEM`, `LEVERET_DISCOVERY_MODE`,
-`LEVERET_DISCOVERY_SCHEDULER`, `LEVERET_DISCOVERY_CONCURRENCY`, the paired
+`LEVERET_DISCOVERY_SCHEDULER`, `LEVERET_DISCOVERY_CONCURRENCY`, `LEVERET_ACCOUNT_CONCURRENCY`, the paired
 `LEVERET_MODEL_ROUTING` / `LEVERET_MODEL_ROUTING_SHA256` (the routing file the server
 writes from `review.routes`, never an operator setting), `LEVERET_POOL_STATE`, optional
 `LEVERET_PRIOR`, `LEVERET_PREVIOUS`, `LEVERET_TRACE_DIR`, and `LEVERET_RUN_ID`, plus the `--harness`,

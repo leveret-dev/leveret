@@ -625,6 +625,140 @@ for (let i = 0; i < 200; i++) selector.take({ strategy: "round-robin", routes: [
     expect(readPoolState(old).inFlight).toEqual({});
   });
 
+  describe("the account limit", () => {
+    const one = (account: string, model = "opus"): RoutePool => ({ strategy: "failover", routes: [{ ...CLAUDE_ROUTE, model, account }] });
+    const two: RoutePool = { strategy: "failover", routes: [{ ...CLAUDE_ROUTE, account: "a" }, { ...CLAUDE_ROUTE, account: "b" }] };
+    const taken = (value: ReturnType<PoolSelector["take"]>) => {
+      if (!value || value === "full") throw new Error(`no session taken: ${value}`);
+      return value;
+    };
+    /** A phase on `pool` over `selector`, whose member opens at once. */
+    const phase = async (selector: PoolSelector, pool: RoutePool, script: (turn: ScriptedTurn) => Promise<void>, overrides: Partial<RunPhaseOptions> = {}) => {
+      const runtime = await scriptedRuntime(scripted(script));
+      return runPhase(phaseOptions(runtime, { pool: { pool, selector, open: async () => ({ runtime, env: runtime.env }) }, ...overrides }));
+    };
+    const submit = async (turn: ScriptedTurn) => { await turn.call("leveret_submit_phase", { ids: ["R1", "R2"] }); };
+
+    it("is shared by two reviews on one state file, over every model and effort on the account", () => {
+      const state = poolState();
+      const [first, second] = [new PoolSelector(state, Date.now, 2), new PoolSelector(state, Date.now, 2)];
+      const held = taken(first.take(one("a")));
+      taken(second.take(one("a", "sonnet")));
+      expect([first.take(one("a", "haiku")), second.take(one("a"))]).toEqual(["full", "full"]);
+      expect(taken(second.take(one("b"))).index).toBe(0);
+      held.end();
+      expect(taken(second.take(one("a", "haiku"))).index).toBe(0);
+    });
+
+    it.each(["failover", "round-robin", "load-balance"] as const)("passes over a full member for one with room under %s, without taking it out", (strategy) => {
+      const state = poolState();
+      const selector = new PoolSelector(state, Date.now, 1);
+      const pool: RoutePool = { ...two, strategy };
+      const held = taken(selector.take(one("a", "sonnet")));
+      const other = taken(selector.take(pool));
+      expect(other.index).toBe(1);
+      expect(selector.take(pool)).toBe("full");
+      expect(selector.hasNext(pool, new Set([1]))).toBe(true);
+      held.end();
+      expect(taken(selector.take(pool)).index).toBe(0);
+      expect(readPoolState(state).limited).toEqual({});
+    });
+
+    it("tells full from out: a pool whose members are all tried has none, however full", () => {
+      const selector = new PoolSelector(poolState(), Date.now, 1);
+      taken(selector.take(one("a")));
+      expect(selector.take(one("a"), new Set([0]))).toBeUndefined();
+      // a limited account with room is still tried before a full one is waited for
+      selector.limit(two.routes[0]!, "rate_limited");
+      selector.limit(two.routes[1]!, "rate_limited");
+      expect(taken(selector.take(two)).index).toBe(1);
+    });
+
+    it("frees the slots of a process that is gone", () => {
+      const gone = Number(execFileSync(process.execPath, ["-e", "process.stdout.write(String(process.pid))"], { encoding: "utf8" }));
+      const selector = new PoolSelector(poolState({ inFlight: { [memberId(one("a").routes[0]!)]: [gone, process.pid] } }), Date.now, 2);
+      taken(selector.take(one("a")));
+      expect(selector.take(one("a"))).toBe("full");
+    });
+
+    it("holds inside the process when the state file cannot be used, sessions taken before that included", () => {
+      const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+      try {
+        const state = poolState();
+        const selector = new PoolSelector(state, Date.now, 2);
+        const held = taken(selector.take(one("a")));
+        rmSync(dirname(state), { recursive: true });
+        taken(selector.take(one("a")));
+        expect(selector.take(one("a"))).toBe("full");
+        held.end();
+        taken(selector.take(one("a")));
+      } finally {
+        stderr.mockRestore();
+      }
+    });
+
+    it("makes a phase wait for a slot, outside its deadline, and records the wait once", async () => {
+      let ran = false;
+      const runtime = await scriptedRuntime(scripted(async (turn) => { ran = true; await submit(turn); }));
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+      const waits: unknown[] = [];
+      const audit = {
+        record: async (_category: string, event: string, payload: unknown) => { if (event === "account_slot_wait") waits.push(payload); },
+        flush: async () => {},
+        nativeSessionsEnabled: () => false,
+      } as unknown as RunPhaseOptions["audit"];
+      try {
+        const selector = new PoolSelector(poolState(), Date.now, 1);
+        const held = taken(selector.take(one("a")));
+        const pool = { pool: one("a"), selector, open: async () => ({ runtime, env: runtime.env }) };
+        const running = runPhase(phaseOptions(runtime, { pool, deadlineMs: 10_000, audit }));
+        await vi.advanceTimersByTimeAsync(60_000);
+        expect(ran).toBe(false);
+        held.end();
+        await vi.advanceTimersByTimeAsync(5_000);
+        vi.useRealTimers();
+        await expect(running).resolves.toEqual({ ids: ["R1", "R2"] });
+        expect(waits).toEqual([{ waited_ms: expect.any(Number) }]);
+        const { waited_ms: waited } = waits[0] as { waited_ms: number };
+        expect(waited).toBeGreaterThanOrEqual(60_000);
+        expect(waited).toBeLessThan(65_000);
+        // and the session gave its slot back
+        taken(selector.take(one("a")));
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("stops waiting at once when the review is cancelled", async () => {
+      const selector = new PoolSelector(poolState(), Date.now, 1);
+      taken(selector.take(one("a")));
+      const controller = new AbortController();
+      let opened = 0;
+      const runtime = await scriptedRuntime(scripted(submit));
+      const open = async () => { opened++; return { runtime, env: runtime.env }; };
+      const running = runPhase(phaseOptions(runtime, { pool: { pool: one("a"), selector, open }, signal: controller.signal }));
+      const started = Date.now();
+      controller.abort(new Error("cancelled"));
+      await expect(running).rejects.toThrow("cancelled");
+      expect(Date.now() - started).toBeLessThan(500);
+      expect(opened).toBe(0);
+    });
+
+    it("never makes a phase wait for its own slot: each attempt gives it back first, a failed start too", async () => {
+      const selector = new PoolSelector(poolState(), Date.now, 1);
+      let turns = 0;
+      await expect(phase(selector, one("a"), async (turn) => { if (++turns === 2) await submit(turn); })).resolves.toEqual({ ids: ["R1", "R2"] });
+      const runtime = await scriptedRuntime(scripted(submit));
+      const sameAccount: RoutePool = { strategy: "failover", routes: [{ ...CLAUDE_ROUTE, account: "a" }, { ...CLAUDE_ROUTE, model: "sonnet", account: "a" }] };
+      const open = async (member: { model?: string }) => {
+        if (member.model === "opus") throw new Error("no container");
+        return { runtime, env: runtime.env };
+      };
+      await expect(runPhase(phaseOptions(runtime, { pool: { pool: sameAccount, selector, open } }))).resolves.toEqual({ ids: ["R1", "R2"] });
+      taken(selector.take(one("a")));
+    });
+  });
+
   it("moves on when a member fails to start, as after a rate limit", async () => {
     const tokens: string[] = [];
     const members = [{ ...CLAUDE_ROUTE, account: "gone" }, { ...CLAUDE_ROUTE, account: "ok" }];
