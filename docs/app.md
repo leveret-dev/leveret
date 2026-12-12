@@ -1141,6 +1141,13 @@ code under a running review. Both share `$LEVERET_DATA`:
   neither instance removes the other's. Owner processes are compared by pid, so both instances
   must run in the same pid namespace (the case under one systemd).
 
+Each instance also has a directory of its own for checkouts and other working files,
+`/var/lib/leveret-tmp/<port>`, which the unit sets as `TMPDIR` and empties at each start, so a
+killed server leaves none behind. It is on disk because `/tmp` is a RAM disk on many hosts and a
+checkout can take a gigabyte. It must be outside `$LEVERET_DATA`: the review cache rejects a
+checkout inside its data directory. Keep the path short, because the sockets under it must fit in
+100 bytes.
+
 `server.port` must not be set in `config.yml`: each instance takes its port from the unit. One
 dashboard service (see [Operator dashboard](#operator-dashboard)) shows the reviews of both
 instances, the draining one included. The
@@ -1166,7 +1173,10 @@ WorkingDirectory=/opt/leveret-%i
 EnvironmentFile=/etc/leveret/env
 EnvironmentFile=/etc/leveret/env.%i
 Environment=PORT=%i
+Environment=TMPDIR=/var/lib/leveret-tmp/%i
 ExecStart=/usr/bin/node /opt/leveret-%i/dist/app/server.js
+# a container that a killed server left may still write here: what it holds must not stop the start
+ExecStartPre=/bin/sh -c 'rm -rf "$TMPDIR"; mkdir -p -m 700 "$TMPDIR"'
 ExecStartPre=/bin/sh /opt/leveret-%i/scripts/handover-journal.sh %i start
 ExecStopPost=-/bin/sh /opt/leveret-%i/scripts/handover-journal.sh %i stop
 Restart=on-failure
