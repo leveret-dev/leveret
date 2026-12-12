@@ -23,7 +23,7 @@ import { listenForInstance } from "./instance-api.js";
 import { analysisView, describeContainers } from "./review-details.js";
 import type { DetailItem } from "../runner/operator-progress.js";
 import { ReviewHistory } from "./review-history.js";
-import { CONFIG_VARIABLES, configReloader, routingOverlay, runnerArgv, type LoadedConfig } from "./config.js";
+import { CONFIG_VARIABLES, configReloader, routingOverlay, RUNNER_TIMEOUT_MS, runnerArgv, type LoadedConfig } from "./config.js";
 import { bare, parsePreviousFindings, parsePriorThreads, resolvedThreads, threadReplies, type PreviousFinding, type PriorFinding } from "./incremental.js";
 import { majorChangeScope, prChange, reviewScope, scopeLifecycle, unchangedSinceReview, type PrChange, type ReviewScope } from "../review-scope.js";
 import {
@@ -512,9 +512,7 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
         });
         // the default route the configuration file sets reaches the runner as its flags
         const [cmd, ...args] = runnerArgv(env.LEVERET_RUNNER, config) as [string, ...string[]];
-        // Default runner budget: review + verify + one schema-correction phase, each 30m,
-        // plus startup/cleanup slack. Custom runners can override explicitly.
-        const runnerTimeout = Number(env.LEVERET_RUNNER_TIMEOUT_MS ?? 100 * 60_000);
+        const runnerTimeout = Number(env.LEVERET_RUNNER_TIMEOUT_MS ?? RUNNER_TIMEOUT_MS);
         if (!Number.isFinite(runnerTimeout) || runnerTimeout <= 0) {
           throw new Error("LEVERET_RUNNER_TIMEOUT_MS must be a positive number");
         }

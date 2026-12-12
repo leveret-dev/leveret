@@ -68,6 +68,7 @@ review:
   effort: medium
   maxEffort: medium
   discovery: { mode: specialized/v1, scheduler: bounded-concurrent/v1, concurrency: 3 }
+  accountConcurrency: 6
   web: on
   webAgents: { correctness: off, verifier: on }
   cache: true
@@ -88,6 +89,7 @@ review:
       LEVERET_DISCOVERY_MODE: "specialized/v1",
       LEVERET_DISCOVERY_SCHEDULER: "bounded-concurrent/v1",
       LEVERET_DISCOVERY_CONCURRENCY: "3",
+      LEVERET_ACCOUNT_CONCURRENCY: "6",
       LEVERET_WEB: "on",
       LEVERET_WEB_AGENTS: "correctness=off,verifier=on",
       LEVERET_CACHE: "1",
@@ -153,6 +155,7 @@ review:
     // a lens without a route is left to the runner's default, so a file that routes no lens keeps its digest
     expect(loaded.routing?.routes).not.toHaveProperty("cleanup");
     await expect(load("schema: leveret.server-config/v1\nreview: { discovery: { mode: lenses/v1, concurrency: 17 } }\n")).rejects.toThrow("from 1 through 16");
+    for (const value of ["0", "1.5", "many"]) await expect(load(`schema: leveret.server-config/v1\nreview: { accountConcurrency: ${value} }\n`)).rejects.toThrow("accountConcurrency");
     // selection and the pre-walk scouts have pools of their own
     const steps = await load("schema: leveret.server-config/v1\nreview:\n  discovery: { mode: lenses/v1 }\n  routes: { select: { strategy: failover, routes: [{ harness: codex, model: luna, effort: low }] }, prewalk: { strategy: failover, routes: [{ harness: claude, model: haiku, effort: low }] } }\n");
     expect(steps.routing?.routes).toMatchObject({ select: { strategy: "failover", routes: [{ harness: "codex", model: "luna", effort: "low" }] }, prewalk: { strategy: "failover", routes: [{ harness: "claude", model: "haiku", effort: "low" }] } });

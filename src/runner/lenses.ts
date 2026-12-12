@@ -200,7 +200,7 @@ export function parseProbe(value: unknown, slice: readonly Candidate[], previous
   return rows;
 }
 
-/** A probe's row, or the host's for a candidate whose probe session the provider's filter blocked (`unchecked`). */
+/** A probe's row, or the host's for a candidate whose probe session the provider blocked (`unchecked`). */
 export type TruthRow = Omit<ProbeRow, "verdict"> & { verdict: ProbeRow["verdict"] | "unchecked" };
 
 /** A probe row with the candidate's location filled in, under an ID unique across lenses (`security/C3a`). */
@@ -442,7 +442,7 @@ const gateRowSchema = z.object({
 });
 export const gateSchema = z.object({ rows: z.array(gateRowSchema) }).strict();
 export type GateRow = z.infer<typeof gateRowSchema>;
-/** The gate's row for a group, or the host's for one the provider's filter kept from its checks, with which one as `evidence`. */
+/** The gate's row for a group, or the host's for one the provider kept from its checks, with which one as `evidence`. */
 export type GateVerdict = Omit<GateRow, "group" | "verdict"> & { verdict: GateRow["verdict"] | "unchecked" };
 
 /** What is wrong with a slice's rows: a duplicate, one outside the slice, or one missing. */
