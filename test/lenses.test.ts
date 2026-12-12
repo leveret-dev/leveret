@@ -4,7 +4,7 @@ import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { ALWAYS_RUN, BRIEF_PATCH_MAX_BYTES, briefPatch, briefPatchMayFit, CLAUDE_SECURITY_REVIEW, combine, engineReports, gateText, LENS_NAMES, causeBatches, causeText, identical, leadOf, nearbyCauses, parseCauses, placeCauses, repliesText, truthRows, truthSlice, type Found, LENS_SET, lensBrief, lensFindings, lensRole, loadLensSet, parseGate, parseLensReport, parsePrevious, parseProbe, parseSelection, PREWALK_NOTICE, prewalkList, probedRows, probeSlices, published, whatCorrectMeans, type Candidate, type LensReport, type GateRow, type PreviousFinding, type Probed, type ProbeRow } from "../src/runner/lenses.js";
+import { ALWAYS_RUN, BRIEF_PATCH_MAX_BYTES, briefPatch, briefPatchMayFit, CLAUDE_SECURITY_REVIEW, combine, engineReports, gateText, LENS_NAMES, causeBatches, causeText, identical, leadOf, nearbyCauses, parseCauses, placeCauses, repliesText, truthRows, truthSlice, type Found, LENS_SET, lensBrief, lensFindings, lensRole, loadLensSet, parseGate, parseLensReport, parsePrevious, parseProbe, parseSelection, probedRows, probeSlices, published, whatCorrectMeans, type Candidate, type LensReport, type GateRow, type PreviousFinding, type Probed, type ProbeRow } from "../src/runner/lenses.js";
 import { renderInline } from "../src/app/render.js";
 import { loadModelRouting } from "../src/runner/experiment.js";
 import { ZERO_USAGE } from "../src/runner/harness.js";
@@ -15,7 +15,7 @@ import type { AuditWriter } from "../src/audit.js";
 
 function lensDir(files: Record<string, string>): string {
   const dir = mkdtempSync(join(tmpdir(), "leveret-lenses-"));
-  for (const [name, text] of Object.entries({ "COMMON.md": "common", "SELECT.md": "select", "PREWALK.md": "prewalk", "MERGE.md": "merge", "PROBE.md": "probe", "GATE.md": "gate", "PREVIOUS.md": "previous", "SUGGEST.md": "suggest", ...files })) writeFileSync(join(dir, name), text);
+  for (const [name, text] of Object.entries({ "COMMON.md": "common", "SELECT.md": "select", "MERGE.md": "merge", "PROBE.md": "probe", "GATE.md": "gate", "PREVIOUS.md": "previous", "SUGGEST.md": "suggest", ...files })) writeFileSync(join(dir, name), text);
   return dir;
 }
 
@@ -48,7 +48,7 @@ describe("the lens set", () => {
     expect(set.lenses.map((lens) => lens.name)).toEqual(["architecture", "zeta"]);
     expect(set.merge).toBe("merge");
     expect(loadLensSet(lensDir({ "zeta.md": "changed", "architecture.md": "a" })).sha256).not.toBe(set.sha256);
-    for (const reserved of ["verifier", "select", "prewalk", "merge", "probe", "previous"]) expect(() => loadLensSet(lensDir({ [`${reserved}.md`]: "v" }))).toThrow(`invalid lens file name: ${reserved}.md`);
+    for (const reserved of ["verifier", "select", "merge", "probe", "previous"]) expect(() => loadLensSet(lensDir({ [`${reserved}.md`]: "v" }))).toThrow(`invalid lens file name: ${reserved}.md`);
     expect(() => loadLensSet(lensDir({ "Bad Name.md": "v" }))).toThrow("invalid lens file name");
     expect(() => loadLensSet(lensDir({}))).toThrow("no lens files");
   });
@@ -67,25 +67,19 @@ describe("the lens set", () => {
     // the skill's report is not the return: its findings reach the merge as candidates
     expect(CLAUDE_SECURITY_REVIEW).toMatch(/each vulnerability it reports becomes a candidate/);
     for (const lens of LENS_SET.lenses.filter((other) => other !== security)) expect(lensRole(LENS_SET, lens)).not.toContain("security-review");
-    // selection and the scouts read the lens file, which must not send them to the skill
+    // selection reads the lens file, which must not send them to the skill
     expect(security.text).not.toContain("security-review");
   });
 });
 
-describe("the pre-walk", () => {
-  it("hands the lens the scout's list under the scout's notice, added when the scout left it out", () => {
-    expect(prewalkList({ list: "- src/a.ts" })).toBe(`${PREWALK_NOTICE}\n\n- src/a.ts`);
-    expect(prewalkList({ list: `${PREWALK_NOTICE}\n- src/a.ts` })).toBe(`${PREWALK_NOTICE}\n- src/a.ts`);
-    expect(() => prewalkList({ list: "" })).toThrow();
-  });
-
-  it("routes selection and the scouts on their own routes, else on the default harness's small model, never on a lens's route", async () => {
+describe("selection's route", () => {
+  it("is its own, else the default harness's small model, never a lens's route", async () => {
     const claude = { harness: "claude" as const, model: "opus", effort: "high" as const };
     const { routes, pools } = await loadModelRouting(process.cwd(), undefined, undefined, claude);
-    for (const step of ["select", "prewalk"]) expect(routes[step]).toEqual({ harness: "claude", model: "haiku", effort: "medium" });
+    expect(routes.select).toEqual({ harness: "claude", model: "haiku", effort: "medium" });
     expect(pools.select).toEqual({ strategy: "failover", routes: [{ harness: "claude", model: "haiku", effort: "medium" }] });
     const codex = await loadModelRouting(process.cwd(), undefined, undefined, { harness: "codex", model: "m", effort: "low" });
-    for (const step of ["select", "prewalk"]) expect(codex.routes[step]).toEqual({ harness: "codex", model: "gpt-6-luna", effort: "high" });
+    expect(codex.routes.select).toEqual({ harness: "codex", model: "gpt-6-luna", effort: "high" });
     const file = async (config: unknown) => {
       const path = join(mkdtempSync(join(tmpdir(), "leveret-routing-")), "routing.json");
       const body = JSON.stringify({ schema: "leveret.model-routing/v3", ...config as object });
@@ -509,7 +503,6 @@ describe("lens selection with the host's facts", () => {
           const decision = more.selection ?? "skip";
           return extra.submission!.parse({ lenses: LENS_NAMES.map((lens) => ({ lens, decision, reason: "docs only" })) });
         }
-        if (phase.startsWith("prewalk-")) throw new Error("no scout");
         return { candidates: [], report: "r" };
       },
       release: async () => {},
@@ -532,7 +525,6 @@ describe("lens selection with the host's facts", () => {
       run: (phase, _agent, extra) => progress.phase(phase, async () => {
         // every lens skipped but ui-behaviour, which selection leaves out
         if (phase === "select") return extra.submission!.parse({ lenses: LENS_NAMES.filter((lens) => lens !== "ui-behaviour").map((lens) => ({ lens, decision: "skip", reason: "docs only" })) });
-        if (phase.startsWith("prewalk-")) throw new Error("no scout");
         return { candidates: [], report: "r" };
       }),
       release: async () => {},
@@ -552,7 +544,6 @@ describe("lens selection with the host's facts", () => {
     expect(step("lens-claims-vs-code")).toMatchObject({ stage: "lenses", state: "done", counts: { out: 0 } });
     expect(step("lens-cleanup")).toMatchObject({ stage: "lenses", state: "skipped", note: "docs only" });
     expect(step("lens-static-analysis")).toMatchObject({ state: "skipped", note: "the engines made no reports" });
-    expect(step("prewalk-claims-vs-code")).toMatchObject({ stage: "lenses", state: "failed", parent: "lens-claims-vs-code" });
     expect(step("select")).toMatchObject({ stage: "select", state: "done" });
     // what selection chose and why, and who decided: the host's rules or the session
     const lenses = (written.stages.select as { details: Array<{ title: string; items: Array<{ name: string; state: string; note: string }> }> }).details[0]!;
@@ -587,7 +578,6 @@ describe("lens selection with the host's facts", () => {
       run: async (phase, _agent, extra) => {
         tools.set(phase, extra.tools.map((tool) => tool.name));
         if (phase === "select") return extra.submission!.parse({ lenses: LENS_NAMES.map((lens) => ({ lens, decision: "skip", reason: "docs only" })) });
-        if (phase.startsWith("prewalk-")) throw new Error("no scout");
         return { candidates: [], report: "r" };
       },
       release: async () => {},
@@ -657,7 +647,7 @@ describe("lens summary", () => {
       route: () => ({ harness: "codex", model: "a", effort: "high" }),
       web: () => ({ web: "on", source: "default" }),
       run: async (phase, _agent, extra) => {
-        if (phase === "select" || phase.startsWith("prewalk-")) throw new Error("not in this test");
+        if (phase === "select") throw new Error("not in this test");
         if (phase.startsWith("lens-")) return { candidates: phase === "lens-security" ? candidates : phase === "lens-cleanup" ? [candidate("C1", { file: "src/app.js", line: 7 })] : [], report: "r" };
         phases.push(phase);
         if (phase === "merge") return extra.submission!.parse({ groups: [] });
@@ -710,7 +700,7 @@ describe("lens summary", () => {
       route: () => ({ harness: "codex", model: "a", effort: "high" }),
       web: () => ({ web: "on", source: "default" }),
       run: async (phase, _agent, extra) => {
-        if (phase === "select" || phase.startsWith("prewalk-")) throw new Error("not in this test");
+        if (phase === "select") throw new Error("not in this test");
         if (phase === "lens-security" || phase === "lens-concurrency") return { candidates: [candidate("C1", { title: phase, line: 3 })], report: "r" };
         if (phase === "lens-cleanup") return { candidates: [candidate("C1", { title: phase, file: "docs/a.md", line: 1 })], report: "r" };
         if (phase.startsWith("lens-")) return { candidates: [], report: "r" };
@@ -734,7 +724,7 @@ describe("lens summary", () => {
       route: () => ({ harness: "codex", model: "a", effort: "high" }),
       web: () => ({ web: "on", source: "default" }),
       run: async (phase, _agent, extra) => {
-        if (phase === "select" || phase.startsWith("prewalk-")) throw new Error("not in this test");
+        if (phase === "select") throw new Error("not in this test");
         if (phase === "lens-security" || phase === "lens-concurrency") return { candidates: [candidate("C1", { title: phase, line: 3 })], report: "r" };
         if (phase === "lens-cleanup") return { candidates: [candidate("C1", { title: phase, line: 30 })], report: "r" };
         if (phase.startsWith("lens-")) return { candidates: [], report: "r" };
@@ -764,7 +754,7 @@ describe("fix suggestions (#206)", () => {
     web: () => ({ web: "on", source: "default" }),
     ...(progress ? { progress } : {}),
     run: (phase, _agent, extra) => (progress ? progress.phase.bind(progress) : (_: string, work: () => Promise<unknown>) => work())(phase, async () => {
-      if (phase === "select" || phase.startsWith("prewalk-")) throw new Error("not in this test");
+      if (phase === "select") throw new Error("not in this test");
       if (phase === "lens-security") return { candidates: [candidate("C1", { file, line: 3 })], report: "r" };
       if (phase === "lens-cleanup") return { candidates: [candidate("C1", { file, line: 30 })], report: "r" };
       // a second cause on line 3
@@ -948,7 +938,6 @@ describe("re-review of a later push", () => {
       run: async (phase, _agent, extra) => {
         prompts.set(phase, extra.prompt);
         if (phase === "select") return extra.submission!.parse({ lenses: LENS_NAMES.map((lens) => ({ lens, decision: "skip", reason: "not touched" })) });
-        if (phase.startsWith("prewalk-")) throw new Error("no scout");
         if (phase === "lens-local-logic") {
           return extra.submission!.parse({ candidates: [candidate("C1"), candidate("C2", { line: 4 })], report: "r", previous: [{ id: "P1", verdict: "not fixed", evidence: "still <=" }] });
         }

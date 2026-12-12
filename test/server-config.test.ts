@@ -148,7 +148,6 @@ review:
   routes:
     security: { strategy: failover, routes: [{ harness: claude, model: claude-opus-5-5, effort: high }] }
     select: { strategy: failover, routes: [{ harness: claude, model: haiku, effort: low }] }
-    prewalk: { strategy: failover, routes: [{ harness: claude, model: haiku, effort: low }] }
 `);
     expect(loaded.env).toMatchObject({ LEVERET_DISCOVERY_MODE: "lenses/v1", LEVERET_DISCOVERY_CONCURRENCY: "8", LEVERET_WEB_AGENTS: "external-contracts=on,security=off" });
     expect(loaded.routing?.routes.security).toEqual({ strategy: "failover", routes: [{ harness: "claude", model: "claude-opus-5-5", effort: "high" }] });
@@ -156,18 +155,18 @@ review:
     expect(loaded.routing?.routes).not.toHaveProperty("cleanup");
     await expect(load("schema: leveret.server-config/v1\nreview: { discovery: { mode: lenses/v1, concurrency: 17 } }\n")).rejects.toThrow("from 1 through 16");
     for (const value of ["0", "1.5", "many"]) await expect(load(`schema: leveret.server-config/v1\nreview: { accountConcurrency: ${value} }\n`)).rejects.toThrow("accountConcurrency");
-    // selection and the pre-walk scouts have pools of their own
-    const steps = await load("schema: leveret.server-config/v1\nreview:\n  discovery: { mode: lenses/v1 }\n  routes: { select: { strategy: failover, routes: [{ harness: codex, model: luna, effort: low }] }, prewalk: { strategy: failover, routes: [{ harness: claude, model: haiku, effort: low }] } }\n");
-    expect(steps.routing?.routes).toMatchObject({ select: { strategy: "failover", routes: [{ harness: "codex", model: "luna", effort: "low" }] }, prewalk: { strategy: "failover", routes: [{ harness: "claude", model: "haiku", effort: "low" }] } });
-    await expect(load("schema: leveret.server-config/v1\nreview:\n  effort: low\n  maxEffort: medium\n  discovery: { mode: lenses/v1 }\n  routes: { select: { strategy: failover, routes: [{ harness: codex, model: luna, effort: low }] }, prewalk: { strategy: failover, routes: [{ harness: claude, model: haiku, effort: low }, { harness: claude, model: haiku, effort: high }] } }\n")).resolves.toBeDefined();
-    // without step pools, the steps take the harness's small model; a harness with none loads only when they are routed
+    // selection has a pool of its own
+    const steps = await load("schema: leveret.server-config/v1\nreview:\n  discovery: { mode: lenses/v1 }\n  routes: { select: { strategy: failover, routes: [{ harness: codex, model: luna, effort: low }] } }\n");
+    expect(steps.routing?.routes).toMatchObject({ select: { strategy: "failover", routes: [{ harness: "codex", model: "luna", effort: "low" }] } });
+    await expect(load("schema: leveret.server-config/v1\nreview:\n  effort: low\n  maxEffort: medium\n  discovery: { mode: lenses/v1 }\n  routes: { select: { strategy: failover, routes: [{ harness: claude, model: haiku, effort: low }, { harness: claude, model: haiku, effort: high }] } }\n")).resolves.toBeDefined();
+    // without a pool, selection takes the harness's small model; a harness with none loads only when it is routed
     await expect(load("schema: leveret.server-config/v1\nreview:\n  harness: claude\n  model: claude-opus-5-5\n  discovery: { mode: lenses/v1 }\n")).resolves.toBeDefined();
-    await expect(load("schema: leveret.server-config/v1\nreview:\n  harness: grok\n  discovery: { mode: lenses/v1 }\n  routes: { select: { strategy: failover, routes: [{ harness: codex, model: luna, effort: low }] } }\n")).rejects.toThrow("lenses/v1 needs review.routes for prewalk: grok has no small model");
+    await expect(load("schema: leveret.server-config/v1\nreview:\n  harness: grok\n  discovery: { mode: lenses/v1 }\n")).rejects.toThrow("lenses/v1 needs review.routes for select: grok has no small model");
     await expect(load("schema: leveret.server-config/v1\nreview:\n  discovery: { mode: lenses/v1 }\n  routes: { no-such-lens: { strategy: failover, routes: [{ harness: codex, model: m, effort: low }] } }\n")).rejects.toThrow(/no-such-lens/);
     // a bare route is not a pool, for a lens or a step as for any other phase
     await expect(load("schema: leveret.server-config/v1\nreview:\n  discovery: { mode: lenses/v1 }\n  routes: { select: { harness: codex, model: luna, effort: low } }\n")).rejects.toThrow(/strategy/);
     // a lens on Antigravity needs the web, as any agent there does; a lens that does not run in the mode is not held to it
-    await expect(load("schema: leveret.server-config/v1\nreview:\n  discovery: { mode: lenses/v1 }\n  webAgents: { security: off }\n  routes: { security: { strategy: failover, routes: [{ harness: antigravity, model: m, effort: high }] }, select: { strategy: failover, routes: [{ harness: claude, model: haiku, effort: low }] }, prewalk: { strategy: failover, routes: [{ harness: claude, model: haiku, effort: low }] } }\n")).rejects.toThrow("security runs on antigravity");
+    await expect(load("schema: leveret.server-config/v1\nreview:\n  discovery: { mode: lenses/v1 }\n  webAgents: { security: off }\n  routes: { security: { strategy: failover, routes: [{ harness: antigravity, model: m, effort: high }] }, select: { strategy: failover, routes: [{ harness: claude, model: haiku, effort: low }] } }\n")).rejects.toThrow("security runs on antigravity");
     await expect(load("schema: leveret.server-config/v1\nreview:\n  discovery: { mode: specialized/v1 }\n  webAgents: { security: off }\n  routes: { security: { strategy: failover, routes: [{ harness: antigravity, model: m, effort: high }] } }\n")).resolves.toBeDefined();
     // the merge and the probe take routes of their own, or else the verifier's route and web policy
     const merge = await load("schema: leveret.server-config/v1\nreview:\n  discovery: { mode: lenses/v1 }\n  routes: { merge: { strategy: failover, routes: [{ harness: claude, model: haiku, effort: low }] } }\n");

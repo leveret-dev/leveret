@@ -116,7 +116,7 @@ export interface Step {
   stage: Stage;
   label: string;
   state: StepState;
-  /** The step this one belongs to: a lens's pre-walk scout belongs to its lens. */
+  /** The step this one belongs to, in reviews recorded while each lens had a pre-walk scout. */
   parent?: string;
   startedAt?: string;
   finishedAt?: string;
@@ -202,14 +202,13 @@ export const sessionFile = (step: string, attempt: number): string => `session.$
 export const SESSION_FILE = /^session\.[A-Za-z0-9%._-]{1,500}\.[1-9]\d{0,3}\.json$/;
 
 /** Where a phase's step goes, by the runner's phase names (`runLenses`, `runReview`). */
-export function phaseStep(phase: string): Pick<Step, "stage" | "label" | "parent"> {
-  const match = /^(prewalk|lens|merge|probe|gate|suggest|discovery)-(.+)$/.exec(phase);
+export function phaseStep(phase: string): Pick<Step, "stage" | "label"> {
+  const match = /^(lens|merge|probe|gate|suggest|discovery)-(.+)$/.exec(phase);
   if (phase === "select") return { stage: "select", label: "lens selection" };
   if (phase === "merge") return { stage: "grouping", label: "grouping" };
   if (phase === "review" || phase === "verify") return { stage: phase, label: phase };
   if (!match) return { stage: "verify", label: phase };
   const [, kind, rest] = match as unknown as [string, string, string];
-  if (kind === "prewalk") return { stage: "lenses", label: `${rest} scout`, parent: `lens-${rest}` };
   if (kind === "lens") return { stage: "lenses", label: rest };
   if (kind === "merge") return { stage: "grouping", label: `grouping ${rest}` };
   if (kind === "probe") return { stage: "truth", label: `truth ${rest}` };

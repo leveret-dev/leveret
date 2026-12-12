@@ -1507,7 +1507,7 @@ export function operatorScript(): string {
       return { hasNative: true, node: wrap };
     }
 
-    // 2. prewalk-*: { list: markdown }
+    // 2. prewalk-*: { list: markdown }, in reviews recorded while each lens had a scout
     if (id.startsWith("prewalk-") && typeof obj.list === "string") {
       if (rawMode) return { hasNative: true, node: rawPre() };
       return { hasNative: true, node: makeEl("pre", "code-block", obj.list) };
