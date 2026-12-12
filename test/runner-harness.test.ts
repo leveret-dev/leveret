@@ -800,11 +800,15 @@ for (let i = 0; i < 200; i++) selector.take({ strategy: "round-robin", routes: [
     it("takes a limited member whose cooldown ends while the phase waits for a slot on another", async () => {
       const routes = [{ ...CLAUDE_ROUTE, account: "a" }, { ...CLAUDE_ROUTE, model: "sonnet", account: "b" }];
       const selector = new PoolSelector(undefined, () => Date.now(), 1);
-      const full = selector.take({ strategy: "failover", routes: [routes[1]!] });
-      const running = phase(["limited", "submits"], { routes, selector, deadlineMs: 60 * 60_000 });
-      const ticking = setInterval(() => { if (vi.isFakeTimers()) void vi.advanceTimersByTimeAsync(60_000); }, 5);
-      const { opened, result } = await running.finally(() => clearInterval(ticking));
-      if (typeof full === "object") full.end();
+      selector.take({ strategy: "failover", routes: [routes[1]!] });
+      const take = selector.take.bind(selector);
+      vi.spyOn(selector, "take").mockImplementation((...args) => {
+        const taken = take(...args);
+        // each look that finds no room lets the wait for the next one pass
+        if (taken === "full") setImmediate(() => void vi.advanceTimersByTimeAsync(1_000));
+        return taken;
+      });
+      const { opened, result } = await phase(["limited", "submits"], { routes, selector });
       expect(result).toEqual(done);
       expect(opened.map(({ model, resume }) => [model, resume])).toEqual([["opus", undefined], ["opus", "s1"]]);
     });
