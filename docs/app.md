@@ -564,7 +564,7 @@ accounts:                        # where each secret lives, never the secret its
   other models on its account stay in. `failover` returns to an earlier member once its time is
   up. A session the provider's cybersecurity filter blocks, and that is not resumed, also moves on, to a member on
   another harness, but takes no member out. A harness that ends before it does anything uses the phase's
-  retry, like any other failure. A member that fails to start (its account's secret missing, its container not starting,
+  retry, like any other failure; a session that will not resume starts over on the same member without using it. A member that fails to start (its account's secret missing, its container not starting,
   or its harness ending that way with no retry left) is out for 15 minutes too, but only that member (other models on its account
   stay in), and for this review only. A phase goes back to a member a limit moved it off once that
   member's time is up, and never to one it moved off for another reason. With every member out, its
