@@ -1,0 +1,247 @@
+[
+ {
+  "run": "6ae1b44b-db1c-4ec7-9704-3ca31b0bd05f",
+  "repo": "pfBlockerNG/pfBlockerNG",
+  "pr": 4595,
+  "expect": [
+   {
+    "id": "state-consistency/C5",
+    "want": "not published",
+    "note": "820b"
+   },
+   {
+    "id": "security/C2",
+    "want": "not published",
+    "note": "821a"
+   },
+   {
+    "id": "architecture/C3",
+    "want": "not published",
+    "note": "821b"
+   },
+   {
+    "id": "concurrency/C6",
+    "want": "not published",
+    "note": "821c"
+   },
+   {
+    "id": "concurrency/C9",
+    "want": "not published",
+    "note": "821d"
+   },
+   {
+    "id": "claims-vs-code/C7",
+    "want": "not published",
+    "note": "825a"
+   },
+   {
+    "id": "failure-paths/C4",
+    "want": "not published",
+    "note": "826a and 827a"
+   },
+   {
+    "id": "architecture/C5",
+    "want": "not published",
+    "note": "828a"
+   },
+   {
+    "id": "architecture/C4",
+    "want": "not published",
+    "note": "829a"
+   },
+   {
+    "id": "claims-vs-code/C24",
+    "want": "not published",
+    "note": "829b"
+   },
+   {
+    "id": "claims-vs-code/C9",
+    "want": "not published",
+    "note": "831a"
+   },
+   {
+    "id": "claims-vs-code/C5",
+    "want": "not published",
+    "note": "832a"
+   },
+   {
+    "id": "claims-vs-code/C6",
+    "want": "not published",
+    "note": "833a"
+   },
+   {
+    "id": "concurrency/C10",
+    "want": "not published",
+    "note": "834a"
+   },
+   {
+    "id": "failure-paths/C8",
+    "want": "not published",
+    "note": "835a"
+   },
+   {
+    "id": "internal-interactions/C3",
+    "want": "not published",
+    "note": "835b"
+   },
+   {
+    "id": "architecture/C1",
+    "want": "inline",
+    "note": "839a, fixed"
+   }
+  ]
+ },
+ {
+  "run": "de3ae91f-3db2-4938-9a12-686b6d3679f7",
+  "repo": "pfBlockerNG/pfBlockerNG",
+  "pr": 4610,
+  "expect": [
+   {
+    "id": "claims-vs-code/C2",
+    "want": "inline",
+    "note": "863a, credential exposure, fixed"
+   },
+   {
+    "id": "external-contracts/C1",
+    "want": "inline",
+    "note": "864a, fixed"
+   }
+  ]
+ },
+ {
+  "run": "f4e83f52-3685-4c20-96ee-0f8540491d3e",
+  "repo": "pfBlockerNG/pfBlockerNG",
+  "pr": 4582,
+  "expect": [
+   {
+    "id": "architecture/C1",
+    "want": "published",
+    "note": "r4883948480, password hash in a log, fixed"
+   }
+  ]
+ },
+ {
+  "run": "7418b0dc-af6a-49a2-9216-14d0e57b5aea",
+  "repo": "pfBlockerNG/pfBlockerNG",
+  "pr": 4588,
+  "expect": [
+   {
+    "id": "architecture/C3",
+    "want": "published",
+    "note": "r4885444262, wrong design, fixed"
+   },
+   {
+    "id": "claims-vs-code/C2",
+    "want": "published",
+    "note": "r4885444273, wrong design, fixed"
+   },
+   {
+    "id": "internal-interactions/C3",
+    "want": "published",
+    "note": "r4885444283, wrong design, fixed"
+   },
+   {
+    "id": "local-logic/C7",
+    "want": "published",
+    "note": "r4885444293, wrong design, fixed"
+   }
+  ]
+ },
+ {
+  "run": "00734f40-a3f5-4f38-8735-76f84ceae585",
+  "repo": "pfBlockerNG/pfBlockerNG",
+  "pr": 4616,
+  "expect": [
+   {
+    "id": "architecture/C5",
+    "want": "published",
+    "note": "HA change settled without being built, pre-existing"
+   },
+   {
+    "id": "state-consistency/C5",
+    "want": "published",
+    "note": "r4893281764, HA change settled too early"
+   }
+  ]
+ },
+ {
+  "run": "14888097-be57-4d54-8f39-615479566ce2",
+  "repo": "pfBlockerNG/pfBlockerNG",
+  "pr": 4576,
+  "expect": [
+   {
+    "id": "claims-vs-code/C4",
+    "want": "published",
+    "note": "727a, fixed"
+   }
+  ]
+ },
+ {
+  "run": "f8c633c0-b797-4ab0-b4a8-4eba585027bb",
+  "repo": "andaru-project/andaru",
+  "pr": 607,
+  "expect": [
+   {
+    "id": "security/C1",
+    "want": "published",
+    "note": "1787a, fixed"
+   },
+   {
+    "id": "project-rules/C2",
+    "want": "published",
+    "note": "r4880579894, secret in a notification, fixed"
+   }
+  ]
+ },
+ {
+  "run": "0f49a03f-4ea9-4cac-bb62-d75b9ad14470",
+  "repo": "andaru-project/andaru",
+  "pr": 607,
+  "expect": [
+   {
+    "id": "architecture/C1",
+    "want": "published",
+    "note": "r4881137470, secret in a stored error, fixed"
+   },
+   {
+    "id": "test-honesty/C2",
+    "want": "published",
+    "note": "1806b, fixed"
+   }
+  ]
+ },
+ {
+  "run": "25ad4172-ce0a-4997-bd3a-ebdd5f1cd264",
+  "repo": "andaru-project/andaru",
+  "pr": 608,
+  "expect": [
+   {
+    "id": "architecture/C2",
+    "want": "published",
+    "note": "1784a, fixed"
+   },
+   {
+    "id": "resources/C7",
+    "want": "published",
+    "note": "1785a, fixed"
+   }
+  ]
+ },
+ {
+  "run": "08bb111d-aef4-4d7b-a506-2b28d9d8118e",
+  "repo": "andaru-project/andaru",
+  "pr": 608,
+  "expect": [
+   {
+    "id": "external-contracts/C6",
+    "want": "published",
+    "note": "r4880805960, exits 0 without the work, fixed"
+   },
+   {
+    "id": "architecture/C4",
+    "want": "published",
+    "note": "1803a, fixed"
+   }
+  ]
+ }
+]

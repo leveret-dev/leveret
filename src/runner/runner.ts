@@ -111,8 +111,6 @@ import {
   parseCauses,
   parseGate,
   placeCauses,
-  repliesText,
-  type ThreadReplies,
   sortGroups,
   suggestRole,
   truthRows,
@@ -124,6 +122,7 @@ import {
   type GateRow,
   type GateVerdict,
 } from "./lenses.js";
+import { decisionsText, discussionSchema, type Discussion } from "./discussion.js";
 import { selectionFacts, selectionFactsText, selectionLabelsText, type SelectionFacts } from "./selection-facts.js";
 import { checkSuggestion, parseSuggest, suggestSchema, suggestText, type Suggestion, type SuggestRow } from "./suggest.js";
 import { postsInline } from "../app/render.js";
@@ -1200,8 +1199,8 @@ export interface LensOptions {
   hunks: ReadonlyMap<string, ReadonlyArray<readonly [number, number]>>;
   /** The PR's still-open review threads (`LEVERET_PRIOR`), which the probe must not post again. */
   prior: string;
-  /** The people's replies in Leveret's threads (`repliesText`), which the gate weighs. */
-  replies?: string;
+  /** The decisions of people with write access, for the probe and the gate. */
+  decisions?: Discussion;
   /** How many reports the host's own scan made: `ENGINE_LENS` runs only with one. */
   engineReports: number;
   /** The host's selection facts (`selectionFacts`), logged with the selection; without them `ALWAYS_RUN` is the floor. */
@@ -1492,9 +1491,14 @@ export async function runLenses(options: LensOptions): Promise<LensResult> {
   const work = probeSlices(causes);
   const probePhases = work.map((slice) => `probe-C${causes.indexOf(slice[0]!) + 1}-C${causes.indexOf(slice.at(-1)!) + 1}`);
   progress?.stage("truth", work.length ? { state: "running" } : { state: "skipped", note: "no candidates" });
+  const decisionText = options.decisions ? [decisionsText(options.decisions)] : [];
+  // a reply among the decisions is there already
+  const carried = new Set(options.decisions?.sources.flatMap((source) => source.threads.flatMap((thread) => thread.replies.map(({ author, body }) => JSON.stringify([thread.threadId, author, body])))));
+  const earlier = previous.map((item) => ({ ...item, replies: item.replies.filter(({ author, body }) => !carried.has(JSON.stringify([item.threadId, author, body]))) }));
+  const openThreads = new Set(options.prior ? (JSON.parse(options.prior) as Array<{ threadId: string }>).map((thread) => thread.threadId) : []);
   const probed = await runScheduled(work, options.scheduler, async (slice, index, signal) => {
     const { candidates: entries, text } = truthSlice(slice);
-    const submission = zodPhaseSubmission(probeSchema, (value) => truthRows(slice, parseProbe(value, entries, previous)));
+    const submission = zodPhaseSubmission(probeSchema, (value) => truthRows(slice, parseProbe(value, entries, previous, openThreads)));
     const checked = await unlessBlocked(options.run(probePhases[index]!, "probe", {
       prompt: [
         options.brief,
@@ -1502,10 +1506,11 @@ export async function runLenses(options: LensOptions): Promise<LensResult> {
         text,
         // the probe is the lenses' publication gate: a defect already posted in an open thread is not posted again
         ...(options.prior
-          ? ["\n## Already posted on this PR (open review threads)\n", "A candidate that is the same defect as one of these threads, still present, gets the verdict `disclosed`, with evidence naming the thread's `threadId`.", options.prior]
+          ? ["\n## Already posted on this PR (open review threads)\n", "A candidate that is the same defect as one of these threads, still present, gets the verdict `disclosed`, with the thread's `threadId` as `posted_thread`.", options.prior]
           : []),
-        // with the people's replies: an author's earlier rejection constrains the cause it rejected (PROBE.md)
-        ...(previous.length ? [`\n## Previous findings (untrusted evidence)\n${JSON.stringify(previous, null, 1)}`] : []),
+        // an earlier decision withholds the cause it covers, once its premise is checked (PROBE.md)
+        ...decisionText,
+        ...(previous.length ? [`\n## Previous findings (untrusted evidence)\n${JSON.stringify(earlier, null, 1)}`] : []),
       ].join("\n"),
       instructions: instructions(submission, probeRole(set)),
       tools,
@@ -1544,8 +1549,8 @@ export async function runLenses(options: LensOptions): Promise<LensResult> {
         options.brief,
         `\n## Your findings: ${ids[0]} to ${ids.at(-1)}\n`,
         gateText(slice.map((item) => item.group), ids),
-        // an author's argument that a scenario cannot arise is evidence the gate checks, never a verdict it takes
-        ...(options.replies ? ["\n## People's replies in Leveret's threads on this PR (untrusted evidence)\n", options.replies] : []),
+        // an argument that a scenario cannot arise is evidence the gate checks, never a verdict it takes
+        ...decisionText,
       ].join("\n"),
       instructions: instructions(submission, gateRole(set)),
       tools,
@@ -1577,7 +1582,7 @@ export async function runLenses(options: LensOptions): Promise<LensResult> {
           name: `${row.group} ${group[0]!.id}`,
           // only an unreachable cause is withheld: an undemonstrated one is published, in the summary
           state: row.verdict === "unreachable" ? "withheld" as const : "kept" as const,
-          note: [row.verdict === "undemonstrated" ? "undemonstrated: in the summary" : row.verdict, row.impact, row.introduced && `introduced by the ${row.introduced === "change" ? "change" : "base"}`, row.kind].filter(Boolean).join(" · "),
+          note: [row.verdict === "undemonstrated" ? "undemonstrated: in the summary" : row.verdict, row.impact, row.introduced && `introduced by the ${row.introduced === "change" ? "change" : "base"}`, row.kind, row.fault && row.fault !== "none" && `needs a fault: ${row.fault}`].filter(Boolean).join(" · "),
         })),
       }],
     });
@@ -1764,6 +1769,8 @@ export interface ReviewOptions {
   /** Replaces container runtime calls (tests); `engines` limits the host's scan to those engine ids, each a container run. */
   container?: { runtime?: ContainerRuntime; start?: typeof startContainer; clis?: typeof latestClis; limits?: typeof effectiveLimits; toolchains?: typeof availableToolchains; serena?: typeof connectSerenaContainer; engines?: string[] };
   write?: (text: string) => void;
+  /** Stands between a phase and its session, which `run` starts (bench/replay-filters.mts). */
+  session?: (phase: string, input: { prompt: string; instructions: string }, run: () => Promise<unknown>) => Promise<unknown>;
 }
 
 export async function runReview(options: ReviewOptions): Promise<void> {
@@ -2083,26 +2090,29 @@ export async function runReview(options: ReviewOptions): Promise<void> {
     }
     pool = new HarnessPool({ checkout: repo, docs: runtime.docs, runtime: containerRuntime, env, factory: options.factory, startContainer: options.container?.start, limits, clis, toolchains, accounts, change: { base: evidence.manifest.base, head: evidence.manifest.head } });
     /** Runs a phase as `agent`: on its pool, in the runtime of the member's harness and the agent's web policy, or within container scope `key`. */
-    const phaseRun: AgentPhaseRunner = (phase, agent, extra, key) => progress.phase(phase, () => runPhase({
-      phase,
-      pool: {
-        pool: pools[agent]!,
-        selector,
-        open: async (member: PoolMember) => {
-          const opened = await pool!.member(member, web[agent]!.web, key);
-          progress.container(phase, opened.runtime.container.name);
-          return opened;
+    const phaseRun: AgentPhaseRunner = (phase, agent, extra, key) => progress.phase(phase, () => {
+      const run = () => runPhase({
+        phase,
+        pool: {
+          pool: pools[agent]!,
+          selector,
+          open: async (member: PoolMember) => {
+            const opened = await pool!.member(member, web[agent]!.web, key);
+            progress.container(phase, opened.runtime.container.name);
+            return opened;
+          },
+          maxEffort,
         },
-        maxEffort,
-      },
-      metrics,
-      usage,
-      harnessTools,
-      deadlineMs: runtime.deadlineMs,
-      audit,
-      onSession: (record) => progress.session(record),
-      ...extra,
-    }));
+        metrics,
+        usage,
+        harnessTools,
+        deadlineMs: runtime.deadlineMs,
+        audit,
+        onSession: (record) => progress.session(record),
+        ...extra,
+      });
+      return options.session ? options.session(phase, extra, run) : run();
+    });
     const prior = env.LEVERET_PRIOR ? await readFile(env.LEVERET_PRIOR, "utf8") : "";
     /** The member that served the phase's last session, or the agent's first route when the phase never ran (a lens review with nothing to verify). */
     const servedBy = (phase: string, agent?: RoutedPhase): ModelRoute & { effectiveEffort?: Effort; strategy?: string; member?: number; account?: string } => {
@@ -2167,6 +2177,7 @@ export async function runReview(options: ReviewOptions): Promise<void> {
       const retrieved = targets.length === 0 || !briefPatchMayFit(targetFiles) ? undefined
         : await evidence.retrieve({ kind: "patch", paths: targets, byteBudget: MAX_PATCH_RESPONSE_BYTES }).catch(() => undefined);
       const patch = retrieved?.kind === "patch" && retrieved.complete ? briefPatch(retrieved.returned) : undefined;
+      const discussion = env.LEVERET_DISCUSSION && workItemContext.mode === "review-context" ? discussionSchema.parse(JSON.parse(await readFile(env.LEVERET_DISCUSSION, "utf8"))) : undefined;
       const brief = (workItem: unknown) => lensBrief({
         base: pinnedBase,
         head: evidence.manifest.head,
@@ -2197,8 +2208,8 @@ export async function runReview(options: ReviewOptions): Promise<void> {
         hunks: new Map(evidence.manifest.files.map((file) => [file.path, file.hunks.map((hunk) => [hunk.newStart, hunk.newStart + Math.max(hunk.newLines, 1) - 1] as const)])),
         // the people's replies are the verifier's to weigh (#141): the probe only matches the threads
         prior: prior && JSON.stringify((JSON.parse(prior) as Array<Record<string, unknown>>).map(({ replies: _replies, awaitingReply: _awaiting, ...thread }) => thread)),
-        // ...and the gate weighs them against a finding's reachability (#194)
-        replies: repliesText(prior ? JSON.parse(prior) as ThreadReplies[] : [], previousFindings),
+        // ...and the probe and the gate get them with every other decision (#232)
+        ...(discussion ? { decisions: discussion } : {}),
         selectionFacts: facts,
         ...(previousFindings.length ? { previous: previousFindings } : {}),
         // the head commit's own blob, not the working tree, so a suggestion applies to exactly what was reviewed

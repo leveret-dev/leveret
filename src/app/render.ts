@@ -26,6 +26,8 @@ export interface ReportItem {
   /** Set by the lenses/v1 gate (#200): only a defect the change introduced is posted inline; the rest go to the summary. */
   introduced?: GateRow["introduced"];
   kind?: GateRow["kind"];
+  /** Set by the gate (#232): what is left when the defect needs something to fail on its own. */
+  fault?: GateRow["fault"];
   /** The provider's filter blocked a session that checks it: listed in the summary, never inline. */
   unchecked?: boolean;
   suggested_fix?: string;
@@ -90,21 +92,31 @@ const VERDICT_WORDS: Record<string, string> = { findings: "Findings", "considere
 const words = (slug: string) => slug.replace(/-/g, " ");
 /** Continuation lines of a list item, indented under it. */
 const indent = (text: string, by: number) => text.split("\n").map((line) => (line ? `${" ".repeat(by)}${line}` : "")).join("\n");
-/** The summary section a finding the change did not introduce, or that is not a defect, goes to (#200); none for the rest. */
-type Section = "unchecked" | "pre-existing" | "test-gap" | "docs";
+/** The summary section a finding the change did not introduce, or that is not a defect (#200), or that needs a fault which
+ * leaves nothing wrong behind (#232), or that was not checked, goes to; none for the rest. */
+type Section = "unchecked" | "pre-existing" | "test-gap" | "docs" | "fault";
 const SECTIONS: ReadonlyArray<readonly [Section, string, string]> = [
   ["unchecked", "Findings not checked", "unchecked finding"],
   ["pre-existing", "Pre-existing defects", "pre-existing defect"],
   ["test-gap", "Test gaps", "test gap"],
   ["docs", "Documentation", "documentation finding"],
+  ["fault", "Defects triggered only after another failure", "post-failure defect"],
 ];
+const PASSING_FAULT: ReadonlySet<ReportItem["fault"]> = new Set(["loud", "cosmetic", "self-repairing"]);
 const sectionOf = (r: ReportItem): Section | undefined => {
   if (r.unchecked) return "unchecked";
   if (r.kind === "test-gap" || r.kind === "docs") return r.kind;
-  return r.introduced === "pre-existing" ? "pre-existing" : undefined;
+  if (r.introduced === "pre-existing") return "pre-existing";
+  // a high-impact finding stays inline, and a nit is in the summary already
+  return r.tier === "minor" && PASSING_FAULT.has(r.fault) ? "fault" : undefined;
 };
 /** Posted inline: an actionable defect the change introduced, on the diff. Everything else lives in the summary. */
 export const postsInline = (r: ReportItem) => !sectionOf(r) && r.scope !== "out-of-diff" && r.tier !== "nit";
+/** Whether the sections hold findings and none is a defect the change introduced, as a post-failure one may be. */
+const othersOnly = (report: readonly ReportItem[]) => {
+  const sections = report.map(sectionOf);
+  return sections.some((section) => section) && !sections.includes("fault");
+};
 /** A list item with its evidence and fix as paragraphs of their own; one outside the diff says why it relates. */
 const summaryItem = (r: ReportItem) => [
   // blank lines keep headline, evidence and fix separate paragraphs of the list item
@@ -173,7 +185,7 @@ export function renderWalkthrough(
     const outside = outsideActionable > 0 ? ` (${outsideActionable} out of diff)` : "";
     s.push(`**${plural(counted.length, "actionable finding")}**${outside}: ${counts.join(" · ")}`, "");
   } else if (v.not_checked) s.push("**No actionable findings in what was checked.**", "");
-  else s.push(sectioned.length ? "✅ **No actionable defects introduced by this change.**" : "✅ **No actionable findings.**", "");
+  else s.push(othersOnly(v.report) ? "✅ **No actionable defects introduced by this change.**" : "✅ **No actionable findings.**", "");
 
   const ledger = renderResolutions(v.resolutions ?? []);
   if (ledger) s.push(ledger, "");
@@ -319,7 +331,7 @@ export function doneMessage(v: VerifyOutput): string {
   if (!tiers) {
     let outcome = "no actionable findings";
     if (v.not_checked) outcome = "no actionable findings in what was checked";
-    else if (SECTIONS.some(([section]) => counts.has(section))) outcome = "no actionable defects introduced by this change";
+    else if (othersOnly(v.report)) outcome = "no actionable defects introduced by this change";
     return `${heading} — ${outcome}${rest ? ` (${rest} in the summary)` : ""}.`;
   }
   return `${heading} — ${tiers}${rest ? ` (plus ${rest} in the summary)` : ""}.`;

@@ -1,6 +1,6 @@
 import { createHmac } from "node:crypto";
 import { describe, expect, it } from "vitest";
-import { doneMessage, renderInline, renderWalkthrough, type ReportItem } from "../src/app/render.js";
+import { doneMessage, postsInline, renderInline, renderWalkthrough, type ReportItem } from "../src/app/render.js";
 import { MAX_BODY_BYTES, preBodyReject, readCappedBody, routeEvent, verifySignature } from "../src/app/webhook.js";
 import type { ScanResult } from "../src/findings.js";
 import type { VerifyOutput } from "../src/app/render.js";
@@ -414,6 +414,22 @@ describe("placement by origin and kind (#200)", () => {
   ];
   const v: VerifyOutput = { report, verdicts: [], coverage: { lenses: [], files: [] } };
   const sectionOf = (r: ReportItem) => r.introduced === "pre-existing" || r.kind === "test-gap" || r.kind === "docs";
+
+  it("lists a contained defect that needs a fault leaving nothing wrong in the summary, and no high-impact one", () => {
+    const needs = (id: string, fault: ReportItem["fault"], tier: ReportItem["tier"] = "minor") => item(id, { introduced: "change", kind: "defect", fault, tier });
+    const listed = [needs("a", "loud"), needs("b", "cosmetic"), needs("c", "self-repairing")];
+    const posted = [needs("d", "lasting"), needs("e", "none"), needs("f", "loud", "major"), needs("g", "self-repairing", "critical")];
+    const all: VerifyOutput = { ...v, report: [...listed, ...posted] };
+    expect(listed.filter(postsInline)).toEqual([]);
+    expect(posted.filter(postsInline)).toEqual(posted);
+    const text = renderWalkthrough(all, scanResult);
+    expect(text).toContain("<summary>Defects triggered only after another failure (3)</summary>");
+    for (const { title } of listed) expect(text).toContain(title);
+    expect(doneMessage({ ...v, report: listed })).toBe("🐇 **Review complete** — no actionable findings (3 post-failure defects in the summary).");
+    // such a defect may come from the change, whatever else the summary lists
+    const mixed = [...listed, item("old", { introduced: "pre-existing", kind: "defect" })];
+    expect(renderWalkthrough({ ...v, report: mixed }, scanResult)).toContain("**No actionable findings.**");
+  });
 
   it("posts inline only a defect the change introduced, or a finding without the fields", () => {
     expect(renderInline(v).map((comment) => comment.body.split("\n")[0])).toEqual(["🟠 **Major** — title new", "🟠 **Major** — title legacy"]);
