@@ -996,6 +996,8 @@ export async function runPhase(options: RunPhaseOptions): Promise<unknown> {
   };
   /** The members a failed start or the filter moved this phase off: it never goes back to one. */
   const gone = new Set<number>();
+  /** Those whose harness once ended before it did anything: a failure like any other, which changes the model only when it repeats. */
+  const unstarted = new Set<number>();
   /** Those a limit moved it off: they are open to it again once their cooldown ends, until the phase has used up its waiting. */
   const left = new Set<number>();
   const tried = () => new Set([...gone, ...[...left].filter((index) => waited >= PHASE_WAIT_MS || pool.selector.isOut(pool.pool.routes[index]!))]);
@@ -1293,7 +1295,10 @@ export async function runPhase(options: RunPhaseOptions): Promise<unknown> {
         // a session that would not resume is still the one the filter blocked: its member stays in
         reason = "filter_blocked";
         reported = resuming.error;
-      } else if (!started) reason = "start_failed";
+      } else if (!started) {
+        if (unstarted.has(index) || attempt === attempts) reason = "start_failed";
+        unstarted.add(index);
+      }
       await options.audit?.record("lifecycle", "attempt_failed", { error: reported, assistant_text: assistantText, ...(limit ? { rate_limited: true } : {}), ...(terminal?.filterBlocked ? { filter_blocked: true } : {}) }, context);
       if (reason === "filter_blocked" && terminal?.session && options.filterResume && !flagged) {
         flagged = { index, error: reported, resumed: false, kept: true };

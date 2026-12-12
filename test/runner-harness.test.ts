@@ -634,7 +634,7 @@ for (let i = 0; i < 200; i++) selector.take({ strategy: "round-robin", routes: [
     const pool: RoutePool = { strategy: "failover", routes: [{ ...CLAUDE_ROUTE, model: "retired" }, CLAUDE_ROUTE] };
     const options = phaseOptions(undefined!, reviewPool(harness, { PATH: "/usr/bin:/bin", CLAUDE_CODE_OAUTH_TOKEN: "one" }, { pools: { ...ALL_CLAUDE, verifier: pool }, accounts: {} }).on());
     await expect(runPhase(options)).resolves.toEqual({ ids: ["R1", "R2"] });
-    expect(options.usage.map(({ member }) => member)).toEqual([0, 1]);
+    expect(options.usage.map(({ member }) => member)).toEqual([0, 0, 1]);
   });
 
   it("drops the in-flight sessions of a process that is gone", () => {
@@ -786,9 +786,9 @@ for (let i = 0; i < 200; i++) selector.take({ strategy: "round-robin", routes: [
       expect(moved.result).toEqual(done);
       expect(moved.waits).toEqual([]);
       expect(moved.opened.map(({ model, resume }) => [model, resume])).toEqual([["opus", undefined], ["sonnet", undefined]]);
-      const back = await phase(["limited", "does not start", "submits"], { routes });
+      const back = await phase(["limited", "does not start", "does not start", "submits"], { routes });
       expect(back.result).toEqual(done);
-      expect(back.opened.map(({ model, resume }) => [model, resume])).toEqual([["opus", undefined], ["sonnet", undefined], ["opus", "s1"]]);
+      expect(back.opened.map(({ model, resume }) => [model, resume])).toEqual([["opus", undefined], ["sonnet", undefined], ["sonnet", undefined], ["opus", "s1"]]);
     });
 
     it("keeps the session of each limited member, also through a resumed run that never names it", async () => {
@@ -880,8 +880,20 @@ for (let i = 0; i < 200; i++) selector.take({ strategy: "round-robin", routes: [
       expect(waits).toEqual([]);
       expect(opened.map(({ model }) => model)).toEqual(["opus", "sonnet", "opus"]);
       // a member that did not start stays out of the phase: once the other is limited, it waits for that one
-      const unstarted = await phase(["does not start", "worked for 20 minutes, then limited", "submits"], { routes, deadlineMs: 60 * 60_000 });
-      expect(unstarted.opened.map(({ model }) => model)).toEqual(["opus", "sonnet", "sonnet"]);
+      const unstarted = await phase(["does not start", "does not start", "worked for 20 minutes, then limited", "submits"], { routes, deadlineMs: 60 * 60_000 });
+      expect(unstarted.opened.map(({ model }) => model)).toEqual(["opus", "opus", "sonnet", "sonnet"]);
+    });
+
+    it("keeps the model when its harness ends once before doing anything, and changes it when that repeats or no retry is left", async () => {
+      const routes = [{ ...CLAUDE_ROUTE, account: "a" }, { ...CLAUDE_ROUTE, model: "sonnet", account: "b" }];
+      const models = async (script: Parameters<typeof phase>[0]) => {
+        const { result, opened } = await phase(script, { routes });
+        expect(result).toEqual(done);
+        return opened.map(({ model }) => model);
+      };
+      expect(await models(["does not start", "submits"])).toEqual(["opus", "opus"]);
+      expect(await models(["does not start", "does not start", "submits"])).toEqual(["opus", "opus", "sonnet"]);
+      expect(await models(["ends", "does not start", "submits"])).toEqual(["opus", "opus", "sonnet"]);
     });
 
     it("counts a message as progress, but neither a failed tool call nor reasoning", async () => {
@@ -1179,7 +1191,7 @@ for (let i = 0; i < 200; i++) selector.take({ strategy: "round-robin", routes: [
     const options = phaseOptions(undefined!, on());
     await expect(runPhase(options)).resolves.toEqual({ ids: ["R1", "R2"] });
     expect(tokens).toEqual(["tb"]);
-    expect(options.usage.map(({ member }) => member)).toEqual([0, 1]);
+    expect(options.usage.map(({ member }) => member)).toEqual([0, 0, 1]);
   });
 
   it("moves on when a member's CLI fails on the turn before any event, as a failed launch or login does", async () => {
@@ -1195,7 +1207,7 @@ for (let i = 0; i < 200; i++) selector.take({ strategy: "round-robin", routes: [
     const two: RoutePool = { strategy: "failover", routes: [{ ...CLAUDE_ROUTE, account: "a" }, { ...CLAUDE_ROUTE, account: "b" }] };
     const options = phaseOptions(undefined!, reviewPool(harness, env, { pools: { ...ALL_CLAUDE, verifier: two }, accounts }).on());
     await expect(runPhase(options)).resolves.toEqual({ ids: ["R1", "R2"] });
-    expect(options.usage.map(({ member }) => member)).toEqual([0, 1]);
+    expect(options.usage.map(({ member }) => member)).toEqual([0, 0, 1]);
     // a one-member pool keeps the phase's one retry on its member
     const one: RoutePool = { strategy: "failover", routes: [{ ...CLAUDE_ROUTE, account: "a" }] };
     const alone = phaseOptions(undefined!, reviewPool(harness, env, { pools: { ...ALL_CLAUDE, verifier: one }, accounts }).on());
