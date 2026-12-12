@@ -618,7 +618,7 @@ describe("manual review command (#171)", () => {
     expect(route({ ...comment("@leveret-ai review"), action: "edited" })).toBeNull();
   });
 
-  it("a write-access mention of this App reviews the current head of an open pull request", async () => {
+  it("a write-access mention of this App reviews the current head of an open or merged pull request", async () => {
     const { reviewForCommand } = await import("../src/app/github.js");
     for (const permission of ["admin", "write"]) {
       const { access, calls } = fakeAccess(permission);
@@ -691,7 +691,7 @@ describe("manual review command (#171)", () => {
     expect(calls).toEqual([]);
   });
 
-  it("retries the current head of the same open pull request as a manual review", async () => {
+  it("retries the current head of the same open or merged pull request as a manual review", async () => {
     const { reviewForRetry } = await import("../src/app/github.js");
     const { reviewSkip, routeEvent } = await import("../src/app/webhook.js");
     const previous = routeEvent("pull_request", { action: "opened", pull_request: { ...pr, head: { sha: "a".repeat(40) } } });

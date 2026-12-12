@@ -198,7 +198,8 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
       };
       const gitOptions = { timeoutMs: APP_CHILD_TIMEOUT_MS, signal: active?.signal };
       await mustRun("git", ["clone", "--quiet", job.cloneUrl, work], "/", { ...gitOptions, env: gitEnv });
-      await mustRun("git", ["fetch", "--quiet", "origin", `pull/${job.pr}/head`], work, { ...gitOptions, env: gitEnv });
+      // the base too: a merged pull request's base branch may be gone
+      await mustRun("git", ["fetch", "--quiet", "origin", `pull/${job.pr}/head`, job.baseSha], work, { ...gitOptions, env: gitEnv });
       await mustRun("git", ["checkout", "--quiet", job.headSha], work, gitOptions);
       const baseRef = `${job.baseRef}@${job.baseSha}`;
       const resolvedBase = await run("git", ["rev-parse", "--verify", `${job.baseSha}^{commit}`], work, { timeoutMs: APP_CHILD_TIMEOUT_MS });
@@ -874,7 +875,7 @@ async function dispatch(job: Job, access?: GitHubAccess): Promise<void> {
     return null;
   });
   if (!review) {
-    // no comment body: a mention of another App, a user without write access, or a closed pull request
+    // no comment body: a mention of another App, a user without write access, or a pull request closed without merging
     process.stdout.write(`${formatLine("info", "review command ignored", { component: "app", repo: job.repo, pr: job.pr, author: job.author, mention: job.mention })}\n`);
     return;
   }
