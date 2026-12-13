@@ -151,6 +151,8 @@ describe("transcript", () => {
       note("item/completed", { item: { id: "a", type: "agentMessage", text: "Done." } }),
       note("turn/completed", { turn: { id: "t", status: "completed", error: null } }),
       note("turn/completed", { turn: { id: "t", status: "failed", error: { message: "flagged", codexErrorInfo: "cyberPolicy" } } }),
+      note("item/completed", { item: { id: "d", type: "commandExecution", command: "rm -rf /", aggregatedOutput: "", status: "declined" } }),
+      note("turn/completed", { turn: { id: "t", status: "interrupted", error: null } }),
     ));
     expect(out.subagents).toEqual({ started: 1, finished: 1 });
     expect(out.entries).toEqual([
@@ -167,6 +169,8 @@ describe("transcript", () => {
       { kind: "assistant", text: "Done." },
       { kind: "status", text: "turn completed" },
       { kind: "status", text: "turn failed: flagged", error: true },
+      { kind: "result", text: "exit ? · (empty)", error: true },
+      { kind: "status", text: "turn interrupted" },
     ]);
   });
 

@@ -338,6 +338,7 @@ function appServerEvent(message: Json): Json | undefined {
     case "turn/started": return { type: "turn.started" };
     case "turn/completed": {
       const turn = record(params.turn);
+      if (turn.status === "interrupted") return { type: "turn.interrupted" };
       return turn.status === "completed" ? { type: "turn.completed" } : { type: "turn.failed", error: turn.error ?? { message: str(turn.status) } };
     }
     case "error": return { type: "error", message: str(record(params.error).message) };
@@ -348,7 +349,13 @@ function appServerEvent(message: Json): Json | undefined {
       const summary = Array.isArray(item.summary) ? item.summary.filter((part) => typeof part === "string").join("\n") : "";
       return {
         type: message.method === "item/started" ? "item.started" : "item.completed",
-        item: { ...fields, type, ...(type === "reasoning" ? { text: summary } : {}), ...(type === "collab_tool_call" ? { tool: snakeCase(str(item.tool)) } : {}) },
+        item: {
+          ...fields, type,
+          // a declined command did not run: exec reports it as failed
+          ...(item.status === "declined" ? { status: "failed" } : {}),
+          ...(type === "reasoning" ? { text: summary } : {}),
+          ...(type === "collab_tool_call" ? { tool: snakeCase(str(item.tool)) } : {}),
+        },
       };
     }
   }
@@ -365,6 +372,7 @@ const codexLine: Parser = (out, event, subagents) => {
   if (event.type === "thread.started") out.add("status", "session started");
   else if (event.type === "turn.started") out.add("status", "turn started");
   else if (event.type === "turn.completed") out.add("status", "turn completed");
+  else if (event.type === "turn.interrupted") out.add("status", "turn interrupted");
   else if (event.type === "turn.failed") out.add("status", `turn failed: ${str(record(event.error).message)}`, { error: true });
   else if (event.type === "error") out.add("status", str(event.message) || "error", { error: true });
   else if (event.type === "item.updated") return true;
