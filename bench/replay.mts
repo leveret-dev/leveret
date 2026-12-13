@@ -447,9 +447,9 @@ export async function runTrial(plan: TrialPlan, rows: CorpusRow[], options: RunT
         const experimentConfiguration = plan.experiment?.configuration;
         const selectedDiscoveryMode = experimentConfiguration?.discovery_mode ?? options.discoveryMode ?? "single";
         // lens discovery has no scheduler: the runner starts every selected lens at once and refuses one
-        const scheduled = selectedDiscoveryMode !== "lenses/v1";
-        const selectedScheduler = scheduled ? experimentConfiguration?.scheduler.id ?? options.discoveryScheduler ?? "serial/v1" : null;
-        const selectedConcurrency = scheduled ? experimentConfiguration?.scheduler.concurrency_bound ?? options.discoveryConcurrency ?? 1 : null;
+        const lenses = selectedDiscoveryMode === "lenses/v1";
+        const selectedScheduler = lenses ? null : experimentConfiguration?.scheduler.id ?? options.discoveryScheduler ?? "serial/v1";
+        const selectedConcurrency = lenses ? null : experimentConfiguration?.scheduler.concurrency_bound ?? options.discoveryConcurrency ?? 1;
         const env = {
           ...inherited,
           ...traceEnvironment,
@@ -466,7 +466,7 @@ export async function runTrial(plan: TrialPlan, rows: CorpusRow[], options: RunT
           LEVERET_RUN_ID: runId,
           LEVERET_DATA: traceRoot,
           LEVERET_DISCOVERY_MODE: selectedDiscoveryMode,
-          ...(scheduled ? { LEVERET_DISCOVERY_SCHEDULER: selectedScheduler!, LEVERET_DISCOVERY_CONCURRENCY: String(selectedConcurrency) } : {}),
+          ...(selectedScheduler === null ? {} : { LEVERET_DISCOVERY_SCHEDULER: selectedScheduler, LEVERET_DISCOVERY_CONCURRENCY: String(selectedConcurrency) }),
           ...(options.routingPath ? { LEVERET_MODEL_ROUTING: resolve(options.routingPath), LEVERET_MODEL_ROUTING_SHA256: options.routingSha256! } : {}),
           ...(trustedMemory ? { LEVERET_TRUSTED_MEMORY: trustedMemory.path, LEVERET_TRUSTED_MEMORY_SHA256: trustedMemory.sha256 } : {}),
           ...(workItemPath ? { LEVERET_WORK_ITEM: workItemPath } : {}),

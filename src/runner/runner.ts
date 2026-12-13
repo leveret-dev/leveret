@@ -229,10 +229,9 @@ function modeScheduler(mode: DiscoveryMode, params: RunnerParams, env: Record<st
   const scheduler = params.discoveryScheduler ?? env.LEVERET_DISCOVERY_SCHEDULER;
   const bound = params.discoveryConcurrency ?? env.LEVERET_DISCOVERY_CONCURRENCY;
   if (mode !== LENS_DISCOVERY.id) return discoveryScheduler(scheduler, bound);
-  const set = [
-    ...(scheduler === undefined ? [] : [params.discoveryScheduler === undefined ? "LEVERET_DISCOVERY_SCHEDULER (review.discovery.scheduler)" : "--discovery-scheduler"]),
-    ...(bound === undefined ? [] : [params.discoveryConcurrency === undefined ? "LEVERET_DISCOVERY_CONCURRENCY (review.discovery.concurrency)" : "--discovery-concurrency"]),
-  ];
+  const set: string[] = [];
+  if (scheduler !== undefined) set.push(params.discoveryScheduler === undefined ? "LEVERET_DISCOVERY_SCHEDULER (review.discovery.scheduler)" : "--discovery-scheduler");
+  if (bound !== undefined) set.push(params.discoveryConcurrency === undefined ? "LEVERET_DISCOVERY_CONCURRENCY (review.discovery.concurrency)" : "--discovery-concurrency");
   if (set.length) throw new Error(`${set.join(" and ")} ${set.length > 1 ? "were" : "was"} removed for lenses/v1, which starts every selected lens at once, held back only by LEVERET_ACCOUNT_CONCURRENCY (review.accountConcurrency): remove ${set.length > 1 ? "them" : "it"}`);
   return null;
 }
@@ -2690,7 +2689,7 @@ export async function runReview(options: ReviewOptions): Promise<void> {
             mode: runtime.discoveryMode,
             contract: LENS_DISCOVERY,
             lens_set_sha256: LENS_SET.sha256,
-            scheduler: runtime.discoveryScheduler,
+            scheduler: null,
             selection: lenses.selection,
             lenses: lenses.runs,
             probe: lenses.rows.map(({ candidate: _candidate, ...row }) => row),
