@@ -1002,6 +1002,11 @@ export async function runPhase(options: RunPhaseOptions): Promise<unknown> {
   /** The session a limit or the filter stopped on each member, which the next attempt there resumes, where its harness can. */
   const sessions = new Map<number, string>();
   /**
+   * The MCP socket and token each session ran with: its resume gets them again, so a harness that kept the session's
+   * process (`CodexAppServerHarness`) reaches the new attempt's tools through the MCP server it already started.
+   */
+  const endpoints = new Map<string, { socket: string; token: string }>();
+  /**
    * The member whose session the filter stopped and the block itself: the next attempt resumes it, once a phase, before
    * any other retry. `kept`: that session is still the member's one in `sessions`.
    */
@@ -1154,8 +1159,9 @@ export async function runPhase(options: RunPhaseOptions): Promise<unknown> {
     let phaseResult: unknown;
     const turn = new AbortController();
     let graceTimer: ReturnType<typeof setTimeout> | undefined;
+    const endpoint = resume === undefined ? undefined : endpoints.get(resume);
     // Short: the run directory is under TMPDIR, and a socket path must fit in about 100 bytes.
-    const socket = `p${++socketCount}.sock`;
+    const socket = endpoint?.socket ?? `p${++socketCount}.sock`;
     const flag = `${socket}.submitted`;
     const harnessMcpDir = posix.dirname(runtime.run.harness.socketPath);
     const mcp = await startLeveretMcp({
@@ -1176,6 +1182,7 @@ export async function runPhase(options: RunPhaseOptions): Promise<unknown> {
       },
       socketPath: join(runtime.run.mcpDir, socket),
       ...(runtime.container.owner ? { owner: runtime.container.owner } : {}),
+      ...(endpoint ? { token: endpoint.token } : {}),
     }).catch((error: unknown) => {
       end(); // the attempt's finally, which ends the session's count, is not reached
       throw error;
@@ -1304,7 +1311,10 @@ export async function runPhase(options: RunPhaseOptions): Promise<unknown> {
         if (!long || !limited || limited.index === index) limited = { index, wait: true, long };
         // a resumed run that stopped before it named its session is still that session
         const session = terminal?.session ?? resume;
-        if (session) sessions.set(index, session);
+        if (session) {
+          sessions.set(index, session);
+          endpoints.set(session, { socket, token: mcp.token });
+        }
         // the time since the model's last step went to the limit, not to the phase's work
         waited += now - lastStep;
         pool.selector.stall(member, lastStep);
@@ -1325,6 +1335,7 @@ export async function runPhase(options: RunPhaseOptions): Promise<unknown> {
       if (reason === "filter_blocked" && terminal?.session && options.filterResume && !flagged) {
         flagged = { index, error: reported, resumed: false, kept: true };
         sessions.set(index, terminal.session);
+        endpoints.set(terminal.session, { socket, token: mcp.token });
         attempts++;
         continue;
       }
