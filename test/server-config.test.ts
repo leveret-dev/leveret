@@ -19,6 +19,8 @@ const load = async (yaml: string, env: NodeJS.ProcessEnv = {}) => { await writeF
 describe("loadServerConfig", () => {
   it("treats a missing file as no configuration", async () => {
     expect(await loadServerConfig(path, {})).toEqual({ path, sha256: null, env: {}, route: {}, routing: null, autoReview: true, historyDays: 30, prices: DEFAULT_PRICES });
+    // without a file, the environment alone must still pass the checks a review makes
+    await expect(loadServerConfig(path, { LEVERET_DISCOVERY_MODE: "lenses/v1", LEVERET_DISCOVERY_CONCURRENCY: "9" })).rejects.toThrow("removed for lenses/v1");
   });
 
   it("defaults to automatic reviews and accepts an explicit opt-out", async () => {

@@ -185,6 +185,8 @@ export async function loadServerConfig(path: string, processEnv: NodeJS.ProcessE
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
     checkRunnerCommand(path, processEnv.LEVERET_RUNNER);
+    // the environment alone must pass the checks a review makes, as a file's settings do
+    runtimeConfig({}, processEnv);
     return empty(path);
   }
   let parsed;

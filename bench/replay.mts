@@ -232,7 +232,7 @@ function experimentConfigurationGaps(result: Record<string, unknown>, configurat
   const identities = resultRecord(run?.identities);
   const gaps: string[] = [];
   if (discovery?.mode !== configuration.discovery_mode) gaps.push("discovery mode");
-  if (JSON.stringify(discovery?.scheduler ?? null) !== JSON.stringify(configuration.discovery_mode === "specialized/v1" ? configuration.scheduler : null)) gaps.push("scheduler");
+  if (JSON.stringify(discovery?.scheduler ?? null) !== JSON.stringify(configuration.discovery_mode === "single" ? null : configuration.scheduler)) gaps.push("scheduler");
   if (routing?.sha256 !== configuration.routing.sha256 || routing?.schema !== configuration.routing.schema) gaps.push("routing");
   if (JSON.stringify(identities) !== JSON.stringify(configuration.identities)) gaps.push("prompt/tool/policy/card/rule/cache identities");
   return gaps;
@@ -246,8 +246,8 @@ export async function runTrial(plan: TrialPlan, rows: CorpusRow[], options: RunT
       return invalid(plan, "preparation", "configuration-mismatch", "experiment runs require the pinned external model-routing file and exact SHA-256");
     }
     if (options.discoveryMode && options.discoveryMode !== configuration.discovery_mode) return invalid(plan, "preparation", "configuration-mismatch", "runner discovery mode differs from experiment manifest");
-    if (options.discoveryScheduler && options.discoveryScheduler !== configuration.scheduler.id) return invalid(plan, "preparation", "configuration-mismatch", "runner scheduler differs from experiment manifest");
-    if (options.discoveryConcurrency && options.discoveryConcurrency !== configuration.scheduler.concurrency_bound) return invalid(plan, "preparation", "configuration-mismatch", "runner concurrency differs from experiment manifest");
+    if (options.discoveryScheduler && options.discoveryScheduler !== configuration.scheduler?.id) return invalid(plan, "preparation", "configuration-mismatch", "runner scheduler differs from experiment manifest");
+    if (options.discoveryConcurrency && options.discoveryConcurrency !== configuration.scheduler?.concurrency_bound) return invalid(plan, "preparation", "configuration-mismatch", "runner concurrency differs from experiment manifest");
   }
   if (Boolean(options.trustedMemoryPath) !== Boolean(options.trustedMemorySha256)) {
     return invalid(plan, "preparation", "configuration-mismatch", "trusted memory path and SHA-256 must be supplied together");
@@ -443,13 +443,14 @@ export async function runTrial(plan: TrialPlan, rows: CorpusRow[], options: RunT
           artifacts: cache!.decisions,
           optional_dependency_sandbox: "disabled",
         })}\n`);
-        const inherited = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("LEVERET_TRACE_")));
+        // the scheduler is the trial's to set: one the shell set would reach a lens run, which refuses it
+        const inherited = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("LEVERET_TRACE_") && key !== "LEVERET_DISCOVERY_SCHEDULER" && key !== "LEVERET_DISCOVERY_CONCURRENCY"));
         const experimentConfiguration = plan.experiment?.configuration;
         const selectedDiscoveryMode = experimentConfiguration?.discovery_mode ?? options.discoveryMode ?? "single";
         // lens discovery has no scheduler: the runner starts every selected lens at once and refuses one
         const lenses = selectedDiscoveryMode === "lenses/v1";
-        const selectedScheduler = lenses ? null : experimentConfiguration?.scheduler.id ?? options.discoveryScheduler ?? "serial/v1";
-        const selectedConcurrency = lenses ? null : experimentConfiguration?.scheduler.concurrency_bound ?? options.discoveryConcurrency ?? 1;
+        const selectedScheduler = lenses ? null : experimentConfiguration?.scheduler?.id ?? options.discoveryScheduler ?? "serial/v1";
+        const selectedConcurrency = lenses ? null : experimentConfiguration?.scheduler?.concurrency_bound ?? options.discoveryConcurrency ?? 1;
         const env = {
           ...inherited,
           ...traceEnvironment,

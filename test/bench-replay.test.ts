@@ -33,7 +33,7 @@ function row(preconditions: CorpusRow["preconditions"]): CorpusRow {
 }
 const scanResult = { findings: [], suppressed: [], reminders: [], engines: [], preExisting: 0, baseErrors: [] };
 const completeRunner: ReplayRunner = async ({ env }) => ({ code: 0, stderr: "", stdout: JSON.stringify({ verdicts: [], report: [], coverage: { files: [], lenses: [] }, run_configuration: { capabilities: { probe: false }, tool_calls: [], system_prompt: { version: "2", sha256: "x" } } }) });
-afterEach(() => { for (const path of created.splice(0)) rmSync(path, { recursive: true, force: true }); });
+afterEach(() => { vi.unstubAllEnvs(); for (const path of created.splice(0)) rmSync(path, { recursive: true, force: true }); });
 
 describe("frozen full replay", () => {
   it("invalidates a failed defect precondition before scan or runner", async () => {
@@ -69,7 +69,9 @@ describe("frozen full replay", () => {
     expect(runner.mock.calls[0]![0].env.LEVERET_GUIDANCE_SHA256).toMatch(/^[a-f0-9]{64}$/);
     expect(handedPack).toMatchObject({ schema: "leveret.evidence-pack/v1", base: fixture.base, head: fixture.head });
     expect(handedGuidance).toMatchObject({ schema: "leveret.guidance-result/v1", base: fixture.base, head: fixture.head });
-    // lens discovery has no scheduler to set: the runner starts every selected lens at once
+    // lens discovery has no scheduler to set, nor passes on one the shell set: the runner starts every selected lens at once
+    vi.stubEnv("LEVERET_DISCOVERY_CONCURRENCY", "9");
+    vi.stubEnv("LEVERET_DISCOVERY_SCHEDULER", "bounded-concurrent/v1");
     await runTrial(plan(fixture.base, fixture.head), [target], { repo: fixture.repo, traceRoot: join(fixture.root, "traces"), runner, scanFn: (async () => scanResult) as never, discoveryMode: "lenses/v1" });
     expect(runner.mock.calls[1]![0].env).toMatchObject({ LEVERET_DISCOVERY_MODE: "lenses/v1" });
     expect(runner.mock.calls[1]![0].env).not.toHaveProperty("LEVERET_DISCOVERY_SCHEDULER");

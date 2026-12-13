@@ -131,5 +131,13 @@ describe("experiment scheduler and routing", () => {
     const configuration = { ...withoutHash, configuration_sha256: configurationSha256(withoutHash) };
     expect(experimentManifestSchema.parse({ schema: "leveret.replay-experiment/v1", corpus: { schema: "leveret.replay-corpus/v1", sha256: "8".repeat(64) }, candidate_configuration_id: "candidate", configurations: [configuration] }).configurations[0]?.trial_ids).toHaveLength(5);
     expect(() => experimentManifestSchema.parse({ schema: "leveret.replay-experiment/v1", corpus: { schema: "leveret.replay-corpus/v1", sha256: "8".repeat(64) }, candidate_configuration_id: "candidate", configurations: [{ ...configuration, trial_ids: ["t1", "t2", "t3", "t4"] }] })).toThrow();
+    // lens discovery takes no scheduler: a lens configuration names none, and every other mode still names one
+    const manifest = (changes: object) => {
+      const changed = { ...withoutHash, ...changes };
+      return { schema: "leveret.replay-experiment/v1", corpus: { schema: "leveret.replay-corpus/v1", sha256: "8".repeat(64) }, candidate_configuration_id: "candidate", configurations: [{ ...changed, configuration_sha256: configurationSha256(changed as typeof withoutHash) }] };
+    };
+    expect(experimentManifestSchema.parse(manifest({ discovery_mode: "lenses/v1", scheduler: null })).configurations[0]?.scheduler).toBeNull();
+    expect(() => experimentManifestSchema.parse(manifest({ discovery_mode: "lenses/v1" }))).toThrow("lenses/v1 takes no scheduler");
+    expect(() => experimentManifestSchema.parse(manifest({ scheduler: null }))).toThrow("needs a scheduler");
   });
 });

@@ -233,13 +233,16 @@ const experimentConfigurationSchema = z.object({
   configuration_sha256: sha256,
   context_mode: z.enum(["diff-only", "review-context"]),
   discovery_mode: z.enum(["single", "specialized/v1", "lenses/v1"]),
-  scheduler: z.object({ id: z.enum(DISCOVERY_SCHEDULERS), concurrency_bound: z.number().int().min(1).max(MAX_DISCOVERY_CONCURRENCY) }).strict(),
+  // null in lenses/v1, which starts every selected lens at once
+  scheduler: z.object({ id: z.enum(DISCOVERY_SCHEDULERS), concurrency_bound: z.number().int().min(1).max(MAX_DISCOVERY_CONCURRENCY) }).strict().nullable(),
   routing: z.object({ schema: z.literal(MODEL_ROUTING_SCHEMA), sha256 }).strict(),
   identities: identitiesSchema,
   reference_hardware: z.string().min(1),
   trial_ids: z.array(z.string().min(1)).length(5),
   cold_trial_id: z.string().min(1),
 }).strict().superRefine((configuration, ctx) => {
+  if (configuration.discovery_mode === "lenses/v1" && configuration.scheduler !== null) ctx.addIssue({ code: "custom", path: ["scheduler"], message: "lenses/v1 takes no scheduler: set it to null" });
+  if (configuration.discovery_mode !== "lenses/v1" && configuration.scheduler === null) ctx.addIssue({ code: "custom", path: ["scheduler"], message: `${configuration.discovery_mode} needs a scheduler` });
   if (new Set(configuration.trial_ids).size !== 5) ctx.addIssue({ code: "custom", path: ["trial_ids"], message: "trial IDs must be unique" });
   if (!configuration.trial_ids.includes(configuration.cold_trial_id)) ctx.addIssue({ code: "custom", path: ["cold_trial_id"], message: "cold trial ID must be one of the five trial IDs" });
   if (configuration.trial_ids[0] !== configuration.cold_trial_id) ctx.addIssue({ code: "custom", path: ["cold_trial_id"], message: "cold trial must be first so cache state is reproducible" });
