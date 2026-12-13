@@ -132,6 +132,58 @@ describe("transcript", () => {
     ]);
   });
 
+  it("reads Codex's app-server messages as it reads its exec events, and leaves out its answers to the runner", () => {
+    const note = (method: string, params: Record<string, unknown>) => ({ method, params: { threadId: "x", turnId: "t", ...params } });
+    const out = transcript("codex", lines(
+      { id: 1, result: { userAgent: "codex" } },
+      note("thread/started", { thread: { id: "x" } }),
+      note("turn/started", { turn: { id: "t" } }),
+      note("item/started", { item: { id: "u", type: "userMessage", content: [] } }),
+      note("item/completed", { item: { id: "r", type: "reasoning", summary: ["Plan", "the review."], content: [] } }),
+      note("item/started", { item: { id: "c", type: "commandExecution", command: "rg -n foo", status: "inProgress" } }),
+      note("item/completed", { item: { id: "c", type: "commandExecution", command: "rg -n foo", aggregatedOutput: "a.ts:1:foo\n", exitCode: 1, status: "failed" } }),
+      note("item/started", { item: { id: "m", type: "mcpToolCall", server: "leveret", tool: "leveret_scan", arguments: { path: "src" }, status: "inProgress" } }),
+      note("item/completed", { item: { id: "m", type: "mcpToolCall", server: "leveret", tool: "leveret_scan", arguments: { path: "src" }, result: { content: [{ type: "text", text: "no findings" }] }, error: null, status: "completed" } }),
+      note("item/completed", { item: { id: "p", type: "collabAgentToolCall", tool: "spawnAgent", prompt: "Review the tests", status: "completed" } }),
+      note("item/completed", { item: { id: "q", type: "collabAgentToolCall", tool: "closeAgent", status: "completed" } }),
+      note("thread/tokenUsage/updated", { tokenUsage: {} }),
+      note("error", { willRetry: true, error: { message: "Reconnecting... 1/5" } }),
+      note("item/completed", { item: { id: "a", type: "agentMessage", text: "Done." } }),
+      note("turn/completed", { turn: { id: "t", status: "completed", error: null } }),
+      note("turn/completed", { turn: { id: "t", status: "failed", error: { message: "flagged", codexErrorInfo: "cyberPolicy" } } }),
+      note("item/completed", { item: { id: "d", type: "commandExecution", command: "rm -rf /", aggregatedOutput: "", status: "declined" } }),
+      note("turn/completed", { turn: { id: "t", status: "interrupted", error: null } }),
+      // a tool's own error, a failed patch and an interrupted wait are failures; a subagent's start counts once
+      note("item/completed", { item: { id: "e", type: "mcpToolCall", server: "leveret", tool: "leveret_scan", arguments: {}, result: { content: [{ type: "text", text: "bad path" }], isError: true }, error: null, status: "failed" } }),
+      note("item/completed", { item: { id: "f", type: "fileChange", changes: [{ path: "/tmp/notes" }], status: "failed" } }),
+      note("item/completed", { item: { id: "w", type: "collabAgentToolCall", tool: "wait", status: "interrupted" } }),
+      note("item/started", { item: { id: "g", type: "subAgentActivity", kind: "started", agentThreadId: "y", agentPath: "a" } }),
+      note("item/completed", { item: { id: "g", type: "subAgentActivity", kind: "started", agentThreadId: "y", agentPath: "a" } }),
+    ));
+    expect(out.subagents).toEqual({ started: 2, finished: 1 });
+    expect(out.entries).toEqual([
+      { kind: "status", text: "session started" },
+      { kind: "status", text: "turn started" },
+      { kind: "thinking", text: "Plan\nthe review." },
+      { kind: "tool", text: "shell(rg -n foo)" },
+      { kind: "result", text: "exit 1 · 1 line: a.ts:1:foo", error: true },
+      { kind: "tool", text: "leveret.leveret_scan(src)" },
+      { kind: "result", text: "1 line: no findings" },
+      { kind: "subagent", text: "started: Review the tests" },
+      { kind: "subagent", text: "finished" },
+      { kind: "status", text: "Reconnecting... 1/5", error: true },
+      { kind: "assistant", text: "Done." },
+      { kind: "status", text: "turn completed" },
+      { kind: "status", text: "turn failed: flagged", error: true },
+      { kind: "result", text: "exit ? · (empty)", error: true },
+      { kind: "status", text: "turn interrupted" },
+      { kind: "result", text: "1 line: bad path", error: true },
+      { kind: "tool", text: "file_change(/tmp/notes)", error: true },
+      { kind: "result", text: "wait failed", error: true },
+      { kind: "subagent", text: "started: " },
+    ]);
+  });
+
   it("reads Grok's stream-json tool calls by their kind", () => {
     const out = transcript("grok", lines(
       { type: "system", subtype: "init" },

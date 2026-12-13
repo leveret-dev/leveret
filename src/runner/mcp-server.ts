@@ -15,6 +15,8 @@ export interface LeveretMcpOptions<T = unknown> {
   socketPath: string;
   /** The harness's user, when it is not the host user (`Container.owner`): the socket is handed to it. */
   owner?: { uid: number; gid: number };
+  /** The bearer token, when a session resumes on the endpoint it had; otherwise a new one. */
+  token?: string;
 }
 
 export interface LeveretMcp {
@@ -34,7 +36,7 @@ const MAX_SOCKET_PATH = 100;
 export async function startLeveretMcp<T>(options: LeveretMcpOptions<T>): Promise<LeveretMcp> {
   const bytes = Buffer.byteLength(options.socketPath);
   if (bytes > MAX_SOCKET_PATH) throw new Error(`MCP socket path is ${bytes} bytes, over ${MAX_SOCKET_PATH}: ${options.socketPath}; set TMPDIR to a shorter directory`);
-  const token = randomBytes(32).toString("hex");
+  const token = options.token ?? randomBytes(32).toString("hex");
   const expected = Buffer.from(`Bearer ${token}`);
   const submit = options.submission ? phaseSubmissionTool(options.submission, (value) => options.onSubmit?.(value)) : undefined;
   const tools = new Map([...options.tools, ...(submit ? [submit] : [])].map((tool) => [tool.name, tool]));

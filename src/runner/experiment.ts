@@ -10,7 +10,7 @@ import { LENS_NAMES } from "./lenses.js";
 export const DISCOVERY_SCHEDULERS = ["serial/v1", "bounded-concurrent/v1"] as const;
 export type DiscoverySchedulerId = typeof DISCOVERY_SCHEDULERS[number];
 export interface DiscoveryScheduler { id: DiscoverySchedulerId; concurrency_bound: number }
-/** The host's cap on concurrent discovery sessions, and so on live lens containers. */
+/** The most concurrent sessions a `bounded-concurrent/v1` scheduler (specialized/v1) may run. */
 export const MAX_DISCOVERY_CONCURRENCY = 16;
 
 const sha256 = z.string().regex(/^[a-f0-9]{64}$/);
@@ -105,14 +105,15 @@ export function effortCap(cap: string | undefined): Effort | undefined {
   return cap as Effort;
 }
 
-export function discoveryScheduler(value: string | undefined, boundValue: string | undefined, fallback: DiscoverySchedulerId = "serial/v1"): DiscoveryScheduler {
-  const id = value ?? fallback;
+export function discoveryScheduler(value: string | undefined, boundValue: string | undefined): DiscoveryScheduler {
+  const id = value ?? "serial/v1";
   if (!DISCOVERY_SCHEDULERS.includes(id as DiscoverySchedulerId)) throw new Error(`invalid discovery scheduler: ${id}`);
   const bound = id === "serial/v1" ? 1 : Number(boundValue ?? "3");
   if (!Number.isSafeInteger(bound) || bound < 1 || bound > MAX_DISCOVERY_CONCURRENCY) throw new Error(`discovery concurrency bound must be an integer from 1 through ${MAX_DISCOVERY_CONCURRENCY}`);
   return { id: id as DiscoverySchedulerId, concurrency_bound: bound };
 }
 
+/** A worker's duration runs from its input's start to its end, so it counts any wait inside: for an account slot or out of a rate limit. */
 export interface ScheduledResult<T> { outputs: T[]; worker_duration_ms: number[]; wall_duration_ms: number; summed_worker_compute_ms: number }
 
 /** Runs the fixed input list once, returns in input order, and signals in-flight work after the first failure. */
@@ -233,13 +234,16 @@ const experimentConfigurationSchema = z.object({
   configuration_sha256: sha256,
   context_mode: z.enum(["diff-only", "review-context"]),
   discovery_mode: z.enum(["single", "specialized/v1", "lenses/v1"]),
-  scheduler: z.object({ id: z.enum(DISCOVERY_SCHEDULERS), concurrency_bound: z.number().int().min(1).max(MAX_DISCOVERY_CONCURRENCY) }).strict(),
+  // null in lenses/v1, which starts every selected lens at once
+  scheduler: z.object({ id: z.enum(DISCOVERY_SCHEDULERS), concurrency_bound: z.number().int().min(1).max(MAX_DISCOVERY_CONCURRENCY) }).strict().nullable(),
   routing: z.object({ schema: z.literal(MODEL_ROUTING_SCHEMA), sha256 }).strict(),
   identities: identitiesSchema,
   reference_hardware: z.string().min(1),
   trial_ids: z.array(z.string().min(1)).length(5),
   cold_trial_id: z.string().min(1),
 }).strict().superRefine((configuration, ctx) => {
+  if (configuration.discovery_mode === "lenses/v1" && configuration.scheduler !== null) ctx.addIssue({ code: "custom", path: ["scheduler"], message: "lenses/v1 takes no scheduler: set it to null" });
+  if (configuration.discovery_mode !== "lenses/v1" && configuration.scheduler === null) ctx.addIssue({ code: "custom", path: ["scheduler"], message: `${configuration.discovery_mode} needs a scheduler` });
   if (new Set(configuration.trial_ids).size !== 5) ctx.addIssue({ code: "custom", path: ["trial_ids"], message: "trial IDs must be unique" });
   if (!configuration.trial_ids.includes(configuration.cold_trial_id)) ctx.addIssue({ code: "custom", path: ["cold_trial_id"], message: "cold trial ID must be one of the five trial IDs" });
   if (configuration.trial_ids[0] !== configuration.cold_trial_id) ctx.addIssue({ code: "custom", path: ["cold_trial_id"], message: "cold trial must be first so cache state is reproducible" });
@@ -262,6 +266,6 @@ export type ExperimentManifest = z.infer<typeof experimentManifestSchema>;
 export type ExperimentConfiguration = z.infer<typeof experimentConfigurationSchema>;
 
 export function configurationSha256(configuration: Omit<ExperimentConfiguration, "configuration_sha256">): string { return digest(stable(configuration)); }
-export function experimentVariableIdentity(discoveryMode: string, scheduler: DiscoveryScheduler, routingSha256: string): string {
+export function experimentVariableIdentity(discoveryMode: string, scheduler: DiscoveryScheduler | null, routingSha256: string): string {
   return digest(stable({ discovery_mode: discoveryMode, scheduler, routing_sha256: routingSha256 }));
 }

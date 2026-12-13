@@ -11,8 +11,8 @@ import { ROUTED_PHASES, type Account, type LoadedRouting, type PoolMember, type 
  */
 export const LIMIT_COOLDOWN_MS = 15 * 60_000;
 
-/** How many sessions may be in flight on one account across the host, unless `LEVERET_ACCOUNT_CONCURRENCY` says otherwise (#239): as many as one review runs lenses at once by default. */
-const DEFAULT_ACCOUNT_CONCURRENCY = 9;
+/** How many sessions may be in flight on one account across the host, unless `LEVERET_ACCOUNT_CONCURRENCY` says otherwise (#239). */
+const DEFAULT_ACCOUNT_CONCURRENCY = 8;
 
 export function accountConcurrency(value: string | undefined): number {
   if (value === undefined) return DEFAULT_ACCOUNT_CONCURRENCY;

@@ -12,6 +12,7 @@ import { buildPhaseInstructions } from "../src/runner/phase-instructions.js";
 import {
   cliParams,
   contractText,
+  createHarness,
   parseDuration,
   runtimeConfig,
   loadWorkItemContext,
@@ -31,6 +32,8 @@ import { SERENA_SERVERS } from "../src/runner/serena-servers.js";
 import { installLock, lostServers, parseInstallOutput, SERENA_SITECUSTOMIZE, serversToStage, serversToVerify } from "../src/runner/serena-install.js";
 import { buildEvidenceTools } from "./evidence-tools.js";
 import { localLauncher, type ProcessLauncher } from "../src/runner/harness.js";
+import { CodexHarness } from "../src/runner/harness-codex.js";
+import { CodexAppServerHarness } from "../src/runner/harness-codex-app-server.js";
 import { buildLeveretTools } from "../src/runner/tools.js";
 import { createPullRequestWorkItem, writeWorkItem } from "../src/work-item.js";
 
@@ -77,6 +80,12 @@ describe("runner configuration and tools", () => {
     expect(manifest.dependencies).not.toHaveProperty("@earendil-works/pi-coding-agent");
   });
 
+  it("drives Codex through codex exec unless LEVERET_CODEX_DRIVER picks app-server", () => {
+    expect(createHarness("codex", localLauncher, {})).toBeInstanceOf(CodexHarness);
+    expect(createHarness("codex", localLauncher, { LEVERET_CODEX_DRIVER: "exec" })).toBeInstanceOf(CodexHarness);
+    expect(createHarness("codex", localLauncher, { LEVERET_CODEX_DRIVER: "app-server" })).toBeInstanceOf(CodexAppServerHarness);
+  });
+
   it("defaults to Codex on its own default model in a container, and takes the route from flags", () => {
     expect(runtimeConfig({}, {})).toMatchObject({
       harness: "codex",
@@ -87,11 +96,12 @@ describe("runner configuration and tools", () => {
       limits: { memory: "4g" },
     });
     expect(runtimeConfig({}, { LEVERET_CONTAINER_MEMORY: "2g", LEVERET_CONTAINER_CPUS: "1" }).limits).toEqual({ memory: "2g", cpus: "1" });
-    expect([runtimeConfig({}, {}).accountConcurrency, runtimeConfig({}, { LEVERET_ACCOUNT_CONCURRENCY: "3" }).accountConcurrency]).toEqual([9, 3]);
+    expect([runtimeConfig({}, {}).accountConcurrency, runtimeConfig({}, { LEVERET_ACCOUNT_CONCURRENCY: "3" }).accountConcurrency]).toEqual([8, 3]);
     for (const value of ["0", "1.5", "", "many"]) expect(() => runtimeConfig({}, { LEVERET_ACCOUNT_CONCURRENCY: value })).toThrow(/LEVERET_ACCOUNT_CONCURRENCY/);
     expect(() => runtimeConfig({}, { LEVERET_CONTAINER_MEMORY: "0" })).toThrow(/LEVERET_CONTAINER_MEMORY/);
     // A bad telemetry setting for any harness refuses before a run directory or container exists.
     expect(() => runtimeConfig({}, { LEVERET_GROK_TELEMETRY: "maybe" })).toThrow(/LEVERET_GROK_TELEMETRY must be/);
+    expect(() => runtimeConfig({}, { LEVERET_CODEX_DRIVER: "rpc" })).toThrow(/LEVERET_CODEX_DRIVER must be exec or app-server, not rpc/);
     expect(runtimeConfig({}, {}).model).toBeUndefined();
     expect(runtimeConfig(cliParams(["--harness", "claude", "--effort=low", "--max-time", "20m", "--container-runtime", "podman"]), {}))
       .toMatchObject({ harness: "claude", effort: "low", deadlineMs: 20 * 60_000, containerRuntime: "podman" });

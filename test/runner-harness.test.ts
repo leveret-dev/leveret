@@ -103,6 +103,18 @@ function scriptedPool(harness: Harness, env: NodeJS.ProcessEnv = { PATH: "/usr/b
   return pool;
 }
 
+it("hands the host environment to the harness factory, which picks the Codex driver from it", async () => {
+  const seen: Array<string | undefined> = [];
+  const checkout = scratch("leveret-runner-checkout-");
+  const pool = new HarnessPool({ checkout, docs: {}, runtime: "docker", startContainer: fakeStartContainer(), env: { PATH: "/usr/bin:/bin", CODEX_API_KEY: "k", LEVERET_CODEX_DRIVER: "app-server" }, factory: (id, _launcher, env) => {
+    seen.push(env.LEVERET_CODEX_DRIVER);
+    return scripted(async () => {}, undefined, id);
+  } });
+  pools.push(pool);
+  await pool.get("codex");
+  expect(seen).toEqual(["app-server"]);
+});
+
 async function scriptedRuntime(harness: Harness): Promise<HarnessRuntime> {
   return scriptedPool(harness).get("codex");
 }
@@ -658,6 +670,8 @@ for (let i = 0; i < 200; i++) selector.take({ strategy: "round-robin", routes: [
       resumes?: boolean; routes?: RoutePool["routes"]; strategy?: RoutePool["strategy"]; error?: string | ((turn: number) => string); selector?: PoolSelector; at?: number;
     } = {}) => {
       const opened: Array<{ model?: string; resume?: string; prompt: string }> = [];
+      /** Each session's MCP server, as its harness reaches it: the socket and the token. */
+      const endpoints: string[] = [];
       const audited: Array<{ event: string; payload: Record<string, unknown> }> = [];
       const held: number[] = [];
       const pool: RoutePool = { strategy, routes: routes ?? [CLAUDE_ROUTE] };
@@ -670,6 +684,7 @@ for (let i = 0; i < 200; i++) selector.take({ strategy: "round-robin", routes: [
           return {
             async *runTurn(prompt, signal) {
               opened.push({ model: openOpts.model, ...(openOpts.resume ? { resume: openOpts.resume } : {}), prompt });
+              endpoints.push(JSON.stringify(openOpts.mcp.env));
               const usage = { input: 10, cachedInput: 0, output: 1 };
               const text = typeof error === "string" ? error : error(opened.length);
               const session = resumes ? { session: `s${opened.length}` } : {};
@@ -732,7 +747,7 @@ for (let i = 0; i < 200; i++) selector.take({ strategy: "round-robin", routes: [
         const options = phaseOptions(runtime, { pool: { pool, selector, open: async () => ({ runtime, env: runtime.env }) }, audit, ...overrides });
         const result = await runPhase(options).catch((error: unknown) => error);
         const waits = audited.filter(({ event }) => event === "rate_limit_backoff").map(({ payload }) => payload.wait_ms as number);
-        return { result, opened, audited, waits, held, usage: options.usage, endedAt: Date.now() };
+        return { result, opened, endpoints, audited, waits, held, usage: options.usage, endedAt: Date.now() };
       } finally {
         random.mockRestore();
         vi.useRealTimers();
@@ -750,6 +765,16 @@ for (let i = 0; i < 200; i++) selector.take({ strategy: "round-robin", routes: [
       // both parts are on record
       expect(usage.map(({ attempt, input }) => [attempt, input])).toEqual([[1, 10], [2, 100]]);
       expect(audited.filter(({ event }) => event === "request_metadata").map(({ payload }) => payload.resumed_session)).toEqual([undefined, "s1"]);
+    });
+
+    it("resumes a session on the MCP socket and token it had, which a harness that kept its process still holds", async () => {
+      const { result, endpoints } = await phase(["worked, then limited", "limited", "submits"]);
+      // the resumed sessions submit through the endpoint the first one was given
+      expect(result).toEqual(done);
+      expect(new Set(endpoints).size).toBe(1);
+      const fresh = await phase(["does not start", "submits"], { resumes: false });
+      expect(fresh.result).toEqual(done);
+      expect(new Set(fresh.endpoints).size).toBe(2);
     });
 
     it("starts a session again when its harness cannot resume one, or would not", async () => {
@@ -826,6 +851,7 @@ for (let i = 0; i < 200; i++) selector.take({ strategy: "round-robin", routes: [
       expect(passed).toMatchObject({ result: done, used: true });
       expect(passed.opened.map(({ resume }) => resume)).toEqual([undefined, "s1"]);
       expect(passed.opened[1]!.prompt).toBe(FILTER_RESUME_PROMPT);
+      expect(passed.endpoints[1]).toBe(passed.endpoints[0]);
       // blocked again, midway or before it starts: one retry from the start is still there, and the phase then ends as blocked
       for (const second of [blocked, "blocked by the filter at once"] as const) {
         const again = await run([blocked, second, blocked, "submits"]);
@@ -2045,7 +2071,7 @@ describe("runReview with a scripted harness", () => {
     expect(JSON.parse(output).report).toEqual([expect.objectContaining({ id: "security/C1", tier: "minor" })]);
   });
 
-  it("runs lenses/v1: one session per lens in a container of its own, bounded, then a probe per lens, the duplicate check and the gate", async () => {
+  it("runs lenses/v1: one session per lens in a container of its own, bounded by the account limit alone, then a probe per lens, the duplicate check and the gate", async () => {
     // a lockfile both sides mark generated: reading material, not a target
     const { repo, base } = fixtureRepo({ base: { "package-lock.json": "{}\n" }, head: { "package-lock.json": "{\"a\":1}\n" } });
     const fake = fakeReviewContainer();
@@ -2061,7 +2087,7 @@ describe("runReview with a scripted harness", () => {
     // each session's Leveret tools, by step: only the static-analysis lens may see the engines' output
     const toolLists = new Map<string, string[]>();
     const stages: string[] = [];
-    // count the live lens containers: the pool must start no more than the bound, and stop each lens's as it ends
+    // count the live lens containers: the pool must start no more than the account limit, and stop each lens's as it ends
     let live = 0;
     let peak = 0;
     const start = fake.container.start;
@@ -2151,8 +2177,8 @@ describe("runReview with a scripted harness", () => {
     let output = "";
     await runReview({
       runtimeDir: scratch("leveret-runner-runtime-"),
-      env: { PATH: process.env.PATH, LEVERET_REPO: repo, LEVERET_BASE: base, CODEX_API_KEY: "test-key", LEVERET_PRIOR: priorFile, LEVERET_DISCUSSION: discussionFile, LEVERET_WORK_ITEM: workItem.path, LEVERET_WEB_AGENTS: "security=off,verifier=off,merge=on", LEVERET_MODEL_ROUTING: routingFile, LEVERET_MODEL_ROUTING_SHA256: createHash("sha256").update(readFileSync(routingFile)).digest("hex") },
-      argv: ["--discovery-mode", "lenses/v1", "--discovery-concurrency", "4", "--model", "gpt-test", "--effort", "low"],
+      env: { PATH: process.env.PATH, LEVERET_REPO: repo, LEVERET_BASE: base, CODEX_API_KEY: "test-key", LEVERET_PRIOR: priorFile, LEVERET_DISCUSSION: discussionFile, LEVERET_WORK_ITEM: workItem.path, LEVERET_WEB_AGENTS: "security=off,verifier=off,merge=on", LEVERET_MODEL_ROUTING: routingFile, LEVERET_MODEL_ROUTING_SHA256: createHash("sha256").update(readFileSync(routingFile)).digest("hex"), LEVERET_ACCOUNT_CONCURRENCY: "4" },
+      argv: ["--discovery-mode", "lenses/v1", "--model", "gpt-test", "--effort", "low"],
       factory: () => harness,
       container: fake.container,
       write: (text) => { output += text; },
@@ -2238,7 +2264,7 @@ describe("runReview with a scripted harness", () => {
     expect(result.coverage.lenses.find((lens: { lens: string }) => lens.lens === "suggest").outcome).toMatch(/^1 of 1 inline finding got a suggestion in 1 session, \d+s; \d+ tokens$/);
     expect(result.verdicts).toContainEqual({ id: "local-logic/C1", grade: "actionable" });
     const discovery = result.run_configuration.discovery;
-    expect(discovery).toMatchObject({ mode: "lenses/v1", scheduler: { id: "bounded-concurrent/v1", concurrency_bound: 4 }, probe: [{ id: "local-logic/C1", row: { verdict: "confirmed" } }, { id: "security/C1", row: { verdict: "confirmed", evidence: "read the loop bound" } }], combined: { same: [["local-logic/C1", "security/C1"]] }, gate: [{ findings: ["local-logic/C1", "security/C1"], verdict: "demonstrated", impact: "High" }] });
+    expect(discovery).toMatchObject({ mode: "lenses/v1", scheduler: null, probe: [{ id: "local-logic/C1", row: { verdict: "confirmed" } }, { id: "security/C1", row: { verdict: "confirmed", evidence: "read the loop bound" } }], combined: { same: [["local-logic/C1", "security/C1"]] }, gate: [{ findings: ["local-logic/C1", "security/C1"], verdict: "demonstrated", impact: "High" }] });
     expect(discovery.lenses).toHaveLength(selected.length);
     expect(discovery.selection).toMatchObject({ status: "completed", route: { model: "select-model" }, usage: { cachedInput: 900 } });
     expect(discovery.selection.decisions).toContainEqual({ lens: "cleanup", run: true, reason: "not mentioned by selection" });
@@ -2350,7 +2376,7 @@ describe("runReview with a scripted harness", () => {
     expect(result.report).toEqual([]);
     expect(result.resolutions).toEqual([{ threadId: "T1", status: "resolved", note: "the loop bound is fixed" }]);
     expect(result.coverage.files).toContainEqual({ file: "src/app.js", verdict: "considered-fine" });
-    expect(result.run_configuration.discovery.scheduler).toEqual({ id: "bounded-concurrent/v1", concurrency_bound: 9 });
+    expect(result.run_configuration.discovery.scheduler).toBeNull();
     // a harness with no small model Leveret knows needs a select route
     await expect(runReview({
       runtimeDir: scratch("leveret-runner-runtime-"),

@@ -48,6 +48,7 @@ import { missingHostCommands, mustRun, run, runStreaming, safeChildEnvironment }
 import { writeWorkItem } from "../work-item.js";
 import { DEFAULT_HARNESS, harnessTelemetry } from "../runner/harness-env.js";
 import { HARNESS_IDS } from "../runner/harness.js";
+import { discoveryScheduler } from "../runner/experiment.js";
 import { ownSignals, removeLeftoverContainers, removeOperatorContainers, resolveSandbox, shareWithContainer, type ContainerRuntime } from "../runner/container.js";
 import { acknowledge, jobQueue, shutdown } from "./journal.js";
 import { autoupdateSettings, scheduleUpdates } from "../runner/harness-install.js";
@@ -220,6 +221,8 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
 
       // the repo's config may ask Leveret to stand down — say so once, then leave
       const profile = await loadProfile(trusted.profilePath);
+      // as the runner reads them; the configuration's load already refused a bad one
+      const scheduler = discoveryScheduler(env.LEVERET_DISCOVERY_SCHEDULER, env.LEVERET_DISCOVERY_CONCURRENCY);
       await audit?.record("repository", "effective_configuration", {
         host: {
           source: config.sha256 ? "configuration file and process environment" : "process environment",
@@ -229,11 +232,10 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
           model: route.model,
           thinking: route.effort,
           web: runnerWeb(env),
-          discovery: {
-            mode: env.LEVERET_DISCOVERY_MODE ?? "single",
-            scheduler: env.LEVERET_DISCOVERY_SCHEDULER ?? "serial/v1",
-            concurrency_bound: Number(env.LEVERET_DISCOVERY_CONCURRENCY ?? 1),
-          },
+          // lenses/v1 has no scheduler: it starts every selected lens at once, as far as the account limit lets it
+          discovery: env.LEVERET_DISCOVERY_MODE === "lenses/v1"
+            ? { mode: "lenses/v1", scheduler: null, concurrency_bound: null }
+            : { mode: env.LEVERET_DISCOVERY_MODE ?? "single", scheduler: scheduler.id, concurrency_bound: scheduler.concurrency_bound },
           model_routing: config.routing
             ? { source: "configuration-file", sha256: config.routing.sha256, config_sha256: config.sha256 }
             : { source: "runner-default-fixed", sha256: null },
