@@ -321,7 +321,45 @@ const claudeLine: Parser = (out, event, subagents) => {
   return true;
 };
 
-const codexLine: Parser = (out, event) => {
+/** The item types of `codex app-server` (`LEVERET_CODEX_DRIVER=app-server`), by the names its exec events give them. */
+const APP_SERVER_ITEMS = new Map([
+  ["agentMessage", "agent_message"], ["reasoning", "reasoning"], ["commandExecution", "command_execution"], ["mcpToolCall", "mcp_tool_call"],
+  ["webSearch", "web_search"], ["fileChange", "file_change"], ["collabAgentToolCall", "collab_tool_call"],
+]);
+const snakeCase = (name: string) => name.replace(/[A-Z]/g, (letter) => `_${letter.toLowerCase()}`);
+
+/** A `codex app-server` message as the exec event it stands for; undefined for one that stands for none, such as an answer to the runner. */
+function appServerEvent(message: Json): Json | undefined {
+  const params = record(message.params);
+  const item = record(params.item);
+  const type = APP_SERVER_ITEMS.get(str(item.type));
+  switch (message.method) {
+    case "thread/started": return { type: "thread.started" };
+    case "turn/started": return { type: "turn.started" };
+    case "turn/completed": {
+      const turn = record(params.turn);
+      return turn.status === "completed" ? { type: "turn.completed" } : { type: "turn.failed", error: turn.error ?? { message: str(turn.status) } };
+    }
+    case "error": return { type: "error", message: str(record(params.error).message) };
+    case "item/started":
+    case "item/completed": {
+      if (!type) return undefined;
+      const fields = Object.fromEntries(Object.entries(item).map(([name, value]) => [snakeCase(name), value]));
+      const summary = Array.isArray(item.summary) ? item.summary.filter((part) => typeof part === "string").join("\n") : "";
+      return {
+        type: message.method === "item/started" ? "item.started" : "item.completed",
+        item: { ...fields, type, ...(type === "reasoning" ? { text: summary } : {}), ...(type === "collab_tool_call" ? { tool: snakeCase(str(item.tool)) } : {}) },
+      };
+    }
+  }
+  return undefined;
+}
+
+const codexLine: Parser = (out, event, subagents) => {
+  if (event.type === undefined && (typeof event.method === "string" || event.id !== undefined)) {
+    const translated = appServerEvent(event);
+    return translated ? codexLine(out, translated, subagents) : true;
+  }
   const item = record(event.item);
   const done = event.type === "item.completed";
   if (event.type === "thread.started") out.add("status", "session started");
