@@ -27,7 +27,7 @@ let scripts = 0;
  * A fake `codex app-server` (NDJSON JSON-RPC on stdio) that records its argv, env, cwd, pid and every message it gets,
  * one record per process (`records()`). `body` runs with `notify(method, params)`, `reply(id, result)`, `fail(id, message)`,
  * `complete(turn, status, error)` and `handlers` in scope; `handlers["turn/start"](m, turn)` plays each turn, after the
- * fake has answered with the turn's id (`turn`, `t-1`, `t-2`... per process).
+ * fake has answered with the turn's id (`turn`, `t-1`, `t-2`... per process); `handlers.beforeTurn(m)` runs before that answer.
  */
 function fakeAppServer(body: string): { command: string; records: () => Rec[] } {
   const base = `codex-${++scripts}.mjs`;
@@ -60,6 +60,7 @@ for await (const line of createInterface({ input: process.stdin })) {
   save();
   if (m.method === "turn/start") {
     const turn = "t-" + ++turns;
+    handlers.beforeTurn?.(m);
     reply(m.id, { turn: { id: turn, items: [], status: "inProgress", error: null } });
     handlers["turn/start"](m, turn);
   } else if (m.method && handlers[m.method]) handlers[m.method](m);
@@ -218,7 +219,7 @@ describe("CodexAppServerHarness", () => {
     expect(terminal).toMatchObject({ status: "failed", filterBlocked: true });
     expect(terminal).not.toHaveProperty("rateLimited");
     // a turn that went on after the retry was no longer stopped by it
-    const recovered = retrying(`notify("item/completed", { turnId: turn, item: { id: "c", type: "commandExecution", command: "sleep", status: "completed" } });
+    const recovered = retrying(`notify("item/started", { turnId: turn, item: { id: "a", type: "agentMessage", text: "" } });
   notify("item/completed", { turnId: turn, item: { id: "a", type: "agentMessage", text: "working" } });`);
     const stop = new AbortController();
     const after: HarnessEvent[] = [];
@@ -227,6 +228,24 @@ describe("CodexAppServerHarness", () => {
       if (event.type === "message") stop.abort();
     }
     expect(after.at(-1)).toEqual({ type: "terminal", status: "interrupted", usage: UNREPORTED, session: "th-1" });
+
+    // the item Codex ends as it interrupts the turn is no sign that the model went on
+    const finishing = retrying(`handlers["turn/interrupt"] = (i) => {
+    reply(i.id, {});
+    notify("item/completed", { turnId: turn, item: { id: "c", type: "commandExecution", command: "sleep", status: "completed" } });
+    complete(turn, "interrupted");
+  };`);
+    const halt = new AbortController();
+    let last: HarnessEvent | undefined;
+    for await (const event of (await opened(new CodexAppServerHarness(finishing.command, 100))).runTurn("x", halt.signal)) {
+      last = event;
+      if (event.type === "tool" && event.status === "started") halt.abort();
+    }
+    expect(last).toMatchObject({ status: "failed", rateLimited: "short" });
+
+    // a turn Codex gave up on with no verdict of its own is the limit it kept retrying
+    const gaveUp = retrying(`complete(turn, "failed", { message: "stream disconnected", codexErrorInfo: "other" });`);
+    expect((await collect((await opened(new CodexAppServerHarness(gaveUp.command))).runTurn("x", never))).at(-1)).toMatchObject({ status: "failed", rateLimited: "short" });
 
     const through = retrying(`complete(turn, "completed");`);
     const session = await opened(new CodexAppServerHarness(through.command));
@@ -253,6 +272,15 @@ handlers["turn/start"] = (m, turn) => {
     const records = fake.records();
     expect(records).toHaveLength(1);
     expect(methods(records[0]!)).toEqual(["initialize", "initialized", "thread/start", "turn/start", "turn/start", "turn/start"]);
+  });
+
+  it("counts from the totals a resumed thread repeats under its earlier turn, not from that turn's last call", async () => {
+    const usage = (turn: string, total: number) => `notify("thread/tokenUsage/updated", { turnId: ${JSON.stringify(turn)}, tokenUsage: { total: { totalTokens: ${total}, inputTokens: ${total}, cachedInputTokens: 0, cacheWriteInputTokens: 0, outputTokens: 0, reasoningOutputTokens: 0 }, last: { totalTokens: 100, inputTokens: 100, cachedInputTokens: 0, cacheWriteInputTokens: 0, outputTokens: 0, reasoningOutputTokens: 0 }, modelContextWindow: null } });`;
+    // as Codex does: the earlier turn's totals come before its answer to turn/start
+    const fake = fakeAppServer(`handlers.beforeTurn = () => { ${usage("t-earlier", 500)} };
+handlers["turn/start"] = (m, turn) => setTimeout(() => { ${usage("t-1", 600)} complete(turn, "completed"); }, 20);`);
+    expect((await collect((await opened(new CodexAppServerHarness(fake.command), { ...open, resume: "th-1" })).runTurn("x", never))).at(-1))
+      .toMatchObject({ status: "completed", usage: { input: 100, peakContext: 100 } });
   });
 
   it("ends a turn only on its own completion: not on another thread's, nor on an earlier turn's", async () => {
@@ -379,6 +407,25 @@ handlers["turn/interrupt"] = (m) => fail(m.id, "no active turn to interrupt");`)
     }
     expect(Date.now() - begun).toBeLessThan(10_000);
     expect(await gone(fake.records()[0]!.pid)).toBe(true);
+  });
+
+  it("keeps the process of a turn that a limit ended just before Codex refused to interrupt it", async () => {
+    const fake = fakeAppServer(`handlers["turn/start"] = (m, turn) => notify("item/started", { turnId: turn, item: { id: "c", type: "commandExecution", command: "sleep", status: "inProgress" } });
+handlers["turn/interrupt"] = (m) => {
+  complete(m.params.turnId, "failed", { message: "limited", codexErrorInfo: "rateLimitExceeded" });
+  fail(m.id, "no active turn to interrupt");
+};`);
+    const abort = new AbortController();
+    const session = await opened(new CodexAppServerHarness(fake.command, 100));
+    let last: HarnessEvent | undefined;
+    for await (const event of session.runTurn("x", abort.signal)) {
+      last = event;
+      if (event.type === "tool") abort.abort();
+    }
+    expect(last).toMatchObject({ status: "failed", rateLimited: "short" });
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    await session.close();
+    expect(isAlive(fake.records()[0]!.pid)).toBe(true);
   });
 
   it("reports a turn Codex itself interrupted on abort as interrupted, with its thread", async () => {

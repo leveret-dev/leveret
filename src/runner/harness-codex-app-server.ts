@@ -142,18 +142,20 @@ export class CodexAppServerHarness implements Harness {
       /** The code of an error Codex said it retries, until the model goes on. */
       let retrying: unknown;
       let failure: Error | undefined;
-      /** Thread totals before the turn and at its last report; the turn's usage is their difference. */
-      let before: Json | undefined;
-      let latest: Json | undefined;
-      let contextWindow: number | undefined;
-      let peakContext = 0;
+      /**
+       * The thread's token reports during the turn, by the turn each names: the turn's usage is the difference of its
+       * last total and the totals before it, which a resumed thread repeats under its earlier turn before the turn's id
+       * is known (#248).
+       */
+      const reports: Array<{ turn: unknown; total: Json; last: Json; window: number }> = [];
+      const totalsBefore = server?.totals;
       const started = new Set<string>();
       let finish!: () => void;
       const done = new Promise<void>((resolve) => { finish = resolve; });
 
       const interrupt = () => {
-        // Codex refuses it for a turn it has not begun yet: the process goes at once then
-        void server!.rpc.request("turn/interrupt", { threadId: server!.thread, turnId }).catch(() => server?.kill());
+        // Codex refuses it for a turn it has not begun yet, when the process goes at once, or one it has just ended
+        void server!.rpc.request("turn/interrupt", { threadId: server!.thread, turnId }).catch(() => { if (status === undefined) server?.kill(); });
         graceTimer = setTimeout(() => server?.kill(), killGraceMs).unref();
       };
       const stop = () => {
@@ -165,13 +167,19 @@ export class CodexAppServerHarness implements Harness {
       };
       const onNotification = (method: string, params: Json) => {
         if (params.threadId !== server?.thread) return;
+        if (method === "thread/tokenUsage/updated") {
+          const usage = record(params.tokenUsage);
+          reports.push({ turn: params.turnId, total: record(usage.total), last: record(usage.last), window: count(usage.modelContextWindow) });
+          return;
+        }
         if (turnId !== undefined && params.turnId !== undefined && params.turnId !== turnId) return;
         const item = record(params.item);
         const type = String(item.type);
         switch (method) {
           case "item/started":
           case "item/completed": {
-            if (!INPUT_ITEMS.has(type)) retrying = undefined;
+            // new output: the model went on after the retry (an item Codex ends as the turn stops is none)
+            if (method === "item/started" && !INPUT_ITEMS.has(type)) retrying = undefined;
             const tool = TOOL_ITEMS.get(type);
             if (tool) {
               const name = type === "mcpToolCall" ? `${String(item.server)}.${String(item.tool)}` : tool;
@@ -190,17 +198,6 @@ export class CodexAppServerHarness implements Harness {
             } else if (!INPUT_ITEMS.has(type)) {
               push({ type: "activity" });
             }
-            break;
-          }
-          case "thread/tokenUsage/updated": {
-            const usage = record(params.tokenUsage);
-            const total = record(usage.total);
-            const last = record(usage.last);
-            // Codex may first repeat the totals as they stand: the process's last report is the baseline when it has one
-            before ??= server!.totals ?? Object.fromEntries(Object.keys(total).map((name) => [name, count(total[name]) - count(last[name])]));
-            latest = server!.totals = total;
-            if (count(usage.modelContextWindow) > 0) contextWindow = count(usage.modelContextWindow);
-            peakContext = Math.max(peakContext, count(last.inputTokens));
             break;
           }
           case "error": {
@@ -244,12 +241,19 @@ export class CodexAppServerHarness implements Harness {
 
       const exited = server?.exited;
       const code = turnError?.codexErrorInfo;
-      // The turn's own code decides; without one, a limit Codex was still retrying; a process that died gave no code,
-      // and only then does its stderr say what stopped it.
-      const rateLimited = code !== undefined && code !== null ? codeLimit(code) : codeLimit(retrying) ?? (exited ? limitOf(server?.stderr) : undefined);
+      // A verdict of the turn's own decides; without one (no code, `other` or a failed connection), the limit Codex was
+      // still retrying; a process that died gave no code, and only then does its stderr say what stopped it.
+      const verdict = typeof code === "string" && code !== "other";
+      const rateLimited = codeLimit(code) ?? (verdict ? undefined : codeLimit(retrying) ?? (exited ? limitOf(server?.stderr) : undefined));
       const filterBlocked = !rateLimited && code === "cyberPolicy";
-      const end = latest;
-      const base = before;
+      const own = reports.filter((report) => report.turn === turnId);
+      const first = own[0];
+      const end = own.at(-1)?.total;
+      const base = reports.filter((report) => report.turn !== turnId).at(-1)?.total ?? totalsBefore
+        ?? (first && Object.fromEntries(Object.keys(first.total).map((name) => [name, count(first.total[name]) - count(first.last[name])])));
+      if (server && (end ?? base)) server.totals = end ?? base;
+      const contextWindow = own.findLast((report) => report.window > 0)?.window;
+      const peakContext = Math.max(0, ...own.map((report) => count(report.last.inputTokens)));
       const spent = (name: string) => count(end?.[name]) - count(base?.[name]);
       const usage: Usage = end && base
         ? {
