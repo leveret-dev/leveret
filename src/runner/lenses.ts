@@ -473,6 +473,8 @@ const gateRowSchema = z.object({
   setup: z.string().regex(/^(?:default|unlisted|\S.*:\d+)$/, "setup is `default`, `unlisted` or a `file:line`").optional(),
   /** GATE.md section 3: what is left when the witness needs something to fail on its own; `none` when it needs nothing to. */
   fault: z.enum(["none", "loud", "cosmetic", "self-repairing", "lasting"]).optional(),
+  /** GATE.md section 1: for a scenario nothing is known to trigger (`configuration`, `use`), whether its failure shows. */
+  outcome: z.enum(["loud", "silent"]).optional(),
 }).strict().superRefine((row, ctx) => {
   const issue = (field: keyof typeof row, message: string) => ctx.addIssue({ code: "custom", path: [field], message });
   const need = (...fields: Array<keyof typeof row>) => { for (const field of fields) if (!row[field]) issue(field, `${row.verdict} rows need ${field}`); };
@@ -481,13 +483,16 @@ const gateRowSchema = z.object({
     need("ground");
     if (row.ground === "configuration") need("impact");
     if (row.ground === "configuration" && row.impact === "High") issue("impact", "a configuration nobody offers withholds no High impact: the group is reachable, with `setup: unlisted`");
+    if (row.ground === "configuration" || row.ground === "use") need("outcome");
+    if (row.outcome === "silent") issue("outcome", "a silent failure nothing is known to trigger is reachable, with `setup: unlisted` and Impact Medium");
     if (row.setup) issue("setup", "setup is for a reachable group; an unreachable one names its ground");
     return;
   }
   need("introduced", "kind", "origin", "setup");
   if (row.ground) issue("ground", "ground is for an unreachable group");
   if (row.verdict === "demonstrated") need("impact", "fault");
-  if (row.setup === "unlisted" && row.impact !== "High") issue("setup", "a group that needs an unlisted configuration is unreachable, with `ground: configuration`, unless its Impact is High");
+  const silent = row.outcome === "silent" && row.impact === "Medium";
+  if (row.setup === "unlisted" && row.impact !== "High" && !silent) issue("setup", "a group that needs an unlisted configuration is unreachable, with `ground: configuration`, unless its Impact is High or its failure is silent at Impact Medium");
 });
 export const gateSchema = z.object({ rows: z.array(gateRowSchema) }).strict();
 export type GateRow = z.infer<typeof gateRowSchema>;

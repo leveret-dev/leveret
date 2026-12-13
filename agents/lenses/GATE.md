@@ -36,7 +36,11 @@ A scenario is `unreachable` on one of four grounds. Give it as `ground`, and cit
   replacing a file only root can write. Name who can take each step: one that someone with less privilege can take
   keeps it reachable.
 
-Only `configuration` has an exception for High impact.
+Only `configuration` has an exception for High impact. `configuration` and `use` have one more: nothing is known to
+trigger them, so say as `outcome` what the failure would leave. It is `loud` when it is reported where its user or
+operator sees it and nothing else is wrong. It is `silent` when it is reported as success, keeps a wrong state, or
+skips a later step, and whenever you are unsure. A `silent` group is reachable: go on to section 2 with
+`setup: unlisted`, `outcome: silent` and Impact Medium, unless its Impact is High.
 
 A scenario that hostile input, a configuration with such a place, a concurrent request, a later change within the
 stated contract, or a failure of something the code depends on can produce is reachable, and so is a cleanup claim when
@@ -113,8 +117,10 @@ needs. These decide only where the review places the group; they never withhold 
 
 One row per group of your slice: its `group` ID, the verdict and the evidence, and with
 
-- `unreachable`: `ground`, and Impact for `configuration`. The evidence is what rules the scenario out.
-- `undemonstrated`: `introduced`, `origin`, `kind` and `setup`, and the Impact it would have when `setup` is `unlisted`. The evidence is the path that ends without a result.
+- `unreachable`: `ground`, Impact for `configuration`, and `outcome` for `configuration` and `use`. The evidence is
+  what rules the scenario out.
+- `undemonstrated`: `introduced`, `origin`, `kind` and `setup`, and the Impact it would have when `setup` is `unlisted`,
+  with `outcome: silent` when that Impact is Medium. The evidence is the path that ends without a result.
 - `demonstrated`: those four, Impact and `fault`. The evidence is the witness scenario and the consequence it
   demonstrates, written for the pull request's author.
 

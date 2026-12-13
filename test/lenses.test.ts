@@ -320,7 +320,7 @@ describe("probe and combine", () => {
       { location: "src/a.ts:9", title: "title cleanup/C1", cleanup: true, reach: "default", scenario: "scenario cleanup/C1", consequence: "consequence cleanup/C1", reasoning: "r", truth: "evidence cleanup/C1" },
     ] }]);
     expect(JSON.stringify(text)).not.toContain("security\"");
-    const row = (group: string, verdict = "unreachable") => ({ group, verdict, evidence: "e", ...(verdict === "unreachable" ? { ground: "use" } : { introduced: "change", kind: "defect", origin: "o", setup: "default" }), ...(verdict === "demonstrated" ? { fault: "none" } : {}) });
+    const row = (group: string, verdict = "unreachable") => ({ group, verdict, evidence: "e", ...(verdict === "unreachable" ? { ground: "use", outcome: "loud" } : { introduced: "change", kind: "defect", origin: "o", setup: "default" }), ...(verdict === "demonstrated" ? { fault: "none" } : {}) });
     expect(parseGate({ rows: [row("G1"), row("G2", "undemonstrated")] }, ["G1", "G2"])).toHaveLength(2);
     // a reachable group needs where it came from, with the evidence, and what it is
     for (const reachable of [row("G1", "undemonstrated"), { ...row("G1", "demonstrated"), impact: "Low" }]) {
@@ -340,6 +340,10 @@ describe("probe and combine", () => {
     const parse = (row: object) => () => parseGate({ rows: [row] }, ["G1"]);
     expect(parse({ ...reachable, impact: "High", setup: "unlisted" })).not.toThrow();
     expect(parse({ ...reachable, impact: "Medium", setup: "unlisted" })).toThrow("unless its Impact is High");
+    // nothing is known to trigger it, but it fails silently: posted at Medium, never higher without High impact
+    expect(parse({ ...reachable, impact: "Medium", setup: "unlisted", outcome: "silent" })).not.toThrow();
+    expect(parse({ ...reachable, impact: "Low", setup: "unlisted", outcome: "silent" })).toThrow("silent at Impact Medium");
+    expect(parse({ ...reachable, impact: "Medium", setup: "unlisted", outcome: "loud" })).toThrow("silent at Impact Medium");
     expect(parse({ ...reachable, verdict: "undemonstrated", fault: undefined, impact: undefined, setup: "unlisted" })).toThrow("unless its Impact is High");
     // a High one nobody could demonstrate still has a row to go in
     expect(parse({ ...reachable, verdict: "undemonstrated", fault: undefined, impact: "High", setup: "unlisted" })).not.toThrow();
@@ -349,11 +353,15 @@ describe("probe and combine", () => {
     const withheld = { group: "G1", verdict: "unreachable", evidence: "e" };
     expect(parse(withheld)).toThrow("unreachable rows need ground");
     expect(parse({ ...withheld, ground: "rare" })).toThrow();
-    for (const ground of ["constraint", "use", "privilege"]) expect(parse({ ...withheld, ground })).not.toThrow();
-    expect(parse({ ...withheld, ground: "use", setup: "unlisted" })).toThrow("setup is for a reachable group");
-    expect(parse({ ...withheld, ground: "configuration", impact: "Medium" })).not.toThrow();
-    expect(parse({ ...withheld, ground: "configuration" })).toThrow("unreachable rows need impact");
-    expect(parse({ ...withheld, ground: "configuration", impact: "High" })).toThrow("the group is reachable");
+    for (const ground of ["constraint", "privilege"]) expect(parse({ ...withheld, ground })).not.toThrow();
+    expect(parse({ ...withheld, ground: "use", outcome: "loud", setup: "unlisted" })).toThrow("setup is for a reachable group");
+    expect(parse({ ...withheld, ground: "configuration", impact: "Medium", outcome: "loud" })).not.toThrow();
+    // with no known trigger, only a loud failure is withheld
+    expect(parse({ ...withheld, ground: "use" })).toThrow("unreachable rows need outcome");
+    expect(parse({ ...withheld, ground: "use", outcome: "loud" })).not.toThrow();
+    for (const ground of ["use", "configuration"]) expect(parse({ ...withheld, ground, impact: "Medium", outcome: "silent" })).toThrow("a silent failure nothing is known to trigger is reachable");
+    expect(parse({ ...withheld, ground: "configuration", outcome: "loud" })).toThrow("unreachable rows need impact");
+    expect(parse({ ...withheld, ground: "configuration", impact: "High", outcome: "loud" })).toThrow("the group is reachable");
   });
 
   describe("an earlier decision on a cause (#232)", () => {
