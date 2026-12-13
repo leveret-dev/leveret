@@ -229,7 +229,11 @@ describe("CodexAppServerHarness", () => {
     expect(after.at(-1)).toEqual({ type: "terminal", status: "interrupted", usage: UNREPORTED, session: "th-1" });
 
     const through = retrying(`complete(turn, "completed");`);
-    expect((await collect((await opened(new CodexAppServerHarness(through.command))).runTurn("x", never))).at(-1)).toEqual({ type: "terminal", status: "completed", usage: UNREPORTED });
+    const session = await opened(new CodexAppServerHarness(through.command));
+    expect((await collect(session.runTurn("x", never))).at(-1)).toEqual({ type: "terminal", status: "completed", usage: UNREPORTED });
+    // nothing follows a completed turn up: its process ends with the session
+    await session.close();
+    expect(await gone(through.records()[0]!.pid)).toBe(true);
   });
 
   it("runs each turn of a session in the same process and thread, counting only each turn's own usage", async () => {

@@ -265,11 +265,12 @@ export class CodexAppServerHarness implements Harness {
           }
         : { ...UNREPORTED_USAGE };
       const session = server?.thread ? { session: server.thread } : {};
-      followed = Boolean(rateLimited || filterBlocked);
+      followed = false;
       if (status === "completed" && !turnError && !failure) {
         push({ type: "terminal", status: "completed", usage });
         return;
       }
+      followed = Boolean(rateLimited || filterBlocked);
       if ((stopped || status === "interrupted") && !rateLimited) {
         push({ type: "terminal", status: "interrupted", usage, ...session });
         return;
