@@ -667,6 +667,8 @@ describe("lens summary", () => {
     const candidates = Array.from({ length: 21 }, (_, index) => candidate(`C${index + 1}`, { file: "src/app.js", title: `Off by one ${index + 1}` }));
     const ran = (phase: string, model: string) => usage.push({ ...ZERO_USAGE, input: 10, phase, attempt: 1, harness: "codex", model, effort: "high", effectiveEffort: "high", status: "completed", strategy: "round-robin", member: model === "a" ? 0 : 1 });
     const phases: string[] = [];
+    let live = 0;
+    let most = 0;
     const result = await runLenses({
       brief: "b", selectionBrief: "b", engineReports: 1, tools: [], engineTools: [], usage,
       route: () => ({ harness: "codex", model: "a", effort: "high" }),
@@ -677,6 +679,9 @@ describe("lens summary", () => {
         phases.push(phase);
         if (phase === "merge") return extra.submission!.parse({ groups: [] });
         ran(phase, phase === "probe-C21-C22" ? "b" : "a");
+        most = Math.max(most, ++live);
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        live--;
         const [, first, last] = /-C(\d+)-C(\d+)$/.exec(phase)!.map(Number);
         return extra.submission!.parse({ rows: Array.from({ length: last! - first! + 1 }, (_, index) => ({ id: `C${index + 1}`, verdict: "refuted", evidence: "e" })) });
       },
@@ -687,6 +692,8 @@ describe("lens summary", () => {
     });
     // one slice of twenty causes and one of two, across lenses
     expect(phases).toEqual(["merge", "probe-C1-C20", "probe-C21-C22"]);
+    // the slices run side by side: like the lenses, only the account limit holds one back
+    expect(most).toBe(2);
     const outcome = (lens: string) => result.coverage.find((row) => row.lens === lens)!.outcome;
     expect(outcome("probe")).toMatch(/^22 causes in 2 sessions, \d+s; codex\/a at high effort, codex\/b at high effort; web on; 20 tokens; withheld 22 refuted, 0 unsettled, 0 as already posted or disclosed$/);
     // the grouping ran before, and kept every finding a cause of its own

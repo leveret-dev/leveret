@@ -10,7 +10,7 @@ import { LENS_NAMES } from "./lenses.js";
 export const DISCOVERY_SCHEDULERS = ["serial/v1", "bounded-concurrent/v1"] as const;
 export type DiscoverySchedulerId = typeof DISCOVERY_SCHEDULERS[number];
 export interface DiscoveryScheduler { id: DiscoverySchedulerId; concurrency_bound: number }
-/** The host's cap on concurrent discovery sessions, and so on live lens containers. */
+/** The most concurrent sessions a `bounded-concurrent/v1` scheduler (specialized/v1) may run. */
 export const MAX_DISCOVERY_CONCURRENCY = 16;
 
 const sha256 = z.string().regex(/^[a-f0-9]{64}$/);

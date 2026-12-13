@@ -1597,7 +1597,7 @@ export async function runLenses(options: LensOptions): Promise<LensResult> {
       status = report ? "completed" : "blocked";
       return report;
     } finally {
-      // Gone as soon as its lens is done: started only once its session holds an account slot, it outlives that slot only by its teardown.
+      // Gone as soon as its lens is done. It starts only once its session holds an account slot, but stays, idle, while the lens waits out a rate limit.
       await options.release(key);
       const run: LensRun = {
         lens: lens.name,

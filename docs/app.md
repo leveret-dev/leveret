@@ -325,8 +325,8 @@ The pieces, top to bottom:
   their own that the runner removes when the step is done. Every chosen lens starts at
   once: no per-review cap holds them back, only the [account limit](#server-configuration-file)
   shared with every other review on the host (`review.accountConcurrency`), and a lens's
-  container starts only once its session holds an account slot (it outlives the slot only
-  while it is torn down). `review.discovery.scheduler`
+  container starts only once its session holds an account slot (it stays, idle, while its
+  lens waits out a rate limit, so every selected lens can hold one then). `review.discovery.scheduler`
   and `review.discovery.concurrency` (`LEVERET_DISCOVERY_SCHEDULER`,
   `LEVERET_DISCOVERY_CONCURRENCY`) were removed for `lenses/v1`: a configuration file or
   environment that still sets one with it fails to load. Then the filter stages, each on what the one before left, cheapest
