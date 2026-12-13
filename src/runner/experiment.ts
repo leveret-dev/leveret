@@ -105,8 +105,8 @@ export function effortCap(cap: string | undefined): Effort | undefined {
   return cap as Effort;
 }
 
-export function discoveryScheduler(value: string | undefined, boundValue: string | undefined, fallback: DiscoverySchedulerId = "serial/v1"): DiscoveryScheduler {
-  const id = value ?? fallback;
+export function discoveryScheduler(value: string | undefined, boundValue: string | undefined): DiscoveryScheduler {
+  const id = value ?? "serial/v1";
   if (!DISCOVERY_SCHEDULERS.includes(id as DiscoverySchedulerId)) throw new Error(`invalid discovery scheduler: ${id}`);
   const bound = id === "serial/v1" ? 1 : Number(boundValue ?? "3");
   if (!Number.isSafeInteger(bound) || bound < 1 || bound > MAX_DISCOVERY_CONCURRENCY) throw new Error(`discovery concurrency bound must be an integer from 1 through ${MAX_DISCOVERY_CONCURRENCY}`);
