@@ -575,6 +575,7 @@ async function main(): Promise<void> {
   if (discoveryMode !== "single" && discoveryMode !== "specialized/v1" && discoveryMode !== "lenses/v1") throw new Error(`invalid discovery mode: ${discoveryMode}`);
   // as in the runner, lens discovery starts every selected lens at once and takes no scheduler
   if (discoveryMode === "lenses/v1" && (args.includes("--discovery-scheduler") || args.includes("--discovery-concurrency"))) throw new Error("--discovery-scheduler and --discovery-concurrency were removed for lenses/v1, which starts every selected lens at once");
+  if (experiment && (args.includes("--discovery-scheduler") || args.includes("--discovery-concurrency"))) throw new Error("--discovery-scheduler and --discovery-concurrency do not apply with --experiment, whose manifest sets the scheduler");
   const discoveryScheduler = option(args, "--discovery-scheduler", "serial/v1");
   if (discoveryScheduler !== "serial/v1" && discoveryScheduler !== "bounded-concurrent/v1") throw new Error(`invalid discovery scheduler: ${discoveryScheduler}`);
   const discoveryConcurrency = Number(option(args, "--discovery-concurrency", discoveryScheduler === "serial/v1" ? "1" : "3"));
