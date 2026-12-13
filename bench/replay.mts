@@ -246,8 +246,8 @@ export async function runTrial(plan: TrialPlan, rows: CorpusRow[], options: RunT
       return invalid(plan, "preparation", "configuration-mismatch", "experiment runs require the pinned external model-routing file and exact SHA-256");
     }
     if (options.discoveryMode && options.discoveryMode !== configuration.discovery_mode) return invalid(plan, "preparation", "configuration-mismatch", "runner discovery mode differs from experiment manifest");
-    if (options.discoveryScheduler && options.discoveryScheduler !== configuration.scheduler.id) return invalid(plan, "preparation", "configuration-mismatch", "runner scheduler differs from experiment manifest");
-    if (options.discoveryConcurrency && options.discoveryConcurrency !== configuration.scheduler.concurrency_bound) return invalid(plan, "preparation", "configuration-mismatch", "runner concurrency differs from experiment manifest");
+    if (options.discoveryScheduler && options.discoveryScheduler !== configuration.scheduler?.id) return invalid(plan, "preparation", "configuration-mismatch", "runner scheduler differs from experiment manifest");
+    if (options.discoveryConcurrency && options.discoveryConcurrency !== configuration.scheduler?.concurrency_bound) return invalid(plan, "preparation", "configuration-mismatch", "runner concurrency differs from experiment manifest");
   }
   if (Boolean(options.trustedMemoryPath) !== Boolean(options.trustedMemorySha256)) {
     return invalid(plan, "preparation", "configuration-mismatch", "trusted memory path and SHA-256 must be supplied together");
@@ -443,12 +443,14 @@ export async function runTrial(plan: TrialPlan, rows: CorpusRow[], options: RunT
           artifacts: cache!.decisions,
           optional_dependency_sandbox: "disabled",
         })}\n`);
-        const inherited = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("LEVERET_TRACE_")));
+        // the scheduler is the trial's to set: one the shell set would reach a lens run, which refuses it
+        const inherited = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("LEVERET_TRACE_") && key !== "LEVERET_DISCOVERY_SCHEDULER" && key !== "LEVERET_DISCOVERY_CONCURRENCY"));
         const experimentConfiguration = plan.experiment?.configuration;
         const selectedDiscoveryMode = experimentConfiguration?.discovery_mode ?? options.discoveryMode ?? "single";
-        const lensDefault = selectedDiscoveryMode === "lenses/v1";
-        const selectedScheduler = experimentConfiguration?.scheduler.id ?? options.discoveryScheduler ?? (lensDefault ? "bounded-concurrent/v1" : "serial/v1");
-        const selectedConcurrency = experimentConfiguration?.scheduler.concurrency_bound ?? options.discoveryConcurrency ?? (lensDefault ? 9 : 1);
+        // lens discovery has no scheduler: the runner starts every selected lens at once and refuses one
+        const lenses = selectedDiscoveryMode === "lenses/v1";
+        const selectedScheduler = lenses ? null : experimentConfiguration?.scheduler?.id ?? options.discoveryScheduler ?? "serial/v1";
+        const selectedConcurrency = lenses ? null : experimentConfiguration?.scheduler?.concurrency_bound ?? options.discoveryConcurrency ?? 1;
         const env = {
           ...inherited,
           ...traceEnvironment,
@@ -465,8 +467,7 @@ export async function runTrial(plan: TrialPlan, rows: CorpusRow[], options: RunT
           LEVERET_RUN_ID: runId,
           LEVERET_DATA: traceRoot,
           LEVERET_DISCOVERY_MODE: selectedDiscoveryMode,
-          LEVERET_DISCOVERY_SCHEDULER: selectedScheduler,
-          LEVERET_DISCOVERY_CONCURRENCY: String(selectedConcurrency),
+          ...(selectedScheduler === null ? {} : { LEVERET_DISCOVERY_SCHEDULER: selectedScheduler, LEVERET_DISCOVERY_CONCURRENCY: String(selectedConcurrency) }),
           ...(options.routingPath ? { LEVERET_MODEL_ROUTING: resolve(options.routingPath), LEVERET_MODEL_ROUTING_SHA256: options.routingSha256! } : {}),
           ...(trustedMemory ? { LEVERET_TRUSTED_MEMORY: trustedMemory.path, LEVERET_TRUSTED_MEMORY_SHA256: trustedMemory.sha256 } : {}),
           ...(workItemPath ? { LEVERET_WORK_ITEM: workItemPath } : {}),
@@ -572,10 +573,12 @@ async function main(): Promise<void> {
   const expectedCapabilities = capabilitiesPath ? resultRecord(JSON.parse(await readFile(capabilitiesPath, "utf8"))) ?? (() => { throw new Error("capabilities file must contain an object"); })() : undefined;
   const discoveryMode = option(args, "--discovery-mode", "single");
   if (discoveryMode !== "single" && discoveryMode !== "specialized/v1" && discoveryMode !== "lenses/v1") throw new Error(`invalid discovery mode: ${discoveryMode}`);
-  // as in the runner, lens discovery runs its lenses nine at a time unless told otherwise
-  const discoveryScheduler = option(args, "--discovery-scheduler", discoveryMode === "lenses/v1" ? "bounded-concurrent/v1" : "serial/v1");
+  // as in the runner, lens discovery starts every selected lens at once and takes no scheduler
+  if (discoveryMode === "lenses/v1" && (args.includes("--discovery-scheduler") || args.includes("--discovery-concurrency"))) throw new Error("--discovery-scheduler and --discovery-concurrency were removed for lenses/v1, which starts every selected lens at once");
+  if (experiment && (args.includes("--discovery-scheduler") || args.includes("--discovery-concurrency"))) throw new Error("--discovery-scheduler and --discovery-concurrency do not apply with --experiment, whose manifest sets the scheduler");
+  const discoveryScheduler = option(args, "--discovery-scheduler", "serial/v1");
   if (discoveryScheduler !== "serial/v1" && discoveryScheduler !== "bounded-concurrent/v1") throw new Error(`invalid discovery scheduler: ${discoveryScheduler}`);
-  const discoveryConcurrency = Number(option(args, "--discovery-concurrency", discoveryScheduler === "serial/v1" ? "1" : discoveryMode === "lenses/v1" ? "9" : "3"));
+  const discoveryConcurrency = Number(option(args, "--discovery-concurrency", discoveryScheduler === "serial/v1" ? "1" : "3"));
   const configurationId = option(args, "--configuration");
   const trialId = option(args, "--trial");
   const rangeId = option(args, "--range");

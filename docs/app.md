@@ -322,9 +322,14 @@ The pieces, top to bottom:
   runs in a session of its own. Without a `select` pool, selection runs on the default
   harness's small model (Claude Code: `haiku` at `medium`, Codex: `gpt-6-luna` at `high`); a harness with no known small model
   needs that pool. Each lens and the selection run in a container of
-  their own that the runner removes when the step is done, at most
-  `LEVERET_DISCOVERY_CONCURRENCY` at once (default 9, `bounded-concurrent/v1` by
-  default); then the filter stages, each on what the one before left, cheapest
+  their own that the runner removes when the step is done. Every chosen lens starts at
+  once: no per-review cap holds them back, only the [account limit](#server-configuration-file)
+  shared with every other review on the host (`review.accountConcurrency`), and a lens's
+  container starts only once its session holds an account slot (it stays, idle, while its
+  lens waits out a rate limit, so every selected lens can hold one then). `review.discovery.scheduler`
+  and `review.discovery.concurrency` (`LEVERET_DISCOVERY_SCHEDULER`,
+  `LEVERET_DISCOVERY_CONCURRENCY`) were removed for `lenses/v1`: a configuration file or
+  environment that still sets one with it fails to load. Then the filter stages, each on what the one before left, cheapest
   first. First, the findings are grouped by cause: code joins exact identities (same
   location, title and claim), then `merge` sessions see locations, titles and claims
   only and join the findings that are one cause, across lenses, nearby lines and call
@@ -475,7 +480,7 @@ server:
 runner:
   command: node /opt/leveret/dist/runner/runner.js
   timeout: 180m                  # the whole runner (LEVERET_RUNNER_TIMEOUT_MS); raise it for lenses/v1,
-                                 # which runs a session per lens, `concurrency` at a time
+                                 # which runs a session per lens, as many at once as the account limit allows
   phaseMaxTime: 30m              # each phase (LEVERET_RUNNER_MAX_TIME)
   containerRuntime: docker
   containerMemory: 8g
@@ -491,8 +496,8 @@ review:
   model: gpt-6.2-sol
   effort: medium
   maxEffort: medium              # every route runs at this or lower, where its harness allows
-  discovery: { mode: specialized/v1, scheduler: bounded-concurrent/v1, concurrency: 3 }
-  accountConcurrency: 9          # sessions in flight on one account, over all reviews on the host
+  discovery: { mode: specialized/v1, scheduler: bounded-concurrent/v1, concurrency: 3 }   # scheduler and concurrency: specialized/v1 only
+  accountConcurrency: 8          # sessions in flight on one account, over all reviews on the host
                                  # (LEVERET_ACCOUNT_CONCURRENCY)
   web: on
   webAgents: { correctness: off }
@@ -535,7 +540,7 @@ accounts:                        # where each secret lives, never the secret its
   removed: with any of them set, the server refuses to start and names the key to use instead
   (`review.harness`, `review.model`, `review.effort`, `review.routes`). Move them into the file
   and point `LEVERET_CONFIG` at it. A runner command (`runner.command` or `LEVERET_RUNNER`) that
-  carries `--harness`, `--model` or `--effort` is refused the same way.
+  carries `--harness`, `--model`, `--effort` or a `--discovery-*` flag is refused the same way.
 - **Default model.** Without `review.model` (or a route's `model`), the harness runs its own
   default model: no model flag reaches it. The runner's records (usage, audit trace and the
   walkthrough's run configuration) name such a model `harness default` with the harness CLI
@@ -575,8 +580,7 @@ accounts:                        # where each secret lives, never the secret its
   reload or restart for the members that remain. A review's in-flight sessions leave the file
   when they end, when its runner exits, or once its runner process is gone (the file tells a process
   by its ID and, on Linux, its start time).
-- **Account limit.** At most `review.accountConcurrency` (`LEVERET_ACCOUNT_CONCURRENCY`, default 9, as many as
-  one review runs lenses at once) sessions run at once on one account (a harness and account, or the host's login for that
+- **Account limit.** At most `review.accountConcurrency` (`LEVERET_ACCOUNT_CONCURRENCY`, default 8) sessions run at once on one account (a harness and account, or the host's login for that
   harness), over all its models and efforts and over every review on the host. Every strategy
   passes over a full member for one with room. When every usable member is full, the phase waits
   for a slot: the wait does not count against `runner.phaseMaxTime`, but it does count against
@@ -888,9 +892,8 @@ configuration file's `review.harness`, `review.model` and `review.effort` as the
 | none | `LEVERET_CONTAINER_CPUS` | `2`, or the container runtime's CPU count when lower, per harness container; unbounded under rootless Docker or Podman, whose `cpu` cgroup controller is not delegated by default (setting it there needs that controller delegated to the user) |
 | `--discovery-mode` | `LEVERET_DISCOVERY_MODE` | `single` |
 | `--discovery-scheduler` | `LEVERET_DISCOVERY_SCHEDULER` | `serial/v1` |
-| `--discovery-scheduler` (`lenses/v1`) | `LEVERET_DISCOVERY_SCHEDULER` | `bounded-concurrent/v1` |
-| `--discovery-concurrency` | `LEVERET_DISCOVERY_CONCURRENCY` | `9` in `lenses/v1`, otherwise `3` (1 to 16; `bounded-concurrent/v1` only). In `lenses/v1` it also caps the live lens containers: with `LEVERET_CONTAINER_MEMORY` each, plus the verifier's and Serena's, they must fit the host |
-| none | `LEVERET_ACCOUNT_CONCURRENCY` | `9` (at least 1): the most sessions in flight on one account, over every review that shares `LEVERET_POOL_STATE` |
+| `--discovery-concurrency` | `LEVERET_DISCOVERY_CONCURRENCY` | `3` (1 to 16; `bounded-concurrent/v1` only) |
+| none | `LEVERET_ACCOUNT_CONCURRENCY` | `8` (at least 1): the most sessions in flight on one account, over every review that shares `LEVERET_POOL_STATE`. In `lenses/v1`, which refuses `--discovery-scheduler` and `--discovery-concurrency` and starts every selected lens at once, it is the only cap on a review's live lens containers: with `LEVERET_CONTAINER_MEMORY` each (per account the review's routes use), plus the verifier's and Serena's, they must fit the host |
 | `--docs name=path` | none | none; repeatable, mounts local documentation read-only |
 | `--web` | `LEVERET_WEB` | `on` for every agent (`off`: see [Web access](#web-access)) |
 | `--web-agent name=on\|off` | `LEVERET_WEB_AGENTS` (comma list, `verifier=off,correctness=off`) | none; repeatable, overrides `--web` for one agent |

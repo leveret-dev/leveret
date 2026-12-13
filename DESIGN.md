@@ -441,8 +441,9 @@ set per agent (spec section 5a, #105): `--web` / `--web-agent` (or `LEVERET_WEB`
 `LEVERET_WEB_AGENTS`), narrowed but never widened by the trusted base
 `.leveret.yml`. An agent without it runs in a container of its own (the pool keys
 containers by harness and policy; in `lenses/v1` by lens, each lens's container
-removed when its lens is done, so the concurrency bound also bounds live lens
-containers; no container gets the container runtime's socket), where the network lock lets out only the uid of
+started only once its session holds an account slot and removed when its lens is
+done, so the account limit bounds the lens containers at work; one whose lens waits
+out a rate limit stays, idle, without a slot; no container gets the container runtime's socket), where the network lock lets out only the uid of
 an egress proxy sidecar that tunnels to the harness's provider hosts alone, and the
 harness's web tools are off ([docs/app.md](docs/app.md#web-access)). Without a
 container runtime the runner refuses to start; host execution (`--sandbox=none`) is

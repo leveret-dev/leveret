@@ -185,6 +185,8 @@ export async function loadServerConfig(path: string, processEnv: NodeJS.ProcessE
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
     checkRunnerCommand(path, processEnv.LEVERET_RUNNER);
+    // the environment alone must pass the checks a review makes, as a file's settings do
+    runtimeConfig({}, processEnv);
     return empty(path);
   }
   let parsed;
@@ -266,10 +268,10 @@ export async function dashboardSessionDays(path: string): Promise<number | undef
   return parsed.data?.sessionDays;
 }
 
-/** One source for the route: flags in the runner command would silently lose to the file's, or stand in for it. */
+/** One source for the route and discovery: flags in the runner command would silently beat the file's, or stand in for it. */
 function checkRunnerCommand(path: string, command: string | undefined): void {
-  const inline = command?.split(" ").find((arg) => /^--(harness|model|effort)(=|$)/.test(arg));
-  if (inline) throw new Error(`${path}: the runner command sets ${inline.split("=")[0]}: set review.${inline.slice(2).split("=")[0]} in the file instead`);
+  const inline = command?.split(" ").find((arg) => /^--(harness|model|effort|discovery-(mode|scheduler|concurrency))(=|$)/.test(arg));
+  if (inline) throw new Error(`${path}: the runner command sets ${inline.split("=")[0]}: set review.${inline.slice(2).split("=")[0]!.replace("-", ".")} in the file instead`);
 }
 
 /** Checks that every account's secret is where the account says: a set variable, a 0600 regular file, a login file. */
