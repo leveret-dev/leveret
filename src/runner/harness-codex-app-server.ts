@@ -21,6 +21,21 @@ const TOOL_ITEMS = new Map([
 ]);
 /** Items that are no output of the model: the turn's own prompt and a hook's. */
 const INPUT_ITEMS = new Set(["userMessage", "hookPrompt"]);
+/** Collaboration calls `codex exec` leaves out of its events, so the tool counts leave them out too. */
+const UNCOUNTED_COLLAB = new Set(["sendMessage", "followupTask", "interruptAgent", "listAgents"]);
+
+/**
+ * A stdout line that carries the prompt, which the operator's copy of the output leaves out (`LaunchOptions.omit`): an
+ * input item, or an answer (`thread/resume`'s holds the thread's history). Leveret reads no answer as output.
+ */
+export function carriesPrompt(line: string): boolean {
+  let message: Json;
+  try { message = record(JSON.parse(line)); } catch { return false; }
+  return message.method === undefined || INPUT_ITEMS.has(String(record(record(message.params).item).type));
+}
+
+/** Whether a token report counts tokens: after a context-window error, Codex reports a full window with no counts. */
+const counted = (total: Json): boolean => count(total.inputTokens) > 0;
 /** Streamed deltas: Leveret reads whole items, and the operator's copy of the output stays readable without them. */
 const DELTAS = [
   "item/agentMessage/delta", "item/plan/delta", "item/reasoning/summaryTextDelta", "item/reasoning/summaryPartAdded",
@@ -103,12 +118,16 @@ export class CodexAppServerHarness implements Harness {
     let thread = options.resume;
 
     const start = async (): Promise<Server> => {
-      const child = launcher.spawn(command, args, { cwd: options.cwd, env });
+      const child = launcher.spawn(command, args, { cwd: options.cwd, env, omit: carriesPrompt });
       let ended!: () => void;
       const proc: Server = { key, stderr: "", kill: graceKill(child, killGraceMs), ended: new Promise((resolve) => { ended = resolve; }), rpc: undefined! };
       server = proc;
       child.stderr.setEncoding("utf8").on("data", (data: string) => { proc.stderr = appendTail(proc.stderr, data); });
-      proc.rpc = new Rpc(child, () => undefined, (method, params) => proc.listener?.(method, params));
+      proc.rpc = new Rpc(child, () => undefined, (method, params) => {
+        if (proc.listener) proc.listener(method, params);
+        // a resumed thread's replayed totals can come before the turn listens: they are the next turn's baseline
+        else if (method === "thread/tokenUsage/updated" && counted(record(record(params.tokenUsage).total))) proc.totals = record(record(params.tokenUsage).total);
+      });
       const exit = (error: Error) => {
         proc.exited ??= error;
         proc.rpc.close(proc.exited);
@@ -172,7 +191,7 @@ export class CodexAppServerHarness implements Harness {
         if (params.threadId !== server?.thread) return;
         if (method === "thread/tokenUsage/updated") {
           const usage = record(params.tokenUsage);
-          reports.push({ turn: params.turnId, total: record(usage.total), last: record(usage.last), window: count(usage.modelContextWindow) });
+          if (counted(record(usage.total))) reports.push({ turn: params.turnId, total: record(usage.total), last: record(usage.last), window: count(usage.modelContextWindow) });
           return;
         }
         if (turnId !== undefined && params.turnId !== undefined && params.turnId !== turnId) return;
@@ -183,22 +202,31 @@ export class CodexAppServerHarness implements Harness {
           case "item/completed": {
             // new output: the model went on after the retry (an item Codex ends as the turn stops is none)
             if (method === "item/started" && !INPUT_ITEMS.has(type)) retrying = undefined;
-            const tool = TOOL_ITEMS.get(type);
-            if (tool) {
+            const tool = type === "collabAgentToolCall" && UNCOUNTED_COLLAB.has(String(item.tool)) ? undefined : TOOL_ITEMS.get(type);
+            if (type === "subAgentActivity" && item.kind === "started") {
+              // as `codex exec` reports a subagent's start: a spawn, begun and ended, once per subagent
+              const agent = `agent:${String(item.agentThreadId)}`;
+              if (!started.has(agent)) {
+                started.add(agent);
+                push({ type: "tool", name: "collab_tool_call", status: "started" });
+                push({ type: "tool", name: "collab_tool_call", status: "completed" });
+              }
+            } else if (tool) {
               const name = type === "mcpToolCall" ? `${String(item.server)}.${String(item.tool)}` : tool;
               if (!started.has(String(item.id))) {
                 started.add(String(item.id));
                 push({ type: "tool", name, status: "started" });
               }
               if (method === "item/completed") {
-                const failed = item.status === "failed" || item.status === "declined" || Boolean(item.error);
+                const failed = item.status === "failed" || item.status === "declined" || item.status === "interrupted" || Boolean(item.error);
                 push({ type: "tool", name, status: failed ? "failed" : "completed" });
               }
             } else if (type === "agentMessage" && method === "item/completed" && typeof item.text === "string" && item.text) {
               push({ type: "message", text: item.text });
             } else if (type === "reasoning" && method === "item/completed" && Array.isArray(item.summary) && item.summary.length) {
               push({ type: "thinking", text: item.summary.filter((part) => typeof part === "string").join("\n") });
-            } else if (!INPUT_ITEMS.has(type)) {
+            } else if (!INPUT_ITEMS.has(type) && (method === "item/completed" || (type !== "agentMessage" && type !== "reasoning"))) {
+              // as under `codex exec`, a message or reasoning the model has only begun is no answer yet
               push({ type: "activity" });
             }
             break;
@@ -225,7 +253,10 @@ export class CodexAppServerHarness implements Harness {
       stopTurn = stop;
       try {
         if (stopped) throw new Error("cancelled before the turn started");
-        const proc = server?.thread && !server.exited ? server : await start();
+        let proc = server?.thread && !server.exited ? server : undefined;
+        // an earlier turn's stderr says nothing about how this one ends
+        if (proc) proc.stderr = "";
+        else proc = await start();
         totalsBefore = proc.totals;
         if (stopped) throw new Error("cancelled before the turn started");
         void proc.ended.then(finish);
@@ -245,9 +276,10 @@ export class CodexAppServerHarness implements Harness {
 
       const exited = server?.exited;
       const code = turnError?.codexErrorInfo;
-      // A verdict of the turn's own decides; without one (no code, `other` or a failed connection), the limit Codex was
+      // A verdict of the turn's own (a code, or an HTTP status) decides; without one (no code, `other` or a dropped connection), the limit Codex was
       // still retrying; a process that died gave no code, and only then does its stderr say what stopped it.
-      const verdict = typeof code === "string" && code !== "other";
+      const verdict = (typeof code === "string" && code !== "other")
+        || Object.values(record(code)).some((detail) => typeof record(detail).httpStatusCode === "number");
       const rateLimited = codeLimit(code) ?? (verdict ? undefined : codeLimit(retrying) ?? (exited ? limitOf(server?.stderr) : undefined));
       const filterBlocked = !rateLimited && code === "cyberPolicy";
       const own = reports.filter((report) => report.turn === turnId);
@@ -257,7 +289,8 @@ export class CodexAppServerHarness implements Harness {
         ?? (first && Object.fromEntries(Object.keys(first.total).map((name) => [name, count(first.total[name]) - count(first.last[name])])));
       if (server && (end ?? base)) server.totals = end ?? base;
       const contextWindow = (own.findLast((report) => report.window > 0) ?? reports.findLast((report) => report.window > 0))?.window;
-      const peakContext = Math.max(0, ...own.map((report) => count(report.last.inputTokens)));
+      // a report that repeats the totals before the turn (Codex sends one as rate limits update) repeats an earlier call
+      const peakContext = Math.max(0, ...own.filter((report) => count(report.total.totalTokens) !== count(base?.totalTokens)).map((report) => count(report.last.inputTokens)));
       const spent = (name: string) => count(end?.[name]) - count(base?.[name]);
       const usage: Usage = end && base
         ? {

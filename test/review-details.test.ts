@@ -153,8 +153,14 @@ describe("transcript", () => {
       note("turn/completed", { turn: { id: "t", status: "failed", error: { message: "flagged", codexErrorInfo: "cyberPolicy" } } }),
       note("item/completed", { item: { id: "d", type: "commandExecution", command: "rm -rf /", aggregatedOutput: "", status: "declined" } }),
       note("turn/completed", { turn: { id: "t", status: "interrupted", error: null } }),
+      // a tool's own error, a failed patch and an interrupted wait are failures; a subagent's start counts once
+      note("item/completed", { item: { id: "e", type: "mcpToolCall", server: "leveret", tool: "leveret_scan", arguments: {}, result: { content: [{ type: "text", text: "bad path" }], isError: true }, error: null, status: "failed" } }),
+      note("item/completed", { item: { id: "f", type: "fileChange", changes: [{ path: "/tmp/notes" }], status: "failed" } }),
+      note("item/completed", { item: { id: "w", type: "collabAgentToolCall", tool: "wait", status: "interrupted" } }),
+      note("item/started", { item: { id: "g", type: "subAgentActivity", kind: "started", agentThreadId: "y", agentPath: "a" } }),
+      note("item/completed", { item: { id: "g", type: "subAgentActivity", kind: "started", agentThreadId: "y", agentPath: "a" } }),
     ));
-    expect(out.subagents).toEqual({ started: 1, finished: 1 });
+    expect(out.subagents).toEqual({ started: 2, finished: 1 });
     expect(out.entries).toEqual([
       { kind: "status", text: "session started" },
       { kind: "status", text: "turn started" },
@@ -171,6 +177,10 @@ describe("transcript", () => {
       { kind: "status", text: "turn failed: flagged", error: true },
       { kind: "result", text: "exit ? · (empty)", error: true },
       { kind: "status", text: "turn interrupted" },
+      { kind: "result", text: "1 line: bad path", error: true },
+      { kind: "tool", text: "file_change(/tmp/notes)", error: true },
+      { kind: "result", text: "wait failed", error: true },
+      { kind: "subagent", text: "started: " },
     ]);
   });
 

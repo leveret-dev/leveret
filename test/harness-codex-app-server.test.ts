@@ -2,7 +2,8 @@ import { chmodSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
-import { type HarnessEvent, type HarnessOpenOptions, type HarnessSession } from "../src/runner/harness.js";
+import { localLauncher, type HarnessEvent, type HarnessOpenOptions, type HarnessSession } from "../src/runner/harness.js";
+import { observedLauncher } from "../src/runner/operator-progress.js";
 import { codexArgs } from "../src/runner/harness-codex.js";
 import { CodexAppServerHarness } from "../src/runner/harness-codex-app-server.js";
 
@@ -88,7 +89,7 @@ const gone = async (pid: number) => {
   for (let i = 0; i < 100 && isAlive(pid); i++) await new Promise((resolve) => setTimeout(resolve, 20));
   return !isAlive(pid);
 };
-const breakdown = (input: number, cached: number, output: number) => ({ totalTokens: input + output, inputTokens: input, cachedInputTokens: cached, cacheWriteInputTokens: 0, outputTokens: output, reasoningOutputTokens: 1 });
+const breakdown = (input: number, cached: number, output: number, reasoning = 1) => ({ totalTokens: input + output, inputTokens: input, cachedInputTokens: cached, cacheWriteInputTokens: 0, outputTokens: output, reasoningOutputTokens: reasoning });
 const failedWith = (code: unknown, message = "stopped") => `handlers["turn/start"] = (m, turn) => {
   notify("error", { turnId: turn, willRetry: false, error: { message: ${JSON.stringify(message)}, codexErrorInfo: ${JSON.stringify(code)} } });
   complete(turn, "failed", { message: ${JSON.stringify(message)}, codexErrorInfo: ${JSON.stringify(code)} });
@@ -137,9 +138,14 @@ describe("CodexAppServerHarness", () => {
   item("item/completed", { id: "w", type: "webSearch", query: "q" });
   item("item/started", { id: "s", type: "collabAgentToolCall", tool: "spawnAgent", status: "inProgress" });
   item("item/completed", { id: "s", type: "collabAgentToolCall", tool: "spawnAgent", status: "completed" });
+  // as codex exec: a subagent's start is one spawn; messages to agents are no tool; an interrupted call failed
+  item("item/started", { id: "g", type: "subAgentActivity", kind: "started", agentThreadId: "th-2", agentPath: "a", model: null, reasoningEffort: null });
+  item("item/completed", { id: "g", type: "subAgentActivity", kind: "started", agentThreadId: "th-2", agentPath: "a", model: null, reasoningEffort: null });
+  item("item/completed", { id: "n", type: "collabAgentToolCall", tool: "sendMessage", status: "completed" });
+  item("item/completed", { id: "i", type: "collabAgentToolCall", tool: "wait", status: "interrupted" });
   item("item/completed", { id: "a", type: "agentMessage", text: "Done." });
   process.stdout.write("not json\\n");
-  notify("thread/tokenUsage/updated", { turnId: turn, tokenUsage: { total: ${JSON.stringify(breakdown(2300, 1500, 100))}, last: ${JSON.stringify(breakdown(800, 600, 30))}, modelContextWindow: 400000 } });
+  notify("thread/tokenUsage/updated", { turnId: turn, tokenUsage: { total: ${JSON.stringify(breakdown(2300, 1500, 100, 2))}, last: ${JSON.stringify(breakdown(800, 600, 30))}, modelContextWindow: 400000 } });
   complete(turn, "completed");
 };`);
     const events = await collect((await opened(new CodexAppServerHarness(fake.command))).runTurn("x", never));
@@ -155,9 +161,13 @@ describe("CodexAppServerHarness", () => {
       { type: "tool", name: "web_search", status: "completed" },
       { type: "tool", name: "collab_tool_call", status: "started" },
       { type: "tool", name: "collab_tool_call", status: "completed" },
+      { type: "tool", name: "collab_tool_call", status: "started" },
+      { type: "tool", name: "collab_tool_call", status: "completed" },
+      { type: "tool", name: "collab_tool_call", status: "started" },
+      { type: "tool", name: "collab_tool_call", status: "failed" },
       { type: "message", text: "Done." },
       // the turn's two calls: 500 + 800 input, of which 300 + 600 cached
-      { type: "terminal", status: "completed", usage: { input: 400, cachedInput: 900, cacheWrite: 0, output: 50, reasoning: 1, contextWindow: 400000, peakContext: 800 } },
+      { type: "terminal", status: "completed", usage: { input: 400, cachedInput: 900, cacheWrite: 0, output: 50, reasoning: 2, contextWindow: 400000, peakContext: 800 } },
     ]);
   });
 
@@ -165,9 +175,12 @@ describe("CodexAppServerHarness", () => {
     const fake = fakeAppServer(`handlers["turn/start"] = (m, turn) => {
   notify("item/started", { turnId: turn, item: { id: "u", type: "userMessage", content: [] } });
   notify("error", { turnId: turn, willRetry: true, error: { message: "Reconnecting... 1/5", codexErrorInfo: { responseStreamDisconnected: { httpStatusCode: null } } } });
+  notify("item/started", { turnId: turn, item: { id: "r", type: "reasoning", summary: [], content: [] } });
+  notify("item/started", { turnId: turn, item: { id: "a", type: "agentMessage", text: "" } });
   notify("item/completed", { turnId: turn, item: { id: "r", type: "reasoning", summary: ["thinking"], content: [] } });
   complete(turn, "completed");
 };`);
+    // a message or reasoning only begun is no activity: as under codex exec, which reports neither until it ends
     const types: string[] = [];
     for await (const event of (await opened(new CodexAppServerHarness(fake.command))).runTurn("x", never)) types.push(event.type);
     expect(types).toEqual(["thinking", "terminal"]);
@@ -243,6 +256,10 @@ describe("CodexAppServerHarness", () => {
     }
     expect(last).toMatchObject({ status: "failed", rateLimited: "short" });
 
+    // a failed connection with an HTTP status of its own is no limit, whatever Codex retried before
+    const serverError = retrying(`complete(turn, "failed", { message: "500", codexErrorInfo: { httpConnectionFailed: { httpStatusCode: 500 } } });`);
+    expect((await collect((await opened(new CodexAppServerHarness(serverError.command))).runTurn("x", never))).at(-1)).not.toHaveProperty("rateLimited");
+
     // a turn Codex gave up on with no verdict of its own is the limit it kept retrying
     const gaveUp = retrying(`complete(turn, "failed", { message: "stream disconnected", codexErrorInfo: "other" });`);
     expect((await collect((await opened(new CodexAppServerHarness(gaveUp.command))).runTurn("x", never))).at(-1)).toMatchObject({ status: "failed", rateLimited: "short" });
@@ -298,6 +315,64 @@ handlers["turn/start"] = (m, turn) => {
     expect((await collect(session.runTurn("second", never))).at(-1)).toMatchObject({ status: "completed", usage: { input: 100, cachedInput: 0, output: 0 } });
     const resumed = fake.records().find((rec) => methods(rec).includes("thread/resume"))!;
     expect(sent(resumed, "thread/resume")).toEqual([{ threadId: "th-1" }]);
+  });
+
+  it("counts from totals replayed in the same read as the resume's answer, and leaves a repeat of them out of the peak", async () => {
+    const report = (turn: string, total: number, last: number) => ({ method: "thread/tokenUsage/updated", params: { threadId: "th-1", turnId: turn, tokenUsage: { total: { totalTokens: total, inputTokens: total, cachedInputTokens: 0, cacheWriteInputTokens: 0, outputTokens: 0, reasoningOutputTokens: 0 }, last: { totalTokens: last, inputTokens: last, cachedInputTokens: 0, cacheWriteInputTokens: 0, outputTokens: 0, reasoningOutputTokens: 0 }, modelContextWindow: null } } });
+    // the replay is written with the answer, so it arrives before the turn listens; the turn's first report repeats it
+    const fake = fakeAppServer(`handlers["thread/resume"] = (m) => {
+  thread = m.params.threadId;
+  process.stdout.write(JSON.stringify({ id: m.id, result: { thread: { id: thread } } }) + "\\n" + JSON.stringify(${JSON.stringify(report("t-earlier", 500, 100))}) + "\\n");
+};
+handlers["turn/start"] = (m, turn) => {
+  send({ ...${JSON.stringify(report("", 500, 100))}, params: { ...${JSON.stringify(report("", 500, 100).params)}, turnId: turn } });
+  send({ ...${JSON.stringify(report("", 530, 30))}, params: { ...${JSON.stringify(report("", 530, 30).params)}, turnId: turn } });
+  complete(turn, "completed");
+};`);
+    expect((await collect((await opened(new CodexAppServerHarness(fake.command), { ...open, resume: "th-1" })).runTurn("x", never))).at(-1))
+      .toMatchObject({ status: "completed", usage: { input: 30, peakContext: 30 } });
+  });
+
+  it("keeps the turn's spend when a context-window error reports a full window with no counts", async () => {
+    const fake = fakeAppServer(`handlers["turn/start"] = (m, turn) => {
+  notify("thread/tokenUsage/updated", { turnId: turn, tokenUsage: { total: ${JSON.stringify(breakdown(1500, 900, 70))}, last: ${JSON.stringify(breakdown(500, 300, 20))}, modelContextWindow: 400000 } });
+  notify("thread/tokenUsage/updated", { turnId: turn, tokenUsage: { total: { totalTokens: 400000, inputTokens: 0, cachedInputTokens: 0, cacheWriteInputTokens: 0, outputTokens: 0, reasoningOutputTokens: 0 }, last: { totalTokens: 398430, inputTokens: 0, cachedInputTokens: 0, cacheWriteInputTokens: 0, outputTokens: 0, reasoningOutputTokens: 0 }, modelContextWindow: 400000 } });
+  complete(turn, "failed", { message: "context window exceeded", codexErrorInfo: "contextWindowExceeded" });
+};`);
+    expect((await collect((await opened(new CodexAppServerHarness(fake.command))).runTurn("x", never))).at(-1))
+      .toMatchObject({ status: "failed", usage: { input: 200, cachedInput: 300, output: 20 } });
+  });
+
+  it("leaves the prompt out of the operator's copy of the output", async () => {
+    const fake = fakeAppServer(`handlers["thread/start"] = (m) => reply(m.id, { thread: { id: thread, preview: "an earlier prompt" } });
+handlers["turn/start"] = (m, turn) => {
+  notify("item/started", { turnId: turn, item: { id: "u", type: "userMessage", content: m.params.input } });
+  notify("item/completed", { turnId: turn, item: { id: "u", type: "userMessage", content: m.params.input } });
+  notify("item/completed", { turnId: turn, item: { id: "a", type: "agentMessage", text: "the answer" } });
+  complete(turn, "completed");
+};`);
+    const log = join(dir, `operator-${scripts}.log`);
+    await collect((await opened(new CodexAppServerHarness(fake.command, 100, observedLauncher(localLauncher, log)))).runTurn("the secret prompt", never));
+    const copied = readFileSync(log, "utf8");
+    expect(copied).toContain("the answer");
+    expect(copied).not.toContain("the secret prompt");
+    expect(copied).not.toContain("an earlier prompt");
+  });
+
+  it("does not take an earlier turn's stderr for the cause of a later turn's crash", async () => {
+    const fake = fakeAppServer(`handlers["turn/start"] = (m, turn) => {
+  if (turn === "t-1") { process.stderr.write("HTTP/1.1 429 Too Many Requests\\n"); complete(turn, "failed", { message: "limited", codexErrorInfo: "rateLimitExceeded" }); }
+  else process.exit(1);
+};`);
+    const harness = new CodexAppServerHarness(fake.command);
+    const first = await opened(harness);
+    expect((await collect(first.runTurn("x", never))).at(-1)).toMatchObject({ rateLimited: "short" });
+    await first.close();
+    // the runner's backoff comes first, and with it the end of the earlier turn's stderr, a pipe of its own
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    const crashed = (await collect((await opened(harness, { ...open, resume: "th-1" })).runTurn("go on", never))).at(-1);
+    expect(crashed).toMatchObject({ status: "failed" });
+    expect(crashed).not.toHaveProperty("rateLimited");
   });
 
   it("ends a turn only on its own completion: not on another thread's, nor on an earlier turn's", async () => {

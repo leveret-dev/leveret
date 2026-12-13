@@ -344,6 +344,10 @@ function appServerEvent(message: Json): Json | undefined {
     case "error": return { type: "error", message: str(record(params.error).message) };
     case "item/started":
     case "item/completed": {
+      // `codex exec` reports a subagent's start as a spawn: the first sight of it, as Codex may not complete it
+      if (item.type === "subAgentActivity" && item.kind === "started" && message.method === "item/started") {
+        return { type: "item.completed", item: { id: item.id, type: "collab_tool_call", tool: "spawn_agent", status: "completed" } };
+      }
       if (!type) return undefined;
       const fields = Object.fromEntries(Object.entries(item).map(([name, value]) => [snakeCase(name), value]));
       const summary = Array.isArray(item.summary) ? item.summary.filter((part) => typeof part === "string").join("\n") : "";
@@ -383,20 +387,21 @@ const codexLine: Parser = (out, event, subagents) => {
     if (!done) out.add("tool", `shell(${brief(str(item.command))})`, {}, `shell(${str(item.command)})`);
     else {
       const whole = contentText(item.aggregated_output);
-      out.add("result", `exit ${String(item.exit_code ?? "?")} · ${summarize(whole)}`, item.status === "failed" ? { error: true } : {}, whole);
+      out.add("result", `exit ${String(item.exit_code ?? "?")} · ${summarize(whole)}`, item.status === "failed" || item.status === "declined" ? { error: true } : {}, whole);
     }
   } else if (item.type === "mcp_tool_call") {
     if (!done) out.add("tool", `${str(item.server)}.${str(item.tool)}(${shortArgs(item.arguments)})`, {}, `${str(item.server)}.${str(item.tool)}(${json(item.arguments)})`);
     else if (item.error) out.add("result", `error: ${brief(str(record(item.error).message) || JSON.stringify(item.error))}`, { error: true }, `error: ${str(record(item.error).message) || JSON.stringify(item.error)}`);
     else {
       const whole = contentText(record(item.result).content);
-      out.add("result", summarize(whole), {}, whole);
+      // a tool's own error (`isError`) comes back as its result, in a failed item
+      out.add("result", summarize(whole), item.status === "failed" ? { error: true } : {}, whole);
     }
   } else if (item.type === "web_search") { if (!done) out.add("tool", `web_search(${brief(str(item.query))})`, {}, `web_search(${str(item.query)})`); }
-  else if (item.type === "file_change") { if (done) out.add("tool", `file_change(${blocks(item.changes).map((change) => str(change.path)).join(", ")})`); }
+  else if (item.type === "file_change") { if (done) out.add("tool", `file_change(${blocks(item.changes).map((change) => str(change.path)).join(", ")})`, item.status === "failed" || item.status === "declined" ? { error: true } : {}); }
   else if (item.type === "collab_tool_call") {
     // spawn_agent starts a subagent and close_agent ends it; wait and send_input talk to a running one
-    const failed = item.status === "failed" || Boolean(item.error);
+    const failed = item.status === "failed" || item.status === "interrupted" || Boolean(item.error);
     if (item.tool === "spawn_agent" && done && !failed) { out.started++; out.add("subagent", `started: ${brief(str(item.prompt))}`, {}, `started: ${str(item.prompt)}`); }
     else if (item.tool === "close_agent" && done && !failed) { out.finished++; out.add("subagent", "finished"); }
     else if (done && failed) out.add("result", `${str(item.tool)} failed`, { error: true });

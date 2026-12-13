@@ -118,7 +118,10 @@ export class Rpc {
     onNotification: (method: string, params: Json) => void,
   ) {
     child.stdin.on("error", () => {}); // EPIPE after the agent exits; the exit reports it.
-    createInterface({ input: child.stdout, crlfDelay: Infinity }).on("line", (line) => {
+    const lines = createInterface({ input: child.stdout, crlfDelay: Infinity });
+    // a stdout that fails (the operator's copy of it, see `observedLauncher`) ends the calls, not the runner
+    lines.on("error", (error) => this.close(error));
+    lines.on("line", (line) => {
       let message: Json;
       try { message = record(JSON.parse(line)); } catch { return; }
       const { id, method } = message;

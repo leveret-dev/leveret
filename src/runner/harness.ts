@@ -152,6 +152,8 @@ export interface LaunchOptions {
   cwd: string;
   /** The process's whole environment; nothing is inherited. */
   env: Record<string, string>;
+  /** A stdout line that carries the prompt: the operator's copy of the output (`observedLauncher`) leaves it out. */
+  omit?: (line: string) => boolean;
 }
 
 /** Starts a harness process inside the review's container (see `containerLauncher`), or locally in unit tests. */
