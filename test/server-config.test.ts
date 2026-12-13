@@ -204,7 +204,7 @@ review:
     await expect(load("schema: leveret.server-config/v1\nrunner: { command: node runner.js --model=gpt-x }\n")).rejects.toThrow("the runner command sets --model: set review.model in the file instead");
     await expect(load("schema: leveret.server-config/v1\n", { LEVERET_RUNNER: "node runner.js --harness claude" })).rejects.toThrow("sets --harness: set review.harness");
     // without a file as well
-    await expect(loadServerConfig(path, { LEVERET_RUNNER: "node runner.js --effort low" })).rejects.toThrow("sets --effort: set review.effort");
+    await expect(loadServerConfig(join(dir, "missing.yml"), { LEVERET_RUNNER: "node runner.js --effort low" })).rejects.toThrow("sets --effort: set review.effort");
     await expect(load("schema: leveret.server-config/v1\n", { LEVERET_RUNNER: "node runner.js --max-time 20m --docs node=/d" })).resolves.toBeDefined();
   });
 
@@ -212,7 +212,7 @@ review:
     const lenses = "schema: leveret.server-config/v1\nreview: { discovery: { mode: lenses/v1 } }\n";
     await expect(load(lenses, { LEVERET_RUNNER: "node runner.js --discovery-concurrency 4" })).rejects.toThrow("the runner command sets --discovery-concurrency: set review.discovery.concurrency in the file instead");
     await expect(load(lenses, { LEVERET_RUNNER: "node runner.js --discovery-scheduler=serial/v1" })).rejects.toThrow("sets --discovery-scheduler: set review.discovery.scheduler");
-    await expect(loadServerConfig(path, { LEVERET_RUNNER: "node runner.js --discovery-mode lenses/v1" })).rejects.toThrow("sets --discovery-mode: set review.discovery.mode");
+    await expect(loadServerConfig(join(dir, "missing.yml"), { LEVERET_RUNNER: "node runner.js --discovery-mode lenses/v1" })).rejects.toThrow("sets --discovery-mode: set review.discovery.mode");
   });
 
   it("lays the file's model prices over the shipped ones, per model, and refuses a price without every field", async () => {
