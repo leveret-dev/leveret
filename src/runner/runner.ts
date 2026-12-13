@@ -179,7 +179,8 @@ export interface RuntimeConfig {
   effort: ModelRoute["effort"];
   deadlineMs: number;
   discoveryMode: DiscoveryMode;
-  discoveryScheduler: DiscoveryScheduler;
+  /** None in `lenses/v1`, which starts every selected lens at once. */
+  discoveryScheduler: DiscoveryScheduler | null;
   /** The most sessions in flight on one account, across every review on the host. */
   accountConcurrency: number;
   containerRuntime?: string;
@@ -223,6 +224,19 @@ function parseDocs(values: readonly string[], cwd: string): Record<string, strin
   return docs;
 }
 
+/** The scheduler of `single` and `specialized/v1`; none in `lenses/v1`, which starts every selected lens at once. */
+function modeScheduler(mode: DiscoveryMode, params: RunnerParams, env: Record<string, string | undefined>): DiscoveryScheduler | null {
+  const scheduler = params.discoveryScheduler ?? env.LEVERET_DISCOVERY_SCHEDULER;
+  const bound = params.discoveryConcurrency ?? env.LEVERET_DISCOVERY_CONCURRENCY;
+  if (mode !== LENS_DISCOVERY.id) return discoveryScheduler(scheduler, bound);
+  const set = [
+    ...(scheduler === undefined ? [] : [params.discoveryScheduler === undefined ? "LEVERET_DISCOVERY_SCHEDULER (review.discovery.scheduler)" : "--discovery-scheduler"]),
+    ...(bound === undefined ? [] : [params.discoveryConcurrency === undefined ? "LEVERET_DISCOVERY_CONCURRENCY (review.discovery.concurrency)" : "--discovery-concurrency"]),
+  ];
+  if (set.length) throw new Error(`${set.join(" and ")} ${set.length > 1 ? "were" : "was"} removed for lenses/v1, which starts every selected lens at once, held back only by LEVERET_ACCOUNT_CONCURRENCY (review.accountConcurrency): remove ${set.length > 1 ? "them" : "it"}`);
+  return null;
+}
+
 /** `cwd` is where relative paths on the command line resolve: the launch directory. */
 export function runtimeConfig(params: RunnerParams, env: Record<string, string | undefined>, cwd = process.cwd()): RuntimeConfig {
   if (env.LEVERET_RUNNER_PROVIDER) throw new Error("LEVERET_RUNNER_PROVIDER was removed: the harness implies the provider; pass --harness claude, codex, grok or antigravity");
@@ -249,8 +263,7 @@ export function runtimeConfig(params: RunnerParams, env: Record<string, string |
     effort: effort as ModelRoute["effort"],
     deadlineMs,
     discoveryMode: mode,
-    // lenses run side by side unless the host says otherwise: 9 at a time runs the 17 lenses in at most two rounds
-    discoveryScheduler: discoveryScheduler(params.discoveryScheduler ?? env.LEVERET_DISCOVERY_SCHEDULER, params.discoveryConcurrency ?? env.LEVERET_DISCOVERY_CONCURRENCY ?? (mode === LENS_DISCOVERY.id ? "9" : undefined), mode === LENS_DISCOVERY.id ? "bounded-concurrent/v1" : "serial/v1"),
+    discoveryScheduler: modeScheduler(mode, params, env),
     accountConcurrency: accountConcurrency(env.LEVERET_ACCOUNT_CONCURRENCY),
     ...(containerRuntime ? { containerRuntime } : {}),
     docs: parseDocs(params.docs ?? [], cwd),
@@ -1375,7 +1388,6 @@ export interface LensOptions {
   tools: LeveretTool[];
   /** The engine-output tools (`ENGINE_OUTPUT_TOOLS`): only the `ENGINE_LENS` lens's session gets them. */
   engineTools: LeveretTool[];
-  scheduler: DiscoveryScheduler;
   /** The review's usage ledger, which `run` appends to. */
   usage: PhaseUsage[];
   audit?: AuditWriter;
@@ -1464,9 +1476,12 @@ const unlessBlocked = <T>(session: Promise<T>, causes: Set<string>): Promise<T |
 /** What blocked the review's sessions, as the review says it. */
 const blockers = (causes: ReadonlySet<string>): string => `the AI provider's ${[FILTER, LIMITS].filter((cause) => causes.has(cause)).join(" and ")}`;
 
+/** Lens discovery starts every lens, probe, gate and suggestion session it has: only the account limit holds one back. */
+const ALL_AT_ONCE: DiscoveryScheduler = { id: "bounded-concurrent/v1", concurrency_bound: Number.POSITIVE_INFINITY };
+
 /**
  * Lens discovery (`lenses/v1`, RUN.md of the lens research): one session per lens, each in a container of its own
- * that goes when the lens is done, at most `scheduler.concurrency_bound` at once; then the filter stages (#194), each
+ * that goes when the lens is done, all at once, as far as the account limit lets them; then the filter stages (#194), each
  * on what the one before left: grouping by cause in `merge` sessions; one truth probe per twenty causes, on the `probe`
  * route; and one gate session per ten causes left, on the `probe` route, that tests reachability and demonstrates the
  * consequence. Any failed lens, probe or gate session fails the review: a degraded run is never reported as complete.
@@ -1558,7 +1573,7 @@ export async function runLenses(options: LensOptions): Promise<LensResult> {
   };
   await options.audit?.record("lifecycle", "lens_selection", selection, { phase: "select" });
   const selected = set.lenses.filter((lens) => decisions.find((decision) => decision.lens === lens.name)!.run);
-  const discovery = await runScheduled(selected, options.scheduler, async (lens, _index, signal) => {
+  const discovery = await runScheduled(selected, ALL_AT_ONCE, async (lens, _index, signal) => {
     const phase = `lens-${lens.name}`;
     const key = `lens/${lens.name}`;
     const lensTools = lens.name === ENGINE_LENS ? [...tools, ...options.engineTools] : tools;
@@ -1583,7 +1598,7 @@ export async function runLenses(options: LensOptions): Promise<LensResult> {
       status = report ? "completed" : "blocked";
       return report;
     } finally {
-      // Gone as soon as its lens is done, so the concurrency bound also bounds the live lens containers.
+      // Gone as soon as its lens is done: a lens's container lives only while it holds an account slot.
       await options.release(key);
       const run: LensRun = {
         lens: lens.name,
@@ -1660,7 +1675,7 @@ export async function runLenses(options: LensOptions): Promise<LensResult> {
   const work = probeSlices(causes);
   const probePhases = work.map((slice) => `probe-C${causes.indexOf(slice[0]!) + 1}-C${causes.indexOf(slice.at(-1)!) + 1}`);
   progress?.stage("truth", work.length ? { state: "running" } : { state: "skipped", note: "no candidates" });
-  const probed = await runScheduled(work, options.scheduler, async (slice, index, signal) => {
+  const probed = await runScheduled(work, ALL_AT_ONCE, async (slice, index, signal) => {
     const { candidates: entries, text } = truthSlice(slice);
     const submission = zodPhaseSubmission(probeSchema, (value) => truthRows(slice, parseProbe(value, entries, previous)));
     const checked = await unlessBlocked(options.run(probePhases[index]!, "probe", {
@@ -1704,7 +1719,7 @@ export async function runLenses(options: LensOptions): Promise<LensResult> {
   const noneLeft = unprobed.length ? "no verified findings left" : "no findings left";
   const gatePhases = gateWork.map((slice) => `gate-${slice[0]!.id}-${slice.at(-1)!.id}`);
   progress?.stage("gate", gateWork.length ? { state: "running" } : { state: "skipped", note: noneLeft });
-  const gated = await runScheduled(gateWork, options.scheduler, async (slice, index, signal) => {
+  const gated = await runScheduled(gateWork, ALL_AT_ONCE, async (slice, index, signal) => {
     const ids = slice.map((item) => item.id);
     const submission = zodPhaseSubmission(gateSchema, (value) => parseGate(value, ids));
     const gateRows = await unlessBlocked(options.run(gatePhases[index]!, "probe", {
@@ -1763,7 +1778,7 @@ export async function runLenses(options: LensOptions): Promise<LensResult> {
   // as many findings a session as the gate takes
   const suggestWork = probeSlices(targets, LENS_DISCOVERY.gate_slice);
   const suggestPhases = suggestWork.map((_, index) => `suggest-${index + 1}`);
-  const suggested = await runScheduled(suggestWork, options.scheduler, async (slice, index, signal) => {
+  const suggested = await runScheduled(suggestWork, ALL_AT_ONCE, async (slice, index, signal) => {
     const ids = slice.map((item) => item.id);
     const submission = zodPhaseSubmission(suggestSchema, (value) => parseSuggest(value, ids));
     try {
@@ -2354,7 +2369,6 @@ export async function runReview(options: ReviewOptions): Promise<void> {
         engineReports: engineReports(evidencePack),
         tools: lensTools,
         engineTools,
-        scheduler: runtime.discoveryScheduler,
         usage,
         audit,
         route: (lens) => routing.routes[lens]!,
@@ -2423,7 +2437,7 @@ export async function runReview(options: ReviewOptions): Promise<void> {
           });
           return output;
         },
-        runtime.discoveryScheduler,
+        runtime.discoveryScheduler!,
         inDiffFiles,
       );
       validateDiscoveryEvidence(

@@ -136,24 +136,27 @@ review:
     expect(routing.pools.security).toEqual({ strategy: "failover", routes: [defaults] });
   });
 
-  it("routes each lens and sets its web access, and caps the concurrent lenses", async () => {
+  it("routes each lens and sets its web access, and refuses a cap on the concurrent lenses", async () => {
     const loaded = await load(`
 schema: leveret.server-config/v1
 review:
   harness: codex
   model: gpt-6.2-sol
   effort: medium
-  discovery: { mode: lenses/v1, concurrency: 8 }
+  discovery: { mode: lenses/v1 }
   webAgents: { external-contracts: on, security: off }
   routes:
     security: { strategy: failover, routes: [{ harness: claude, model: claude-opus-5-5, effort: high }] }
     select: { strategy: failover, routes: [{ harness: claude, model: haiku, effort: low }] }
 `);
-    expect(loaded.env).toMatchObject({ LEVERET_DISCOVERY_MODE: "lenses/v1", LEVERET_DISCOVERY_CONCURRENCY: "8", LEVERET_WEB_AGENTS: "external-contracts=on,security=off" });
+    expect(loaded.env).toMatchObject({ LEVERET_DISCOVERY_MODE: "lenses/v1", LEVERET_WEB_AGENTS: "external-contracts=on,security=off" });
     expect(loaded.routing?.routes.security).toEqual({ strategy: "failover", routes: [{ harness: "claude", model: "claude-opus-5-5", effort: "high" }] });
     // a lens without a route is left to the runner's default, so a file that routes no lens keeps its digest
     expect(loaded.routing?.routes).not.toHaveProperty("cleanup");
-    await expect(load("schema: leveret.server-config/v1\nreview: { discovery: { mode: lenses/v1, concurrency: 17 } }\n")).rejects.toThrow("from 1 through 16");
+    await expect(load("schema: leveret.server-config/v1\nreview: { discovery: { mode: specialized/v1, scheduler: bounded-concurrent/v1, concurrency: 17 } }\n")).rejects.toThrow("from 1 through 16");
+    // lens discovery has no per-review cap: a file or environment that still sets one fails to load
+    await expect(load("schema: leveret.server-config/v1\nreview: { discovery: { mode: lenses/v1, concurrency: 8 } }\n")).rejects.toThrow("(review.discovery.concurrency) was removed for lenses/v1");
+    await expect(load("schema: leveret.server-config/v1\nreview: { discovery: { mode: lenses/v1 } }\n", { LEVERET_DISCOVERY_CONCURRENCY: "8" })).rejects.toThrow("LEVERET_DISCOVERY_CONCURRENCY");
     for (const value of ["0", "1.5", "many"]) await expect(load(`schema: leveret.server-config/v1\nreview: { accountConcurrency: ${value} }\n`)).rejects.toThrow("accountConcurrency");
     // selection has a pool of its own
     const steps = await load("schema: leveret.server-config/v1\nreview:\n  discovery: { mode: lenses/v1 }\n  routes: { select: { strategy: failover, routes: [{ harness: codex, model: luna, effort: low }] } }\n");

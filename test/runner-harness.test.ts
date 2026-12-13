@@ -2006,7 +2006,7 @@ describe("runReview with a scripted harness", () => {
     expect(configuration.usage.attempts.map((attempt: PhaseUsage) => attempt.model)).toEqual(["harness default (codex-0.173.0)", "harness default (codex-0.173.0)"]);
   });
 
-  it("runs lenses/v1: one session per lens in a container of its own, bounded, then a probe per lens, the duplicate check and the gate", async () => {
+  it("runs lenses/v1: one session per lens in a container of its own, bounded by the account limit alone, then a probe per lens, the duplicate check and the gate", async () => {
     // a lockfile both sides mark generated: reading material, not a target
     const { repo, base } = fixtureRepo({ base: { "package-lock.json": "{}\n" }, head: { "package-lock.json": "{\"a\":1}\n" } });
     const fake = fakeReviewContainer();
@@ -2022,7 +2022,7 @@ describe("runReview with a scripted harness", () => {
     // each session's Leveret tools, by step: only the static-analysis lens may see the engines' output
     const toolLists = new Map<string, string[]>();
     const stages: string[] = [];
-    // count the live lens containers: the pool must start no more than the bound, and stop each lens's as it ends
+    // count the live lens containers: the pool must start no more than the account limit, and stop each lens's as it ends
     let live = 0;
     let peak = 0;
     const start = fake.container.start;
@@ -2104,8 +2104,8 @@ describe("runReview with a scripted harness", () => {
     let output = "";
     await runReview({
       runtimeDir: scratch("leveret-runner-runtime-"),
-      env: { PATH: process.env.PATH, LEVERET_REPO: repo, LEVERET_BASE: base, CODEX_API_KEY: "test-key", LEVERET_PRIOR: priorFile, LEVERET_WEB_AGENTS: "security=off,verifier=off,merge=on", LEVERET_MODEL_ROUTING: routingFile, LEVERET_MODEL_ROUTING_SHA256: createHash("sha256").update(readFileSync(routingFile)).digest("hex") },
-      argv: ["--discovery-mode", "lenses/v1", "--discovery-concurrency", "4", "--model", "gpt-test", "--effort", "low"],
+      env: { PATH: process.env.PATH, LEVERET_REPO: repo, LEVERET_BASE: base, CODEX_API_KEY: "test-key", LEVERET_PRIOR: priorFile, LEVERET_WEB_AGENTS: "security=off,verifier=off,merge=on", LEVERET_MODEL_ROUTING: routingFile, LEVERET_MODEL_ROUTING_SHA256: createHash("sha256").update(readFileSync(routingFile)).digest("hex"), LEVERET_ACCOUNT_CONCURRENCY: "4" },
+      argv: ["--discovery-mode", "lenses/v1", "--model", "gpt-test", "--effort", "low"],
       factory: () => harness,
       container: fake.container,
       write: (text) => { output += text; },
@@ -2186,7 +2186,7 @@ describe("runReview with a scripted harness", () => {
     expect(result.coverage.lenses.find((lens: { lens: string }) => lens.lens === "suggest").outcome).toMatch(/^1 of 1 inline finding got a suggestion in 1 session, \d+s; \d+ tokens$/);
     expect(result.verdicts).toContainEqual({ id: "local-logic/C1", grade: "actionable" });
     const discovery = result.run_configuration.discovery;
-    expect(discovery).toMatchObject({ mode: "lenses/v1", scheduler: { id: "bounded-concurrent/v1", concurrency_bound: 4 }, probe: [{ id: "local-logic/C1", row: { verdict: "confirmed" } }, { id: "security/C1", row: { verdict: "confirmed", evidence: "read the loop bound" } }], combined: { same: [["local-logic/C1", "security/C1"]] }, gate: [{ findings: ["local-logic/C1", "security/C1"], verdict: "demonstrated", impact: "High" }] });
+    expect(discovery).toMatchObject({ mode: "lenses/v1", scheduler: null, probe: [{ id: "local-logic/C1", row: { verdict: "confirmed" } }, { id: "security/C1", row: { verdict: "confirmed", evidence: "read the loop bound" } }], combined: { same: [["local-logic/C1", "security/C1"]] }, gate: [{ findings: ["local-logic/C1", "security/C1"], verdict: "demonstrated", impact: "High" }] });
     expect(discovery.lenses).toHaveLength(selected.length);
     expect(discovery.selection).toMatchObject({ status: "completed", route: { model: "select-model" }, usage: { cachedInput: 900 } });
     expect(discovery.selection.decisions).toContainEqual({ lens: "cleanup", run: true, reason: "not mentioned by selection" });
@@ -2298,7 +2298,7 @@ describe("runReview with a scripted harness", () => {
     expect(result.report).toEqual([]);
     expect(result.resolutions).toEqual([{ threadId: "T1", status: "resolved", note: "the loop bound is fixed" }]);
     expect(result.coverage.files).toContainEqual({ file: "src/app.js", verdict: "considered-fine" });
-    expect(result.run_configuration.discovery.scheduler).toEqual({ id: "bounded-concurrent/v1", concurrency_bound: 9 });
+    expect(result.run_configuration.discovery.scheduler).toBeNull();
     // a harness with no small model Leveret knows needs a select route
     await expect(runReview({
       runtimeDir: scratch("leveret-runner-runtime-"),

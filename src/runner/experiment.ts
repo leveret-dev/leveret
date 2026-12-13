@@ -262,6 +262,6 @@ export type ExperimentManifest = z.infer<typeof experimentManifestSchema>;
 export type ExperimentConfiguration = z.infer<typeof experimentConfigurationSchema>;
 
 export function configurationSha256(configuration: Omit<ExperimentConfiguration, "configuration_sha256">): string { return digest(stable(configuration)); }
-export function experimentVariableIdentity(discoveryMode: string, scheduler: DiscoveryScheduler, routingSha256: string): string {
+export function experimentVariableIdentity(discoveryMode: string, scheduler: DiscoveryScheduler | null, routingSha256: string): string {
   return digest(stable({ discovery_mode: discoveryMode, scheduler, routing_sha256: routingSha256 }));
 }

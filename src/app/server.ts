@@ -228,11 +228,14 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
           model: route.model,
           thinking: route.effort,
           web: runnerWeb(env),
-          discovery: {
-            mode: env.LEVERET_DISCOVERY_MODE ?? "single",
-            scheduler: env.LEVERET_DISCOVERY_SCHEDULER ?? "serial/v1",
-            concurrency_bound: Number(env.LEVERET_DISCOVERY_CONCURRENCY ?? 1),
-          },
+          // lenses/v1 has no scheduler: it starts every selected lens at once, as far as the account limit lets it
+          discovery: env.LEVERET_DISCOVERY_MODE === "lenses/v1"
+            ? { mode: "lenses/v1", scheduler: null, concurrency_bound: null }
+            : {
+                mode: env.LEVERET_DISCOVERY_MODE ?? "single",
+                scheduler: env.LEVERET_DISCOVERY_SCHEDULER ?? "serial/v1",
+                concurrency_bound: Number(env.LEVERET_DISCOVERY_CONCURRENCY ?? 1),
+              },
           model_routing: config.routing
             ? { source: "configuration-file", sha256: config.routing.sha256, config_sha256: config.sha256 }
             : { source: "runner-default-fixed", sha256: null },

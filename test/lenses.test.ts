@@ -492,7 +492,7 @@ describe("lens selection with the host's facts", () => {
     const sessions: Array<{ instructions: string }> = [];
     const result = await runLenses({
       engineReports: more.engineReports ?? 0,
-      brief: "b", selectionBrief: "b", tools: [], engineTools: [], scheduler: { id: "serial/v1", concurrency_bound: 1 }, usage: [],
+      brief: "b", selectionBrief: "b", tools: [], engineTools: [], usage: [],
       audit: { record: async (_kind: string, event: string, data: unknown) => { records.push([event, data]); } } as unknown as AuditWriter,
       route: () => ({ harness: "codex", model: "a", effort: "low" }),
       web: () => ({ web: "on", source: "default" }),
@@ -519,7 +519,7 @@ describe("lens selection with the host's facts", () => {
     const progress = operatorProgress(path);
     await runLenses({
       engineReports: 0,
-      brief: "b", selectionBrief: "b", tools: [], engineTools: [], scheduler: { id: "serial/v1", concurrency_bound: 1 }, usage: [],
+      brief: "b", selectionBrief: "b", tools: [], engineTools: [], usage: [],
       route: () => ({ harness: "codex", model: "a", effort: "low" }),
       web: () => ({ web: "on", source: "default" }),
       run: (phase, _agent, extra) => progress.phase(phase, async () => {
@@ -555,6 +555,31 @@ describe("lens selection with the host's facts", () => {
     expect(lenses.items.find((item) => item.name === "ui-behaviour")).toEqual({ name: "ui-behaviour", state: "chosen", note: "host default: not mentioned by selection" });
   });
 
+  it("starts every selected lens at once: no per-review cap, only the account limit in the run function", async () => {
+    let live = 0;
+    let most = 0;
+    const result = await runLenses({
+      engineReports: 1,
+      brief: "b", selectionBrief: "b", tools: [], engineTools: [], usage: [],
+      route: () => ({ harness: "codex", model: "a", effort: "low" }),
+      web: () => ({ web: "on", source: "default" }),
+      run: async (phase, _agent, extra) => {
+        if (phase === "select") return extra.submission!.parse({ lenses: LENS_NAMES.map((lens) => ({ lens, decision: "run" })) });
+        live++;
+        most = Math.max(most, live);
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        live--;
+        return { candidates: [], report: "r" };
+      },
+      release: async () => {},
+      changedFiles: ["src/a.ts"],
+      hunks: new Map(),
+      prior: "",
+    });
+    expect(result.runs).toHaveLength(LENS_NAMES.length);
+    expect(most).toBe(LENS_NAMES.length);
+  });
+
   it("decides static-analysis by the engines' report count, whatever the session says and when it fails", async () => {
     const none = await select(facts(["claims-vs-code", "project-rules"]), { engineReports: 0, selection: "run" });
     expect(none.ran).not.toContain("static-analysis");
@@ -571,7 +596,7 @@ describe("lens selection with the host's facts", () => {
     const scanTool = { name: "leveret_scan" } as unknown as LeveretTool;
     const tools = new Map<string, string[]>();
     await runLenses({
-      brief: "b", selectionBrief: "b", tools: [], engineTools: [scanTool], scheduler: { id: "serial/v1", concurrency_bound: 1 }, usage: [],
+      brief: "b", selectionBrief: "b", tools: [], engineTools: [scanTool], usage: [],
       engineReports: 2,
       route: () => ({ harness: "codex", model: "a", effort: "low" }),
       web: () => ({ web: "on", source: "default" }),
@@ -643,7 +668,7 @@ describe("lens summary", () => {
     const ran = (phase: string, model: string) => usage.push({ ...ZERO_USAGE, input: 10, phase, attempt: 1, harness: "codex", model, effort: "high", effectiveEffort: "high", status: "completed", strategy: "round-robin", member: model === "a" ? 0 : 1 });
     const phases: string[] = [];
     const result = await runLenses({
-      brief: "b", selectionBrief: "b", engineReports: 1, tools: [], engineTools: [], scheduler: { id: "serial/v1", concurrency_bound: 1 }, usage,
+      brief: "b", selectionBrief: "b", engineReports: 1, tools: [], engineTools: [], usage,
       route: () => ({ harness: "codex", model: "a", effort: "high" }),
       web: () => ({ web: "on", source: "default" }),
       run: async (phase, _agent, extra) => {
@@ -696,7 +721,7 @@ describe("lens summary", () => {
 
   it("checks and publishes each cause at the location most of its members report", async () => {
     const result = await runLenses({
-      brief: "b", selectionBrief: "b", tools: [], engineTools: [], scheduler: { id: "serial/v1", concurrency_bound: 1 }, usage: [],
+      brief: "b", selectionBrief: "b", tools: [], engineTools: [], usage: [],
       route: () => ({ harness: "codex", model: "a", effort: "high" }),
       web: () => ({ web: "on", source: "default" }),
       run: async (phase, _agent, extra) => {
@@ -720,7 +745,7 @@ describe("lens summary", () => {
 
   it("groups by location in code when the grouping session fails", async () => {
     const result = await runLenses({
-      brief: "b", selectionBrief: "b", tools: [], engineTools: [], scheduler: { id: "serial/v1", concurrency_bound: 1 }, usage: [],
+      brief: "b", selectionBrief: "b", tools: [], engineTools: [], usage: [],
       route: () => ({ harness: "codex", model: "a", effort: "high" }),
       web: () => ({ web: "on", source: "default" }),
       run: async (phase, _agent, extra) => {
@@ -749,7 +774,7 @@ describe("fix suggestions (#206)", () => {
   /** The gate's group that has no demonstrated consequence, in the one test that needs one. */
   let undemonstrated = "";
   const review = (suggest: (prompt: string, parse: (value: unknown) => unknown) => unknown, readHead?: (path: string) => Promise<string | undefined>, shared = false, file = "src/a.ts", progress?: ReturnType<typeof operatorProgress>) => runLenses({
-    brief: "b", selectionBrief: "b", tools: [], engineTools: [], scheduler: { id: "serial/v1", concurrency_bound: 1 }, usage: [],
+    brief: "b", selectionBrief: "b", tools: [], engineTools: [], usage: [],
     route: () => ({ harness: "codex", model: "a", effort: "high" }),
     web: () => ({ web: "on", source: "default" }),
     ...(progress ? { progress } : {}),
@@ -932,7 +957,7 @@ describe("re-review of a later push", () => {
     const probedPhases: string[] = [];
     const facts: SelectionFacts = { labels: { "src/a.ts": "uncertain" }, readingMaterial: [], binary: [], attributeChanges: [], attributeFiles: [], forced: ["claims-vs-code", "project-rules"] };
     const result = await runLenses({
-      brief: "b", selectionBrief: "b", engineReports: 0, tools: [], engineTools: [], scheduler: { id: "serial/v1", concurrency_bound: 1 }, usage: [],
+      brief: "b", selectionBrief: "b", engineReports: 0, tools: [], engineTools: [], usage: [],
       route: () => ({ harness: "codex", model: "a", effort: "low" }),
       web: () => ({ web: "on", source: "default" }),
       run: async (phase, _agent, extra) => {
