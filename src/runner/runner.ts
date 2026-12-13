@@ -146,6 +146,7 @@ import { addUsage, BlockedError, FILTER, HARNESS_IDS, LIMITS, UNREPORTED_USAGE, 
 import { DEFAULT_HARNESS, EFFORT_LEVELS, type Effort, harnessEffort, modelLabel, HARNESS_LOGIN_VARS, HARNESS_PROVIDER_HOSTS, HARNESS_SETTINGS_DIR, harnessEnv, harnessTelemetry } from "./harness-env.js";
 import { ClaudeHarness } from "./harness-claude.js";
 import { CodexHarness, refreshCodexLogin } from "./harness-codex.js";
+import { CodexAppServerHarness } from "./harness-codex-app-server.js";
 import { grokConfig, GrokHarness } from "./harness-grok.js";
 import { AntigravityHarness, ANTIGRAVITY_APP_DIR } from "./harness-antigravity.js";
 import { availableToolchains, CONTAINER_MCP_COMMAND, containerLimits, effectiveLimits, EGRESS_PROXY_ENV, type ContainerLimits, type ContainerRuntime, type HarnessCli, LEVERET_IMAGE, onPath, onSignal, resolveSandbox, startContainer, type Container } from "./container.js";
@@ -254,6 +255,7 @@ export function runtimeConfig(params: RunnerParams, env: Record<string, string |
   const effort = params.effort ?? "medium";
   if (!EFFORT_LEVELS.includes(effort as Effort)) throw new Error(`--effort must be one of ${EFFORT_LEVELS.join(", ")}, not ${effort}`);
   for (const id of HARNESS_IDS) harnessTelemetry(id, env);
+  codexDriver(env);
   const containerRuntime = params.containerRuntime ?? env.LEVERET_CONTAINER_RUNTIME;
   const mode = discoveryMode(params.discoveryMode ?? env.LEVERET_DISCOVERY_MODE);
   return {
@@ -622,12 +624,22 @@ export interface HarnessRuntime {
   cli?: HarnessCli;
 }
 
-export type HarnessFactory = (id: HarnessId, launcher: ProcessLauncher) => Harness;
+export type HarnessFactory = (id: HarnessId, launcher: ProcessLauncher, env: Record<string, string | undefined>) => Harness;
 
-export const createHarness: HarnessFactory = (id, launcher) => {
+/**
+ * How Leveret drives Codex (`LEVERET_CODEX_DRIVER`): `exec` (the default) starts `codex exec` for each turn, `app-server`
+ * keeps one `codex app-server` thread per session (#248).
+ */
+export function codexDriver(env: Record<string, string | undefined>): "exec" | "app-server" {
+  const value = env.LEVERET_CODEX_DRIVER ?? "exec";
+  if (value !== "exec" && value !== "app-server") throw new Error(`LEVERET_CODEX_DRIVER must be exec or app-server, not ${value}`);
+  return value;
+}
+
+export const createHarness: HarnessFactory = (id, launcher, env) => {
   switch (id) {
     case "claude": return new ClaudeHarness(undefined, undefined, launcher);
-    case "codex": return new CodexHarness(undefined, undefined, launcher);
+    case "codex": return codexDriver(env) === "app-server" ? new CodexAppServerHarness(undefined, undefined, launcher) : new CodexHarness(undefined, undefined, launcher);
     case "grok": return new GrokHarness(undefined, undefined, launcher);
     case "antigravity": return new AntigravityHarness(undefined, undefined, launcher);
   }
@@ -766,7 +778,7 @@ export class HarnessPool {
         ...(options.clis?.[id] ? { cli: options.clis[id] } : {}),
         ...(login ? { login } : {}),
         // the operator dashboard's view of what the agent does (src/app/review-details.ts)
-        harness: (options.factory ?? createHarness)(id, observedLauncher(container.launcher, operatorOutputPath(env.LEVERET_OPERATOR_PROGRESS, container.name, id))),
+        harness: (options.factory ?? createHarness)(id, observedLauncher(container.launcher, operatorOutputPath(env.LEVERET_OPERATOR_PROGRESS, container.name, id)), env),
         mcpCommand,
         // a login file account's harness reads that login, not the host's login variables
         env: harnessEnvironment,
