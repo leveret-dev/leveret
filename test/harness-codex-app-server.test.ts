@@ -283,16 +283,21 @@ handlers["turn/start"] = (m, turn) => setTimeout(() => { ${usage("t-1", 600)} co
       .toMatchObject({ status: "completed", usage: { input: 100, peakContext: 100 } });
   });
 
-  it("counts a new process's turn from that process's own totals, after the one before it died", async () => {
+  it("resumes the session's own thread in a new process after the one before it died, counting from the totals it replays", async () => {
     const usage = (turn: string, total: number) => `notify("thread/tokenUsage/updated", { turnId: ${JSON.stringify(turn)}, tokenUsage: { total: { totalTokens: ${total}, inputTokens: ${total}, cachedInputTokens: 0, cacheWriteInputTokens: 0, outputTokens: 0, reasoningOutputTokens: 0 }, last: { totalTokens: 100, inputTokens: 100, cachedInputTokens: 0, cacheWriteInputTokens: 0, outputTokens: 0, reasoningOutputTokens: 0 }, modelContextWindow: null } });`;
-    const fake = fakeAppServer(`handlers["turn/start"] = (m, turn) => {
-  if (m.params.input[0].text === "big") { ${usage("t-1", 50000)} complete(turn, "completed"); setTimeout(() => process.exit(1), 20); }
-  else { ${usage("t-1", 300)} complete(turn, "completed"); }
+    const fake = fakeAppServer(`let resumed = false;
+handlers["thread/resume"] = (m) => { resumed = true; thread = m.params.threadId; reply(m.id, { thread: { id: thread } }); };
+handlers.beforeTurn = () => { if (resumed) ${usage("t-earlier", 50000)} };
+handlers["turn/start"] = (m, turn) => {
+  if (!resumed) { ${usage("t-1", 50000)} complete(turn, "completed"); setTimeout(() => process.exit(1), 20); }
+  else setTimeout(() => { ${usage("t-1", 50100)} complete(turn, "completed"); }, 20);
 };`);
     const session = await opened(new CodexAppServerHarness(fake.command));
-    await collect(session.runTurn("big", never));
-    await new Promise((resolve) => setTimeout(resolve, 200));
-    expect((await collect(session.runTurn("small", never))).at(-1)).toMatchObject({ status: "completed", usage: { input: 100, cachedInput: 0, output: 0 } });
+    await collect(session.runTurn("first", never));
+    expect(await gone(fake.records()[0]!.pid)).toBe(true);
+    expect((await collect(session.runTurn("second", never))).at(-1)).toMatchObject({ status: "completed", usage: { input: 100, cachedInput: 0, output: 0 } });
+    const resumed = fake.records().find((rec) => methods(rec).includes("thread/resume"))!;
+    expect(sent(resumed, "thread/resume")).toEqual([{ threadId: "th-1" }]);
   });
 
   it("ends a turn only on its own completion: not on another thread's, nor on an earlier turn's", async () => {

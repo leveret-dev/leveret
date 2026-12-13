@@ -99,6 +99,8 @@ export class CodexAppServerHarness implements Harness {
     /** Whether the last turn ended in a limit or the filter, which the runner follows up in the same thread. */
     let followed = false;
     let stopTurn: (() => void) | undefined;
+    /** The session's thread, once it has one, else the one it was opened to resume: a new process resumes it. */
+    let thread = options.resume;
 
     const start = async (): Promise<Server> => {
       const child = launcher.spawn(command, args, { cwd: options.cwd, env });
@@ -120,10 +122,10 @@ export class CodexAppServerHarness implements Harness {
           capabilities: { experimentalApi: false, requestAttestation: false, optOutNotificationMethods: DELTAS },
         });
         proc.rpc.notify("initialized", {});
-        const opened = options.resume
-          ? await proc.rpc.request("thread/resume", { threadId: options.resume })
+        const opened = thread
+          ? await proc.rpc.request("thread/resume", { threadId: thread })
           : await proc.rpc.request("thread/start", { cwd: options.cwd });
-        proc.thread = String(record(opened.thread).id);
+        proc.thread = thread = String(record(opened.thread).id);
         return proc;
       } catch (error) {
         // a process without its thread serves no turn: the next one starts another; its stderr tells why
@@ -317,16 +319,16 @@ export class CodexAppServerHarness implements Harness {
         }
         const proc = server;
         if (!proc) return;
-        const thread = proc.thread;
+        const kept = proc.thread;
         // the runner follows up a limit or the filter's block in the same thread: its process waits for that
-        if (thread && !proc.exited && followed) {
-          waiting.get(thread)?.server.kill();
+        if (kept && !proc.exited && followed) {
+          waiting.get(kept)?.server.kill();
           const timer = setTimeout(() => {
-            if (waiting.get(thread)?.server === proc) waiting.delete(thread);
+            if (waiting.get(kept)?.server === proc) waiting.delete(kept);
             proc.kill();
           }, waitMs);
           timer.unref();
-          waiting.set(thread, { server: proc, timer });
+          waiting.set(kept, { server: proc, timer });
         } else proc.kill();
       },
     };
