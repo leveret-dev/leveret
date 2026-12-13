@@ -540,7 +540,7 @@ accounts:                        # where each secret lives, never the secret its
   removed: with any of them set, the server refuses to start and names the key to use instead
   (`review.harness`, `review.model`, `review.effort`, `review.routes`). Move them into the file
   and point `LEVERET_CONFIG` at it. A runner command (`runner.command` or `LEVERET_RUNNER`) that
-  carries `--harness`, `--model` or `--effort` is refused the same way.
+  carries `--harness`, `--model`, `--effort` or a `--discovery-*` flag is refused the same way.
 - **Default model.** Without `review.model` (or a route's `model`), the harness runs its own
   default model: no model flag reaches it. The runner's records (usage, audit trace and the
   walkthrough's run configuration) name such a model `harness default` with the harness CLI

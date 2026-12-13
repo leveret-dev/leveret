@@ -208,6 +208,13 @@ review:
     await expect(load("schema: leveret.server-config/v1\n", { LEVERET_RUNNER: "node runner.js --max-time 20m --docs node=/d" })).resolves.toBeDefined();
   });
 
+  it("refuses discovery flags in the runner command: they would beat review.discovery, and lenses/v1 refuses two at each review", async () => {
+    const lenses = "schema: leveret.server-config/v1\nreview: { discovery: { mode: lenses/v1 } }\n";
+    await expect(load(lenses, { LEVERET_RUNNER: "node runner.js --discovery-concurrency 4" })).rejects.toThrow("the runner command sets --discovery-concurrency: set review.discovery.concurrency in the file instead");
+    await expect(load(lenses, { LEVERET_RUNNER: "node runner.js --discovery-scheduler=serial/v1" })).rejects.toThrow("sets --discovery-scheduler: set review.discovery.scheduler");
+    await expect(loadServerConfig(path, { LEVERET_RUNNER: "node runner.js --discovery-mode lenses/v1" })).rejects.toThrow("sets --discovery-mode: set review.discovery.mode");
+  });
+
   it("lays the file's model prices over the shipped ones, per model, and refuses a price without every field", async () => {
     const schema = "schema: leveret.server-config/v1\n";
     const { prices } = await load(`${schema}prices:\n  claude-opus-5-5: { input: 3, cacheRead: 0.1, cacheWrite: 6, output: 15 }\n  my-model: { input: 1, cacheRead: 0.1, cacheWrite: 1, output: 2, longContext: { above: 200000, input: 2, cacheRead: 0.2, cacheWrite: 2, output: 4 } }\n`);

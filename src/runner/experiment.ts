@@ -113,6 +113,7 @@ export function discoveryScheduler(value: string | undefined, boundValue: string
   return { id: id as DiscoverySchedulerId, concurrency_bound: bound };
 }
 
+/** A worker's duration runs from its input's start to its end, so it counts any wait inside: for an account slot or out of a rate limit. */
 export interface ScheduledResult<T> { outputs: T[]; worker_duration_ms: number[]; wall_duration_ms: number; summed_worker_compute_ms: number }
 
 /** Runs the fixed input list once, returns in input order, and signals in-flight work after the first failure. */
