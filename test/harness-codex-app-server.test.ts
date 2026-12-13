@@ -143,6 +143,7 @@ describe("CodexAppServerHarness", () => {
 };`);
     const events = await collect((await opened(new CodexAppServerHarness(fake.command))).runTurn("x", never));
     expect(events).toEqual([
+      { type: "thinking", text: "**Reading**" },
       { type: "tool", name: "leveret.leveret_scan", status: "started" },
       { type: "tool", name: "leveret.leveret_scan", status: "completed" },
       { type: "tool", name: "command_execution", status: "started" },
@@ -159,7 +160,7 @@ describe("CodexAppServerHarness", () => {
     ]);
   });
 
-  it("reports reasoning as activity, and neither the user's own message nor a retry notice", async () => {
+  it("reports a reasoning summary as thinking, and neither the user's own message nor a retry notice", async () => {
     const fake = fakeAppServer(`handlers["turn/start"] = (m, turn) => {
   notify("item/started", { turnId: turn, item: { id: "u", type: "userMessage", content: [] } });
   notify("error", { turnId: turn, willRetry: true, error: { message: "Reconnecting... 1/5", codexErrorInfo: { responseStreamDisconnected: { httpStatusCode: null } } } });
@@ -168,7 +169,7 @@ describe("CodexAppServerHarness", () => {
 };`);
     const types: string[] = [];
     for await (const event of (await opened(new CodexAppServerHarness(fake.command))).runTurn("x", never)) types.push(event.type);
-    expect(types).toEqual(["activity", "terminal"]);
+    expect(types).toEqual(["thinking", "terminal"]);
   });
 
   it("classifies limits, capacity and the cybersecurity filter by their codes, never by the message", async () => {
@@ -178,6 +179,8 @@ describe("CodexAppServerHarness", () => {
       ["rateLimitExceeded", { rateLimited: "short" }],
       [{ responseTooManyFailedAttempts: { httpStatusCode: 429 } }, { rateLimited: "short" }],
       ["serverOverloaded", { rateLimited: "capacity" }],
+      ["flexUnavailable", { rateLimited: "capacity" }],
+      ["policyCapacityUnavailable", { rateLimited: "capacity" }],
       [{ httpConnectionFailed: { httpStatusCode: 529 } }, { rateLimited: "capacity" }],
       ["cyberPolicy", { filterBlocked: true }],
     ];
@@ -195,8 +198,8 @@ describe("CodexAppServerHarness", () => {
 
   it("reports a turn stopped while Codex retries a limit as that limit, and one it retried through as completed", async () => {
     const retrying = (then: string) => fakeAppServer(`handlers["turn/start"] = (m, turn) => {
-  notify("error", { turnId: turn, willRetry: true, error: { message: "Reconnecting... 2/5", codexErrorInfo: { responseTooManyFailedAttempts: { httpStatusCode: 429 } } } });
   notify("item/started", { turnId: turn, item: { id: "c", type: "commandExecution", command: "sleep", status: "inProgress" } });
+  notify("error", { turnId: turn, willRetry: true, error: { message: "Reconnecting... 2/5", codexErrorInfo: { responseTooManyFailedAttempts: { httpStatusCode: 429 } } } });
   ${then}
 };`);
     const stuck = retrying("");
@@ -209,24 +212,63 @@ describe("CodexAppServerHarness", () => {
     expect(events.at(-1)).toMatchObject({ type: "terminal", status: "failed", rateLimited: "short", session: "th-1" });
     expect(sent(stuck.records()[0]!, "turn/interrupt")).toEqual([{ threadId: "th-1", turnId: "t-1" }]);
 
+    // a definitive code of the turn's own wins over a limit Codex retried before it
+    const blocked = retrying(`complete(turn, "failed", { message: "flagged", codexErrorInfo: "cyberPolicy" });`);
+    const [terminal] = await collect((await opened(new CodexAppServerHarness(blocked.command))).runTurn("x", never)).then((all) => all.slice(-1));
+    expect(terminal).toMatchObject({ status: "failed", filterBlocked: true });
+    expect(terminal).not.toHaveProperty("rateLimited");
+    // a turn that went on after the retry was no longer stopped by it
+    const recovered = retrying(`notify("item/completed", { turnId: turn, item: { id: "c", type: "commandExecution", command: "sleep", status: "completed" } });
+  notify("item/completed", { turnId: turn, item: { id: "a", type: "agentMessage", text: "working" } });`);
+    const stop = new AbortController();
+    const after: HarnessEvent[] = [];
+    for await (const event of (await opened(new CodexAppServerHarness(recovered.command, 100))).runTurn("x", stop.signal)) {
+      after.push(event);
+      if (event.type === "message") stop.abort();
+    }
+    expect(after.at(-1)).toEqual({ type: "terminal", status: "interrupted", usage: UNREPORTED, session: "th-1" });
+
     const through = retrying(`complete(turn, "completed");`);
     expect((await collect((await opened(new CodexAppServerHarness(through.command))).runTurn("x", never))).at(-1)).toEqual({ type: "terminal", status: "completed", usage: UNREPORTED });
   });
 
   it("runs each turn of a session in the same process and thread, counting only each turn's own usage", async () => {
     const fake = fakeAppServer(`let total = 0;
+const report = (turn, last) => notify("thread/tokenUsage/updated", { turnId: turn, tokenUsage: { total: { totalTokens: total, inputTokens: total, cachedInputTokens: 0, cacheWriteInputTokens: 0, outputTokens: 0, reasoningOutputTokens: 0 }, last: { totalTokens: last, inputTokens: last, cachedInputTokens: 0, cacheWriteInputTokens: 0, outputTokens: 0, reasoningOutputTokens: 0 }, modelContextWindow: null } });
 handlers["turn/start"] = (m, turn) => {
+  // from the second turn on, Codex first repeats the thread's totals as they stand
+  if (turn !== "t-1") report(turn, 100);
   total += 100;
   notify("thread/tokenUsage/updated", { turnId: turn, tokenUsage: { total: { totalTokens: total, inputTokens: total, cachedInputTokens: 0, cacheWriteInputTokens: 0, outputTokens: 0, reasoningOutputTokens: 0 }, last: { totalTokens: 100, inputTokens: 100, cachedInputTokens: 0, cacheWriteInputTokens: 0, outputTokens: 0, reasoningOutputTokens: 0 }, modelContextWindow: null } });
   complete(turn, "completed");
 };`);
     const session = await opened(new CodexAppServerHarness(fake.command));
-    for (let i = 0; i < 2; i++) {
+    for (let i = 0; i < 3; i++) {
       expect((await collect(session.runTurn(`turn ${i}`, never))).at(-1)).toMatchObject({ status: "completed", usage: { input: 100, peakContext: 100 } });
     }
     const records = fake.records();
     expect(records).toHaveLength(1);
-    expect(methods(records[0]!)).toEqual(["initialize", "initialized", "thread/start", "turn/start", "turn/start"]);
+    expect(methods(records[0]!)).toEqual(["initialize", "initialized", "thread/start", "turn/start", "turn/start", "turn/start"]);
+  });
+
+  it("ends a turn only on its own completion: not on another thread's, nor on an earlier turn's", async () => {
+    const fake = fakeAppServer(`handlers["turn/start"] = (m, turn) => setTimeout(() => {
+  send({ method: "turn/completed", params: { threadId: "th-child", turn: { id: "c-1", items: [], status: "completed", error: null } } });
+  complete("t-0", "completed");
+  setTimeout(() => {
+    notify("item/completed", { turnId: turn, item: { id: "a", type: "agentMessage", text: "still here" } });
+    complete(turn, "completed");
+  }, 50);
+}, 50);`);
+    expect(await collect((await opened(new CodexAppServerHarness(fake.command))).runTurn("x", never))).toEqual([
+      { type: "message", text: "still here" },
+      { type: "terminal", status: "completed", usage: UNREPORTED },
+    ]);
+  });
+
+  it("reports a limit a crashed process gave only on its stderr", async () => {
+    const fake = fakeAppServer(`handlers["turn/start"] = () => { process.stderr.write("HTTP/1.1 429 Too Many Requests\\n"); process.exit(1); };`);
+    expect((await collect((await opened(new CodexAppServerHarness(fake.command))).runTurn("x", never))).at(-1)).toMatchObject({ status: "failed", rateLimited: "short", session: "th-1" });
   });
 
   it("sends the follow-up of a blocked session as a new turn in the same thread, in the process that ran it", async () => {
@@ -295,12 +337,15 @@ handlers["turn/start"] = (m, turn) => {
     expect(await gone(fake.records()[0]!.pid)).toBe(true);
   });
 
-  it("ends the process with a session whose turn completed", async () => {
-    const fake = fakeAppServer("");
-    const session = await opened(new CodexAppServerHarness(fake.command));
-    await collect(session.runTurn("x", never));
-    await session.close();
-    expect(await gone(fake.records()[0]!.pid)).toBe(true);
+  it("ends the process with a session that no limit or filter stopped, as the runner starts such a one anew", async () => {
+    const plays = ["", failedWith("badRequest"), `handlers["turn/start"] = (m, turn) => complete(turn, "interrupted");`];
+    for (const play of plays) {
+      const fake = fakeAppServer(play);
+      const session = await opened(new CodexAppServerHarness(fake.command));
+      await collect(session.runTurn("x", never));
+      await session.close();
+      expect(await gone(fake.records()[0]!.pid), play).toBe(true);
+    }
   });
 
   it("interrupts an aborted turn, and kills a process that does not end it", async () => {
@@ -318,6 +363,18 @@ handlers["turn/interrupt"] = (m) => reply(m.id, {});`);
       { type: "terminal", status: "interrupted", usage: UNREPORTED, session: "th-1" },
     ]);
     expect(await gone(hang.records()[0]!.pid)).toBe(true);
+  });
+
+  it("kills the process at once when Codex refuses to interrupt the turn", async () => {
+    const fake = fakeAppServer(`handlers["turn/start"] = (m, turn) => notify("item/started", { turnId: turn, item: { id: "c", type: "commandExecution", command: "sleep", status: "inProgress" } });
+handlers["turn/interrupt"] = (m) => fail(m.id, "no active turn to interrupt");`);
+    const abort = new AbortController();
+    const begun = Date.now();
+    for await (const event of (await opened(new CodexAppServerHarness(fake.command, 60_000))).runTurn("x", abort.signal)) {
+      if (event.type === "tool") abort.abort();
+    }
+    expect(Date.now() - begun).toBeLessThan(10_000);
+    expect(await gone(fake.records()[0]!.pid)).toBe(true);
   });
 
   it("reports a turn Codex itself interrupted on abort as interrupted, with its thread", async () => {
@@ -368,9 +425,9 @@ if (!existsSync(${JSON.stringify(marker)})) {
   });
 
   it("fails a turn whose thread does not resume before any event, and a missing binary", async () => {
-    const refused = fakeAppServer(`handlers["thread/resume"] = (m) => fail(m.id, "no rollout found for thread id th-9");`);
+    const refused = fakeAppServer(`handlers["thread/resume"] = (m) => { process.stderr.write("rollout missing on disk"); fail(m.id, "no rollout found for thread id th-9"); };`);
     expect(await collect((await opened(new CodexAppServerHarness(refused.command), { ...open, resume: "th-9" })).runTurn("x", never)))
-      .toEqual([{ type: "terminal", status: "failed", error: expect.stringContaining("no rollout found"), usage: UNREPORTED }]);
+      .toEqual([{ type: "terminal", status: "failed", error: expect.stringMatching(/no rollout found[^]*rollout missing on disk/), usage: UNREPORTED }]);
     expect(await collect((await opened(new CodexAppServerHarness(join(dir, "no-such-codex")))).runTurn("x", never)))
       .toEqual([expect.objectContaining({ type: "terminal", status: "failed", error: expect.stringContaining("ENOENT") })]);
   });

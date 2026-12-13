@@ -1,4 +1,3 @@
-import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import { Rpc } from "./harness-acp.js";
 import { codexConfig, codexEnv, codexUsage } from "./harness-codex.js";
 import { appendTail, exitMessage, graceKill, limitOf, localLauncher, toml, UNREPORTED_USAGE, type Harness, type HarnessEvent, type HarnessOpenOptions, type HarnessSession, type Limit, type ProcessLauncher, type Usage } from "./harness.js";
@@ -35,6 +34,8 @@ const LIMIT_CODES = new Map<string, Limit>([
   ["organizationSpendLimitExceeded", "long"],
   ["rateLimitExceeded", "short"],
   ["serverOverloaded", "capacity"],
+  ["flexUnavailable", "capacity"],
+  ["policyCapacityUnavailable", "capacity"],
 ]);
 
 /** The limit a `codexErrorInfo` names: by its code, or by the HTTP status a connection failure carries. */
@@ -49,7 +50,6 @@ const WAIT_MS = 60 * 60_000;
 
 /** One `codex app-server` process, with the single thread it runs. */
 interface Server {
-  child: ChildProcessWithoutNullStreams;
   rpc: Rpc;
   kill(): void;
   /** What the process was started with: a follow-up with other options needs a process of its own. */
@@ -61,13 +61,16 @@ interface Server {
   ended: Promise<void>;
   /** The running turn's notifications. */
   listener?: (method: string, params: Json) => void;
+  /** The thread's token totals as last reported: the baseline of the next turn's usage. */
+  totals?: Json;
 }
 
 /**
  * Drives `codex app-server` (JSON-RPC over stdio): one process and one thread per session, each turn a new turn in that
- * thread. A session whose turn failed or was interrupted leaves its process waiting, for `WAIT_MS`, for the session's
- * follow-up (`HarnessOpenOptions.resume`), which then runs as the thread's next turn; otherwise, or once that process
- * has ended, a new process resumes the thread from the transcript in the per-run home.
+ * thread. A session whose turn a limit or the filter stopped, which the runner resumes, leaves its process waiting, for
+ * `WAIT_MS`, for that follow-up (`HarnessOpenOptions.resume`), which then runs as the thread's next turn; once that
+ * process has ended, a new process resumes the thread from the transcript in the per-run home. Every other session's
+ * process ends with it.
  */
 export class CodexAppServerHarness implements Harness {
   readonly id = "codex" as const;
@@ -82,22 +85,25 @@ export class CodexAppServerHarness implements Harness {
 
   async open(options: HarnessOpenOptions): Promise<HarnessSession> {
     const { command, killGraceMs, launcher, waiting, waitMs } = this;
-    const key = JSON.stringify([options.cwd, appServerArgs(options), codexEnv(options)]);
+    const args = appServerArgs(options);
+    const env = codexEnv(options);
+    const key = JSON.stringify([options.cwd, args, env]);
     let server: Server | undefined;
     const parked = options.resume === undefined ? undefined : waiting.get(options.resume);
     if (parked) {
       waiting.delete(options.resume!);
       clearTimeout(parked.timer);
-      if (parked.server.key === key && !parked.server.exited) server = parked.server;
+      if (parked.server.key === key) server = parked.server;
       else parked.server.kill();
     }
-    let lastStatus: string | undefined;
+    /** Whether the last turn ended in a limit or the filter, which the runner follows up in the same thread. */
+    let followed = false;
     let stopTurn: (() => void) | undefined;
 
     const start = async (): Promise<Server> => {
-      const child = launcher.spawn(command, appServerArgs(options), { cwd: options.cwd, env: codexEnv(options) });
+      const child = launcher.spawn(command, args, { cwd: options.cwd, env });
       let ended!: () => void;
-      const proc: Server = { child, key, stderr: "", kill: graceKill(child, killGraceMs), ended: new Promise((resolve) => { ended = resolve; }), rpc: undefined! };
+      const proc: Server = { key, stderr: "", kill: graceKill(child, killGraceMs), ended: new Promise((resolve) => { ended = resolve; }), rpc: undefined! };
       server = proc;
       child.stderr.setEncoding("utf8").on("data", (data: string) => { proc.stderr = appendTail(proc.stderr, data); });
       proc.rpc = new Rpc(child, () => undefined, (method, params) => proc.listener?.(method, params));
@@ -120,8 +126,9 @@ export class CodexAppServerHarness implements Harness {
         proc.thread = String(record(opened.thread).id);
         return proc;
       } catch (error) {
-        // a process without its thread serves no turn: the next one starts another
+        // a process without its thread serves no turn: the next one starts another; its stderr tells why
         proc.kill();
+        await proc.ended;
         throw error;
       }
     };
@@ -132,7 +139,7 @@ export class CodexAppServerHarness implements Harness {
       let graceTimer: NodeJS.Timeout | undefined;
       let status: string | undefined;
       let turnError: Json | undefined;
-      /** The code of the last error Codex said it retries. */
+      /** The code of an error Codex said it retries, until the model goes on. */
       let retrying: unknown;
       let failure: Error | undefined;
       /** Thread totals before the turn and at its last report; the turn's usage is their difference. */
@@ -145,7 +152,8 @@ export class CodexAppServerHarness implements Harness {
       const done = new Promise<void>((resolve) => { finish = resolve; });
 
       const interrupt = () => {
-        void server!.rpc.request("turn/interrupt", { threadId: server!.thread, turnId }).catch(() => {});
+        // Codex refuses it for a turn it has not begun yet: the process goes at once then
+        void server!.rpc.request("turn/interrupt", { threadId: server!.thread, turnId }).catch(() => server?.kill());
         graceTimer = setTimeout(() => server?.kill(), killGraceMs).unref();
       };
       const stop = () => {
@@ -163,6 +171,7 @@ export class CodexAppServerHarness implements Harness {
         switch (method) {
           case "item/started":
           case "item/completed": {
+            if (!INPUT_ITEMS.has(type)) retrying = undefined;
             const tool = TOOL_ITEMS.get(type);
             if (tool) {
               const name = type === "mcpToolCall" ? `${String(item.server)}.${String(item.tool)}` : tool;
@@ -176,8 +185,9 @@ export class CodexAppServerHarness implements Harness {
               }
             } else if (type === "agentMessage" && method === "item/completed" && typeof item.text === "string" && item.text) {
               push({ type: "message", text: item.text });
+            } else if (type === "reasoning" && method === "item/completed" && Array.isArray(item.summary) && item.summary.length) {
+              push({ type: "thinking", text: item.summary.filter((part) => typeof part === "string").join("\n") });
             } else if (!INPUT_ITEMS.has(type)) {
-              // the reasoning summary, among others: the model answers
               push({ type: "activity" });
             }
             break;
@@ -186,8 +196,9 @@ export class CodexAppServerHarness implements Harness {
             const usage = record(params.tokenUsage);
             const total = record(usage.total);
             const last = record(usage.last);
-            before ??= Object.fromEntries(Object.keys(total).map((name) => [name, count(total[name]) - count(last[name])]));
-            latest = total;
+            // Codex may first repeat the totals as they stand: the process's last report is the baseline when it has one
+            before ??= server!.totals ?? Object.fromEntries(Object.keys(total).map((name) => [name, count(total[name]) - count(last[name])]));
+            latest = server!.totals = total;
             if (count(usage.modelContextWindow) > 0) contextWindow = count(usage.modelContextWindow);
             peakContext = Math.max(peakContext, count(last.inputTokens));
             break;
@@ -200,6 +211,7 @@ export class CodexAppServerHarness implements Harness {
           }
           case "turn/completed": {
             const turn = record(params.turn);
+            if (turnId !== undefined && turn.id !== turnId) return;
             status = String(turn.status);
             if (turn.error) turnError = record(turn.error);
             finish();
@@ -232,29 +244,32 @@ export class CodexAppServerHarness implements Harness {
 
       const exited = server?.exited;
       const code = turnError?.codexErrorInfo;
-      // A process that died gave no code: only then does its stderr say what stopped it.
-      const rateLimited = codeLimit(code) ?? codeLimit(retrying) ?? (exited && code === undefined ? limitOf(server?.stderr) : undefined);
+      // The turn's own code decides; without one, a limit Codex was still retrying; a process that died gave no code,
+      // and only then does its stderr say what stopped it.
+      const rateLimited = code !== undefined && code !== null ? codeLimit(code) : codeLimit(retrying) ?? (exited ? limitOf(server?.stderr) : undefined);
       const filterBlocked = !rateLimited && code === "cyberPolicy";
-      const usage: Usage = latest && before
+      const end = latest;
+      const base = before;
+      const spent = (name: string) => count(end?.[name]) - count(base?.[name]);
+      const usage: Usage = end && base
         ? {
             ...codexUsage({
-              input_tokens: count(latest.inputTokens) - count(before.inputTokens),
-              cached_input_tokens: count(latest.cachedInputTokens) - count(before.cachedInputTokens),
-              cache_write_input_tokens: count(latest.cacheWriteInputTokens) - count(before.cacheWriteInputTokens),
-              output_tokens: count(latest.outputTokens) - count(before.outputTokens),
-              reasoning_output_tokens: count(latest.reasoningOutputTokens) - count(before.reasoningOutputTokens),
+              input_tokens: spent("inputTokens"),
+              cached_input_tokens: spent("cachedInputTokens"),
+              cache_write_input_tokens: spent("cacheWriteInputTokens"),
+              output_tokens: spent("outputTokens"),
+              reasoning_output_tokens: spent("reasoningOutputTokens"),
             }),
             ...(contextWindow ? { contextWindow } : {}),
             ...(peakContext ? { peakContext } : {}),
           }
         : { ...UNREPORTED_USAGE };
       const session = server?.thread ? { session: server.thread } : {};
+      followed = Boolean(rateLimited || filterBlocked);
       if (status === "completed" && !turnError && !failure) {
-        lastStatus = "completed";
         push({ type: "terminal", status: "completed", usage });
         return;
       }
-      lastStatus = status ?? "failed";
       if ((stopped || status === "interrupted") && !rateLimited) {
         push({ type: "terminal", status: "interrupted", usage, ...session });
         return;
@@ -296,8 +311,8 @@ export class CodexAppServerHarness implements Harness {
         const proc = server;
         if (!proc) return;
         const thread = proc.thread;
-        // A turn that failed or was interrupted may be followed up in the same thread: its process waits for that.
-        if (thread && !proc.exited && lastStatus !== undefined && lastStatus !== "completed") {
+        // the runner follows up a limit or the filter's block in the same thread: its process waits for that
+        if (thread && !proc.exited && followed) {
           waiting.get(thread)?.server.kill();
           const timer = setTimeout(() => {
             if (waiting.get(thread)?.server === proc) waiting.delete(thread);
