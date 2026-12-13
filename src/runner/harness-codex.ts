@@ -13,6 +13,19 @@ import { appendTail, exitMessage, graceKill, isFilterError, limitOf, localLaunch
  * (`HARNESS_INSTRUCTIONS_FILE`), which `prepareRun` writes.
  */
 export function codexArgs(o: HarnessOpenOptions): string[] {
+  return [
+    "exec", "--json", "--skip-git-repo-check", "--ignore-rules",
+    "-C", o.cwd,
+    ...(o.model ? ["-m", o.model] : []),
+    ...codexConfig(o),
+    // The transcript a resume reads is in `$CODEX_HOME/sessions`: in the run's private home, removed with it.
+    ...(o.resume ? ["resume", o.resume] : []),
+    "-",
+  ];
+}
+
+/** The settings `codex exec` and `codex app-server` both run with (`codexArgs`, `appServerArgs`): all but the model. */
+export function codexConfig(o: HarnessOpenOptions): string[] {
   const mcp = [
     `command = ${toml(o.mcp.command)}`,
     `args = [${o.mcp.args.map(toml).join(", ")}]`,
@@ -27,9 +40,6 @@ export function codexArgs(o: HarnessOpenOptions): string[] {
   ];
   const telemetry = harnessTelemetry("codex", o.env);
   return [
-    "exec", "--json", "--skip-git-repo-check", "--ignore-rules",
-    "-C", o.cwd,
-    ...(o.model ? ["-m", o.model] : []),
     ...(o.effort ? ["-c", `model_reasoning_effort=${toml(o.effort === "off" ? "none" : o.effort)}`] : []),
     // Codex prints no reasoning without it, and short headings with it: the API gives out no more
     "-c", 'model_reasoning_summary="detailed"',
@@ -53,9 +63,6 @@ export function codexArgs(o: HarnessOpenOptions): string[] {
     "-c", `mcp_servers.leveret={ ${mcp.join(", ")} }`,
     // Unset leaves analytics to Codex's own default.
     ...(telemetry === undefined ? [] : ["-c", `analytics.enabled=${telemetry}`]),
-    // The transcript a resume reads is in `$CODEX_HOME/sessions`: in the run's private home, removed with it.
-    ...(o.resume ? ["resume", o.resume] : []),
-    "-",
   ];
 }
 

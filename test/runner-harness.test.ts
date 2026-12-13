@@ -102,6 +102,18 @@ function scriptedPool(harness: Harness, env: NodeJS.ProcessEnv = { PATH: "/usr/b
   return pool;
 }
 
+it("hands the host environment to the harness factory, which picks the Codex driver from it", async () => {
+  const seen: Array<string | undefined> = [];
+  const checkout = scratch("leveret-runner-checkout-");
+  const pool = new HarnessPool({ checkout, docs: {}, runtime: "docker", startContainer: fakeStartContainer(), env: { PATH: "/usr/bin:/bin", CODEX_API_KEY: "k", LEVERET_CODEX_DRIVER: "app-server" }, factory: (id, _launcher, env) => {
+    seen.push(env.LEVERET_CODEX_DRIVER);
+    return scripted(async () => {}, undefined, id);
+  } });
+  pools.push(pool);
+  await pool.get("codex");
+  expect(seen).toEqual(["app-server"]);
+});
+
 async function scriptedRuntime(harness: Harness): Promise<HarnessRuntime> {
   return scriptedPool(harness).get("codex");
 }
@@ -657,6 +669,8 @@ for (let i = 0; i < 200; i++) selector.take({ strategy: "round-robin", routes: [
       resumes?: boolean; routes?: RoutePool["routes"]; strategy?: RoutePool["strategy"]; error?: string | ((turn: number) => string); selector?: PoolSelector; at?: number;
     } = {}) => {
       const opened: Array<{ model?: string; resume?: string; prompt: string }> = [];
+      /** Each session's MCP server, as its harness reaches it: the socket and the token. */
+      const endpoints: string[] = [];
       const audited: Array<{ event: string; payload: Record<string, unknown> }> = [];
       const held: number[] = [];
       const pool: RoutePool = { strategy, routes: routes ?? [CLAUDE_ROUTE] };
@@ -669,6 +683,7 @@ for (let i = 0; i < 200; i++) selector.take({ strategy: "round-robin", routes: [
           return {
             async *runTurn(prompt, signal) {
               opened.push({ model: openOpts.model, ...(openOpts.resume ? { resume: openOpts.resume } : {}), prompt });
+              endpoints.push(JSON.stringify(openOpts.mcp.env));
               const usage = { input: 10, cachedInput: 0, output: 1 };
               const text = typeof error === "string" ? error : error(opened.length);
               const session = resumes ? { session: `s${opened.length}` } : {};
@@ -731,7 +746,7 @@ for (let i = 0; i < 200; i++) selector.take({ strategy: "round-robin", routes: [
         const options = phaseOptions(runtime, { pool: { pool, selector, open: async () => ({ runtime, env: runtime.env }) }, audit, ...overrides });
         const result = await runPhase(options).catch((error: unknown) => error);
         const waits = audited.filter(({ event }) => event === "rate_limit_backoff").map(({ payload }) => payload.wait_ms as number);
-        return { result, opened, audited, waits, held, usage: options.usage, endedAt: Date.now() };
+        return { result, opened, endpoints, audited, waits, held, usage: options.usage, endedAt: Date.now() };
       } finally {
         random.mockRestore();
         vi.useRealTimers();
@@ -749,6 +764,16 @@ for (let i = 0; i < 200; i++) selector.take({ strategy: "round-robin", routes: [
       // both parts are on record
       expect(usage.map(({ attempt, input }) => [attempt, input])).toEqual([[1, 10], [2, 100]]);
       expect(audited.filter(({ event }) => event === "request_metadata").map(({ payload }) => payload.resumed_session)).toEqual([undefined, "s1"]);
+    });
+
+    it("resumes a session on the MCP socket and token it had, which a harness that kept its process still holds", async () => {
+      const { result, endpoints } = await phase(["worked, then limited", "limited", "submits"]);
+      // the resumed sessions submit through the endpoint the first one was given
+      expect(result).toEqual(done);
+      expect(new Set(endpoints).size).toBe(1);
+      const fresh = await phase(["does not start", "submits"], { resumes: false });
+      expect(fresh.result).toEqual(done);
+      expect(new Set(fresh.endpoints).size).toBe(2);
     });
 
     it("starts a session again when its harness cannot resume one, or would not", async () => {
@@ -825,6 +850,7 @@ for (let i = 0; i < 200; i++) selector.take({ strategy: "round-robin", routes: [
       expect(passed).toMatchObject({ result: done, used: true });
       expect(passed.opened.map(({ resume }) => resume)).toEqual([undefined, "s1"]);
       expect(passed.opened[1]!.prompt).toBe(FILTER_RESUME_PROMPT);
+      expect(passed.endpoints[1]).toBe(passed.endpoints[0]);
       // blocked again, midway or before it starts: one retry from the start is still there, and the phase then ends as blocked
       for (const second of [blocked, "blocked by the filter at once"] as const) {
         const again = await run([blocked, second, blocked, "submits"]);

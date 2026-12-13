@@ -1,9 +1,12 @@
+import { type ChildProcessWithoutNullStreams } from "node:child_process";
+import { EventEmitter } from "node:events";
+import { PassThrough } from "node:stream";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { localLauncher, type HarnessEvent, type HarnessOpenOptions, type ProcessLauncher } from "../src/runner/harness.js";
-import { permissionOutcome } from "../src/runner/harness-acp.js";
+import { permissionOutcome, Rpc } from "../src/runner/harness-acp.js";
 import { AntigravityHarness, antigravityFlavor } from "../src/runner/harness-antigravity.js";
 
 const dir = mkdtempSync(join(tmpdir(), "leveret-acp-test-"));
@@ -424,6 +427,14 @@ handlers["session/cancel"] = () => reply(pending, { stopReason: "cancelled" });`
     expect(terminal.error.startsWith(`session/prompt: ${fake.command} exited with code 3\n`)).toBe(true);
     expect(terminal.error.endsWith("panic at the end")).toBe(true);
     expect(terminal.error.length).toBeLessThan(2_200);
+  });
+
+  it("fails the pending calls, and does not crash, when the agent's stdout fails", async () => {
+    const child = Object.assign(new EventEmitter(), { stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough() }) as unknown as ChildProcessWithoutNullStreams;
+    const rpc = new Rpc(child, () => undefined, () => undefined);
+    const call = rpc.request("session/new", {});
+    child.stdout.destroy(new Error("premature close"));
+    await expect(call).rejects.toThrow("session/new: premature close");
   });
 
   it("reports a failed login, a refused stop reason and a missing binary as failed", async () => {

@@ -378,7 +378,7 @@ const MAX_LINE_CHARS = 1 << 20;
 
 /**
  * Copies the whole lines each process writes to stdout and stderr into `path`, each as `<phase>\t<line>` (the phase it
- * was started for, see `operatorPhase`), for the operator dashboard; stdin (the prompt) is never copied. The file moves to `<path>.1` past `rotateBytes`, so two files bound it on disk. The streams
+ * was started for, see `operatorPhase`), for the operator dashboard; stdin (the prompt) is never copied, nor a stdout line that echoes it (`LaunchOptions.omit`). The file moves to `<path>.1` past `rotateBytes`, so two files bound it on disk. The streams
  * the harness reads are copies that buffer until it reads them, as the process's own pipes did.
  */
 export function observedLauncher(launcher: ProcessLauncher, path: string | undefined, rotateBytes = 4 << 20): ProcessLauncher {
@@ -411,7 +411,8 @@ export function observedLauncher(launcher: ProcessLauncher, path: string | undef
             skipping = true;
             partial = "";
           }
-          if (lines.length) write(lines.map((line) => `${phase}\t${line}\n`).join(""));
+          const kept = key === "stdout" && options.omit ? lines.filter((line) => !options.omit!(line)) : lines;
+          if (kept.length) write(kept.map((line) => `${phase}\t${line}\n`).join(""));
         };
         source.on("data", (chunk: Buffer) => take(decoder.write(chunk)));
         source.on("end", () => take(`${decoder.end()}${partial && !skipping ? "\n" : ""}`));

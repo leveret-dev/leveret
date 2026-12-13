@@ -106,8 +106,8 @@ export function permissionOutcome(params: Json, cwd: string, readable: readonly 
   return { outcome: option ? { outcome: "selected", optionId: option.optionId } : { outcome: "cancelled" } };
 }
 
-/** JSON-RPC 2.0 over NDJSON on the agent's stdio: the five methods Leveret uses need no SDK. */
-class Rpc {
+/** JSON-RPC 2.0 over NDJSON on an agent's stdio (ACP agents, `codex app-server`): the methods Leveret uses need no SDK. */
+export class Rpc {
   private next = 0;
   private readonly pending = new Map<number, { resolve(value: Json): void; reject(error: Error): void }>();
   private closed?: Error;
@@ -118,7 +118,10 @@ class Rpc {
     onNotification: (method: string, params: Json) => void,
   ) {
     child.stdin.on("error", () => {}); // EPIPE after the agent exits; the exit reports it.
-    createInterface({ input: child.stdout, crlfDelay: Infinity }).on("line", (line) => {
+    const lines = createInterface({ input: child.stdout, crlfDelay: Infinity });
+    // a stdout that fails (the operator's copy of it, see `observedLauncher`) ends the calls, not the runner
+    lines.on("error", (error) => this.close(error));
+    lines.on("line", (line) => {
       let message: Json;
       try { message = record(JSON.parse(line)); } catch { return; }
       const { id, method } = message;

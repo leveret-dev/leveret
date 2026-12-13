@@ -77,6 +77,8 @@ export type HarnessEvent =
   | { type: "message"; text: string }
   /** Any other output of the model, such as its reasoning: it answers. */
   | { type: "activity" }
+  /** The model's reasoning, as the summary the provider gives out. */
+  | { type: "thinking"; text: string }
   | { type: "terminal"; status: "completed" | "interrupted" | "failed"; error?: string; rateLimited?: Limit; filterBlocked?: boolean; usage: Usage;
       /** The session the turn ran in, for `HarnessOpenOptions.resume`; absent when the harness cannot resume one. */
       session?: string };
@@ -150,6 +152,8 @@ export interface LaunchOptions {
   cwd: string;
   /** The process's whole environment; nothing is inherited. */
   env: Record<string, string>;
+  /** A stdout line that carries the prompt: the operator's copy of the output (`observedLauncher`) leaves it out. */
+  omit?: (line: string) => boolean;
 }
 
 /** Starts a harness process inside the review's container (see `containerLauncher`), or locally in unit tests. */

@@ -146,6 +146,7 @@ import { addUsage, BlockedError, FILTER, HARNESS_IDS, LIMITS, UNREPORTED_USAGE, 
 import { DEFAULT_HARNESS, EFFORT_LEVELS, type Effort, harnessEffort, modelLabel, HARNESS_LOGIN_VARS, HARNESS_PROVIDER_HOSTS, HARNESS_SETTINGS_DIR, harnessEnv, harnessTelemetry } from "./harness-env.js";
 import { ClaudeHarness } from "./harness-claude.js";
 import { CodexHarness, refreshCodexLogin } from "./harness-codex.js";
+import { CodexAppServerHarness } from "./harness-codex-app-server.js";
 import { grokConfig, GrokHarness } from "./harness-grok.js";
 import { AntigravityHarness, ANTIGRAVITY_APP_DIR } from "./harness-antigravity.js";
 import { availableToolchains, CONTAINER_MCP_COMMAND, containerLimits, effectiveLimits, EGRESS_PROXY_ENV, type ContainerLimits, type ContainerRuntime, type HarnessCli, LEVERET_IMAGE, onPath, onSignal, resolveSandbox, startContainer, type Container } from "./container.js";
@@ -254,6 +255,7 @@ export function runtimeConfig(params: RunnerParams, env: Record<string, string |
   const effort = params.effort ?? "medium";
   if (!EFFORT_LEVELS.includes(effort as Effort)) throw new Error(`--effort must be one of ${EFFORT_LEVELS.join(", ")}, not ${effort}`);
   for (const id of HARNESS_IDS) harnessTelemetry(id, env);
+  codexDriver(env);
   const containerRuntime = params.containerRuntime ?? env.LEVERET_CONTAINER_RUNTIME;
   const mode = discoveryMode(params.discoveryMode ?? env.LEVERET_DISCOVERY_MODE);
   return {
@@ -622,12 +624,22 @@ export interface HarnessRuntime {
   cli?: HarnessCli;
 }
 
-export type HarnessFactory = (id: HarnessId, launcher: ProcessLauncher) => Harness;
+export type HarnessFactory = (id: HarnessId, launcher: ProcessLauncher, env: Record<string, string | undefined>) => Harness;
 
-export const createHarness: HarnessFactory = (id, launcher) => {
+/**
+ * How Leveret drives Codex (`LEVERET_CODEX_DRIVER`): `exec` (the default) starts `codex exec` for each turn, `app-server`
+ * keeps one `codex app-server` thread per session (#248).
+ */
+export function codexDriver(env: Record<string, string | undefined>): "exec" | "app-server" {
+  const value = env.LEVERET_CODEX_DRIVER ?? "exec";
+  if (value !== "exec" && value !== "app-server") throw new Error(`LEVERET_CODEX_DRIVER must be exec or app-server, not ${value}`);
+  return value;
+}
+
+export const createHarness: HarnessFactory = (id, launcher, env) => {
   switch (id) {
     case "claude": return new ClaudeHarness(undefined, undefined, launcher);
-    case "codex": return new CodexHarness(undefined, undefined, launcher);
+    case "codex": return codexDriver(env) === "app-server" ? new CodexAppServerHarness(undefined, undefined, launcher) : new CodexHarness(undefined, undefined, launcher);
     case "grok": return new GrokHarness(undefined, undefined, launcher);
     case "antigravity": return new AntigravityHarness(undefined, undefined, launcher);
   }
@@ -766,7 +778,7 @@ export class HarnessPool {
         ...(options.clis?.[id] ? { cli: options.clis[id] } : {}),
         ...(login ? { login } : {}),
         // the operator dashboard's view of what the agent does (src/app/review-details.ts)
-        harness: (options.factory ?? createHarness)(id, observedLauncher(container.launcher, operatorOutputPath(env.LEVERET_OPERATOR_PROGRESS, container.name, id))),
+        harness: (options.factory ?? createHarness)(id, observedLauncher(container.launcher, operatorOutputPath(env.LEVERET_OPERATOR_PROGRESS, container.name, id)), env),
         mcpCommand,
         // a login file account's harness reads that login, not the host's login variables
         env: harnessEnvironment,
@@ -990,6 +1002,11 @@ export async function runPhase(options: RunPhaseOptions): Promise<unknown> {
   /** The session a limit or the filter stopped on each member, which the next attempt there resumes, where its harness can. */
   const sessions = new Map<number, string>();
   /**
+   * The MCP socket and token each session ran with: its resume gets them again, so a harness that kept the session's
+   * process (`CodexAppServerHarness`) reaches the new attempt's tools through the MCP server it already started.
+   */
+  const endpoints = new Map<string, { socket: string; token: string }>();
+  /**
    * The member whose session the filter stopped and the block itself: the next attempt resumes it, once a phase, before
    * any other retry. `kept`: that session is still the member's one in `sessions`.
    */
@@ -1142,8 +1159,9 @@ export async function runPhase(options: RunPhaseOptions): Promise<unknown> {
     let phaseResult: unknown;
     const turn = new AbortController();
     let graceTimer: ReturnType<typeof setTimeout> | undefined;
+    const endpoint = resume === undefined ? undefined : endpoints.get(resume);
     // Short: the run directory is under TMPDIR, and a socket path must fit in about 100 bytes.
-    const socket = `p${++socketCount}.sock`;
+    const socket = endpoint?.socket ?? `p${++socketCount}.sock`;
     const flag = `${socket}.submitted`;
     const harnessMcpDir = posix.dirname(runtime.run.harness.socketPath);
     const mcp = await startLeveretMcp({
@@ -1164,6 +1182,7 @@ export async function runPhase(options: RunPhaseOptions): Promise<unknown> {
       },
       socketPath: join(runtime.run.mcpDir, socket),
       ...(runtime.container.owner ? { owner: runtime.container.owner } : {}),
+      ...(endpoint ? { token: endpoint.token } : {}),
     }).catch((error: unknown) => {
       end(); // the attempt's finally, which ends the session's count, is not reached
       throw error;
@@ -1292,7 +1311,10 @@ export async function runPhase(options: RunPhaseOptions): Promise<unknown> {
         if (!long || !limited || limited.index === index) limited = { index, wait: true, long };
         // a resumed run that stopped before it named its session is still that session
         const session = terminal?.session ?? resume;
-        if (session) sessions.set(index, session);
+        if (session) {
+          sessions.set(index, session);
+          endpoints.set(session, { socket, token: mcp.token });
+        }
         // the time since the model's last step went to the limit, not to the phase's work
         waited += now - lastStep;
         pool.selector.stall(member, lastStep);
@@ -1313,6 +1335,7 @@ export async function runPhase(options: RunPhaseOptions): Promise<unknown> {
       if (reason === "filter_blocked" && terminal?.session && options.filterResume && !flagged) {
         flagged = { index, error: reported, resumed: false, kept: true };
         sessions.set(index, terminal.session);
+        endpoints.set(terminal.session, { socket, token: mcp.token });
         attempts++;
         continue;
       }
