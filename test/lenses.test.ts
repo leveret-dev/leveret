@@ -439,13 +439,6 @@ describe("probe and combine", () => {
       expect(found.verdicts.find((verdict) => verdict.id === "local-logic/C1")!.reason).toBe("the same problem as security/C1, which an existing thread already covers");
     });
 
-    it("withholds as a repeat a group one member calls a disclosed repeat of a rejected finding, whatever its twin says", () => {
-      const same = { title: "one title", scenario: "one claim" };
-      const repeat = probed("cleanup", "C1", { verdict: "disclosed", decision, same_as: "P1" }, same);
-      const twin = probed("local-logic", "C1", { verdict: "confirmed" }, same);
-      expect(sortGroups([repeat, twin])).toMatchObject({ repeats: [[twin, repeat]], fresh: [] });
-    });
-
     it("says why the group is published when one member's decision holds and another's does not", () => {
       const same = { title: "one title", scenario: "one claim" };
       const secret = probed("security", "C1", { verdict: "confirmed", decision: { ...decision, stakes: "security" } }, same);

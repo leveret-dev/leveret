@@ -4,8 +4,8 @@
 // <runs> is the audit root (`$LEVERET_DATA/runs`), only read. GH_TOKEN reads GitHub; the runner's own environment
 // (logins, LEVERET_MODEL_ROUTING) applies, and the checkouts go under TMPDIR. Run `npm run build` first: the containers
 // mount dist/.
-// It can run beside live reviews: its sessions count against the host's account limit (LEVERET_ACCOUNT_CONCURRENCY, shared
-// through LEVERET_POOL_STATE), results are readable by their owner only, and no finding's text reaches the terminal. A stopped run continues when started again with the same <out-dir>: each
+// It can run beside live reviews: one session at a time on each account unless LEVERET_ACCOUNT_CONCURRENCY says more,
+// results readable by their owner only, and no finding's text on the terminal. A stopped run continues when started again with the same <out-dir>: each
 // finished session is kept in <out-dir>/<run-id>/ and serves again for the same prompt.
 // shortcut: a re-review's previous findings are not rebuilt, so its replay judges only the new candidates
 import { execFileSync } from "node:child_process";
@@ -75,7 +75,7 @@ export interface Replayed { report: ReportItem[]; run_configuration: { discovery
  * Whether a candidate ended where `want` says, published under whichever member leads its cause. Truth may split a
  * candidate (`C4a`, `C4b`), and not the same way each time, so every part must end there: which part the label meant
  * is not known. A lead the replayed verifier published at a part's place (the record answers for it, so it never saw
- * the new verdicts) publishes that part.
+ * the new verdicts) publishes that part, but never makes it pass as published: it may be another defect.
  * shortcut: "the same place" is the same file within three lines; match leads by their defect if this misjudges one.
  */
 export function placement(result: Replayed, id: string, want: Case["expect"][number]["want"]): { ok: boolean; why: string } {
@@ -84,12 +84,12 @@ export function placement(result: Replayed, id: string, want: Case["expect"][num
   const leads = result.report.filter((item) => !candidates.has(String(item.id)));
   const parts = probe.filter((item) => item.id.replace(/[a-z]$/, "") === id).map(({ id: part, file, line, row }) => {
     const group = gate.find((item) => item.findings.includes(part));
-    const posted = result.report.find((item) => item.id === part || group?.findings.includes(String(item.id)))
-      ?? leads.find((item) => item.file === file && Math.abs(item.line - line) <= 3);
-    const why = [row.verdict, group?.verdict, group?.fault && group.fault !== "none" ? `fault ${group.fault}` : "", posted && !candidates.has(String(posted.id)) ? `as lead ${posted.id}` : ""]
+    const posted = result.report.find((item) => item.id === part || group?.findings.includes(String(item.id)));
+    const lead = posted ? undefined : leads.find((item) => item.file === file && Math.abs(item.line - line) <= 3);
+    const why = [row.verdict, group?.verdict, group?.fault && group.fault !== "none" ? `fault ${group.fault}` : "", lead ? `as lead ${lead.id}` : ""]
       .filter(Boolean).join(", ");
-    const ok = { inline: posted !== undefined && postsInline(posted), published: posted !== undefined, "not published": posted === undefined }[want];
-    return { ok, why: `${posted ? "published" : "withheld"}: ${why}` };
+    const ok = { inline: posted !== undefined && postsInline(posted), published: posted !== undefined, "not published": !posted && !lead }[want];
+    return { ok, why: `${posted || lead ? "published" : "withheld"}: ${why}` };
   });
   if (!parts.length) throw new Error(`no candidate ${id} in the replayed run`);
   return { ok: parts.every((part) => part.ok), why: parts.map((part) => part.why).join("; ") };
@@ -135,6 +135,7 @@ async function replay(item: Case, runs: string, dir: string, argv: string[], tok
     await runReview({
       runtimeDir: await mkdtemp(join(work, "runtime-")),
       env: {
+        LEVERET_ACCOUNT_CONCURRENCY: "1",
         ...inherited,
         LEVERET_REPO: repo, LEVERET_BASE: base,
         LEVERET_WORK_ITEM: (await writeWorkItem(host, context.workItem)).path,

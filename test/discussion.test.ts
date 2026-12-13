@@ -49,7 +49,7 @@ describe("the numbers a description names", () => {
     expect(namedNumbers("x/y#5, a/o/r#6, https://github.com/x/y/pull/8, color&#39;s, abc#3, `#4`\n```\n#10\n```\nfile.ts#L3 ##2", "o/r")).toEqual([]);
     // text the reader of the description never sees names nothing
     expect(namedNumbers("<!-- #3\n#4 --> #5 <!-- #6", "o/r")).toEqual([5]);
-    expect(namedNumbers("GH-7, as in ~~~\n#10 GH-11\n~~~ and x-GH-8", "o/r")).toEqual([7]);
+    expect(namedNumbers("GH-7, as in\n~~~\n#10 GH-11\n~~~ and x-GH-8, not ~~~ #12 ~~~", "o/r")).toEqual([7, 12]);
   });
 });
 

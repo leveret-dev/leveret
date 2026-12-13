@@ -249,8 +249,8 @@ const TRUE: ReadonlySet<TruthRow["verdict"]> = new Set(["confirmed", "cleanup", 
 /** A group no truth session found true, with a member none could check: it skips the gate and goes to the summary as not checked. */
 export const isUnchecked = (group: readonly Probed[]): boolean =>
   group.some((item) => item.row.verdict === "unchecked") && !group.some((item) => item.row.verdict === "confirmed" || item.row.verdict === "cleanup");
-/** A true or disclosed row that repeats a previous finding, not reopened: its thread, or its verdict, already says it. */
-export const isRepeat = (probed: Probed): boolean => probed.row.same_as !== undefined && !probed.row.reopened && (TRUE.has(probed.row.verdict) || probed.row.verdict === "disclosed");
+/** A true row that repeats a previous finding, not reopened: its thread, or its verdict, already says it. */
+export const isRepeat = (probed: Probed): boolean => probed.row.same_as !== undefined && !probed.row.reopened && TRUE.has(probed.row.verdict);
 /** A part of a candidate the probe split: it stands on its own title and evidence. */
 const isSplit = (probed: Probed): boolean => probed.row.id !== probed.candidate.id;
 const ORDER: Record<TruthRow["verdict"], number> = { confirmed: 0, cleanup: 1, unchecked: 2, disclosed: 3, unsettled: 4, refuted: 5 };

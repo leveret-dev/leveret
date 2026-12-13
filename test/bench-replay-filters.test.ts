@@ -65,6 +65,7 @@ describe("replay of the filters", () => {
     expect(placement(result, "ui/C5", "not published").ok).toBe(false);
     // truth withheld it, but the recorded verifier published a lead at its place
     expect(placement(result, "ui/C6", "not published")).toEqual({ ok: false, why: "published: disclosed, as lead semgrep-1" });
+    expect(placement(result, "ui/C6", "published").ok).toBe(false);
     expect(() => placement(result, "ui/C9", "inline")).toThrow("no candidate ui/C9");
   });
 
