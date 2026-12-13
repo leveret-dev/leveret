@@ -1,11 +1,11 @@
 // Replays only the truth check and the gate on the candidates of recorded reviews (#232): what the filters now withhold,
 // and what they wrongly lose, without paying for the lens sessions. Reads GitHub, posts nothing.
-// Usage: npx tsx bench/replay-filters.mts [--case <pr or run id>]... [--sessions <n>] <cases.json> <runs> <out-dir> [-- runner flags...]
+// Usage: npx tsx bench/replay-filters.mts [--case <pr or run id>]... <cases.json> <runs> <out-dir> [-- runner flags...]
 // <runs> is the audit root (`$LEVERET_DATA/runs`), only read. GH_TOKEN reads GitHub; the runner's own environment
 // (logins, LEVERET_MODEL_ROUTING) applies, and the checkouts go under TMPDIR. Run `npm run build` first: the containers
 // mount dist/.
-// It can run beside live reviews: one session at a time unless --sessions says more, results readable by their owner
-// only, and no finding's text on the terminal. A stopped run continues when started again with the same <out-dir>: each
+// It can run beside live reviews: its sessions count against the host's account limit (LEVERET_ACCOUNT_CONCURRENCY, shared
+// through LEVERET_POOL_STATE), results are readable by their owner only, and no finding's text reaches the terminal. A stopped run continues when started again with the same <out-dir>: each
 // finished session is kept in <out-dir>/<run-id>/ and serves again for the same prompt.
 // shortcut: a re-review's previous findings are not rebuilt, so its replay judges only the new candidates
 import { execFileSync } from "node:child_process";
@@ -58,7 +58,8 @@ export function replayedSessions(events: readonly EventRecord[], dir: string): N
     }
     const path = join(dir, `${phase}.json`);
     const input = createHash("sha256").update(JSON.stringify([instructions, prompt])).digest("hex");
-    const kept = await readFile(path, "utf8").then((text) => JSON.parse(text) as { input: string; result: unknown }, () => undefined);
+    // a file cut short by a stopped run is a miss as well
+    const kept = await readFile(path, "utf8").then((text) => JSON.parse(text) as { input: string; result: unknown }).catch(() => undefined);
     if (kept?.input === input) return kept.result;
     const result = await run();
     await save(path, JSON.stringify({ input, result }));
@@ -66,24 +67,32 @@ export function replayedSessions(events: readonly EventRecord[], dir: string): N
   };
 }
 
-interface Row { id: string; row: { verdict: string } }
+interface Row { id: string; file: string; line: number; row: { verdict: string } }
 interface GateGroup { findings: string[]; verdict: string; fault?: string }
 export interface Replayed { report: ReportItem[]; run_configuration: { discovery: { probe: Row[]; gate: GateGroup[] } } }
 
 /**
- * Where a candidate ended, published under whichever member leads its cause. Truth may split a candidate (`C4a`, `C4b`),
- * and not the same way each time: it is inline when any part is.
+ * Whether a candidate ended where `want` says, published under whichever member leads its cause. Truth may split a
+ * candidate (`C4a`, `C4b`), and not the same way each time, so every part must end there: which part the label meant
+ * is not known. A lead the replayed verifier published at a part's place (the record answers for it, so it never saw
+ * the new verdicts) publishes that part.
+ * shortcut: "the same place" is the same file within three lines; match leads by their defect if this misjudges one.
  */
-export function placement(result: Replayed, id: string): { published: boolean; inline: boolean; why: string } {
+export function placement(result: Replayed, id: string, want: Case["expect"][number]["want"]): { ok: boolean; why: string } {
   const { probe, gate } = result.run_configuration.discovery;
-  const parts = probe.filter((item) => item.id.replace(/[a-z]$/, "") === id).map(({ id: part, row }) => {
+  const candidates = new Set(probe.map((item) => item.id));
+  const leads = result.report.filter((item) => !candidates.has(String(item.id)));
+  const parts = probe.filter((item) => item.id.replace(/[a-z]$/, "") === id).map(({ id: part, file, line, row }) => {
     const group = gate.find((item) => item.findings.includes(part));
-    const posted = result.report.find((item) => item.id === part || group?.findings.includes(String(item.id)));
-    const why = [row.verdict, group?.verdict, group?.fault && group.fault !== "none" ? `fault ${group.fault}` : ""].filter(Boolean).join(", ");
-    return { published: posted !== undefined, inline: posted !== undefined && postsInline(posted), why: `${posted ? "published" : "withheld"}: ${why}` };
+    const posted = result.report.find((item) => item.id === part || group?.findings.includes(String(item.id)))
+      ?? leads.find((item) => item.file === file && Math.abs(item.line - line) <= 3);
+    const why = [row.verdict, group?.verdict, group?.fault && group.fault !== "none" ? `fault ${group.fault}` : "", posted && !candidates.has(String(posted.id)) ? `as lead ${posted.id}` : ""]
+      .filter(Boolean).join(", ");
+    const ok = { inline: posted !== undefined && postsInline(posted), published: posted !== undefined, "not published": posted === undefined }[want];
+    return { ok, why: `${posted ? "published" : "withheld"}: ${why}` };
   });
   if (!parts.length) throw new Error(`no candidate ${id} in the replayed run`);
-  return { published: parts.some((part) => part.published), inline: parts.some((part) => part.inline), why: parts.map((part) => part.why).join("; ") };
+  return { ok: parts.every((part) => part.ok), why: parts.map((part) => part.why).join("; ") };
 }
 
 async function replay(item: Case, runs: string, dir: string, argv: string[], token: string): Promise<Replayed> {
@@ -135,7 +144,7 @@ async function replay(item: Case, runs: string, dir: string, argv: string[], tok
         ...(prior.length ? { LEVERET_PRIOR: await file("prior.json", prior) } : {}),
         ...(scope.mode === "incremental" ? { LEVERET_SCOPE: await file("scope.json", scope) } : {}),
       },
-      argv: ["--discovery-mode", "lenses/v1", ...argv],
+      argv,
       session: replayedSessions(events, dir),
       write: (text) => { output += text; },
     });
@@ -147,14 +156,18 @@ async function replay(item: Case, runs: string, dir: string, argv: string[], tok
   }
 }
 
-async function main(): Promise<void> {
-  const args = process.argv.slice(2);
+/** The command line: the cases wanted, the three paths, and the runner's arguments. */
+export function command(args: string[]): { wanted?: string[]; positionals: string[]; argv: string[] } {
   const split = args.includes("--") ? args.indexOf("--") : args.length;
-  const { values, positionals } = parseArgs({ args: args.slice(0, split), allowPositionals: true, options: { case: { type: "string", multiple: true }, sessions: { type: "string", default: "1" } } });
+  const { values, positionals } = parseArgs({ args: args.slice(0, split), allowPositionals: true, options: { case: { type: "string", multiple: true } } });
+  return { wanted: values.case, positionals, argv: ["--discovery-mode", "lenses/v1", ...args.slice(split + 1)] };
+}
+
+async function main(): Promise<void> {
+  const { wanted, positionals, argv } = command(process.argv.slice(2));
   const [casesFile, runs, outDir] = positionals;
   const token = process.env.GH_TOKEN;
-  if (!casesFile || !runs || !outDir || !token) throw new Error("usage: GH_TOKEN=... replay-filters.mts [--case <pr or run id>]... [--sessions <n>] <cases.json> <runs> <out-dir> [-- runner flags...]");
-  const wanted = values.case;
+  if (!casesFile || !runs || !outDir || !token) throw new Error("usage: GH_TOKEN=... replay-filters.mts [--case <pr or run id>]... <cases.json> <runs> <out-dir> [-- runner flags...]");
   const all = JSON.parse(await readFile(casesFile, "utf8")) as Case[];
   const cases = all.filter((item) => !wanted || wanted.includes(String(item.pr)) || wanted.includes(item.run));
   if (!cases.length) throw new Error(`no case matches ${wanted?.join(", ")}`);
@@ -162,13 +175,12 @@ async function main(): Promise<void> {
   for (const item of cases) {
     const dir = join(resolve(outDir), item.run);
     await mkdir(dir, { recursive: true, mode: 0o700 });
-    for (const path of [resolve(outDir), dir]) await chmod(path, 0o700);
+    await chmod(dir, 0o700);
     try {
-      const result = await replay(item, resolve(runs), dir, ["--discovery-concurrency", values.sessions, ...args.slice(split + 1)], token);
+      const result = await replay(item, resolve(runs), dir, argv, token);
       console.log(`${item.repo}#${item.pr} ${item.run}: ${result.report.length} published, ${result.report.filter(postsInline).length} inline`);
       for (const { id, want, note } of item.expect) {
-        const { published, inline, why } = placement(result, id);
-        const ok = { inline, published, "not published": !published }[want];
+        const { ok, why } = placement(result, id, want);
         if (!ok) failed++;
         console.log(`  ${ok ? "ok  " : "MISS"} ${id} want ${want}: ${why}${note ? ` (${note})` : ""}`);
       }

@@ -44,10 +44,10 @@ const QUERY = `query($owner: String!, $name: String!, $number: Int!) {
   }
 }`;
 
-/** The numbers of `repo`'s issues and pull requests that `body` names, in its order: `#1`, `owner/name#1` or a link, outside code and HTML comments. */
+/** The numbers of `repo`'s issues and pull requests that `body` names, in its order: `#1`, `GH-1`, `owner/name#1` or a link, outside code and HTML comments. */
 export function namedNumbers(body: string, repo: string): number[] {
-  const prose = body.replace(/<!--[\s\S]*?(?:-->|$)|```[\s\S]*?```|`[^`\n]*`/g, " ");
-  const named = prose.matchAll(/https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/(?:pull|issues)\/(\d{1,9})\b|(?<![\w./-])([\w.-]+\/[\w.-]+)#(\d{1,9})\b|(?<![\w&/#-])#(\d{1,9})\b/g);
+  const prose = body.replace(/<!--[\s\S]*?(?:-->|$)|```[\s\S]*?```|~~~[\s\S]*?~~~|`[^`\n]*`/g, " ");
+  const named = prose.matchAll(/https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/(?:pull|issues)\/(\d{1,9})\b|(?<![\w./-])([\w.-]+\/[\w.-]+)#(\d{1,9})\b|(?<![\w&/#-])(?:#|GH-)(\d{1,9})\b/g);
   return [...new Set([...named].flatMap(([, linked, linkedNumber, other, otherNumber, number]) =>
     (linked ?? other ?? repo).toLowerCase() === repo.toLowerCase() ? [Number(linkedNumber ?? otherNumber ?? number)] : []))];
 }

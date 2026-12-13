@@ -249,14 +249,14 @@ const TRUE: ReadonlySet<TruthRow["verdict"]> = new Set(["confirmed", "cleanup", 
 /** A group no truth session found true, with a member none could check: it skips the gate and goes to the summary as not checked. */
 export const isUnchecked = (group: readonly Probed[]): boolean =>
   group.some((item) => item.row.verdict === "unchecked") && !group.some((item) => item.row.verdict === "confirmed" || item.row.verdict === "cleanup");
-/** A true row that repeats a previous finding, not reopened: its thread, or its verdict, already says it. */
-export const isRepeat = (probed: Probed): boolean => probed.row.same_as !== undefined && !probed.row.reopened && TRUE.has(probed.row.verdict);
+/** A true or disclosed row that repeats a previous finding, not reopened: its thread, or its verdict, already says it. */
+export const isRepeat = (probed: Probed): boolean => probed.row.same_as !== undefined && !probed.row.reopened && (TRUE.has(probed.row.verdict) || probed.row.verdict === "disclosed");
 /** A part of a candidate the probe split: it stands on its own title and evidence. */
 const isSplit = (probed: Probed): boolean => probed.row.id !== probed.candidate.id;
 const ORDER: Record<TruthRow["verdict"], number> = { confirmed: 0, cleanup: 1, unchecked: 2, disclosed: 3, unsettled: 4, refuted: 5 };
 const byVerdict = (a: Probed, b: Probed) => ORDER[a.row.verdict] - ORDER[b.row.verdict];
 /** The rows that take part in combining, a defect before a cleanup: the true ones, repeats included (one source's
- * `same_as` speaks for its whole group), and the disclosed ones, which withhold any finding they are the same problem as. */
+ * `same_as` speaks for its whole group), and the disclosed ones, which withhold a group they all make up or post in an open thread (`sortGroups`). */
 export const published = (probed: readonly Probed[]): Probed[] => probed.filter((item) => TRUE.has(item.row.verdict) || item.row.verdict === "disclosed").sort(byVerdict);
 const isDisclosed = (probed: Probed): boolean => probed.row.verdict === "disclosed";
 
@@ -492,6 +492,8 @@ const gateRowSchema = z.object({
   need("introduced", "kind", "origin", "setup");
   if (row.ground) issue("ground", "ground is for an unreachable group");
   if (row.verdict === "demonstrated") need("impact", "fault");
+  // a failure reported as success leaves no visible error, wrong wording or repaired state
+  if (row.outcome === "silent" && row.fault && row.fault !== "none" && row.fault !== "lasting") issue("fault", "a silent failure's fault is `none` or `lasting`");
   const silent = row.outcome === "silent" && row.impact === "Medium";
   if (row.setup === "unlisted" && row.impact !== "High" && !silent) issue("setup", "a group that needs an unlisted configuration is unreachable, with `ground: configuration`, unless its Impact is High or its failure is silent at Impact Medium");
 });
@@ -724,7 +726,8 @@ export function lensFindings(
     const elsewhere = [...new Set(group.map(at))].filter((location) => location !== at(head));
     // a part of a split candidate stands on its own evidence: the candidate's scenario may hold the part the probe refuted
     const split = isSplit(head);
-    const decision = group.find((item) => item.row.decision)?.row.decision;
+    // one whose premise failed says why the group is published
+    const decision = (group.find((item) => item.row.decision?.holds === false) ?? group.find((item) => item.row.decision))?.row.decision;
     const unchecked = verdict.verdict === "unchecked";
     const label = unchecked ? "Not checked" : shown(group) ? "Consequence" : "Consequence not demonstrated";
     return {

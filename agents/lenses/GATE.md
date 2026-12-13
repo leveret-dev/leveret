@@ -112,6 +112,7 @@ needs. These decide only where the review places the group; they never withhold 
   - `cosmetic`: only wording, display or log text is wrong.
   - `self-repairing`: the next ordinary run or retry restores the right state, and nobody has to act.
   - `lasting`: anything else, a failure reported as success included, and whenever you are unsure.
+  With `outcome: silent`, the fault is `none` or `lasting`.
 
 ## Return
 

@@ -342,6 +342,9 @@ describe("probe and combine", () => {
     expect(parse({ ...reachable, impact: "Medium", setup: "unlisted" })).toThrow("unless its Impact is High");
     // nothing is known to trigger it, but it fails silently: posted at Medium, never higher without High impact
     expect(parse({ ...reachable, impact: "Medium", setup: "unlisted", outcome: "silent" })).not.toThrow();
+    // a silent failure leaves nothing visible, so it is not one that only a loud fault leaves behind
+    expect(parse({ ...reachable, impact: "Medium", setup: "unlisted", outcome: "silent", fault: "lasting" })).not.toThrow();
+    for (const fault of ["loud", "cosmetic", "self-repairing"]) expect(parse({ ...reachable, impact: "Medium", setup: "unlisted", outcome: "silent", fault })).toThrow("a silent failure's fault");
     expect(parse({ ...reachable, impact: "Low", setup: "unlisted", outcome: "silent" })).toThrow("silent at Impact Medium");
     expect(parse({ ...reachable, impact: "Medium", setup: "unlisted", outcome: "loud" })).toThrow("silent at Impact Medium");
     expect(parse({ ...reachable, verdict: "undemonstrated", fault: undefined, impact: undefined, setup: "unlisted" })).toThrow("unless its Impact is High");
@@ -434,6 +437,21 @@ describe("probe and combine", () => {
       const found = lensFindings([covered, twin, posted], hunks, ["src/a.ts"]);
       expect(found.report).toEqual([]);
       expect(found.verdicts.find((verdict) => verdict.id === "local-logic/C1")!.reason).toBe("the same problem as security/C1, which an existing thread already covers");
+    });
+
+    it("withholds as a repeat a group one member calls a disclosed repeat of a rejected finding, whatever its twin says", () => {
+      const same = { title: "one title", scenario: "one claim" };
+      const repeat = probed("cleanup", "C1", { verdict: "disclosed", decision, same_as: "P1" }, same);
+      const twin = probed("local-logic", "C1", { verdict: "confirmed" }, same);
+      expect(sortGroups([repeat, twin])).toMatchObject({ repeats: [[twin, repeat]], fresh: [] });
+    });
+
+    it("says why the group is published when one member's decision holds and another's does not", () => {
+      const same = { title: "one title", scenario: "one claim" };
+      const secret = probed("security", "C1", { verdict: "confirmed", decision: { ...decision, stakes: "security" } }, same);
+      const failed = probed("local-logic", "C1", { verdict: "confirmed", decision: { ...decision, where: "#5", holds: false } }, same);
+      const { report } = lensFindings([secret, failed], new Map([["src/a.ts", [[1, 9]] as const]]), ["src/a.ts"], undefined, undefined, [], gateOf([secret, "High"]));
+      expect(report[0]!.evidence).toContain("Earlier decision (#5): Rejected: only root writes there\n\nThis does not hold at this commit");
     });
 
     it("reaches every member of the cause it was checked for", () => {

@@ -82,7 +82,7 @@
    {
     "id": "internal-interactions/C3",
     "want": "not published",
-    "note": "835b"
+    "note": "835b, a known miss: a silent failure is published at Medium (#232)"
    },
    {
     "id": "architecture/C1",

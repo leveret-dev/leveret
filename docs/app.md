@@ -441,8 +441,8 @@ The pieces, top to bottom:
   access wrote on the pull request and on the pull requests and issues its description names
   in the same repository (at most ten): conversation comments, review texts, replies in
   review threads, and the named ones' own descriptions. GitHub says who has write access, for
-  at most fifty people a review, this pull request's first; a bot's text never counts. The
-  newest 100 of each kind are read, and up to 64 KiB kept: this pull request takes at most half
+  at most fifty of the people this read finds, this pull request's first; a bot's text never counts. The
+  newest 100 of each kind are read (in a thread, its newest 100 replies), and up to 64 KiB kept: this pull request takes at most half
   when others have text, and issues come last. The read ends after 60 seconds. The input says
   what was left out or could not be read, and a failed lookup does not fail the review.
 - **Waiting for a quiet pull request.** A review starts only once its pull request has
