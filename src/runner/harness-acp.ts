@@ -106,8 +106,8 @@ export function permissionOutcome(params: Json, cwd: string, readable: readonly 
   return { outcome: option ? { outcome: "selected", optionId: option.optionId } : { outcome: "cancelled" } };
 }
 
-/** JSON-RPC 2.0 over NDJSON on the agent's stdio: the five methods Leveret uses need no SDK. */
-class Rpc {
+/** JSON-RPC 2.0 over NDJSON on an agent's stdio (ACP agents, `codex app-server`): the methods Leveret uses need no SDK. */
+export class Rpc {
   private next = 0;
   private readonly pending = new Map<number, { resolve(value: Json): void; reject(error: Error): void }>();
   private closed?: Error;

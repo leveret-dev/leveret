@@ -1,0 +1,362 @@
+import { chmodSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterAll, describe, expect, it } from "vitest";
+import { type HarnessEvent, type HarnessOpenOptions, type HarnessSession } from "../src/runner/harness.js";
+import { codexArgs } from "../src/runner/harness-codex.js";
+import { CodexAppServerHarness } from "../src/runner/harness-codex-app-server.js";
+
+const dir = mkdtempSync(join(tmpdir(), "leveret-codex-app-server-test-"));
+process.env.LEVERET_TEST_SENTINEL = "leak";
+afterAll(() => { delete process.env.LEVERET_TEST_SENTINEL; });
+
+const open: HarnessOpenOptions = {
+  cwd: dir,
+  home: "/home/leveret",
+  model: "gpt-6-luna",
+  effort: "low",
+  mcp: { command: "/usr/bin/node", args: ["/opt/leveret/mcp-stdio.js"], env: { LEVERET_MCP_SOCKET: "/run/leveret/mcp.sock", LEVERET_MCP_TOKEN: "t" } },
+  env: { PATH: "/usr/bin:/bin", CODEX_API_KEY: "k" },
+};
+
+interface Message { id?: number; method?: string; params?: Record<string, unknown> }
+interface Rec { argv: string[]; env: Record<string, string>; cwd: string; pid: number; messages: Message[] }
+
+let scripts = 0;
+/**
+ * A fake `codex app-server` (NDJSON JSON-RPC on stdio) that records its argv, env, cwd, pid and every message it gets,
+ * one record per process (`records()`). `body` runs with `notify(method, params)`, `reply(id, result)`, `fail(id, message)`,
+ * `complete(turn, status, error)` and `handlers` in scope; `handlers["turn/start"](m, turn)` plays each turn, after the
+ * fake has answered with the turn's id (`turn`, `t-1`, `t-2`... per process).
+ */
+function fakeAppServer(body: string): { command: string; records: () => Rec[] } {
+  const base = `codex-${++scripts}.mjs`;
+  const command = join(dir, base);
+  writeFileSync(command, `#!${process.execPath}
+import { appendFileSync } from "node:fs";
+import { createInterface } from "node:readline";
+const path = ${JSON.stringify(`${command}.`)} + process.pid + ".json";
+const rec = { argv: process.argv.slice(2), env: process.env, cwd: process.cwd(), pid: process.pid, messages: [] };
+const save = () => appendFileSync(path, JSON.stringify(rec) + "\\n");
+save();
+const send = (message) => process.stdout.write(JSON.stringify(message) + "\\n");
+const reply = (id, result) => send({ id, result });
+const fail = (id, message) => send({ id, error: { code: -32600, message } });
+let thread = "th-1";
+const notify = (method, params) => send({ method, params: { threadId: thread, ...params } });
+const complete = (turn, status, error = null) => notify("turn/completed", { turn: { id: turn, items: [], status, error } });
+let turns = 0;
+const handlers = {
+  initialize: (m) => reply(m.id, { userAgent: "fake" }),
+  "thread/start": (m) => reply(m.id, { thread: { id: thread } }),
+  "thread/resume": (m) => { thread = m.params.threadId; reply(m.id, { thread: { id: thread } }); },
+  "turn/start": (m, turn) => complete(turn, "completed"),
+  "turn/interrupt": (m) => { reply(m.id, {}); complete(m.params.turnId, "interrupted"); },
+};
+${body}
+for await (const line of createInterface({ input: process.stdin })) {
+  const m = JSON.parse(line);
+  rec.messages.push(m);
+  save();
+  if (m.method === "turn/start") {
+    const turn = "t-" + ++turns;
+    reply(m.id, { turn: { id: turn, items: [], status: "inProgress", error: null } });
+    handlers["turn/start"](m, turn);
+  } else if (m.method && handlers[m.method]) handlers[m.method](m);
+}
+`);
+  chmodSync(command, 0o755);
+  // each process appends its whole record on every message: its file's last line is the latest
+  const records = () => readdirSync(dir).filter((name) => name.startsWith(`${base}.`) && name.endsWith(".json"))
+    .map((file) => JSON.parse(readFileSync(join(dir, file), "utf8").trim().split("\n").at(-1)!) as Rec);
+  return { command, records };
+}
+
+async function collect(events: AsyncIterable<HarnessEvent>): Promise<HarnessEvent[]> {
+  const out: HarnessEvent[] = [];
+  for await (const event of events) if (event.type !== "activity") out.push(event);
+  return out;
+}
+
+const methods = (rec: Rec) => rec.messages.filter((m) => m.method).map((m) => m.method);
+const sent = (rec: Rec, method: string) => rec.messages.filter((m) => m.method === method).map((m) => m.params);
+const never = new AbortController().signal;
+const UNREPORTED = { input: 0, cachedInput: 0, cacheWrite: 0, output: 0, reasoning: 0, unreported: true };
+const isAlive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+const gone = async (pid: number) => {
+  for (let i = 0; i < 100 && isAlive(pid); i++) await new Promise((resolve) => setTimeout(resolve, 20));
+  return !isAlive(pid);
+};
+const breakdown = (input: number, cached: number, output: number) => ({ totalTokens: input + output, inputTokens: input, cachedInputTokens: cached, cacheWriteInputTokens: 0, outputTokens: output, reasoningOutputTokens: 1 });
+const failedWith = (code: unknown, message = "stopped") => `handlers["turn/start"] = (m, turn) => {
+  notify("error", { turnId: turn, willRetry: false, error: { message: ${JSON.stringify(message)}, codexErrorInfo: ${JSON.stringify(code)} } });
+  complete(turn, "failed", { message: ${JSON.stringify(message)}, codexErrorInfo: ${JSON.stringify(code)} });
+};`;
+const sessions: HarnessSession[] = [];
+afterAll(async () => { for (const session of sessions) await session.close(); });
+const opened = async (harness: CodexAppServerHarness, options = open) => {
+  const session = await harness.open(options);
+  sessions.push(session);
+  return session;
+};
+
+describe("CodexAppServerHarness", () => {
+  it("starts codex app-server with codex exec's settings and environment, opens a thread in the cwd and sends the prompt as a turn", async () => {
+    const fake = fakeAppServer("");
+    const session = await opened(new CodexAppServerHarness(fake.command));
+    expect(await collect(session.runTurn("review this", never))).toEqual([{ type: "terminal", status: "completed", usage: UNREPORTED }]);
+    const [rec] = fake.records();
+    const exec = codexArgs(open);
+    expect(rec!.argv).toEqual(["app-server", "-c", 'model="gpt-6-luna"', ...exec.slice(exec.indexOf("-m") + 2, -1)]);
+    expect(rec!.cwd).toBe(dir);
+    expect(rec!.env).toEqual({ PATH: "/usr/bin:/bin", CODEX_API_KEY: "k", LEVERET_MCP_SOCKET: "/run/leveret/mcp.sock", LEVERET_MCP_TOKEN: "t", HOME: "/home/leveret", CODEX_HOME: "/home/leveret/.codex" });
+    expect(methods(rec!)).toEqual(["initialize", "initialized", "thread/start", "turn/start"]);
+    expect(sent(rec!, "thread/start")).toEqual([{ cwd: dir }]);
+    expect(sent(rec!, "turn/start")).toEqual([{ threadId: "th-1", input: [{ type: "text", text: "review this", text_elements: [] }] }]);
+  });
+
+  it("passes no model without one, so Codex uses its own default", async () => {
+    const fake = fakeAppServer("");
+    await collect((await opened(new CodexAppServerHarness(fake.command), { ...open, model: undefined })).runTurn("x", never));
+    expect(fake.records()[0]!.argv.join(" ")).not.toContain("model=");
+  });
+
+  it("maps tool items, agent messages and the turn's own usage, with the context window and the largest prompt", async () => {
+    const fake = fakeAppServer(`handlers["turn/start"] = (m, turn) => {
+  const item = (method, item) => notify(method, { turnId: turn, item });
+  notify("thread/tokenUsage/updated", { turnId: turn, tokenUsage: { total: ${JSON.stringify(breakdown(1500, 900, 70))}, last: ${JSON.stringify(breakdown(500, 300, 20))}, modelContextWindow: 400000 } });
+  item("item/started", { id: "u", type: "userMessage", content: [] });
+  item("item/completed", { id: "r", type: "reasoning", summary: ["**Reading**"], content: [] });
+  item("item/started", { id: "m", type: "mcpToolCall", server: "leveret", tool: "leveret_scan", status: "inProgress", error: null });
+  item("item/completed", { id: "m", type: "mcpToolCall", server: "leveret", tool: "leveret_scan", status: "completed", error: null });
+  item("item/started", { id: "c", type: "commandExecution", command: "false", status: "inProgress" });
+  item("item/completed", { id: "c", type: "commandExecution", command: "false", status: "failed" });
+  item("item/completed", { id: "f", type: "fileChange", changes: [], status: "completed" });
+  item("item/started", { id: "w", type: "webSearch", query: "q" });
+  item("item/completed", { id: "w", type: "webSearch", query: "q" });
+  item("item/started", { id: "s", type: "collabAgentToolCall", tool: "spawnAgent", status: "inProgress" });
+  item("item/completed", { id: "s", type: "collabAgentToolCall", tool: "spawnAgent", status: "completed" });
+  item("item/completed", { id: "a", type: "agentMessage", text: "Done." });
+  process.stdout.write("not json\\n");
+  notify("thread/tokenUsage/updated", { turnId: turn, tokenUsage: { total: ${JSON.stringify(breakdown(2300, 1500, 100))}, last: ${JSON.stringify(breakdown(800, 600, 30))}, modelContextWindow: 400000 } });
+  complete(turn, "completed");
+};`);
+    const events = await collect((await opened(new CodexAppServerHarness(fake.command))).runTurn("x", never));
+    expect(events).toEqual([
+      { type: "tool", name: "leveret.leveret_scan", status: "started" },
+      { type: "tool", name: "leveret.leveret_scan", status: "completed" },
+      { type: "tool", name: "command_execution", status: "started" },
+      { type: "tool", name: "command_execution", status: "failed" },
+      { type: "tool", name: "file_change", status: "started" },
+      { type: "tool", name: "file_change", status: "completed" },
+      { type: "tool", name: "web_search", status: "started" },
+      { type: "tool", name: "web_search", status: "completed" },
+      { type: "tool", name: "collab_tool_call", status: "started" },
+      { type: "tool", name: "collab_tool_call", status: "completed" },
+      { type: "message", text: "Done." },
+      // the turn's two calls: 500 + 800 input, of which 300 + 600 cached
+      { type: "terminal", status: "completed", usage: { input: 400, cachedInput: 900, cacheWrite: 0, output: 50, reasoning: 1, contextWindow: 400000, peakContext: 800 } },
+    ]);
+  });
+
+  it("reports reasoning as activity, and neither the user's own message nor a retry notice", async () => {
+    const fake = fakeAppServer(`handlers["turn/start"] = (m, turn) => {
+  notify("item/started", { turnId: turn, item: { id: "u", type: "userMessage", content: [] } });
+  notify("error", { turnId: turn, willRetry: true, error: { message: "Reconnecting... 1/5", codexErrorInfo: { responseStreamDisconnected: { httpStatusCode: null } } } });
+  notify("item/completed", { turnId: turn, item: { id: "r", type: "reasoning", summary: ["thinking"], content: [] } });
+  complete(turn, "completed");
+};`);
+    const types: string[] = [];
+    for await (const event of (await opened(new CodexAppServerHarness(fake.command))).runTurn("x", never)) types.push(event.type);
+    expect(types).toEqual(["activity", "terminal"]);
+  });
+
+  it("classifies limits, capacity and the cybersecurity filter by their codes, never by the message", async () => {
+    const cases: Array<[unknown, Record<string, unknown>]> = [
+      ["usageLimitExceeded", { rateLimited: "long" }],
+      ["organizationSpendLimitExceeded", { rateLimited: "long" }],
+      ["rateLimitExceeded", { rateLimited: "short" }],
+      [{ responseTooManyFailedAttempts: { httpStatusCode: 429 } }, { rateLimited: "short" }],
+      ["serverOverloaded", { rateLimited: "capacity" }],
+      [{ httpConnectionFailed: { httpStatusCode: 529 } }, { rateLimited: "capacity" }],
+      ["cyberPolicy", { filterBlocked: true }],
+    ];
+    for (const [code, expected] of cases) {
+      const fake = fakeAppServer(failedWith(code, "rate limit exceeded? flagged for possible cybersecurity risk?"));
+      const [terminal] = await collect((await opened(new CodexAppServerHarness(fake.command))).runTurn("x", never));
+      expect(terminal, JSON.stringify(code)).toEqual({ type: "terminal", status: "failed", error: "rate limit exceeded? flagged for possible cybersecurity risk?", ...expected, usage: UNREPORTED, session: "th-1" });
+    }
+    const worded = fakeAppServer(failedWith("other", "HTTP 429 Too Many Requests: rate limit exceeded; flagged for possible cybersecurity risk"));
+    const [terminal] = await collect((await opened(new CodexAppServerHarness(worded.command))).runTurn("x", never));
+    expect(terminal).toMatchObject({ status: "failed", session: "th-1" });
+    expect(terminal).not.toHaveProperty("rateLimited");
+    expect(terminal).not.toHaveProperty("filterBlocked");
+  });
+
+  it("reports a turn stopped while Codex retries a limit as that limit, and one it retried through as completed", async () => {
+    const retrying = (then: string) => fakeAppServer(`handlers["turn/start"] = (m, turn) => {
+  notify("error", { turnId: turn, willRetry: true, error: { message: "Reconnecting... 2/5", codexErrorInfo: { responseTooManyFailedAttempts: { httpStatusCode: 429 } } } });
+  notify("item/started", { turnId: turn, item: { id: "c", type: "commandExecution", command: "sleep", status: "inProgress" } });
+  ${then}
+};`);
+    const stuck = retrying("");
+    const abort = new AbortController();
+    const events: HarnessEvent[] = [];
+    for await (const event of (await opened(new CodexAppServerHarness(stuck.command, 100))).runTurn("x", abort.signal)) {
+      events.push(event);
+      if (event.type === "tool") abort.abort();
+    }
+    expect(events.at(-1)).toMatchObject({ type: "terminal", status: "failed", rateLimited: "short", session: "th-1" });
+    expect(sent(stuck.records()[0]!, "turn/interrupt")).toEqual([{ threadId: "th-1", turnId: "t-1" }]);
+
+    const through = retrying(`complete(turn, "completed");`);
+    expect((await collect((await opened(new CodexAppServerHarness(through.command))).runTurn("x", never))).at(-1)).toEqual({ type: "terminal", status: "completed", usage: UNREPORTED });
+  });
+
+  it("runs each turn of a session in the same process and thread, counting only each turn's own usage", async () => {
+    const fake = fakeAppServer(`let total = 0;
+handlers["turn/start"] = (m, turn) => {
+  total += 100;
+  notify("thread/tokenUsage/updated", { turnId: turn, tokenUsage: { total: { totalTokens: total, inputTokens: total, cachedInputTokens: 0, cacheWriteInputTokens: 0, outputTokens: 0, reasoningOutputTokens: 0 }, last: { totalTokens: 100, inputTokens: 100, cachedInputTokens: 0, cacheWriteInputTokens: 0, outputTokens: 0, reasoningOutputTokens: 0 }, modelContextWindow: null } });
+  complete(turn, "completed");
+};`);
+    const session = await opened(new CodexAppServerHarness(fake.command));
+    for (let i = 0; i < 2; i++) {
+      expect((await collect(session.runTurn(`turn ${i}`, never))).at(-1)).toMatchObject({ status: "completed", usage: { input: 100, peakContext: 100 } });
+    }
+    const records = fake.records();
+    expect(records).toHaveLength(1);
+    expect(methods(records[0]!)).toEqual(["initialize", "initialized", "thread/start", "turn/start", "turn/start"]);
+  });
+
+  it("sends the follow-up of a blocked session as a new turn in the same thread, in the process that ran it", async () => {
+    const fake = fakeAppServer(`handlers["turn/start"] = (m, turn) => turn === "t-1"
+  ? complete(turn, "failed", { message: "flagged", codexErrorInfo: "cyberPolicy" })
+  : complete(turn, "completed");`);
+    const harness = new CodexAppServerHarness(fake.command);
+    const first = await opened(harness);
+    expect((await collect(first.runTurn("review", never))).at(-1)).toMatchObject({ status: "failed", filterBlocked: true, session: "th-1" });
+    await first.close();
+    const [rec] = fake.records();
+    expect(isAlive(rec!.pid)).toBe(true);
+
+    const second = await opened(harness, { ...open, resume: "th-1" });
+    expect((await collect(second.runTurn("skip it and go on", never))).at(-1)).toMatchObject({ status: "completed" });
+    const records = fake.records();
+    expect(records).toHaveLength(1);
+    expect(methods(records[0]!)).toEqual(["initialize", "initialized", "thread/start", "turn/start", "turn/start"]);
+    expect(sent(records[0]!, "turn/start").map((params) => params!.threadId)).toEqual(["th-1", "th-1"]);
+    await second.close();
+    expect(await gone(rec!.pid)).toBe(true);
+  });
+
+  it("resumes the saved thread in a new process once the one that ran it has crashed", async () => {
+    const fake = fakeAppServer(`handlers["turn/start"] = (m, turn) => {
+  if (m.params.input[0].text === "crash") { process.stderr.write("panicked"); process.exit(101); }
+  complete(turn, "completed");
+};`);
+    const harness = new CodexAppServerHarness(fake.command);
+    const first = await opened(harness);
+    const [terminal] = await collect(first.runTurn("crash", never));
+    expect(terminal).toMatchObject({ type: "terminal", status: "failed", session: "th-1" });
+    expect((terminal as { error: string }).error).toContain("panicked");
+    await first.close();
+
+    const second = await opened(harness, { ...open, resume: "th-1" });
+    expect((await collect(second.runTurn("go on", never))).at(-1)).toMatchObject({ status: "completed" });
+    const records = fake.records();
+    expect(records).toHaveLength(2);
+    const resumed = records.find((rec) => methods(rec).includes("thread/resume"))!;
+    expect(methods(resumed)).toEqual(["initialize", "initialized", "thread/resume", "turn/start"]);
+    expect(sent(resumed, "thread/resume")).toEqual([{ threadId: "th-1" }]);
+    expect(resumed.argv).toEqual(records.find((rec) => rec !== resumed)!.argv);
+  });
+
+  it("resumes in a new process, ending the waiting one, when the follow-up runs with other settings", async () => {
+    const fake = fakeAppServer(failedWith("rateLimitExceeded"));
+    const harness = new CodexAppServerHarness(fake.command);
+    const first = await opened(harness);
+    await collect(first.runTurn("x", never));
+    await first.close();
+    const [waiting] = fake.records();
+    const other = { ...open, resume: "th-1", mcp: { ...open.mcp, env: { ...open.mcp.env, LEVERET_MCP_TOKEN: "u" } } };
+    await collect((await opened(harness, other)).runTurn("x", never));
+    expect(await gone(waiting!.pid)).toBe(true);
+    const resumed = fake.records().find((rec) => rec.pid !== waiting!.pid)!;
+    expect(methods(resumed)).toContain("thread/resume");
+    expect(resumed.env.LEVERET_MCP_TOKEN).toBe("u");
+  });
+
+  it("ends a waiting process that no follow-up takes up", async () => {
+    const fake = fakeAppServer(failedWith("rateLimitExceeded"));
+    const session = await opened(new CodexAppServerHarness(fake.command, 100, undefined, 200));
+    await collect(session.runTurn("x", never));
+    await session.close();
+    expect(await gone(fake.records()[0]!.pid)).toBe(true);
+  });
+
+  it("ends the process with a session whose turn completed", async () => {
+    const fake = fakeAppServer("");
+    const session = await opened(new CodexAppServerHarness(fake.command));
+    await collect(session.runTurn("x", never));
+    await session.close();
+    expect(await gone(fake.records()[0]!.pid)).toBe(true);
+  });
+
+  it("interrupts an aborted turn, and kills a process that does not end it", async () => {
+    const hang = fakeAppServer(`process.on("SIGTERM", () => {});
+handlers["turn/start"] = (m, turn) => notify("item/started", { turnId: turn, item: { id: "c", type: "commandExecution", command: "sleep", status: "inProgress" } });
+handlers["turn/interrupt"] = (m) => reply(m.id, {});`);
+    const abort = new AbortController();
+    const events: HarnessEvent[] = [];
+    for await (const event of (await opened(new CodexAppServerHarness(hang.command, 100))).runTurn("x", abort.signal)) {
+      events.push(event);
+      if (event.type === "tool") abort.abort();
+    }
+    expect(events).toEqual([
+      { type: "tool", name: "command_execution", status: "started" },
+      { type: "terminal", status: "interrupted", usage: UNREPORTED, session: "th-1" },
+    ]);
+    expect(await gone(hang.records()[0]!.pid)).toBe(true);
+  });
+
+  it("reports a turn Codex itself interrupted on abort as interrupted, with its thread", async () => {
+    const fake = fakeAppServer(`handlers["turn/start"] = (m, turn) => notify("item/started", { turnId: turn, item: { id: "c", type: "commandExecution", command: "sleep", status: "inProgress" } });`);
+    const abort = new AbortController();
+    const events: HarnessEvent[] = [];
+    for await (const event of (await opened(new CodexAppServerHarness(fake.command, 5_000))).runTurn("x", abort.signal)) {
+      events.push(event);
+      if (event.type === "tool") abort.abort();
+    }
+    expect(events.at(-1)).toEqual({ type: "terminal", status: "interrupted", usage: UNREPORTED, session: "th-1" });
+  });
+
+  it("kills the process when the session closes during a turn", async () => {
+    const fake = fakeAppServer(`handlers["turn/start"] = (m, turn) => notify("item/started", { turnId: turn, item: { id: "c", type: "commandExecution", command: "sleep", status: "inProgress" } });
+handlers["turn/interrupt"] = (m) => reply(m.id, {});`);
+    const session = await opened(new CodexAppServerHarness(fake.command, 100));
+    const events: HarnessEvent[] = [];
+    for await (const event of session.runTurn("x", never)) {
+      events.push(event);
+      if (event.type === "tool") await session.close();
+    }
+    expect(events.at(-1)).toMatchObject({ type: "terminal", status: "interrupted" });
+    expect(await gone(fake.records()[0]!.pid)).toBe(true);
+  });
+
+  it("kills the process when the consumer stops iterating early", async () => {
+    const fake = fakeAppServer(`handlers["turn/start"] = (m, turn) => notify("item/started", { turnId: turn, item: { id: "c", type: "commandExecution", command: "sleep", status: "inProgress" } });`);
+    for await (const event of (await opened(new CodexAppServerHarness(fake.command, 100))).runTurn("x", never)) {
+      if (event.type === "tool") break;
+    }
+    expect(await gone(fake.records()[0]!.pid)).toBe(true);
+  });
+
+  it("fails a turn whose thread does not resume before any event, and a missing binary", async () => {
+    const refused = fakeAppServer(`handlers["thread/resume"] = (m) => fail(m.id, "no rollout found for thread id th-9");`);
+    expect(await collect((await opened(new CodexAppServerHarness(refused.command), { ...open, resume: "th-9" })).runTurn("x", never)))
+      .toEqual([{ type: "terminal", status: "failed", error: expect.stringContaining("no rollout found"), usage: UNREPORTED }]);
+    expect(await collect((await opened(new CodexAppServerHarness(join(dir, "no-such-codex")))).runTurn("x", never)))
+      .toEqual([expect.objectContaining({ type: "terminal", status: "failed", error: expect.stringContaining("ENOENT") })]);
+  });
+});
