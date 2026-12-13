@@ -108,16 +108,22 @@ export class CodexAppServerHarness implements Harness {
       };
       child.once("error", exit);
       child.once("close", (code, signal) => exit(new Error(exitMessage("codex", code, signal))));
-      await proc.rpc.request("initialize", {
-        clientInfo: { name: "leveret", version: "1" },
-        capabilities: { experimentalApi: false, requestAttestation: false, optOutNotificationMethods: DELTAS },
-      });
-      proc.rpc.notify("initialized", {});
-      const opened = options.resume
-        ? await proc.rpc.request("thread/resume", { threadId: options.resume })
-        : await proc.rpc.request("thread/start", { cwd: options.cwd });
-      proc.thread = String(record(opened.thread).id);
-      return proc;
+      try {
+        await proc.rpc.request("initialize", {
+          clientInfo: { name: "leveret", version: "1" },
+          capabilities: { experimentalApi: false, requestAttestation: false, optOutNotificationMethods: DELTAS },
+        });
+        proc.rpc.notify("initialized", {});
+        const opened = options.resume
+          ? await proc.rpc.request("thread/resume", { threadId: options.resume })
+          : await proc.rpc.request("thread/start", { cwd: options.cwd });
+        proc.thread = String(record(opened.thread).id);
+        return proc;
+      } catch (error) {
+        // a process without its thread serves no turn: the next one starts another
+        proc.kill();
+        throw error;
+      }
     };
 
     const runTurn = async (prompt: string, signal: AbortSignal, push: (event: HarnessEvent) => void) => {
@@ -207,7 +213,7 @@ export class CodexAppServerHarness implements Harness {
       stopTurn = stop;
       try {
         if (stopped) throw new Error("cancelled before the turn started");
-        const proc = server && !server.exited ? server : await start();
+        const proc = server?.thread && !server.exited ? server : await start();
         if (stopped) throw new Error("cancelled before the turn started");
         void proc.ended.then(finish);
         proc.listener = onNotification;

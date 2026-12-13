@@ -352,6 +352,21 @@ handlers["turn/interrupt"] = (m) => reply(m.id, {});`);
     expect(await gone(fake.records()[0]!.pid)).toBe(true);
   });
 
+  it("starts a new process for the next turn after one whose thread did not start", async () => {
+    const marker = join(dir, `refused-${scripts}`);
+    const fake = fakeAppServer(`import { existsSync, writeFileSync } from "node:fs";
+if (!existsSync(${JSON.stringify(marker)})) {
+  writeFileSync(${JSON.stringify(marker)}, "");
+  handlers["thread/start"] = (m) => fail(m.id, "required MCP servers failed to initialize");
+}`);
+    const session = await opened(new CodexAppServerHarness(fake.command));
+    expect(await collect(session.runTurn("x", never))).toEqual([{ type: "terminal", status: "failed", error: expect.stringContaining("required MCP servers"), usage: UNREPORTED }]);
+    expect((await collect(session.runTurn("x", never))).at(-1)).toEqual({ type: "terminal", status: "completed", usage: UNREPORTED });
+    const records = fake.records();
+    expect(records).toHaveLength(2);
+    expect(await gone(records.find((rec) => !methods(rec).includes("turn/start"))!.pid)).toBe(true);
+  });
+
   it("fails a turn whose thread does not resume before any event, and a missing binary", async () => {
     const refused = fakeAppServer(`handlers["thread/resume"] = (m) => fail(m.id, "no rollout found for thread id th-9");`);
     expect(await collect((await opened(new CodexAppServerHarness(refused.command), { ...open, resume: "th-9" })).runTurn("x", never)))
