@@ -283,6 +283,18 @@ handlers["turn/start"] = (m, turn) => setTimeout(() => { ${usage("t-1", 600)} co
       .toMatchObject({ status: "completed", usage: { input: 100, peakContext: 100 } });
   });
 
+  it("counts a new process's turn from that process's own totals, after the one before it died", async () => {
+    const usage = (turn: string, total: number) => `notify("thread/tokenUsage/updated", { turnId: ${JSON.stringify(turn)}, tokenUsage: { total: { totalTokens: ${total}, inputTokens: ${total}, cachedInputTokens: 0, cacheWriteInputTokens: 0, outputTokens: 0, reasoningOutputTokens: 0 }, last: { totalTokens: 100, inputTokens: 100, cachedInputTokens: 0, cacheWriteInputTokens: 0, outputTokens: 0, reasoningOutputTokens: 0 }, modelContextWindow: null } });`;
+    const fake = fakeAppServer(`handlers["turn/start"] = (m, turn) => {
+  if (m.params.input[0].text === "big") { ${usage("t-1", 50000)} complete(turn, "completed"); setTimeout(() => process.exit(1), 20); }
+  else { ${usage("t-1", 300)} complete(turn, "completed"); }
+};`);
+    const session = await opened(new CodexAppServerHarness(fake.command));
+    await collect(session.runTurn("big", never));
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect((await collect(session.runTurn("small", never))).at(-1)).toMatchObject({ status: "completed", usage: { input: 100, cachedInput: 0, output: 0 } });
+  });
+
   it("ends a turn only on its own completion: not on another thread's, nor on an earlier turn's", async () => {
     const fake = fakeAppServer(`handlers["turn/start"] = (m, turn) => setTimeout(() => {
   send({ method: "turn/completed", params: { threadId: "th-child", turn: { id: "c-1", items: [], status: "completed", error: null } } });

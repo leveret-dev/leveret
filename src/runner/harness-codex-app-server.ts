@@ -148,7 +148,8 @@ export class CodexAppServerHarness implements Harness {
        * is known (#248).
        */
       const reports: Array<{ turn: unknown; total: Json; last: Json; window: number }> = [];
-      const totalsBefore = server?.totals;
+      /** The thread's totals as the turn's process last reported them, read once the turn has its process. */
+      let totalsBefore: Json | undefined;
       const started = new Set<string>();
       let finish!: () => void;
       const done = new Promise<void>((resolve) => { finish = resolve; });
@@ -223,6 +224,7 @@ export class CodexAppServerHarness implements Harness {
       try {
         if (stopped) throw new Error("cancelled before the turn started");
         const proc = server?.thread && !server.exited ? server : await start();
+        totalsBefore = proc.totals;
         if (stopped) throw new Error("cancelled before the turn started");
         void proc.ended.then(finish);
         proc.listener = onNotification;
@@ -252,7 +254,7 @@ export class CodexAppServerHarness implements Harness {
       const base = reports.filter((report) => report.turn !== turnId).at(-1)?.total ?? totalsBefore
         ?? (first && Object.fromEntries(Object.keys(first.total).map((name) => [name, count(first.total[name]) - count(first.last[name])])));
       if (server && (end ?? base)) server.totals = end ?? base;
-      const contextWindow = own.findLast((report) => report.window > 0)?.window;
+      const contextWindow = (own.findLast((report) => report.window > 0) ?? reports.findLast((report) => report.window > 0))?.window;
       const peakContext = Math.max(0, ...own.map((report) => count(report.last.inputTokens)));
       const spent = (name: string) => count(end?.[name]) - count(base?.[name]);
       const usage: Usage = end && base
