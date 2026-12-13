@@ -4,7 +4,7 @@ import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { ALWAYS_RUN, BRIEF_PATCH_MAX_BYTES, briefPatch, briefPatchMayFit, CLAUDE_SECURITY_REVIEW, combine, engineReports, gateText, LENS_NAMES, causeBatches, causeText, identical, leadOf, nearbyCauses, parseCauses, placeCauses, repliesText, truthRows, truthSlice, type Found, LENS_SET, isUnchecked, lensBrief, lensFindings, lensRole, loadLensSet, parseGate, parseLensReport, parsePrevious, parseProbe, parseSelection, probedRows, probeSlices, sortGroups, published, whatCorrectMeans, type Candidate, type LensReport, type GateRow, type PreviousFinding, type Probed, type ProbeRow } from "../src/runner/lenses.js";
+import { ALWAYS_RUN, BRIEF_PATCH_MAX_BYTES, briefPatch, briefPatchMayFit, CLAUDE_SECURITY_REVIEW, combine, engineReports, gateText, LENS_NAMES, causeBatches, causeText, identical, leadOf, nearbyCauses, parseCauses, placeCauses, truthRows, truthSlice, type Found, LENS_SET, isUnchecked, lensBrief, lensFindings, lensRole, loadLensSet, parseGate, parseLensReport, parsePrevious, parseProbe, parseSelection, probedRows, probeSlices, sortGroups, published, whatCorrectMeans, type Candidate, type LensReport, type GateRow, type PreviousFinding, type Probed, type ProbeRow } from "../src/runner/lenses.js";
 import { renderInline } from "../src/app/render.js";
 import { loadModelRouting } from "../src/runner/experiment.js";
 import { ZERO_USAGE } from "../src/runner/harness.js";
@@ -360,6 +360,8 @@ describe("probe and combine", () => {
     expect(parse({ ...withheld, ground: "use" })).toThrow("unreachable rows need outcome");
     expect(parse({ ...withheld, ground: "use", outcome: "loud" })).not.toThrow();
     for (const ground of ["use", "configuration"]) expect(parse({ ...withheld, ground, impact: "Medium", outcome: "silent" })).toThrow("a silent failure nothing is known to trigger is reachable");
+    // a constraint or privilege rules the scenario out, whatever its failure would show
+    for (const ground of ["constraint", "privilege"]) expect(parse({ ...withheld, ground, outcome: "silent" })).toThrow("outcome is for `configuration` and `use`");
     expect(parse({ ...withheld, ground: "configuration", outcome: "loud" })).toThrow("unreachable rows need impact");
     expect(parse({ ...withheld, ground: "configuration", impact: "High", outcome: "loud" })).toThrow("the group is reachable");
   });

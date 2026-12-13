@@ -484,7 +484,8 @@ const gateRowSchema = z.object({
     if (row.ground === "configuration") need("impact");
     if (row.ground === "configuration" && row.impact === "High") issue("impact", "a configuration nobody offers withholds no High impact: the group is reachable, with `setup: unlisted`");
     if (row.ground === "configuration" || row.ground === "use") need("outcome");
-    if (row.outcome === "silent") issue("outcome", "a silent failure nothing is known to trigger is reachable, with `setup: unlisted` and Impact Medium");
+    else if (row.outcome) issue("outcome", "outcome is for `configuration` and `use`");
+    if ((row.ground === "configuration" || row.ground === "use") && row.outcome === "silent") issue("outcome", "a silent failure nothing is known to trigger is reachable, with `setup: unlisted` and Impact Medium");
     if (row.setup) issue("setup", "setup is for a reachable group; an unreachable one names its ground");
     return;
   }
