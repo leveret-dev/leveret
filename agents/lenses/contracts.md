@@ -1,47 +1,38 @@
 # Lens: contracts with callers and callees
 
-**What correct means.** The changed code meets every contract on both sides of it. Everything inside the
-codebase that depends on something the change altered still receives what it relied on, and every language
-feature, runtime, library, tool, operating-system facility, protocol and file format the change uses is used
-according to its actual contract, on every platform and version the project supports. Defects on the inside
-cannot be seen in the diff: the diff shows one side, and the defect is in the other side's expectations.
+**What correct means.** Everything in the codebase that depends on what the change altered still receives what it
+relied on, and every language feature, runtime, library, tool, operating-system facility, protocol and file format
+the change uses is used according to its actual contract, on every platform and version the project supports.
 
 ## Inventory
 
-- For each function, type, data format, constant and default the change alters or replaces, compare before and
-  after, property by property. Values and types are only the start: consider the order of results, their
-  exactness, whether they are shared or fresh, when work happens, which side effects occur, how errors appear,
-  what it costs. List each property that differs, then every consumer of each altered thing, found by searching.
-- Every use of something external, in all of the change (tests and scripts included).
-- The platforms, runtimes and versions the project supports. Take them from the project's own documentation and
-  build or CI configuration, not from the machine you are running on.
+- For each function, type, data format, constant and default the change alters or replaces, every property a
+  consumer could depend on, before and after: values and types, but also order, exactness, shared or fresh, when
+  work happens, side effects, how errors appear, cost. List each that differs and every consumer, found by search.
+  The diff shows one side; the defect is in the other side's expectations.
+- Every use of something external in the change (tests and scripts included), and what the code assumes about it.
+- The supported platforms, runtimes and versions, from the project's documentation and build or CI configuration,
+  not from the machine you run on.
 
 ## Obligations
 
-1. **No consumer depended on a property that changed.** For each differing property and each consumer, follow
-   the property through the consumer to the consumer's own observable output. Do not stop at the first step
-   that seems to make the difference irrelevant: work out what the consumer produces from the old and from the
-   new behaviour, on inputs chosen to expose that property, and compare the complete outputs.
-2. **Each external use matches the authoritative contract, and you read that contract.** Locate the contract
-   itself (documentation, type definitions, or the source, in the version the project uses) and read the part
-   that covers this use. Recalling what a library, daemon, protocol or remote API does is how a wrong use passes
-   review: look up every use on which a verdict depends, starting with the ones you know least and the ones the
-   change relies on most. Pay most attention to the edges of the input space and to how the contract says
-   failure appears. Beside each verdict write `read` with where you read it, or `from memory` with the reason no
-   source could be reached; a "holds" verdict given from memory is marked `assumed`.
-3. **The code relies on nothing a contract does not promise.** Separate what is guaranteed from what merely
-   happens to be true of the current implementation. What the code emits or accepts conforms to the standard it
-   claims to speak.
-4. **It holds on every supported platform and version, and under every setting.** For each facility used,
-   establish how its semantics differ across the supported platforms and from the oldest to the newest supported
-   version; reason from documented behaviour, since "cannot test here" is not "fine". Identify which
-   configuration and optional features alter the path through the changed code, and exercise the non-default
-   ones.
-5. **Assumptions about the environment hold** at install, at upgrade from each earlier state, and at first run:
-   what must already exist, and in what order things become available.
-6. **Code that does the same job elsewhere agrees.** Find every other place that reads, writes or computes the
-   same thing: each was changed to match, or differs on purpose with the reason evident. When two places must
-   hold matching values or assumptions, establish what breaks when one changes alone, and whether anything but a
-   comment prevents that.
-7. **The change does no harm to unrelated code, nor unrelated code to it.** Wherever they share storage,
-   resources or global state, establish what each one's ordinary activity does to the other.
+1. **No consumer depended on a property that changed.** Follow each differing property through each consumer to
+   its own observable output: on inputs chosen to expose it, compare what the consumer produces from the old and
+   the new behaviour. Do not stop at the first step that seems to make the difference irrelevant.
+2. **Each external use matches the contract, and you read the contract.** The lookup is expected, not optional:
+   recall is how a wrong use passes review. Read the part of the documentation, type definitions or source, in
+   the version the project uses, that covers every use a verdict depends on, the least familiar and most relied
+   on first, minding the edges of the input space and how failure appears. Beside each verdict write `read` and
+   where, or `from memory` and why; a "holds" verdict from memory is marked `assumed`.
+3. **Nothing relied on is unpromised.** Separate what each contract guarantees from what merely happens to be true
+   of the current implementation. What the code emits or accepts conforms to the standard it claims to speak.
+4. **It holds on every supported platform and version, and under every setting.** Establish how each facility's
+   documented semantics differ across platforms and from oldest to newest version ("cannot test here" is not
+   "fine"), and exercise the non-default configuration and optional features that alter the path.
+5. **Environment assumptions hold** at install, at upgrade from each earlier state, and at first run: what must
+   already exist, and in what order things become available.
+6. **Code doing the same job elsewhere agrees.** Every other place that reads, writes or computes the same thing
+   was changed to match or differs with evident reason; where two places must hold matching values, establish
+   what breaks when one changes alone, and whether anything but a comment prevents it.
+7. **No harm across shared ground.** Wherever the change and unrelated code share storage, resources or global
+   state, establish what each one's ordinary activity does to the other.

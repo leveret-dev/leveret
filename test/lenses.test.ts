@@ -1049,7 +1049,12 @@ describe("re-review of a later push", () => {
     const { id: _id, ...host } = previous[0]!;
     expect(parsePrevious([{ ...host, lenses: ["failure-paths", "no-such-lens"] }], LENS_NAMES)).toEqual([previous[0]]);
     // a lens folded into another hands its findings to the lens that took over its job
-    expect(parsePrevious([{ ...host, lenses: ["local-logic", "failure-paths", "cleanup", "sibling-parity"] }], LENS_NAMES)[0]!.lenses).toEqual(["failure-paths", "project-rules", "architecture"]);
+    const owners = (lenses: string[]) => parsePrevious([{ ...host, lenses }], LENS_NAMES)[0]!.lenses;
+    for (const [removed, successor] of [["cleanup", "project-rules"], ["internal-interactions", "contracts"], ["external-contracts", "contracts"], ["local-logic", "failure-paths"], ["sibling-parity", "architecture"]]) {
+      expect(owners([removed!])).toEqual([successor]);
+    }
+    // two removed lenses with one successor, or a successor named too, give it one entry
+    expect(owners(["internal-interactions", "external-contracts", "contracts"])).toEqual(["contracts"]);
     expect(() => parsePrevious([{ ...host, state: "gone" }], LENS_NAMES)).toThrow();
   });
 
