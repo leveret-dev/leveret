@@ -128,6 +128,9 @@ export async function requestedReview(access: GitHubAccess, repo: string, number
   return { ...reviewJobFor(pull, full ? FULL_REVIEW_ACTION : REVIEW_COMMAND_ACTION, "operator"), requestedBy: await access.botLogin() };
 }
 
+/** A time as GitHub writes it, in whole seconds: comment times compare with it as strings. */
+export const githubTime = (date: Date): string => date.toISOString().replace(/\.\d{3}Z$/, "Z");
+
 async function loadState(path: string): Promise<Record<string, RepoState>> {
   try {
     return stateSchema.parse(JSON.parse(await readFile(path, "utf8")));
@@ -144,7 +147,7 @@ async function saveState(path: string, state: Record<string, RepoState>): Promis
 }
 
 /** One read of one repository: its jobs accepted, then its state saved, so a crash in between reads it again. */
-export async function pollRepository(access: GitHubAccess, config: LocalConfig, entry: LocalConfig["repositories"][number], state: Record<string, RepoState>, accept: (job: Job) => Promise<void>, now = new Date().toISOString()): Promise<void> {
+export async function pollRepository(access: GitHubAccess, config: LocalConfig, entry: LocalConfig["repositories"][number], state: Record<string, RepoState>, accept: (job: Job) => Promise<void>, now = githubTime(new Date())): Promise<void> {
   const octokit = await access.octokit();
   const login = await access.botLogin();
   const [owner, repo] = entry.repo.split("/") as [string, string];

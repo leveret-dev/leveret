@@ -3,7 +3,7 @@ import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterEach, describe, expect, it } from "vitest";
 import { OWN_MARKER } from "../src/app/incremental.js";
-import { commentJobs, pullJobs, type ListedPull, type RepoState } from "../src/app/local.js";
+import { commentJobs, githubTime, pullJobs, type ListedPull, type RepoState } from "../src/app/local.js";
 import { handleLocalMcp, type LocalMcp } from "../src/app/local-mcp.js";
 
 // Local mode reads repositories instead of receiving webhooks: these pin which reads become which jobs.
@@ -69,6 +69,13 @@ describe("commentJobs", () => {
     ]);
     expect(read.jobs).toHaveLength(2);
     expect(read.since).toBe("2026-12-02T00:00:00Z");
+  });
+
+  it("writes its own times as GitHub does, so a comment made in the second after a read still counts", () => {
+    const since = githubTime(new Date("2026-12-02T00:00:00.700Z"));
+    expect(since).toBe("2026-12-02T00:00:00Z");
+    expect(commentJobs(repo, since, [issue(1, "me", "@me review", "2026-12-02T00:00:01Z")], [], ["me"]).jobs).toHaveLength(1);
+    expect(commentJobs(repo, since, [issue(1, "me", "@me review", "2026-12-02T00:00:00Z")], [], ["me"]).jobs).toHaveLength(0);
   });
 });
 
