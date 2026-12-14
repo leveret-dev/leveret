@@ -268,11 +268,11 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
           mustRun("git", ["fetch", "--quiet", "origin", sha], work, { ...gitOptions, env: gitEnv }),
         // a head a force-push left unreachable: GitHub still serves its diff
         async (sha) => access ? changeFromDiff(await compareDiff(access, job.repo, base, sha)) : null), change, base);
-        if (basis.source === "full-review-requested") scope = { ...scope, reason: basis.reason, requested: true };
       } catch (error) {
         log.warn("review scope failed; reviewing the whole change", { err: error });
         scope = { schema: "leveret.review-scope/v1", mode: "full", from: base, head: job.headSha, files: Object.keys(change ?? {}).sort(), interdiff: "", reason: "the change since the last review could not be worked out" };
       }
+      if (basis.source === "full-review-requested") scope = { ...scope, reason: basis.reason, requested: true };
       active?.signal.throwIfAborted();
       await audit?.record("repository", "review_scope", scope);
       if (unchangedSinceReview(scope)) {
