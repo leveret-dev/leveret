@@ -410,8 +410,9 @@ const codexLine: Parser = (out, event, subagents) => {
   return true;
 };
 
-/** Grok's tool calls are read as src/runner/harness-grok.ts reads them. */
-const grokLine: Parser = (out, event) => {
+/** Grok's tool calls are read as src/runner/harness-grok.ts reads them; its ACP messages (`LEVERET_GROK_DRIVER=acp`) as Antigravity's. */
+const grokLine: Parser = (out, event, subagents) => {
+  if (event.jsonrpc === "2.0") return acpLine(out, event, subagents);
   if (event.type === "system" && event.subtype === "init") out.add("status", "session started");
   else if (event.type === "assistant") out.add("assistant", blocks(record(event.message).content).map((block) => str(block.text)).join(""));
   else if (event.type === "tool_call") {
@@ -433,7 +434,7 @@ const grokLine: Parser = (out, event) => {
   return true;
 };
 
-/** Antigravity speaks ACP (JSON-RPC): the agent's `session/update` notifications and its answers to the runner. */
+/** Antigravity and Grok's ACP driver speak ACP (JSON-RPC): the agent's `session/update` notifications and its answers to the runner. */
 const acpLine: Parser = (out, message) => {
   if (message.jsonrpc !== "2.0") return false;
   if (message.method === "session/update") {

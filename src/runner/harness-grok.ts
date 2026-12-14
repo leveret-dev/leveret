@@ -1,8 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { posix } from "node:path";
 import { createInterface } from "node:readline";
+import { AcpHarness, type AcpFlavor, type RpcError } from "./harness-acp.js";
 import { HARNESS_SETTINGS_DIR } from "./harness-env.js";
-import { addUsage, appendTail, exitMessage, graceKill, limitOf, localLauncher, toml, UNREPORTED_USAGE, type Harness, type HarnessEvent, type HarnessOpenOptions, type HarnessSession, type ProcessLauncher, type Usage } from "./harness.js";
+import { addUsage, appendTail, exitMessage, graceKill, limitOf, localLauncher, toml, UNREPORTED_USAGE, type Harness, type HarnessEvent, type HarnessOpenOptions, type HarnessSession, type Limit, type ProcessLauncher, type Usage } from "./harness.js";
 
 /** The name of Leveret's MCP server in Grok's config; its tools are `leveret__<tool>`. */
 const MCP_SERVER = "leveret";
@@ -48,18 +49,26 @@ const mcpDenyRules = (prefix = `${MCP_SERVER}__`): string[] =>
  * runner puts Leveret's standing instructions at the start of the turn prompt instead (`RunDir.turnPrompt`).
  */
 export function grokArgs(o: HarnessOpenOptions): string[] {
-  const web = o.web !== "off";
-  return [
-    "--no-memory", "--no-plan",
-    // Grok Build 2.0.13: "Disable web search and web fetch tools".
-    ...(web ? [] : ["--disable-web-search"]),
-    "--always-approve",
-    ...mcpDenyRules().flatMap((rule) => ["--deny", rule]),
-    "--deny", `Read(${posix.join(o.home, HARNESS_SETTINGS_DIR.grok)}/**)`, "--deny", "Read(/proc/**)", "--deny", "Read(/dev/fd/**)",
-    ...(o.model ? ["-m", o.model] : []),
-    ...(o.effort ? ["--reasoning-effort", o.effort] : []),
-    "--output-format", "stream-json", "-p",
-  ];
+  return [...grokFeatures(o), "--always-approve", ...grokDenyRules(o), ...grokRoute(o), "--output-format", "stream-json", "-p"];
+}
+
+const grokFeatures = (o: HarnessOpenOptions): string[] => [
+  "--no-memory", "--no-plan",
+  // Grok Build 2.0.13: "Disable web search and web fetch tools".
+  ...(o.web === "off" ? ["--disable-web-search"] : []),
+];
+const grokDenyRules = (o: HarnessOpenOptions): string[] => [
+  ...mcpDenyRules().flatMap((rule) => ["--deny", rule]),
+  "--deny", `Read(${posix.join(o.home, HARNESS_SETTINGS_DIR.grok)}/**)`, "--deny", "Read(/proc/**)", "--deny", "Read(/dev/fd/**)",
+];
+const grokRoute = (o: HarnessOpenOptions): string[] => [...(o.model ? ["-m", o.model] : []), ...(o.effort ? ["--reasoning-effort", o.effort] : [])];
+
+/**
+ * `grok agent stdio`'s arguments (`LEVERET_GROK_DRIVER=acp`): the print driver's flags, with the deny rules before
+ * `agent`, where they apply to every session the agent opens (Grok Build 2.0.21), and the route as the agent's own options.
+ */
+export function grokAgentArgs(o: HarnessOpenOptions): string[] {
+  return [...grokFeatures(o), ...grokDenyRules(o), "agent", "--always-approve", ...grokRoute(o), "stdio"];
 }
 
 /** The child environment: exactly the caller's allowlist, the MCP server's variables and the per-run home; `process.env` is not inherited. */
@@ -123,6 +132,42 @@ export const grokToolFailed = (call: Json): boolean => Object.values(call).some(
   return "error" in result || "failure" in result || "spawnError" in result;
 });
 
+/** Whether the runner wrote the reminder's submitted flag, as the container sees it. */
+const submitted = (launcher: ProcessLauncher, flag: string) => new Promise<boolean>((resolve) => {
+  const check = launcher.spawn("sh", ["-c", 'test -e "$0"', flag], { cwd: "/", env: {} });
+  check.once("error", () => resolve(false));
+  check.once("close", (code) => resolve(code === 0));
+});
+
+/**
+ * Grok runs no Stop hook's reply (Grok Build 2.0.13), so the reminder is another prompt instead: a turn that completed
+ * without the runner's submitted flag goes on, once, with the reminder in the same session (`run(prompt, true)`).
+ */
+async function* reminded(options: HarnessOpenOptions, launcher: ProcessLauncher, prompt: string, signal: AbortSignal,
+  run: (prompt: string, again: boolean) => AsyncIterable<HarnessEvent>): AsyncIterable<HarnessEvent> {
+  let first: Extract<HarnessEvent, { type: "terminal" }> | undefined;
+  for await (const event of run(prompt, false)) {
+    if (event.type === "terminal") first = event;
+    else yield event;
+  }
+  // The abort is checked again after the flag: the deadline can fire while the check runs.
+  if (!first || first.status !== "completed" || !options.reminder || signal.aborted || await submitted(launcher, options.reminder.flag) || signal.aborted) {
+    if (first) yield first;
+    return;
+  }
+  for await (const event of run(options.reminder.prompt, true)) {
+    yield event.type === "terminal" ? { ...event, usage: {
+      ...first.usage, ...event.usage, ...addUsage(first.usage, event.usage),
+      // counts from either run are counts reported: the session is unreported only when neither run reported any
+      ...(first.usage.unreported && event.usage.unreported ? { unreported: true } : { unreported: undefined }),
+      // a reminder run that reported no counts names no model they ran on
+      ...(event.usage.unreported ? { reportedModel: first.usage.reportedModel } : {}),
+      // the largest prompt of either run decides a long-context price
+      ...(first.usage.peakContext || event.usage.peakContext ? { peakContext: Math.max(first.usage.peakContext ?? 0, event.usage.peakContext ?? 0) } : {}),
+    } } : event;
+  }
+}
+
 export class GrokHarness implements Harness {
   readonly id = "grok" as const;
   constructor(private readonly command = "grok", private readonly killGraceMs = 5_000, private readonly launcher: ProcessLauncher = localLauncher) {}
@@ -130,12 +175,6 @@ export class GrokHarness implements Harness {
   async open(options: HarnessOpenOptions): Promise<HarnessSession> {
     const { command, killGraceMs, launcher } = this;
     const running = new Set<() => void>();
-    /** Whether the runner wrote the reminder's submitted flag, as the container sees it. */
-    const submitted = (flag: string) => new Promise<boolean>((resolve) => {
-      const check = launcher.spawn("sh", ["-c", 'test -e "$0"', flag], { cwd: "/", env: {} });
-      check.once("error", () => resolve(false));
-      check.once("close", (code) => resolve(code === 0));
-    });
     /** One `grok -p` run of `prompt`, in the session that `session` names. */
     async function* run(prompt: string, session: string[], signal: AbortSignal): AsyncIterable<HarnessEvent> {
       const child = launcher.spawn(command, [...session, ...grokArgs(options)], { cwd: options.cwd, env: grokEnv(options) });
@@ -220,35 +259,77 @@ export class GrokHarness implements Harness {
       yield { type: "terminal", status: "failed", error, ...(rateLimited ? { rateLimited } : {}), usage: turnUsage };
     }
     return {
-      /**
-       * `grok -p` runs a Stop hook but ignores its reply (Grok Build 2.0.13), so the reminder is a second run instead:
-       * a turn that completed without the runner's submitted flag resumes its session, once, with the reminder.
-       */
-      async *runTurn(prompt: string, signal: AbortSignal): AsyncIterable<HarnessEvent> {
+      runTurn(prompt: string, signal: AbortSignal): AsyncIterable<HarnessEvent> {
         const session = options.resume ?? randomUUID();
-        let first: Extract<HarnessEvent, { type: "terminal" }> | undefined;
-        for await (const event of run(prompt, [options.resume ? "--resume" : "--session-id", session], signal)) {
-          if (event.type === "terminal") first = { ...event, session };
-          else yield event;
-        }
-        // The abort is checked again after the flag: the deadline can fire while the check runs.
-        if (!first || first.status !== "completed" || !options.reminder || signal.aborted || await submitted(options.reminder.flag) || signal.aborted) {
-          if (first) yield first;
-          return;
-        }
-        for await (const event of run(options.reminder.prompt, ["--resume", session], signal)) {
-          yield event.type === "terminal" ? { ...event, session, usage: {
-            ...first.usage, ...event.usage, ...addUsage(first.usage, event.usage),
-            // counts from either run are counts reported: the session is unreported only when neither run reported any
-            ...(first.usage.unreported && event.usage.unreported ? { unreported: true } : { unreported: undefined }),
-            // a reminder run that reported no counts names no model they ran on
-            ...(event.usage.unreported ? { reportedModel: first.usage.reportedModel } : {}),
-          } } : event;
-        }
+        return reminded(options, launcher, prompt, signal, async function* (text, again) {
+          for await (const event of run(text, [options.resume || again ? "--resume" : "--session-id", session], signal)) {
+            yield event.type === "terminal" ? { ...event, session } : event;
+          }
+        });
       },
       async close() {
         for (const kill of running) kill();
       },
     };
+  }
+}
+
+/** Grok's `session/prompt` usage (`_meta.usage`), whose `inputTokens` counts the cached tokens too (Grok Build 2.0.21). */
+export function grokAcpUsage(response: Record<string, unknown>): Usage | undefined {
+  const meta = record(response._meta);
+  const u = record(meta.usage);
+  if (!Object.keys(u).length) return undefined;
+  const count = (value: unknown) => (typeof value === "number" && Number.isFinite(value) ? value : 0);
+  const cachedInput = count(u.cachedReadTokens);
+  const cacheWrite = count(u.cacheCreationTokens);
+  return {
+    input: Math.max(0, count(u.inputTokens) - cachedInput - cacheWrite),
+    cachedInput,
+    cacheWrite,
+    output: count(u.outputTokens),
+    reasoning: count(u.reasoningTokens),
+    ...(typeof meta.modelId === "string" && meta.modelId ? { reportedModel: meta.modelId.slice(0, 160) } : {}),
+  };
+}
+
+/** Grok's JSON-RPC code for a turn a rate limit ended. */
+const RATE_LIMITED = -32003;
+
+/**
+ * The limit an agent's error names by its own code (Grok's `-32003`, its message telling a usage limit from a rate
+ * limit) or by the HTTP status of the failed model call; `false` for a status that is none. Undefined: no verdict.
+ */
+export function grokErrorLimit(error: RpcError): Limit | false | undefined {
+  if (error.code === RATE_LIMITED) return limitOf(error.message) ?? "short";
+  const status = record(error.data).http_status;
+  if (typeof status !== "number") return undefined;
+  return status === 429 ? "short" : status === 503 || status === 529 ? "capacity" : false;
+}
+
+/**
+ * `grok agent stdio` (`LEVERET_GROK_DRIVER=acp`), the same sandbox as `grok -p`: Leveret's MCP server from the pinned
+ * `config.toml`, the login from `GROK_HOME` or `XAI_API_KEY` (no `authenticate`, which starts a sign-in), model and
+ * effort on the argv, and sessions resumed with `session/resume`.
+ */
+export const grokFlavor: AcpFlavor = {
+  id: "grok",
+  args: grokAgentArgs,
+  env: grokEnv,
+  configModel: false,
+  configMcp: true,
+  resumes: true,
+  usage: grokAcpUsage,
+  errorLimit: grokErrorLimit,
+};
+
+/** Grok over ACP: one `grok agent stdio` process and session per harness session (#248), the reminder as its next prompt. */
+export class GrokAcpHarness extends AcpHarness {
+  constructor(command = "grok", killGraceMs = 5_000, launcher: ProcessLauncher = localLauncher, waitMs?: number) {
+    super(grokFlavor, command, killGraceMs, launcher, waitMs);
+  }
+
+  override async open(options: HarnessOpenOptions): Promise<HarnessSession> {
+    const session = await super.open(options);
+    return { ...session, runTurn: (prompt, signal) => reminded(options, this.launcher, prompt, signal, (text) => session.runTurn(text, signal)) };
   }
 }

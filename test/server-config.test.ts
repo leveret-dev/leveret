@@ -203,10 +203,11 @@ review:
     expect(CONFIG_VARIABLES).not.toEqual(expect.arrayContaining(["LEVERET_RUNNER_HARNESS"]));
   });
 
-  it("refuses an unknown Codex or Claude driver at startup, with or without a file", async () => {
+  it("refuses an unknown Codex, Claude or Grok driver at startup, with or without a file", async () => {
     await expect(loadServerConfig(path, { LEVERET_CODEX_DRIVER: "appserver" })).rejects.toThrow("LEVERET_CODEX_DRIVER must be exec or app-server");
     await expect(load("schema: leveret.server-config/v1\n", { LEVERET_CODEX_DRIVER: "appserver" })).rejects.toThrow("LEVERET_CODEX_DRIVER must be exec or app-server");
     await expect(loadServerConfig(path, { LEVERET_CLAUDE_DRIVER: "sdk" })).rejects.toThrow("LEVERET_CLAUDE_DRIVER must be print or stream");
+    await expect(load("schema: leveret.server-config/v1\n", { LEVERET_GROK_DRIVER: "ACP" })).rejects.toThrow("LEVERET_GROK_DRIVER must be print or acp");
   });
 
   it("refuses route flags in the runner command, from the file or the environment: the file names the route", async () => {

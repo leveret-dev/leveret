@@ -147,7 +147,7 @@ import { ClaudeHarness } from "./harness-claude.js";
 import { ClaudeStreamHarness } from "./harness-claude-stream.js";
 import { CodexHarness, refreshCodexLogin } from "./harness-codex.js";
 import { CodexAppServerHarness } from "./harness-codex-app-server.js";
-import { grokConfig, GrokHarness } from "./harness-grok.js";
+import { grokConfig, GrokAcpHarness, GrokHarness } from "./harness-grok.js";
 import { AntigravityHarness, ANTIGRAVITY_APP_DIR } from "./harness-antigravity.js";
 import { availableToolchains, CONTAINER_MCP_COMMAND, containerLimits, effectiveLimits, EGRESS_PROXY_ENV, type ContainerLimits, type ContainerRuntime, type HarnessCli, LEVERET_IMAGE, onPath, onSignal, resolveSandbox, startContainer, type Container } from "./container.js";
 import { latestClis } from "./harness-install.js";
@@ -257,6 +257,7 @@ export function runtimeConfig(params: RunnerParams, env: Record<string, string |
   for (const id of HARNESS_IDS) harnessTelemetry(id, env);
   codexDriver(env);
   claudeDriver(env);
+  grokDriver(env);
   const containerRuntime = params.containerRuntime ?? env.LEVERET_CONTAINER_RUNTIME;
   const mode = discoveryMode(params.discoveryMode ?? env.LEVERET_DISCOVERY_MODE);
   return {
@@ -647,11 +648,21 @@ export function claudeDriver(env: Record<string, string | undefined>): "print" |
   return value;
 }
 
+/**
+ * How Leveret drives Grok (`LEVERET_GROK_DRIVER`): `print` (the default) starts `grok -p` for each turn, `acp` keeps one
+ * `grok agent stdio` session per Leveret session (#248).
+ */
+export function grokDriver(env: Record<string, string | undefined>): "print" | "acp" {
+  const value = env.LEVERET_GROK_DRIVER ?? "print";
+  if (value !== "print" && value !== "acp") throw new Error(`LEVERET_GROK_DRIVER must be print or acp, not ${value}`);
+  return value;
+}
+
 export const createHarness: HarnessFactory = (id, launcher, env) => {
   switch (id) {
     case "claude": return claudeDriver(env) === "stream" ? new ClaudeStreamHarness(undefined, undefined, launcher) : new ClaudeHarness(undefined, undefined, launcher);
     case "codex": return codexDriver(env) === "app-server" ? new CodexAppServerHarness(undefined, undefined, launcher) : new CodexHarness(undefined, undefined, launcher);
-    case "grok": return new GrokHarness(undefined, undefined, launcher);
+    case "grok": return grokDriver(env) === "acp" ? new GrokAcpHarness(undefined, undefined, launcher) : new GrokHarness(undefined, undefined, launcher);
     case "antigravity": return new AntigravityHarness(undefined, undefined, launcher);
   }
 };
