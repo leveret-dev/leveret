@@ -80,6 +80,14 @@ and posts the review — inline comments plus walkthrough. The App holds only a 
 App key and webhook secret; model credentials live exclusively in the runner. Human
 replies on findings feed `learn`. Getting started + diagram: [docs/app.md](docs/app.md).
 
+**Local mode (no App).** For an AI plan that is personal and cannot back an
+organization-wide bot, one server on your own computer reads the repositories you name
+as one GitHub account (yours, or one kept for Leveret) and reviews their pull requests
+on a push, a review request or an `@<login> review` comment. It publishes as that
+account, or leaves each review as a pending draft for you to edit and submit, and serves
+an MCP endpoint through which local agents ask for reviews. No webhook, public URL or
+App is needed. Getting started: [docs/local.md](docs/local.md).
+
 **Standardized runner.** `leveret-runner` drives the review/verify contracts through
 the vendors' own agent harnesses: Claude Code, Codex, Grok Build or Antigravity
 (`--harness claude|codex|grok|antigravity`, default `codex`). Each harness runs with

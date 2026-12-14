@@ -272,6 +272,36 @@ Deployment modes, same code:
 Either way the MCP surface stays the local/interactive interface; the App is a
 second consumer of the same engine + agent-contract code, not a fork of it.
 
+### Local mode (owner decision, 2026-12-14)
+
+Some AI plans cannot back an organization-wide reviewer: a Claude Team seat is
+personal, and its subscription cannot be shared. **Local mode** serves those users
+without an App. One long-running server on the user's computer reads named
+repositories as one GitHub account, which is the user's own or a second account kept
+for Leveret, and acts as their review companion.
+
+- **Work arrives by polling, not webhooks.** Each poll reads the open pull requests
+  and the comments since the last read, and turns them into the same jobs a webhook
+  would deliver. Those are a push (`trigger: auto`), a review requested from the
+  account (`trigger: requested`), an `@<login> review` comment, and replies in finding
+  threads. The jobs go through the same journal, settling, pause and review path as
+  the App's. The first read of a repository records the pull requests already open
+  and does not review them.
+- **Seat protection.** Review commands count only from `commandsFrom`, which defaults
+  to the account itself. This keeps colleagues from spending a personal subscription.
+- **Publication is a toggle.** `comment` (default) publishes exactly as the App does.
+  `draft` leaves the review pending for the account to edit and submit, and posts
+  nothing else.
+- **Identity by marker.** On a person's account, Leveret's posts and the person's
+  share one login. Every body Leveret posts there starts with
+  `<!-- leveret:own -->`. Incremental review, the learn feed and the discussion reader
+  take only the account's marked posts as Leveret's, and the account's unmarked
+  replies as the person's. App logins (`[bot]`) keep the login-and-type rule.
+- **Local agents** reach a Streamable HTTP MCP endpoint on the loopback address. It
+  has two tools: one queues a review and one reads the reviews' status.
+
+Guide: [docs/local.md](docs/local.md).
+
 ### Branding a user-owned App (2026-08-22)
 
 Self-hosting and branding pull against each other, and GitHub decides how far the

@@ -43,11 +43,14 @@ import { formatLine, makeLogger } from "./log.js";
 import { materializeTrustedReviewState, versionedMemory, type TrustedMemoryOverlay, type TrustedReviewState } from "../trusted-state.js";
 import { FULL_REVIEW_ACTION, isManualReview, REVIEW_COMMAND_ACTION, preBodyReject, readCappedBody, reviewSkip, routeEvent, verifySignature, type Job } from "./webhook.js";
 import { relayChallengeAllowed, relayConfigFromEnv, verifyRelayDelivery } from "./relay.js";
+import { localAccess, requestedReview, startPolling } from "./local.js";
+import { handleLocalMcp } from "./local-mcp.js";
 import { missingHostCommands, mustRun, run, runStreaming, safeChildEnvironment } from "../exec.js";
 import { writeWorkItem } from "../work-item.js";
 import { DEFAULT_HARNESS, harnessTelemetry } from "../runner/harness-env.js";
 import { HARNESS_IDS } from "../runner/harness.js";
 import { discoveryScheduler } from "../runner/experiment.js";
+import { parseDuration } from "../runner/runner.js";
 import { ownSignals, removeLeftoverContainers, removeOperatorContainers, resolveSandbox, shareWithContainer, type ContainerRuntime } from "../runner/container.js";
 import { acknowledge, jobQueue, shutdown } from "./journal.js";
 import { autoupdateSettings, scheduleUpdates } from "../runner/harness-install.js";
@@ -1140,8 +1143,12 @@ export async function main(): Promise<void> {
   // reviews still run without them, degraded; each review records the gap too
   const missing = await missingHostCommands();
   if (missing.length > 0) process.stdout.write(`${formatLine("error", "host commands missing; install them", { component: "app", commands: missing })}\n`);
-  let creds = await loadCredentials(DATA_DIR, process.env);
-  const relayConfig = relayConfigFromEnv(process.env);
+  // local mode: one GitHub account's token, read at startup, stands in for the App and the relay
+  const local = configuration.current.local;
+  const localGitHub = local ? await localAccess(local, process.env) : undefined;
+  const localLogin = localGitHub ? await localGitHub.botLogin() : undefined;
+  let creds = local ? null : await loadCredentials(DATA_DIR, process.env);
+  const relayConfig = local ? null : relayConfigFromEnv(process.env);
   const port = bound.port;
   instance = String(port);
   // state token -> the org the setup page was opened for (undefined = personal
@@ -1151,6 +1158,7 @@ export async function main(): Promise<void> {
   const relayTokens = new WeakMap<GitHubAccess, string>();
   /** A relay delivery runs on the installation token it came with; a direct one on the App's own. */
   const accessFor = (job: Job, token?: string): GitHubAccess | undefined => {
+    if (localGitHub) return localGitHub;
     if (token) {
       const relayed = tokenAccess(token, process.env.LEVERET_RELAY_BOT_LOGIN ?? "leveret-ai[bot]");
       relayTokens.set(relayed, token);
@@ -1183,6 +1191,27 @@ export async function main(): Promise<void> {
 
   const server = createServer((req, res) => {
     const url = new URL(req.url ?? "/", "http://x");
+
+    // local mode takes no webhooks: its MCP endpoint for this machine's agents, and a status page
+    if (localGitHub) {
+      if (url.pathname === "/mcp") {
+        handleLocalMcp({
+          review: async (repo, pr, full) => {
+            const job = await requestedReview(localGitHub, repo, pr, full);
+            await queue.accept(job);
+            return { headSha: job.headSha };
+          },
+          reviews: () => operatorActivity.list(),
+        }, port, req, res).catch((error: unknown) => {
+          process.stderr.write(`${formatLine("warn", "local MCP request failed", { component: "app" }, { err: error })}\n`);
+          if (!res.headersSent) res.writeHead(500).end();
+        });
+        return;
+      }
+      const watched = (configuration.current.local ?? local!).repositories.length;
+      html(res, req.method === "GET" ? 200 : 404, page("Leveret", `<p class="card">Running locally as @${localLogin}, reading ${watched} ${watched === 1 ? "repository" : "repositories"}. Agents on this machine reach its MCP server at <code>http://127.0.0.1:${port}/mcp</code>.</p>`));
+      return;
+    }
 
     if (req.method === "GET" && ASSETS[url.pathname]) {
       readFile(new URL(`../..${url.pathname}`, import.meta.url))
@@ -1321,9 +1350,11 @@ export async function main(): Promise<void> {
   // a stop lets running reviews finish, resumed ones included; deliveries still arrive and wait in the journal
   // for the next process. A second SIGTERM stops at once, removing this process's own containers on the way out.
   let stopping = false;
+  let stopPolling = (): void => {};
   process.on("SIGTERM", () => {
     if (stopping) process.exit(143);
     stopping = true;
+    stopPolling();
     process.stdout.write(`${formatLine("info", "draining: running jobs finish, new ones wait in the journal", { component: "app" })}\n`);
     void shutdown(queue, server).then(() => {
       process.stdout.write(`${formatLine("info", "drained; exiting", { component: "app" })}\n`);
@@ -1339,13 +1370,27 @@ export async function main(): Promise<void> {
   process.stdout.write(`${formatLine("info", "instance API listening", { component: "app", socket })}\n`);
   await resumeJournal();
   if (stopping) return;
-  server.listen(port, () => {
+  if (localGitHub && local) {
+    // the repositories and the interval are read again at each poll; the account and publication take a restart
+    const live = () => configuration.current.local ?? local;
+    stopPolling = startPolling({
+      access: localGitHub,
+      config: live,
+      intervalMs: () => parseDuration(live().poll ?? "60s") ?? 60_000,
+      statePath: join(DATA_DIR, "local", "state.json"),
+      accept: (job) => queue.accept(job),
+      warn: (message, fields) => process.stderr.write(`${formatLine("warn", message, { component: "app" }, fields)}\n`),
+    });
+  }
+  // local mode answers this machine only: its MCP endpoint starts reviews on the account
+  server.listen(port, localGitHub ? "127.0.0.1" : undefined, () => {
     process.stdout.write(`${formatLine("info", "server listening", {
       component: "app",
       port,
-      configured: Boolean(creds || relayConfig),
+      configured: Boolean(creds || relayConfig || localGitHub),
       config: { path: CONFIG_PATH, sha256: configuration.current.sha256 },
-      mode: creds ? "github-app" : relayConfig ? "relay" : "setup",
+      mode: localGitHub ? "local" : creds ? "github-app" : relayConfig ? "relay" : "setup",
+      ...(localLogin ? { account: localLogin, publish: local?.publish ?? "comment" } : {}),
     })}\n`);
   });
 }
