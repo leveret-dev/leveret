@@ -1098,9 +1098,12 @@ for (let i = 0; i < 200; i++) selector.take({ strategy: "round-robin", routes: [
       expect(take()).toBe(0);
       expect(Object.keys(readPoolState(state).quotas)).toEqual([JSON.stringify(["claude", "a"])]);
       // an account that never reports a quota does not keep one about to lose its quota from going first
-      const never: RoutePool = { strategy: "reset-aware", routes: [one("c").routes[0]!, pool.routes[0]!] };
-      second.quota(pool.routes[0]!, 0, now + 60_000);
+      const never: RoutePool = { strategy: "reset-aware", routes: [one("c").routes[0]!, one("d").routes[0]!] };
+      second.quota(never.routes[1]!, 0, now + 60_000);
       expect(taken(second.take(never)).index).toBe(1);
+      // a reading of another window, such as a reset moved earlier, replaces the stored one
+      second.quota(pool.routes[0]!, 0.3, now + 2 * day);
+      expect(readPoolState(state).quotas[JSON.stringify(["claude", "a"])]).toEqual({ used: 0.3, resetsAt: now + 2 * day });
     });
 
     it("forgets, without a state file, a reset-aware reading once its window resets", () => {

@@ -244,10 +244,12 @@ export class ClaudeTurn {
       const utilization = typeof week?.utilization === "number" ? Math.min(week.utilization, 1) : undefined;
       // A drop is a new quota week: the share counts from its first reading.
       if (typeof utilization === "number" && utilization >= 0) {
-        seen.quota = { start: seen.quota && utilization >= seen.quota.end ? seen.quota.start : utilization, end: utilization };
-        // the reset of the same reading, in epoch seconds: an earlier reading's may be another week's
+        const sameWeek = seen.quota !== undefined && utilization >= seen.quota.end;
+        seen.quota = { start: sameWeek ? seen.quota!.start : utilization, end: utilization };
+        // the week's reset, in epoch seconds; a reading may leave it out, and a new week's is not the old one's
         const resetsAt = week?.resetsAt;
-        seen.resetsAt = typeof resetsAt === "number" && Number.isFinite(resetsAt) && resetsAt > 0 ? resetsAt * 1000 : undefined;
+        if (typeof resetsAt === "number" && Number.isFinite(resetsAt) && resetsAt > 0) seen.resetsAt = resetsAt * 1000;
+        else if (!sameWeek) seen.resetsAt = undefined;
       }
       if (info?.status === "rejected") {
         const kind = info.rateLimitType;
