@@ -391,6 +391,7 @@ describe("changeFromDiff", () => {
     const hosted = `${git("diff", "-M", `${base}...${head}`)}\n`;
     expect(changeFromDiff(hosted)).toEqual(await prChange(repo, base, head));
     expect(changeFromDiff('diff --git "a/sp ace\\t.ts" "b/sp ace\\t.ts"\n--- x\n')).toBeNull();
+    expect(changeFromDiff('diff --git a/x b/"y\\t"\nrename from x\nrename to "y\\t"\n')).toBeNull();
     expect(Object.keys(changeFromDiff("diff --git a/__proto__ b/__proto__\nnew file mode 100644\n")!)).toEqual(["__proto__"]);
   });
 });

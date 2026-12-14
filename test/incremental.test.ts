@@ -358,6 +358,9 @@ describe("the last reviewed head on the pull request (cache fallback)", () => {
     expect(lastReviewedHead(reviews, "leveret-ai[bot]")).toEqual({ head: sha("a"), review_id: 1, source: "marker" });
     expect(lastReviewedHead([review(7, "leveret-ai[bot]", sha("8"), `## 🐇 Leveret review\n\n${reviewedHeadMarker(sha("7"))} quoted\n\nend`)], "leveret-ai[bot]"))
       .toEqual({ head: sha("8"), review_id: 7, source: "commit_id" });
+    // a reply in a thread is a review of its own, empty: it never hides the summary before it
+    expect(lastReviewedHead([...reviews.slice(0, 4), review(10, "leveret-ai[bot]", sha("f"), "")], "leveret-ai[bot]"))
+      .toEqual({ head: sha("a"), review_id: 1, source: "marker" });
     // not a review summary: no head to narrow to
     expect(lastReviewedHead([review(8, "leveret-ai[bot]", sha("8"), "something else")], "leveret-ai[bot]")).toBeNull();
     // a person whose login looks like the bot's is still a person
