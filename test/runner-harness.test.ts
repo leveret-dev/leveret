@@ -1101,8 +1101,10 @@ for (let i = 0; i < 200; i++) selector.take({ strategy: "round-robin", routes: [
       const never: RoutePool = { strategy: "reset-aware", routes: [one("c").routes[0]!, one("d").routes[0]!] };
       second.quota(never.routes[1]!, 0, now + 60_000);
       expect(taken(second.take(never)).index).toBe(1);
-      // a reading of another window, such as a reset moved earlier, replaces the stored one
+      // a reading of another window that resets first, such as a reset moved earlier, replaces the stored one,
+      // and an older reading of the later window, recorded after it, does not bring that one back
       second.quota(pool.routes[0]!, 0.3, now + 2 * day);
+      first.quota(pool.routes[0]!, 0.25, now + 5 * day);
       expect(readPoolState(state).quotas[JSON.stringify(["claude", "a"])]).toEqual({ used: 0.3, resetsAt: now + 2 * day });
     });
 

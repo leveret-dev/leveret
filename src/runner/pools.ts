@@ -166,12 +166,12 @@ function validQuota(quota: unknown, now: number): quota is Quota {
 }
 
 /**
- * A credential's stored quota `a` updated with a new reading `b`: within one window (resets less than a day apart) the
- * larger share, since a session's last reading may be older than another session's; across windows (a reset moved,
- * or one misread) the new reading.
+ * Two readings of one credential's quota, in either order (sessions end, and so record, out of the order they read):
+ * within one window (resets less than a day apart) the larger share; across windows (a reset moved earlier, or one
+ * misread later) the one that resets first, which expires on its own if it was wrong.
  */
 const mergeQuota = (a: Quota | undefined, b: Quota): Quota =>
-  a && Math.abs(a.resetsAt - b.resetsAt) < DAY_MS ? { used: Math.max(a.used, b.used), resetsAt: Math.max(a.resetsAt, b.resetsAt) } : b;
+  !a ? b : Math.abs(a.resetsAt - b.resetsAt) < DAY_MS ? { used: Math.max(a.used, b.used), resetsAt: Math.max(a.resetsAt, b.resetsAt) } : a.resetsAt < b.resetsAt ? a : b;
 
 /**
  * How fast `quota`'s unused share is lost if left unused: the share left per millisecond until its reset. The member
