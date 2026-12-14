@@ -145,15 +145,15 @@ Too few to group; each falls under failure-paths 6, contracts 5, or the test len
 | `contracts` 2 | The input-space edges to check for paths: links, other mounts, pattern characters. | Path edge gap (~29 findings across five lenses) |
 | `contracts` 5 | Adds old and new versions running side by side, downgrade or rollback, and restoring an older backup, to install, first run and upgrade. | Upgrade and rollback gap (~14 findings) |
 | `architecture` intro and inventory | The family list includes the paths that carry out one operation (interactive, scheduled, at boot, on retry, rollback or recovery), and the inventory enumerates them. | Parallel-path parity gap (~18 findings) |
-| `failure-paths` 4 | A failed read, query or check never passes for an empty, absent, matching or permitting result; absent or malformed data is failure (moved from 9); transient is not permanent, nor the reverse. | Failure-as-absence and transient groups (~50 findings) |
-| `failure-paths` 9 | A failed cleanup, log or status write is reported beside the outcome of the work it follows, never in its place. | Displaced outcome (~35) |
+| `failure-paths` 4 | A failed read, query or check never passes for an empty, absent, matching or permitting result, or a silent default; absent or malformed data is failure (moved from 9); transient is not permanent, nor the reverse. | Failure-as-absence and transient groups (~50 findings) |
+| `failure-paths` 9 | A failed cleanup, log or status write never replaces the outcome of the work it follows, and is reported beside it when the caller must know; a step that makes the effect durable is part of the work. | Displaced outcome (~35) |
 
 Considered and left out: a project-rules clause asking text about the change to cover every case it adds. Its
 evidence is four findings, `claims-vs-code` covers the text inside the change, and project-rules reports
 obligations 3 to 5 as what to remove, which does not fit a missing sentence. Clauses for the last good copy and for
 retry starvation were also dropped: `state-consistency` 3 and `concurrency` 5 already name them.
 
-Prompt sizes: `architecture` 3031 to 3231 bytes, `contracts` 3158 to 3418, `failure-paths` 2242 to 2578,
+Prompt sizes: `architecture` 3031 to 3241 bytes, `contracts` 3158 to 3418, `failure-paths` 2242 to 2632,
 `project-rules` unchanged at 2987.
 
 ## Limits
