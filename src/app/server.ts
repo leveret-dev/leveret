@@ -12,7 +12,7 @@ import { createGuidanceResult, writeGuidanceResult, SEMANTIC_DATA_SHA256, SEMANT
 import { CAVEAT_CARD_SET_SHA256 } from "../caveat-cards.js";
 import { loadProfile, parseProfile } from "../profile.js";
 import { projectFacts, type ProjectFacts } from "../project-facts.js";
-import { appAccess, canWrite, compareDiff, fetchReviews, fetchReviewThreads, fileAtCommit, makeApp, reactToComment, reviewForCommand, reviewForRetry, postComment, postReview, replyInThread, tokenAccess, updateComment, type GitHubAccess } from "./github.js";
+import { appAccess, canWrite, pendingReview, compareDiff, fetchReviews, fetchReviewThreads, fileAtCommit, makeApp, reactToComment, reviewForCommand, reviewForRetry, postComment, postReview, replyInThread, tokenAccess, updateComment, type GitHubAccess } from "./github.js";
 import { ReviewActivity, type ActiveReview, type ReviewOutcome } from "./activity.js";
 import { Settler, type SettleTicket } from "./settle.js";
 import { PausedPullRequests } from "./pr-reviews.js";
@@ -679,7 +679,8 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
           }
         }
         // act on the verifier's resolutions: a short reply, leaving the thread open (resolving needs contents: write, #140)
-        for (const reply of threadReplies(verify.resolutions ?? [], prior, job.headSha)) {
+        // a draft posts nothing but its pending review
+        for (const reply of access.draft ? [] : threadReplies(verify.resolutions ?? [], prior, job.headSha)) {
           try {
             if (!reply.commentId) throw new Error("the thread's first comment has no id to reply to");
             await replyInThread(access, job.repo, job.pr, reply.commentId, reply.body);
@@ -1002,6 +1003,10 @@ async function trackReview(job: Extract<Job, { kind: "review" }>, access?: GitHu
         }
         // a request someone made lifts the pause
         if (manual) await paused.resume(reviewed);
+        // checked last, as the turn is taken: the person may have submitted their draft while this request waited
+        if (access?.draft && await pendingReview(access, reviewed.repo, reviewed.pr)) {
+          return skipBecause("an earlier draft review of this pull request is still pending: submit or delete it, then ask again");
+        }
         outcome = await reviewJob(reviewed, access, active);
         return;
       }
@@ -1147,6 +1152,8 @@ export async function main(): Promise<void> {
   const local = configuration.current.local;
   const localGitHub = local ? await localAccess(local, process.env) : undefined;
   const localLogin = localGitHub ? await localGitHub.botLogin() : undefined;
+  // the repositories and the interval are read again at each poll; the account and publication take a restart
+  const live = () => configuration.current.local ?? local!;
   let creds = local ? null : await loadCredentials(DATA_DIR, process.env);
   const relayConfig = local ? null : relayConfigFromEnv(process.env);
   const port = bound.port;
@@ -1168,7 +1175,8 @@ export async function main(): Promise<void> {
     return undefined;
   };
   // each server keeps its own journal: blue/green peers share the data directory (docs/app.md)
-  const queue = jobQueue(join(DATA_DIR, "jobs", String(port)), ({ job, token }) => dispatch(job, accessFor(job, token)));
+  // local mode keeps its own: a job the App or a relay accepted must not resume as the person's account
+  const queue = jobQueue(join(DATA_DIR, "jobs", localGitHub ? `local-${port}` : String(port)), ({ job, token }) => dispatch(job, accessFor(job, token)));
   // a relayed review's retry runs on the token the original delivery brought: a server's own App credentials are
   // another App, not installed where the relay's is
   enqueue = async (job, access) => queue.accept(job, relayTokens.get(access));
@@ -1197,6 +1205,8 @@ export async function main(): Promise<void> {
       if (url.pathname === "/mcp") {
         handleLocalMcp({
           review: async (repo, pr, full) => {
+            // only what the person chose to review: a local process cannot point the account at any repository
+            if (!live().repositories.some((entry) => entry.repo.toLowerCase() === repo.toLowerCase())) throw new Error(`${repo} is not one of the configured repositories`);
             const job = await requestedReview(localGitHub, repo, pr, full);
             await queue.accept(job);
             return { headSha: job.headSha };
@@ -1208,7 +1218,7 @@ export async function main(): Promise<void> {
         });
         return;
       }
-      const watched = (configuration.current.local ?? local!).repositories.length;
+      const watched = live().repositories.length;
       html(res, req.method === "GET" ? 200 : 404, page("Leveret", `<p class="card">Running locally as @${localLogin}, reading ${watched} ${watched === 1 ? "repository" : "repositories"}. Agents on this machine reach its MCP server at <code>http://127.0.0.1:${port}/mcp</code>.</p>`));
       return;
     }
@@ -1370,9 +1380,7 @@ export async function main(): Promise<void> {
   process.stdout.write(`${formatLine("info", "instance API listening", { component: "app", socket })}\n`);
   await resumeJournal();
   if (stopping) return;
-  if (localGitHub && local) {
-    // the repositories and the interval are read again at each poll; the account and publication take a restart
-    const live = () => configuration.current.local ?? local;
+  if (localGitHub) {
     stopPolling = startPolling({
       access: localGitHub,
       config: live,

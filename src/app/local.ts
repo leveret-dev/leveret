@@ -5,7 +5,7 @@ import { run } from "../exec.js";
 import { readSecretFile } from "../runner/pools.js";
 import type { LocalConfig } from "./config.js";
 import { tokenAccess, type GitHubAccess } from "./github.js";
-import { OWN_MARKER } from "./incremental.js";
+import { isMarked } from "./incremental.js";
 import { FULL_REVIEW_ACTION, REVIEW_COMMAND_ACTION, reviewJobFor, routeEvent, type Job, type PullRequest } from "./webhook.js";
 
 // Local mode: no GitHub App and no webhooks. The server reads the configured repositories as one GitHub account (a
@@ -15,9 +15,11 @@ import { FULL_REVIEW_ACTION, REVIEW_COMMAND_ACTION, reviewJobFor, routeEvent, ty
 
 /** What the poller remembers of one repository between reads, and across restarts. */
 const repoStateSchema = z.object({
-  /** The newest comment creation time seen: comments after it are new. */
+  /** The newest issue comment creation time seen: comments after it are new. */
   since: z.string(),
-  /** Each open, non-draft pull request's head when last read. */
+  /** The same for review comments: each list is read on its own, so each keeps its own cursor. */
+  reviewSince: z.string().optional(),
+  /** Each open pull request's head when last read; "" for a draft, which waits until it is ready. */
   heads: z.record(z.string(), z.string()),
   /** The head a review request from the account was last answered on, per pull request. */
   requested: z.record(z.string(), z.string()),
@@ -46,21 +48,25 @@ export function pullJobs(repo: string, previous: RepoState | undefined, pulls: L
   for (const pull of pulls) {
     const key = String(pull.number);
     open.add(key);
-    if (!pull.draft) heads[key] = pull.head.sha;
-    if (trigger === "auto" && previous && !pull.draft && previous.heads[key] !== pull.head.sha) {
-      jobs.push(reviewJobFor(pull, previous.heads[key] === undefined ? "opened" : "synchronize", "pull_request"));
-    }
+    heads[key] = pull.draft ? "" : pull.head.sha;
+    let asked = false;
     if ((pull.requested_reviewers ?? []).some((reviewer) => same(reviewer?.login, login))) {
       // GitHub drops the request once the account reviews: a request still there on an answered head waits for a push
-      if (previous?.requested[key] !== pull.head.sha) jobs.push({ ...reviewJobFor(pull, REVIEW_COMMAND_ACTION, "operator"), requestedBy: login });
+      asked = previous?.requested[key] !== pull.head.sha;
+      if (asked) jobs.push({ ...reviewJobFor(pull, REVIEW_COMMAND_ACTION, "operator"), requestedBy: login });
       requested[key] = pull.head.sha;
+    }
+    // a head the request already reviews is not reviewed twice
+    const before = previous?.heads[key];
+    if (trigger === "auto" && previous && !pull.draft && !asked && before !== pull.head.sha) {
+      jobs.push(reviewJobFor(pull, before ? "synchronize" : "opened", "pull_request"));
     }
   }
   // a pull request no longer open has closed: its pause, if any, goes
   for (const key of new Set([...Object.keys(previous?.heads ?? {}), ...Object.keys(previous?.requested ?? {})])) {
     if (!open.has(key)) jobs.push({ kind: "pull-request-closed", repo, pr: Number(key) });
   }
-  return { jobs, state: { since: previous?.since ?? now, heads, requested } };
+  return { jobs, state: { since: previous?.since ?? now, reviewSince: previous?.reviewSince ?? previous?.since ?? now, heads, requested } };
 }
 
 interface IssueComment { id: number; html_url: string; created_at: string; body?: string; user?: { login?: string; type?: string } | null }
@@ -70,31 +76,31 @@ interface ReviewComment { id: number; pull_request_url: string; created_at: stri
  * The jobs a repository's comments since the last read make: a review command from an allowed login, and every
  * reply in a review thread (the learn feed, which keeps only writers'). What Leveret itself posted is never one.
  */
-export function commentJobs(repo: string, since: string, issueComments: IssueComment[], reviewComments: ReviewComment[], commandsFrom: string[]): { jobs: Job[]; since: string } {
+export function commentJobs(repo: string, cursors: { since: string; reviewSince: string }, issueComments: IssueComment[], reviewComments: ReviewComment[], commandsFrom: string[]): { jobs: Job[]; since: string; reviewSince: string } {
   const jobs: Job[] = [];
-  let newest = since;
-  const fresh = <T extends { created_at: string; body?: string }>(comment: T): boolean => {
+  const newest = { ...cursors };
+  const fresh = (cursor: keyof typeof cursors, comment: { created_at: string; body?: string }): boolean => {
     // shortcut: GitHub times are whole seconds, so a comment made in the same second as the newest one read, after
     // that read, is missed; key on comment ids if that ever matters
-    if (comment.created_at <= since) return false;
-    if (comment.created_at > newest) newest = comment.created_at;
-    return !(comment.body ?? "").startsWith(OWN_MARKER);
+    if (comment.created_at <= cursors[cursor]) return false;
+    if (comment.created_at > newest[cursor]) newest[cursor] = comment.created_at;
+    return !isMarked(comment.body);
   };
   for (const comment of issueComments) {
     const pr = /\/pull\/(\d+)#/.exec(comment.html_url)?.[1];
-    if (!fresh(comment) || !pr || !commandsFrom.some((login) => same(comment.user?.login, login))) continue;
+    if (!fresh("since", comment) || !pr || !commandsFrom.some((login) => same(comment.user?.login, login))) continue;
     const job = routeEvent("issue_comment", { action: "created", comment: { id: comment.id, body: comment.body, user: comment.user ?? undefined }, issue: { number: Number(pr), pull_request: {} }, repository: { full_name: repo } });
     if (job) jobs.push(job);
   }
   for (const comment of reviewComments) {
     const pr = /\/pulls\/(\d+)$/.exec(comment.pull_request_url)?.[1];
-    if (!fresh(comment) || !pr) continue;
+    if (!fresh("reviewSince", comment) || !pr) continue;
     // the learn feed reads only the pull request's number and repository
     const pull = { number: Number(pr), base: { repo: { full_name: repo } } } as PullRequest;
     const job = routeEvent("pull_request_review_comment", { action: "created", comment: { id: comment.id, body: comment.body, in_reply_to_id: comment.in_reply_to_id, user: comment.user ?? undefined }, pull_request: pull });
     if (job) jobs.push(job);
   }
-  return { jobs, since: newest };
+  return { jobs, ...newest };
 }
 
 /** The token local mode reads and posts with: the configured variable or file, else the GitHub CLI's own login. */
@@ -156,14 +162,14 @@ export async function pollRepository(access: GitHubAccess, config: LocalConfig, 
   const pulls = await octokit.paginate(octokit.rest.pulls.list, { owner, repo, state: "open", per_page: 100 }) as ListedPull[];
   const previous = state[entry.repo];
   const read = pullJobs(entry.repo, previous, pulls, login, entry.trigger ?? "auto", now);
-  const since = read.state.since;
+  const cursors = { since: read.state.since, reviewSince: read.state.reviewSince ?? read.state.since };
   const [issueComments, reviewComments] = previous ? await Promise.all([
-    octokit.paginate(octokit.rest.issues.listCommentsForRepo, { owner, repo, since, per_page: 100 }) as Promise<IssueComment[]>,
-    octokit.paginate(octokit.rest.pulls.listReviewCommentsForRepo, { owner, repo, since, per_page: 100 }) as Promise<ReviewComment[]>,
+    octokit.paginate(octokit.rest.issues.listCommentsForRepo, { owner, repo, since: cursors.since, per_page: 100 }) as Promise<IssueComment[]>,
+    octokit.paginate(octokit.rest.pulls.listReviewCommentsForRepo, { owner, repo, since: cursors.reviewSince, per_page: 100 }) as Promise<ReviewComment[]>,
   ]) : [[], []];
-  const comments = commentJobs(entry.repo, since, issueComments, reviewComments, config.commandsFrom ?? [login]);
+  const comments = commentJobs(entry.repo, cursors, issueComments, reviewComments, config.commandsFrom ?? [login]);
   for (const job of [...read.jobs, ...comments.jobs]) await accept(job);
-  state[entry.repo] = { ...read.state, since: comments.since };
+  state[entry.repo] = { ...read.state, since: comments.since, reviewSince: comments.reviewSince };
 }
 
 /** Reads every configured repository each poll interval until stopped; `config` is read again at each poll. */

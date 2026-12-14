@@ -2,6 +2,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { z } from "zod";
+import { repository } from "./config.js";
 
 // Local mode's MCP endpoint: the agents on this machine ask for a review and read how reviews went. It answers on the
 // loopback address only, and refuses any Host but its own, so a web page cannot reach it through DNS rebinding.
@@ -13,7 +14,7 @@ export interface LocalMcp {
   reviews(): Promise<{ id: string; repo: string; pr: number; headSha: string; status: string; reason?: string }[]>;
 }
 
-const repo = z.string().regex(/^[A-Za-z0-9-]+\/[A-Za-z0-9._-]+$/).describe("owner/name");
+const repo = repository.describe("owner/name, one of the server's configured repositories");
 const text = (value: unknown) => ({ content: [{ type: "text" as const, text: typeof value === "string" ? value : JSON.stringify(value, null, 1) }] });
 
 function server(local: LocalMcp): McpServer {
@@ -46,7 +47,7 @@ export async function handleLocalMcp(local: LocalMcp, port: number, req: Incomin
   const transport = new StreamableHTTPServerTransport({
     sessionIdGenerator: undefined,
     enableDnsRebindingProtection: true,
-    allowedHosts: [`127.0.0.1:${port}`, `localhost:${port}`, `[::1]:${port}`],
+    allowedHosts: [`127.0.0.1:${port}`, `localhost:${port}`],
   });
   const mcp = server(local);
   res.on("close", () => {

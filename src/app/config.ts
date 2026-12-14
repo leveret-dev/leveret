@@ -50,15 +50,15 @@ const name = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]*$/, "letters, digits, 
 const usd = z.number().min(0).max(1e4);
 const prices = { input: usd, cacheRead: usd, cacheWrite: usd, output: usd };
 const login = z.string().regex(/^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/, "a GitHub login");
-const repository = z.string().regex(/^[A-Za-z0-9-]+\/[A-Za-z0-9._-]+$/, "owner/name");
+export const repository = z.string().regex(/^[A-Za-z0-9-]+\/[A-Za-z0-9._-]+$/, "owner/name");
 const absolute = z.string().refine(isAbsolute, "an absolute path");
 const localSchema = z.object({
   /** Where the GitHub token lives: a variable or a 0600 file. Without either, `gh auth token`. Read at startup. */
   token: z.union([z.object({ env: z.string().min(1) }).strict(), z.object({ file: absolute }).strict()]).optional(),
   /** `comment` publishes the review as the App does; `draft` leaves it pending for the account to edit and submit. */
   publish: z.enum(["comment", "draft"]).optional(),
-  /** How often each repository is read. */
-  poll: duration.optional(),
+  /** How often each repository is read: at most a day, as a timer longer than about 24 days fires at once. */
+  poll: duration.refine((value) => (parseDuration(value) ?? 0) <= 24 * 3_600_000, "at most 24h").optional(),
   /** Who may ask for a review with `@<login> review`; the token's own account when unset. */
   commandsFrom: z.array(login).optional(),
   repositories: z.array(z.object({

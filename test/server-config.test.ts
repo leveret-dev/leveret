@@ -407,5 +407,7 @@ describe("local mode settings", () => {
     await expect(load(`${schema}local:\n  repositories: [{ repo: "acme" }]\n`)).rejects.toThrow("owner/name");
     await expect(load(`${schema}local:\n  repositories: []\n`)).rejects.toThrow("local.repositories");
     await expect(load(`${schema}local:\n  publish: silent\n  repositories: [{ repo: acme/api }]\n`)).rejects.toThrow("local.publish");
+    // a timer past 2^31 ms fires at once: a long interval would poll without pause
+    await expect(load(`${schema}local:\n  poll: 720h\n  repositories: [{ repo: acme/api }]\n`)).rejects.toThrow("at most 24h");
   });
 });

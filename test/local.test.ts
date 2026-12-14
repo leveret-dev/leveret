@@ -1,5 +1,4 @@
-import { request } from "node:http";
-import { createServer, type Server } from "node:http";
+import { createServer, request, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterEach, describe, expect, it } from "vitest";
 import { OWN_MARKER } from "../src/app/incremental.js";
@@ -28,13 +27,27 @@ describe("pullJobs", () => {
   it("only records the pull requests open when a repository is first read", () => {
     const first = pullJobs(repo, undefined, [pull(1, "a"), pull(2, "b", { draft: true })], "me", "auto", now);
     expect(first.jobs).toEqual([]);
-    expect(first.state).toEqual({ since: now, heads: { 1: "a".repeat(40) }, requested: {} });
+    expect(first.state).toEqual({ since: now, reviewSince: now, heads: { 1: "a".repeat(40), 2: "" }, requested: {} });
   });
 
   it("reviews new pull requests and pushes, skips drafts and unchanged heads, and reports closed ones", () => {
     const read = pullJobs(repo, state({ 1: "a", 2: "b", 3: "c" }), [pull(1, "a"), pull(2, "d"), pull(4, "e"), pull(5, "f", { draft: true })], "me", "auto", now);
     expect(summary(read.jobs)).toEqual(["2:synchronize", "4:opened", "3:pull-request-closed"]);
     expect(read.state.since).toBe("2026-12-01T00:00:00Z");
+  });
+
+  it("reviews a draft once it is ready, and reports a draft that closes", () => {
+    const drafted = pullJobs(repo, state({ 1: "a" }), [pull(1, "a", { draft: true }), pull(2, "b", { draft: true })], "me", "auto", now);
+    expect(drafted.jobs).toEqual([]);
+    expect(summary(pullJobs(repo, drafted.state, [pull(2, "b")], "me", "auto", now).jobs)).toEqual(["2:opened", "1:pull-request-closed"]);
+  });
+
+  it("reviews a pushed head that a review is also requested on once, as the request", () => {
+    const both = pullJobs(repo, state({ 1: "z" }), [pull(1, "a", { requested_reviewers: [{ login: "me" }] })], "me", "auto", now);
+    expect(summary(both.jobs)).toEqual(["1:review-command"]);
+    // the request answered, the next push is reviewed as a push
+    expect(summary(pullJobs(repo, both.state, [pull(1, "b", { requested_reviewers: [{ login: "me" }] })], "me", "auto", now).jobs)).toEqual(["1:review-command"]);
+    expect(summary(pullJobs(repo, both.state, [pull(1, "b")], "me", "auto", now).jobs)).toEqual(["1:synchronize"]);
   });
 
   it("with requested, reviews only a head a review was requested from the account on, once", () => {
@@ -56,7 +69,7 @@ describe("commentJobs", () => {
     ({ id, pull_request_url: `https://api.github.com/repos/${repo}/pulls/7`, created_at, body, in_reply_to_id: 1, user: { login, type: "User" } });
 
   it("takes review commands only from allowed logins, and replies as the learn feed, never Leveret's own posts", () => {
-    const read = commentJobs(repo, "2026-12-01T00:00:00Z", [
+    const read = commentJobs(repo, { since: "2026-12-01T00:00:00Z", reviewSince: "2026-12-01T00:00:00Z" }, [
       issue(1, "me", "@me review"),
       issue(2, "colleague", "@me review"),
       issue(3, "me", `${OWN_MARKER}\n@me review`),
@@ -69,13 +82,22 @@ describe("commentJobs", () => {
     ]);
     expect(read.jobs).toHaveLength(2);
     expect(read.since).toBe("2026-12-02T00:00:00Z");
+    expect(read.reviewSince).toBe("2026-12-02T00:00:00Z");
+  });
+
+  it("keeps a cursor per list, so a newer reply does not skip a command the other list returns later", () => {
+    const cursors = { since: "2026-12-01T00:00:00Z", reviewSince: "2026-12-01T00:00:00Z" };
+    const first = commentJobs(repo, cursors, [], [reply(10, "colleague", "noted", "2026-12-01T00:00:04Z")], ["me"]);
+    expect(first.since).toBe("2026-12-01T00:00:00Z");
+    expect(commentJobs(repo, first, [issue(1, "me", "@me review", "2026-12-01T00:00:02Z")], [], ["me"]).jobs).toHaveLength(1);
   });
 
   it("writes its own times as GitHub does, so a comment made in the second after a read still counts", () => {
     const since = githubTime(new Date("2026-12-02T00:00:00.700Z"));
     expect(since).toBe("2026-12-02T00:00:00Z");
-    expect(commentJobs(repo, since, [issue(1, "me", "@me review", "2026-12-02T00:00:01Z")], [], ["me"]).jobs).toHaveLength(1);
-    expect(commentJobs(repo, since, [issue(1, "me", "@me review", "2026-12-02T00:00:00Z")], [], ["me"]).jobs).toHaveLength(0);
+    const cursors = { since, reviewSince: since };
+    expect(commentJobs(repo, cursors, [issue(1, "me", "@me review", "2026-12-02T00:00:01Z")], [], ["me"]).jobs).toHaveLength(1);
+    expect(commentJobs(repo, cursors, [issue(1, "me", "@me review", "2026-12-02T00:00:00Z")], [], ["me"]).jobs).toHaveLength(0);
   });
 });
 
@@ -126,7 +148,7 @@ describe("local MCP endpoint", () => {
 });
 
 describe("publishing from a person's account", async () => {
-  const { postComment, postReview, replyInThread } = await import("../src/app/github.js");
+  const { fetchReviewThreads, pendingReview, postComment, postReview, replyInThread } = await import("../src/app/github.js");
   const fake = (as: { person?: true; draft?: true }) => {
     const sent: { kind: string; params: Record<string, unknown> }[] = [];
     const octokit = { rest: {
@@ -152,5 +174,32 @@ describe("publishing from a person's account", async () => {
     await replyInThread(draft.access, repo, 7, 1, "verified");
     expect(draft.sent).toHaveLength(1);
     expect(draft.sent[0]!.params).not.toHaveProperty("event");
+  });
+
+  it("keeps the account's own marked replies in its threads, though it cannot write to the repository", async () => {
+    const verified = { author: { __typename: "User", login: "me" }, body: `${OWN_MARKER}\n🐇 **Verified fixed** at \`abc1234\` — fixed.` };
+    const outsider = { author: { __typename: "User", login: "drive-by" }, body: "not fixed" };
+    const octokit = {
+      graphql: async () => ({ repository: { pullRequest: { reviewThreads: { pageInfo: { hasNextPage: false }, nodes: [{
+        id: "T", isResolved: false, path: "a.ts", line: 1,
+        comments: { nodes: [{ databaseId: 1, author: { __typename: "User", login: "me" }, body: `${OWN_MARKER}\n**[major]** finding` }] },
+        latest: { nodes: [verified] }, replies: { nodes: [verified, outsider] },
+      }] } } } }),
+      rest: { repos: { getCollaboratorPermissionLevel: async () => ({ data: { permission: "read" } }) } },
+    };
+    const access = { octokit: async () => octokit as never, botLogin: async () => "me", token: async () => "t", person: true as const };
+    const threads = await fetchReviewThreads(access, repo, 7) as { data: { repository: { pullRequest: { reviewThreads: { nodes: { latest: { nodes: unknown[] }; replies: { nodes: unknown[] } }[] } } } } };
+    const [node] = threads.data.repository.pullRequest.reviewThreads.nodes;
+    expect(node!.replies.nodes).toEqual([verified]);
+    expect(node!.latest.nodes).toEqual([verified]);
+  });
+
+  it("finds the account's own pending review, which blocks a new draft", async () => {
+    const reviews = [{ id: 1, state: "PENDING", user: { login: "someone" } }, { id: 2, state: "COMMENTED", user: { login: "Me" } }];
+    const octokit = { paginate: async () => reviews, rest: { pulls: { listReviews: {} } } };
+    const access = { octokit: async () => octokit as never, botLogin: async () => "me", token: async () => "t" };
+    expect(await pendingReview(access, repo, 7)).toBe(false);
+    reviews.push({ id: 3, state: "PENDING", user: { login: "me" } });
+    expect(await pendingReview(access, repo, 7)).toBe(true);
   });
 });

@@ -1,6 +1,6 @@
 import { App, Octokit } from "octokit";
 import type { InlineComment } from "./render.js";
-import { bare, OWN_MARKER, type PullReview } from "./incremental.js";
+import { bare, isBot, OWN_MARKER, type PullReview } from "./incremental.js";
 import { FULL_REVIEW_ACTION, isManualReview, REVIEW_COMMAND_ACTION, REVIEW_RETRY_ACTION, reviewJobFor, type Job } from "./webhook.js";
 
 // Thin GitHub App client: everything interesting happens in render/webhook/runner;
@@ -107,7 +107,8 @@ export async function postReview(
       // the same body from the last minute: an earlier review of this head says something else or is older
       const posted = body(true).trim();
       const created = reviews.find((r) => r.user?.login === login && r.commit_id === headSha
-        && r.body?.trim() === posted && Date.parse(r.submitted_at ?? "") >= startedAt - 60_000);
+        // a pending review has no submission time: it is the one just made, as there can be only one
+        && r.body?.trim() === posted && (access.draft ? r.state === "PENDING" : Date.parse(r.submitted_at ?? "") >= startedAt - 60_000));
       if (created) return { id: created.id, inline: true };
     }
     const response = await octokit.rest.pulls.createReview({ ...base, body: body(false), request: { retries: 0 } });
@@ -154,7 +155,7 @@ export async function canWrite(access: GitHubAccess, repo: string, login: string
   return permission === "admin" || permission === "write";
 }
 
-type ThreadComment = { author?: { __typename?: string; login?: string } | null } | null;
+type ThreadComment = { author?: { __typename?: string; login?: string } | null; body?: string } | null;
 interface ThreadNodes {
   data?: { repository?: { pullRequest?: { reviewThreads?: { nodes?: {
     isResolved?: boolean;
@@ -180,6 +181,12 @@ export async function fetchReviews(access: GitHubAccess, repo: string, pr: numbe
   return octokit.paginate(octokit.rest.pulls.listReviews, { owner, repo: name, pull_number: pr, per_page: 100 });
 }
 
+/** Whether the account has a pending review on the pull request: GitHub allows one, so a draft review cannot be made. */
+export async function pendingReview(access: GitHubAccess, repo: string, pr: number): Promise<boolean> {
+  const login = (await access.botLogin()).toLowerCase();
+  return (await fetchReviews(access, repo, pr)).some((review) => review.state === "PENDING" && review.user?.login?.toLowerCase() === login);
+}
+
 /** The bot's review threads on a PR, for incremental re-review, holding only the comments of bots and of people with
  * write access: anyone else's reply never reaches a prompt or decides a thread's state. */
 export async function fetchReviewThreads(
@@ -190,14 +197,17 @@ export async function fetchReviewThreads(
 ): Promise<unknown> {
   const threads = await queryReviewThreads(access, repo, pr, signal) as ThreadNodes;
   const nodes = threads.data?.repository?.pullRequest?.reviewThreads?.nodes ?? [];
+  // Leveret's own posts stay whoever it posts as: a person's account without write access too
+  const login = await access.botLogin();
+  const own = (comment: ThreadComment): boolean => comment?.author?.__typename === "Bot" || isBot(comment, login);
   const people = new Set([
     ...nodes.flatMap((t) => [...(t.replies?.nodes ?? []), ...(t.latest?.nodes ?? [])])
-      .filter((comment) => comment?.author?.__typename !== "Bot").map((comment) => comment?.author?.login ?? ""),
+      .filter((comment) => !own(comment)).map((comment) => comment?.author?.login ?? ""),
     ...nodes.map((t) => t.resolvedBy?.login ?? ""),
   ]);
   const writers = new Set((await Promise.all([...people].map(async (login) =>
     login && await canWrite(access, repo, login) ? [login] : []))).flat());
-  const kept = (comment: ThreadComment) => comment?.author?.__typename === "Bot" || writers.has(comment?.author?.login ?? "");
+  const kept = (comment: ThreadComment) => own(comment) || writers.has(comment?.author?.login ?? "");
   for (const t of nodes) {
     // only a writer's "Resolve conversation" rejects a finding
     if (t.isResolved && !writers.has(t.resolvedBy?.login ?? "")) t.isResolved = false;

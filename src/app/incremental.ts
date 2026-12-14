@@ -56,18 +56,22 @@ interface Posted { author?: Author | null; body?: string }
 
 /** What leads every body Leveret posts from a person's account (local mode): that person's own comments lack it. */
 export const OWN_MARKER = "<!-- leveret:own -->";
-const isMarked = (body: string | undefined): boolean => (body ?? "").startsWith(OWN_MARKER);
+export const isMarked = (body: string | null | undefined): boolean => (body ?? "").startsWith(OWN_MARKER);
 /** A body without the marker, as Leveret wrote it. */
 export const unmark = (body: string): string => (isMarked(body) ? body.slice(OWN_MARKER.length).replace(/^\r?\n/, "") : body);
 /** An App's login ends in "[bot]"; any other is a person's account that local mode posts from. */
 const personLogin = (login: string): boolean => !login.endsWith("[bot]");
 // GraphQL drops "[bot]" from a bot's login; __typename "Bot" carries it, so a User with the bare login never matches.
 // On a person's account only the marker tells Leveret's comments from that person's.
-const isBot = (comment: Posted | null | undefined, botLogin: string): boolean => personLogin(botLogin)
-  ? comment?.author?.login?.toLowerCase() === botLogin.toLowerCase() && isMarked(comment.body)
+/** Posted by Leveret from the person's account `botLogin`: that login, and the marker. */
+const ownPost = (login: string | undefined, body: string | null | undefined, botLogin: string): boolean =>
+  login?.toLowerCase() === botLogin.toLowerCase() && isMarked(body);
+/** Posted by Leveret, as the App or from a person's account. */
+export const isBot = (comment: Posted | null | undefined, botLogin: string): boolean => personLogin(botLogin)
+  ? ownPost(comment?.author?.login, comment?.body, botLogin)
   : comment?.author?.__typename === "Bot" && bare(comment.author.login ?? "") === bare(botLogin);
 /** A person's comment: no App's, and none Leveret posted from a person's account. */
-const byPerson = (comment: Posted): boolean => comment.author?.__typename !== "Bot" && !isMarked(comment.body);
+export const byPerson = (comment: Posted): boolean => comment.author?.__typename !== "Bot" && !isMarked(comment.body);
 
 const MAX_REPLY = 2000;
 // only writers' replies arrive (fetchReviewThreads); size budgets still bound what reaches the prompts, the newest kept
@@ -211,7 +215,7 @@ export const PARTIAL_REVIEW_MARKER = "<!-- leveret:partial-review -->";
 // the summary's last line only: findings and notes above it quote the reviewed checkout
 const REVIEWED_HEAD = /\r?\n<!-- leveret:reviewed-head=([0-9a-f]{40}) -->$/;
 
-export interface PullReview { id: number; user?: { login?: string; type?: string } | null; commit_id?: string | null; body?: string | null; submitted_at?: string | null }
+export interface PullReview { id: number; user?: { login?: string; type?: string } | null; commit_id?: string | null; body?: string | null; submitted_at?: string | null; state?: string }
 
 /** The head this App's newest completed review on the pull request reviewed: its marker, or the commit an earlier
  * version's review was posted on. Only the App itself posts as its bot login, so no one else's review counts; on a
@@ -219,7 +223,7 @@ export interface PullReview { id: number; user?: { login?: string; type?: string
 export function lastReviewedHead(reviews: PullReview[], botLogin: string): { head: string; review_id: number; source: "marker" | "commit_id" } | null {
   for (const review of [...reviews].reverse()) {
     const own = personLogin(botLogin)
-      ? review.user?.login?.toLowerCase() === botLogin.toLowerCase() && isMarked(review.body ?? undefined)
+      ? ownPost(review.user?.login, review.body, botLogin)
       : review.user?.type === "Bot" && review.user.login === botLogin;
     if (!own) continue;
     const body = unmark(review.body ?? "").trimEnd();

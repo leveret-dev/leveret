@@ -55,7 +55,8 @@ identity that publishes change.
 
 - **A push** (`trigger: auto`, the default): a new pull request, or a new head on an
   open one, as the App's `opened` and `synchronize` events. Drafts wait until they are
-  marked ready. The first read of a repository only records the pull requests already
+  marked ready. A head that also has a review request from the account is reviewed
+  once, as the request. The first read of a repository only records the pull requests already
   open: an App installed today does not review yesterday's pushes either.
 - **A review request** (`trigger: requested`): a review requested from the account.
   GitHub drops the request once the account reviews; a new request asks again.
@@ -75,9 +76,11 @@ do for the App.
 the review with inline findings and walkthrough, replies that verify fixes, and notices.
 `publish: draft` leaves the review **pending**: only the account sees it, on the pull
 request's *Files changed* tab, and can edit, delete or submit it. Nothing else is
-posted. GitHub allows one pending review per person on a pull request: submit or delete
-the previous draft before the next review, or that review fails. Replies in a draft's
-threads reach Leveret only once it is submitted.
+posted. GitHub allows one pending review per person on a pull request: while your
+previous draft is still pending, Leveret skips the next review of that pull request
+(before any model work) and says why in `review_status` and the dashboard. Submit or
+delete the draft, then ask again. Replies in a draft's threads reach Leveret only once
+it is submitted.
 
 Every body Leveret posts from the account starts with a hidden
 `<!-- leveret:own -->` marker. On a person's account this is the only way Leveret can
@@ -97,8 +100,8 @@ claude mcp add --transport http leveret-local http://127.0.0.1:8090/mcp
 Tools:
 
 - `review_pull_request` (`repo`, `pr`, optional `full`): queues a review of the pull
-  request's current head, published as configured. Any repository the account can read
-  works, not only the configured ones.
+  request's current head, published as configured. Only the configured repositories are
+  accepted: add a repository with `trigger: requested` to review it only on demand.
 - `review_status` (optional `repo`, `pr`): the server's reviews, newest first, with
   their status and, when they did not run, the reason.
 
@@ -113,7 +116,7 @@ reach it, so run local mode on a computer only you use.
   the token or `publish` need a restart.
 - Each poll makes three requests per repository, more for repositories with over 100
   open pull requests or new comments. A personal token allows 5,000 requests an hour,
-  so a one-minute poll fits about 25 repositories.
+  so a one-minute poll fits about 25 repositories. `poll` is at most `24h`.
 - Repositories are listed one by one; there is no `owner/*`.
 - A comment made in the same second as the newest comment of the previous read, but
   after that read, is missed.
