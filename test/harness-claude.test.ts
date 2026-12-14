@@ -128,12 +128,12 @@ describe("ClaudeHarness", () => {
     expect(await run(total(), "s-1")).toMatchObject({ status: "completed", session: "s-1", usage: { input: 10, output: 2 } });
   });
 
-  it("reports thinking as activity, and drops Claude Code's own messages", async () => {
-    const fake = fakeClaude(emit(assistant("m1", [{ type: "thinking", thinking: "hm" }]), { type: "system", subtype: "api_retry" },
+  it("reports a thinking summary as thinking and one without text as activity, and drops Claude Code's own messages", async () => {
+    const fake = fakeClaude(emit(assistant("m1", [{ type: "thinking", thinking: "hm" }, { type: "thinking", thinking: "" }, { type: "redacted_thinking" }]), { type: "system", subtype: "api_retry" },
       { type: "assistant", message: { id: "m2", model: "<synthetic>", content: [{ type: "text", text: "API Error: Request rejected (429)" }] } }, success));
-    const types: string[] = [];
-    for await (const event of (await new ClaudeHarness(fake.command).open(open)).runTurn("x", new AbortController().signal)) types.push(event.type);
-    expect(types).toEqual(["activity", "terminal"]);
+    const events: HarnessEvent[] = [];
+    for await (const event of (await new ClaudeHarness(fake.command).open(open)).runTurn("x", new AbortController().signal)) events.push(event);
+    expect(events.map((event) => (event.type === "thinking" ? event.text : event.type))).toEqual(["hm", "activity", "activity", "terminal"]);
   });
 
   it("leaves effort unset when none is given", () => {
