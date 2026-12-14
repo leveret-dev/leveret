@@ -126,6 +126,7 @@ describe("local MCP endpoint", () => {
   it("queues a review and reports one pull request's reviews", async () => {
     const queued: unknown[] = [];
     const port = await serve({
+      repositories: () => ["acme/api"],
       review: async (repo, pr, full) => { queued.push({ repo, pr, full }); return { headSha: "abc" }; },
       reviews: async () => [
         { id: "r1", repo: "acme/api", pr: 7, headSha: "abc", status: "succeeded" },
@@ -135,20 +136,23 @@ describe("local MCP endpoint", () => {
     const review = await call(port, tool("review_pull_request", { repo: "acme/api", pr: 7 }));
     expect(review.text).toContain("queued: acme/api#7 at abc");
     expect(queued).toEqual([{ repo: "acme/api", pr: 7, full: false }]);
+    // a repository the person did not configure is refused, so no local process can point the account elsewhere
+    expect((await call(port, tool("review_pull_request", { repo: "stranger/secret", pr: 1 }))).text).toContain("not one of the configured repositories");
+    expect(queued).toHaveLength(1);
     const status = await call(port, tool("review_status", { repo: "ACME/api" }));
     expect(status.text).toContain("r1");
     expect(status.text).not.toContain("r2");
   });
 
   it("refuses browsers and other hosts", async () => {
-    const port = await serve({ review: async () => { throw new Error("must not run"); }, reviews: async () => [] });
+    const port = await serve({ repositories: () => [], review: async () => { throw new Error("must not run"); }, reviews: async () => [] });
     expect((await call(port, tool("review_status", {}), { origin: "https://evil.example" })).status).toBe(403);
     expect((await call(port, tool("review_status", {}), { host: `evil.example:${port}` })).status).toBe(403);
   });
 });
 
 describe("publishing from a person's account", async () => {
-  const { fetchReviewThreads, pendingReview, postComment, postReview, replyInThread } = await import("../src/app/github.js");
+  const { fetchReviewThreads, pendingReview, postComment, postReview, reactToComment, replyInThread, updateComment } = await import("../src/app/github.js");
   const fake = (as: { person?: true; draft?: true }) => {
     const sent: { kind: string; params: Record<string, unknown> }[] = [];
     const octokit = { rest: {
@@ -156,7 +160,11 @@ describe("publishing from a person's account", async () => {
         createReview: async (params: Record<string, unknown>) => { sent.push({ kind: "review", params }); return { data: { id: 9 } }; },
         createReplyForReviewComment: async (params: Record<string, unknown>) => { sent.push({ kind: "reply", params }); },
       },
-      issues: { createComment: async (params: Record<string, unknown>) => { sent.push({ kind: "comment", params }); return { data: { id: 5 } }; } },
+      issues: {
+        createComment: async (params: Record<string, unknown>) => { sent.push({ kind: "comment", params }); return { data: { id: 5 } }; },
+        updateComment: async (params: Record<string, unknown>) => { sent.push({ kind: "update", params }); },
+      },
+      reactions: { createForIssueComment: async (params: Record<string, unknown>) => { sent.push({ kind: "reaction", params }); } },
     } };
     return { sent, access: { octokit: async () => octokit as never, botLogin: async () => "me", token: async () => "t", ...as } };
   };
@@ -165,13 +173,16 @@ describe("publishing from a person's account", async () => {
     const live = fake({ person: true });
     await postReview(live.access, repo, 7, "a".repeat(40), () => "## review", [{ path: "a.ts", line: 1, body: "finding" }]);
     expect(await postComment(live.access, repo, 7, "ack")).toBe(5);
-    expect(live.sent.map((s) => [s.kind, s.params.event, s.params.body])).toEqual([["review", "COMMENT", `${OWN_MARKER}\n## review`], ["comment", undefined, `${OWN_MARKER}\nack`]]);
+    await updateComment(live.access, repo, 5, "done");
+    expect(live.sent.map((s) => [s.kind, s.params.event, s.params.body])).toEqual([["review", "COMMENT", `${OWN_MARKER}\n## review`], ["comment", undefined, `${OWN_MARKER}\nack`], ["update", undefined, `${OWN_MARKER}\ndone`]]);
     expect((live.sent[0]!.params.comments as { body: string }[])[0]!.body).toBe(`${OWN_MARKER}\nfinding`);
 
     const draft = fake({ person: true, draft: true });
     await postReview(draft.access, repo, 7, "a".repeat(40), () => "## review", []);
     expect(await postComment(draft.access, repo, 7, "ack")).toBe(0);
     await replyInThread(draft.access, repo, 7, 1, "verified");
+    await updateComment(draft.access, repo, 5, "done");
+    await reactToComment(draft.access, repo, 5);
     expect(draft.sent).toHaveLength(1);
     expect(draft.sent[0]!.params).not.toHaveProperty("event");
   });

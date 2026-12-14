@@ -8,6 +8,8 @@ import { repository } from "./config.js";
 // loopback address only, and refuses any Host but its own, so a web page cannot reach it through DNS rebinding.
 
 export interface LocalMcp {
+  /** The configured repositories: the only ones a review may be asked for. */
+  repositories(): string[];
   /** Queues a review of the pull request's current head; resolves once it is accepted. */
   review(repo: string, pr: number, full: boolean): Promise<{ headSha: string }>;
   /** The reviews this server knows of, newest first. */
@@ -23,6 +25,10 @@ function server(local: LocalMcp): McpServer {
     description: "Queue a Leveret review of a pull request's current head. It publishes on GitHub as the local account does (a comment review, or a pending draft). Poll review_status for the outcome.",
     inputSchema: { repo, pr: z.number().int().positive(), full: z.boolean().optional().describe("review the whole change, not only what changed since the last review") },
   }, async ({ repo, pr, full }) => {
+    // only what the person chose to review: a local process cannot point the account at any repository
+    if (!local.repositories().some((name) => name.toLowerCase() === repo.toLowerCase())) {
+      return { ...text(`${repo} is not one of the configured repositories`), isError: true };
+    }
     const queued = await local.review(repo, pr, full ?? false);
     return text(`queued: ${repo}#${pr} at ${queued.headSha}`);
   });
@@ -37,6 +43,9 @@ function server(local: LocalMcp): McpServer {
   return mcp;
 }
 
+/** The Host headers this machine's own clients send. */
+export const localHosts = (port: number): string[] => [`127.0.0.1:${port}`, `localhost:${port}`];
+
 /** Answers one request on `/mcp`, statelessly: each request gets its own server and transport. */
 export async function handleLocalMcp(local: LocalMcp, port: number, req: IncomingMessage, res: ServerResponse): Promise<void> {
   // a browser sends Origin on every cross-site POST; an agent's MCP client sends none
@@ -47,7 +56,7 @@ export async function handleLocalMcp(local: LocalMcp, port: number, req: Incomin
   const transport = new StreamableHTTPServerTransport({
     sessionIdGenerator: undefined,
     enableDnsRebindingProtection: true,
-    allowedHosts: [`127.0.0.1:${port}`, `localhost:${port}`],
+    allowedHosts: localHosts(port),
   });
   const mcp = server(local);
   res.on("close", () => {

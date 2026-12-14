@@ -44,7 +44,7 @@ import { materializeTrustedReviewState, versionedMemory, type TrustedMemoryOverl
 import { FULL_REVIEW_ACTION, isManualReview, REVIEW_COMMAND_ACTION, preBodyReject, readCappedBody, reviewSkip, routeEvent, verifySignature, type Job } from "./webhook.js";
 import { relayChallengeAllowed, relayConfigFromEnv, verifyRelayDelivery } from "./relay.js";
 import { localAccess, requestedReview, startPolling } from "./local.js";
-import { handleLocalMcp } from "./local-mcp.js";
+import { handleLocalMcp, localHosts } from "./local-mcp.js";
 import { missingHostCommands, mustRun, run, runStreaming, safeChildEnvironment } from "../exec.js";
 import { writeWorkItem } from "../work-item.js";
 import { DEFAULT_HARNESS, harnessTelemetry } from "../runner/harness-env.js";
@@ -230,8 +230,8 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
         return;
       }
       // the friendly heads-up, EDITED to the outcome when the job ends — a PR should
-      // never show a silent bot or an eternal "working on it"
-      if (access) {
+      // never show a silent bot or an eternal "working on it"; a draft posts nothing but its pending review
+      if (access && !access.draft) {
         try {
           ackId = await postComment(access, job.repo, job.pr, ackMessage(job.headSha, `${route.harness}/${route.model}`));
           await audit?.record("app", "publication_completed", { action: "ack-comment", comment_id: ackId });
@@ -284,7 +284,7 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
         outcome = "skipped";
         active?.skipBecause("no change since the last reviewed head");
         log.info("review skipped: no change since the last reviewed head", { from: scope.from });
-        if (access) {
+        if (access && !access.draft) {
           const notice = { name: ackId ? "acknowledgement comment" : "unchanged comment", note: "no change since the last review" };
           try {
             if (ackId) await updateComment(access, job.repo, ackId, unchangedMessage(scope));
@@ -853,7 +853,7 @@ type Skip = NonNullable<ReturnType<typeof reviewSkip>>;
 
 /** The note a skipped review leaves on the pull request, when its settings ask for one. */
 async function announceSkip(job: Extract<Job, { kind: "review" }>, access: GitHubAccess | undefined, skip: Skip, audit?: AuditWriter): Promise<void> {
-  if (!access || skip.notice === "none") return;
+  if (!access || access.draft || skip.notice === "none") return;
   try {
     const mention = `@${bare(await access.botLogin())}`;
     const notice = skip.notice === "auto-off" ? autoOffMessage(mention) : skipMessage(skip.reason, mention);
@@ -1204,9 +1204,8 @@ export async function main(): Promise<void> {
     if (localGitHub) {
       if (url.pathname === "/mcp") {
         handleLocalMcp({
+          repositories: () => live().repositories.map((entry) => entry.repo),
           review: async (repo, pr, full) => {
-            // only what the person chose to review: a local process cannot point the account at any repository
-            if (!live().repositories.some((entry) => entry.repo.toLowerCase() === repo.toLowerCase())) throw new Error(`${repo} is not one of the configured repositories`);
             const job = await requestedReview(localGitHub, repo, pr, full);
             await queue.accept(job);
             return { headSha: job.headSha };
@@ -1216,6 +1215,11 @@ export async function main(): Promise<void> {
           process.stderr.write(`${formatLine("warn", "local MCP request failed", { component: "app" }, { err: error })}\n`);
           if (!res.headersSent) res.writeHead(500).end();
         });
+        return;
+      }
+      // what a DNS-rebinding page could read: this machine's names only, and only the status page
+      if (!localHosts(port).includes(req.headers.host ?? "") || url.pathname !== "/") {
+        res.writeHead(404).end();
         return;
       }
       const watched = live().repositories.length;

@@ -116,7 +116,7 @@ reach it, so run local mode on a computer only you use.
   the token or `publish` need a restart.
 - Each poll makes three requests per repository, more for repositories with over 100
   open pull requests or new comments. A personal token allows 5,000 requests an hour,
-  so a one-minute poll fits about 25 repositories. `poll` is at most `24h`.
+  so a one-minute poll fits about 25 repositories. `poll` takes values from `10s` to `24h`.
 - Repositories are listed one by one; there is no `owner/*`.
 - A comment made in the same second as the newest comment of the previous read, but
   after that read, is missed.

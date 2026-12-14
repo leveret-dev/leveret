@@ -57,8 +57,8 @@ const localSchema = z.object({
   token: z.union([z.object({ env: z.string().min(1) }).strict(), z.object({ file: absolute }).strict()]).optional(),
   /** `comment` publishes the review as the App does; `draft` leaves it pending for the account to edit and submit. */
   publish: z.enum(["comment", "draft"]).optional(),
-  /** How often each repository is read: at most a day, as a timer longer than about 24 days fires at once. */
-  poll: duration.refine((value) => (parseDuration(value) ?? 0) <= 24 * 3_600_000, "at most 24h").optional(),
+  /** How often each repository is read: 10s to a day (a timer longer than about 24 days fires at once). */
+  poll: duration.refine((value) => { const ms = parseDuration(value) ?? 0; return ms >= 10_000 && ms <= 24 * 3_600_000; }, "from 10s to 24h").optional(),
   /** Who may ask for a review with `@<login> review`; the token's own account when unset. */
   commandsFrom: z.array(login).optional(),
   repositories: z.array(z.object({

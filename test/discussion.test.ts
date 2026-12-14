@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { boundDecisions, DECISIONS_MAX_BYTES, namedNumbers, readDiscussion } from "../src/app/discussion.js";
 import { decisionsText, discussionSchema } from "../src/runner/discussion.js";
+import { OWN_MARKER } from "../src/app/incremental.js";
 
 type Said = [login: string, at: string, body: string, more?: { kind?: "Bot"; edited?: string }];
 interface Thread { finding?: string; opener?: string; replies: Said[]; more?: number }
@@ -54,6 +55,22 @@ describe("the numbers a description names", () => {
 });
 
 describe("the decisions around a pull request", () => {
+  it("in local mode, tells Leveret's marked posts from the account's own words", async () => {
+    const own = (body: string) => `${OWN_MARKER}\n${body}`;
+    const { access } = github({
+      7: {
+        comments: [["me", at(2), own("Review complete")], ["me", at(3), "Rejected: one box only"]],
+        threads: [{ opener: "me", finding: own("race on the counter"), replies: [["me", at(4), own("🐇 **Still open**")], ["me", at(5), "intended"]] }],
+      },
+    }, { me: "write" });
+    const found = await read(access, "");
+    expect(found.sources).toEqual([{
+      number: 7, kind: "pull request", this_pull_request: true, left_out: 0,
+      comments: [{ author: "me", at: at(3), body: "Rejected: one box only" }],
+      threads: [{ threadId: "T7-1", path: "a.ts", line: 3, about: "race on the counter", replies: [{ author: "me", at: at(5), body: "intended" }] }],
+    }]);
+  });
+
   it("takes only what people with write access wrote, on this pull request and on those its description names", async () => {
     const { access, calls } = github({
       7: {
