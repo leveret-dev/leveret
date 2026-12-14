@@ -1,6 +1,4 @@
 import { execFile, spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
-import { createHash } from "node:crypto";
-import { createReadStream } from "node:fs";
 import { currentAuditTrace, redactAuditText } from "./audit.js";
 
 export interface ExecResult {
@@ -14,14 +12,6 @@ export interface ExecResult {
   stdoutTruncated?: boolean;
   stderrTruncated?: boolean;
   spawnError?: string;
-}
-
-export interface ExecutableIdentity {
-  command: string;
-  available: boolean;
-  path?: string;
-  version?: string;
-  sha256?: string;
 }
 
 // No shell: file names from a diff must never hit string interpolation.
@@ -205,27 +195,6 @@ export function runStreaming(cmd: string, args: string[], cwd: string, opts?: St
       else resolveResult(result);
     });
   });
-}
-
-export function which(cmd: string): Promise<boolean> {
-  return run("/usr/bin/which", [cmd], "/").then((r) => r.code === 0);
-}
-
-export async function executableIdentity(command: string, cwd = "/"): Promise<ExecutableIdentity> {
-  const located = await run("/usr/bin/which", [command], "/");
-  if (located.code !== 0) return { command, available: false };
-  const path = located.stdout.trim();
-  const versionResult = await run(command, ["--version"], cwd);
-  let sha256: string | undefined;
-  try {
-    const hash = createHash("sha256");
-    for await (const chunk of createReadStream(path)) hash.update(chunk as Buffer);
-    sha256 = hash.digest("hex");
-  } catch {
-    // Version/path still identify wrappers whose target cannot be read.
-  }
-  const version = (versionResult.stdout || versionResult.stderr).trim().split("\n")[0];
-  return { command, available: true, path, ...(version ? { version } : {}), ...(sha256 ? { sha256 } : {}) };
 }
 
 /** Commands Leveret runs on its own host; the review agents' search tools need `rg`. */

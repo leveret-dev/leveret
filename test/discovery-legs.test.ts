@@ -37,15 +37,13 @@ const manifest: ChangeManifest = {
 
 const kinds = { "src/core.ts": "source", "test/core.test.ts": "test", ".github/workflows/ci.yml": "workflow", "docs/contract.md": "publisher", "unknown.txt": "unknown" } as const;
 const evidencePack = {
-  schema: "leveret.evidence-pack/v1", version: 1, base: manifest.base, head: manifest.head, range: manifest.range,
-  provenance: { changeManifestSha256: "a", projectFactsSha256: "b", profileConfigSha256: "c", profileSourceSha256: null, engineRegistrySha256: "d", scanResultSha256: "e" },
+  schema: "leveret.evidence-pack/v2", version: 2, base: manifest.base, head: manifest.head, range: manifest.range,
+  provenance: { changeManifestSha256: "a", projectFactsSha256: "b", profileConfigSha256: "c", profileSourceSha256: null },
   files: manifest.files.map((file, index) => ({ path: file.path, status: file.status, disposition: "selected", reason: "fixture", language: file.language ?? "Text", kind: kinds[file.path as keyof typeof kinds], evidenceId: `F${index + 1}`, facts: { sourceRoot: file.path.startsWith("src/") ? "src" : null, testRoot: file.path.startsWith("test/") ? "test" : null, buildSystems: ["Node package"], frameworks: [], workflowEvidenceId: file.path.includes("workflows") ? "W1" : null } })),
   project: { trackedFiles: 5, languages: [{ language: "TypeScript", files: 2 }, { language: "YAML", files: 1 }], buildSystems: [{ name: "Node package", evidence: ["package.json"] }], frameworks: [], sourceRoots: ["src"], testRoots: ["test"], manifests: [], manifestErrors: [], truncated: { manifests: false, roots: false }, omitted: { languages: 0, buildSystems: 0, frameworks: 0, sourceRoots: 0, testRoots: 0, manifests: 0, manifestErrors: 0 } },
   workflows: { files: [{ path: ".github/workflows/ci.yml", name: "CI", status: "completed", jobs: [{ id: "test", name: "test", runsOn: "ubuntu-latest", shell: "bash", shellSource: "runner-default", steps: [{ index: 1, id: null, name: "locale", kind: "run", shell: "bash", shellSource: "runner-default", commandNames: ["locale", "udevadm"], uses: null, text: "locale -a\nudevadm trigger", truncated: false, evidenceId: "WS1" }], omittedStepIds: [], omittedStepCount: 0, evidenceId: "WJ1" }], omittedJobIds: [], omittedJobCount: 0, errors: [], evidenceId: "W1" }], omittedFileIds: [], omittedFileCount: 0, errors: [] },
-  analyzers: [{ id: "secret-analyzer", applicability: "applicable", lifecycle: "completed", reason: "SECRET_ANALYZER_TARGET", definitionSha256: "x", configSha256: "x", profileSourceSha256: null, ruleSources: [], executable: null, selectedFiles: [], omittedSelectedFileIds: [], omittedSelectedFileCount: 0, counts: { found: 1, surviving: 1, reminders: 0, suppressed: 0 }, durationMs: 1, cache: "unknown", evidenceIds: [], semanticCoverage: false, staticResult: "completed", detail: null }],
-  leads: { items: [{ id: "L1", evidenceId: "scan-1", engine: "fixture", rule: "fixture", severity: "warning", file: "src/core.ts", range: { start: 1, end: 1 }, message: "SECRET_SCAN_TARGET", provenance: "introduced", source: "finding" }], totalAfterSuppression: 1, deduplicated: 0, omittedIds: [], omittedIdCount: 0, omittedIdsTruncated: 0 },
-  suppression: { entries: [], preExisting: 0 }, completeness: { manifestTruncated: false, errors: [], staticCleanIsSemanticCoverage: false },
-  limits: { maxPackBytes: 1, contextBytes: 1, maxLeads: 1, maxWorkflowFiles: 1, maxWorkflowJobs: 1, maxWorkflowSteps: 1, maxStepTextBytes: 1, maxSelectedFilesPerAnalyzer: 1 },
+  completeness: { manifestTruncated: false, errors: [] },
+  limits: { maxPackBytes: 1, contextBytes: 1, maxWorkflowFiles: 1, maxWorkflowJobs: 1, maxWorkflowSteps: 1, maxStepTextBytes: 1 },
 } as unknown as EvidencePack;
 const guidance = {
   schema: "leveret.guidance-result/v1", version: 1, base: manifest.base, head: manifest.head,
@@ -64,7 +62,7 @@ const disclosureFor = (
   checklists: plan.checklistIds.map((id) => ({ id, state: "examined" as const })),
   stopping: { rule: plan.definition.stoppingRule, reason: "complete" },
 });
-const tools = ["leveret_diff", "leveret_read", "leveret_grep", "leveret_find", "leveret_ast_search", "leveret_probe", "leveret_scan", "leveret_context", "leveret_memory", "leveret_java_references", "lsp_find_declaration", "lsp_find_referencing_symbols"].map((name) => ({ name, description: name, inputSchema: {}, execute: vi.fn() })) as unknown as LeveretTool[];
+const tools = ["leveret_diff", "leveret_read", "leveret_grep", "leveret_find", "leveret_context", "leveret_memory", "lsp_find_declaration", "lsp_find_referencing_symbols"].map((name) => ({ name, description: name, inputSchema: {}, execute: vi.fn() })) as unknown as LeveretTool[];
 
 describe("specialized discovery", () => {
   it("keeps discovery and scheduling host-owned and separate", () => {
@@ -89,17 +87,14 @@ describe("specialized discovery", () => {
     expect(assignments.find((item) => item.file === ".github/workflows/ci.yml")?.assignedLegs).toEqual(["correctness", "test-honesty", "contract-operability"]);
     expect(assignments.find((item) => item.file === "unknown.txt")?.assignedLegs).toEqual(["contract-operability"]);
     const plans = buildDiscoveryLegPlans(manifest, evidencePack, guidance, { mode: "diff-only", availability: "unavailable" });
-    expect(JSON.stringify(plans)).not.toMatch(/SECRET_(SCAN|RULE|MUTATION|RESIDUAL|ANALYZER)_TARGET/);
+    expect(JSON.stringify(plans)).not.toMatch(/SECRET_(RULE|MUTATION|RESIDUAL)_TARGET/);
     expect(new Set(plans.map((plan) => plan.inputSha256)).size).toBe(3);
-    expect(new Set(plans.map((plan) => JSON.stringify(phaseToolIdentity(selectPhaseTools(tools, plan.definition.requiredTools, plan.definition.optionalTools)).names))).size).toBe(3);
     expect(JSON.stringify(plans.map((plan) => plan.input))).not.toMatch(/pfblockerng-(2444|2521)-r/);
     expect(new Set(plans.flatMap((plan) => plan.checklistIds))).toEqual(new Set(MECHANISM_CHECKLISTS.map((checklist) => checklist.id)));
     for (const plan of plans) {
       const selected = selectPhaseTools(tools, plan.definition.requiredTools, plan.definition.optionalTools);
       expect(phaseToolIdentity(selected).names).toEqual([...plan.definition.requiredTools, ...plan.definition.optionalTools]);
-      for (const forbidden of ["leveret_scan", "leveret_context"]) {
-        expect(selected.map((tool) => tool.name)).not.toContain(forbidden);
-      }
+      expect(selected.map((tool) => tool.name)).not.toContain("leveret_context");
     }
   });
 

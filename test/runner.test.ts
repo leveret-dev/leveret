@@ -54,13 +54,9 @@ const TEST_CHANGE_EVIDENCE: ChangeEvidence = {
   async auditPatch() { throw new Error("audit patch is not exercised by this fixture"); },
 };
 
-const toolOptions = (repo: string, sandboxed = false) => ({
+const toolOptions = (repo: string) => ({
   repo,
-  base: "HEAD",
-  profilePath: `${repo}/.trusted-profile.yml`,
-  rulesRoot: repo,
   memoryRepo: repo,
-  sandboxed,
   evidence: TEST_CHANGE_EVIDENCE,
 });
 function toolPayload(result: { content: readonly { type: string; text?: string }[] }): Record<string, unknown> {
@@ -192,7 +188,7 @@ describe("runner configuration and tools", () => {
     expect(names).not.toContain("leveret_remember");
     expect(names).not.toContain("leveret_learn");
     expect(names).not.toContain("leveret_skill");
-    expect(names).toEqual(expect.arrayContaining(["leveret_scan", "leveret_diff", "leveret_ast_search", "leveret_read"]));
+    expect(names).toEqual(expect.arrayContaining(["leveret_diff", "leveret_read", "leveret_context", "leveret_memory"]));
     const diff = tools.tools.find((tool) => tool.name === "leveret_diff")!;
     expect(Value.Check(diff.inputSchema, { kind: "manifest" })).toBe(true);
     expect(Value.Check(diff.inputSchema, { kind: "patch", paths: ["src/core.ts"] })).toBe(true);
@@ -203,16 +199,6 @@ describe("runner configuration and tools", () => {
     await tools.close();
   });
 
-  it("reports Java references unavailable when no trusted configuration was supplied", async () => {
-    const bundle = await buildEvidenceTools(toolOptions("/tmp/repo"));
-    try {
-      expect(bundle.capabilities.java_references).toMatchObject({
-        availability: "unavailable",
-        reason: "trusted Java configuration not supplied",
-      });
-      expect(bundle.tools.find((tool) => tool.name === "leveret_java_references")).toBeUndefined();
-    } finally { await bundle.close(); }
-  });
   it("jails direct reads and symlinks to the reviewed checkout", async () => {
     const { mkdtempSync, rmSync, symlinkSync, writeFileSync } = await import("node:fs");
     const { tmpdir } = await import("node:os");
@@ -222,12 +208,9 @@ describe("runner configuration and tools", () => {
     symlinkSync("/etc/hosts", join(repo, "escape.txt"));
     const bundle = await buildEvidenceTools(toolOptions(repo));
     const read = bundle.tools.find((tool) => tool.name === "leveret_read")!;
-    const scan = bundle.tools.find((tool) => tool.name === "leveret_scan")!;
     try {
       await expect(read.execute("r1", { path: "/etc/hosts" })).rejects.toThrow(/relative/);
       await expect(read.execute("r2", { path: "escape.txt" })).rejects.toThrow(/escapes/);
-      await expect(scan.execute("s1", { files: ["/etc/hosts"] })).rejects.toThrow(/relative/);
-      await expect(scan.execute("s2", { engines: ["checkout-engine"] })).rejects.toThrow(/built-in/);
       const result = await read.execute("r3", { path: "inside.txt" });
       expect(result.content[1]).toMatchObject({ type: "text", text: "1: safe\n2: " });
     } finally {
@@ -285,31 +268,9 @@ describe("runner configuration and tools", () => {
     }
   });
 
-  it("only exposes probes when the caller proves sandboxing", async () => {
-    const tools = await buildEvidenceTools(toolOptions("/tmp/repo", true));
-    expect(tools.tools.map((tool) => tool.name)).toContain("leveret_probe");
-    await tools.close();
-  });
-  it("refuses probe paths outside the checkout before starting a container", async () => {
-    const repo = mkdtempSync(join(tmpdir(), "leveret-probe-jail-"));
-    const bundle = await buildEvidenceTools({ ...toolOptions(repo, true), runtime: "leveret-no-such-runtime" as never });
-    const probe = bundle.tools.find((tool) => tool.name === "leveret_probe")!;
-    try {
-      await expect(probe.execute("cwd", { command: "node", cwd: ".." })).rejects.toThrow(/cwd must stay inside/);
-      await expect(probe.execute("command", { command: "../run.sh" })).rejects.toThrow(/command path must stay inside/);
-      await expect(probe.execute("report", { command: "true", report: "../junit.xml" })).rejects.toThrow(/report must stay inside/);
-      // Within the checkout, the call reaches the runtime, which does not exist here.
-      await expect(probe.execute("inside", { command: "true" })).rejects.toThrow(/leveret-no-such-runtime/);
-    } finally {
-      await bundle.close();
-      rmSync(repo, { recursive: true, force: true });
-    }
-  });
-
-
   it("builds each phase's instructions from exactly its active tools and role", () => {
-    const prompt = buildPhaseInstructions(["leveret_scan", "lsp_find_declaration", "leveret_submit_phase"], "ROLE");
-    expect(prompt).toContain("- leveret_scan\n- leveret_submit_phase\n- lsp_find_declaration");
+    const prompt = buildPhaseInstructions(["leveret_read", "lsp_find_declaration", "leveret_submit_phase"], "ROLE");
+    expect(prompt).toContain("- leveret_read\n- leveret_submit_phase\n- lsp_find_declaration");
     expect(prompt).not.toContain("lsp_references");
     expect(prompt).not.toContain("leveret_skill");
     expect(prompt).toMatch(/read-only/i);
@@ -592,13 +553,13 @@ describe("runner result and metrics parsing", () => {
       { phase: "review", toolCallId: "1", toolName: "lsp_find_declaration", startedAt: 10, endedAt: 30, duration_ms: 20, isError: false, outcome: "success", nonzero_exit: false, input_bytes: 5, output_bytes: 8, output_tokens_estimate: 2, args_sha256: "a", server: "serena", cache: "unknown" },
       { phase: "review", toolCallId: "2", toolName: "lsp_find_declaration", startedAt: 40, endedAt: 55, duration_ms: 15, isError: true, outcome: "error", nonzero_exit: false, input_bytes: 5, output_bytes: 8, output_tokens_estimate: 2, args_sha256: "b", server: "serena", cache: "unknown" },
       { phase: "verify", toolCallId: "3", toolName: "lsp_references", startedAt: 60, endedAt: 70, duration_ms: 10, isError: false, outcome: "success", nonzero_exit: false, input_bytes: 5, output_bytes: 8, output_tokens_estimate: 2, args_sha256: "c", server: "serena", cache: "unknown" },
-      { phase: "verify", toolCallId: "4", toolName: "leveret_probe", startedAt: 80, endedAt: 90, duration_ms: 10, isError: false, outcome: "success", nonzero_exit: true, input_bytes: 5, output_bytes: 8, output_tokens_estimate: 2, args_sha256: "d", server: "probe", cache: "n/a" },
+      { phase: "verify", toolCallId: "4", toolName: "leveret_grep", startedAt: 80, endedAt: 90, duration_ms: 10, isError: false, outcome: "success", nonzero_exit: true, input_bytes: 5, output_bytes: 8, output_tokens_estimate: 2, args_sha256: "d", server: "leveret", cache: "n/a" },
     ]);
     expect(summary).toEqual({
       review: { lsp_find_declaration: { calls: 2, errors: 1, nonzero_exits: 0, duration_ms: 35 } },
       verify: {
         lsp_references: { calls: 1, errors: 0, nonzero_exits: 0, duration_ms: 10 },
-        leveret_probe: { calls: 1, errors: 0, nonzero_exits: 1, duration_ms: 10 },
+        leveret_grep: { calls: 1, errors: 0, nonzero_exits: 1, duration_ms: 10 },
       },
     });
   });

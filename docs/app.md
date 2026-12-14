@@ -41,10 +41,9 @@ Log in once with the harness's own command on the host (for example `codex login
 or set its API key in the server's environment. See [Logins](#logins) for what the
 runner reads; headless reviews never launch a login UI.
 
-Install the scan engines, Serena and its language servers into the `leveret-tools`
-volume. This is the only step that downloads (besides govulncheck's module fetches,
-which go only to the Go proxy); every review mounts the volume read-only, so no
-review downloads an engine or server again:
+Install Serena and its language servers into the `leveret-tools`
+volume. This is the only step that downloads; every review mounts the volume
+read-only, so no review downloads a server again:
 
 ```sh
 leveret-serena install            # every default server
@@ -59,10 +58,8 @@ host under your own rights; Leveret never ships them. The install uses Serena
 2.1.0, and the official installers of the toolchains some servers need: Go with
 gopls, rustup with rust-analyzer, a Temurin JDK 21, .NET 10, Deno and Lean (elan).
 Servers that Serena runs from PyPI get a venv of their own on the volume.
-Every scan engine is installed at the version `src/engines/catalog.ts` pins, with
-semgrep's registry rule packs and osv-scanner's vulnerability databases; run the
-install again to refresh those. The install fails when any engine does not run
-offline from the volume afterwards.
+Leveret runs no static-analysis engines or dependency scanners; an install
+removes the engines earlier versions put on the volume.
 
 The volume keeps only what the current versions use. Each install clears uv's
 download cache and reinstalls .NET and Lean's elan from empty, since their
@@ -254,7 +251,7 @@ flowchart TD
             direction TB
             WH["📥 Webhook receiver<br>signature check"]:::core
             CO["📦 Throwaway checkout<br>of the PR head"]:::core
-            SCAN["🔍 scan: engines + delta<br>+ profile + memory"]:::core
+            SCAN["🔍 evidence pack<br>+ guidance rules"]:::core
             WH --> CO --> SCAN
         end
         subgraph ag["agents — your model & credentials"]
@@ -287,21 +284,17 @@ The pieces, top to bottom:
   secret from setup) and acknowledges immediately. Only three event types are
   subscribed: pull requests, replies on review comments, and issue comments (for the
   [review command](#manual-reviews)).
-- **Checkout, scan.** The server clones the PR head into a temp directory and runs
-  the deterministic engines
-  with delta scanning against the base: only findings the change introduced
-  survive, with everything dropped accounted for.
+- **Checkout, evidence.** The server clones the PR head into a temp directory and
+  builds the evidence pack (file dispositions, project and workflow facts) and the
+  guidance rules' leads from it. No static-analysis engine runs.
 - **The runner.** `leveret-runner` drives an official agent harness (Claude Code,
   Codex, Grok Build or Antigravity) in a container of its own, and defaults to the
   production `single`
   discovery phase (five lenses and cross-file blast radius). The opt-in
   `specialized/v1` mode runs exactly three packaged discovery legs. The opt-in
   `lenses/v1` mode runs the review lenses of the lens research (one file each under
-  `agents/lenses/`: the fifteen lenses of the research, `architecture` and
-  `static-analysis`). `static-analysis` is the only lens whose session gets the
-  engines' output (`leveret_scan`): it takes their reports as its inventory and files
-  what holds up in the code; no other lens, nor selection, merge or probe,
-  sees it. A selection session (`select` pool) first chooses
+  `agents/lenses/`: the fifteen lenses of the research and `architecture`).
+  A selection session (`select` pool) first chooses
   the lenses: it errs toward running, so a lens it leaves out or skips without a reason
   runs, `claims-vs-code` and `project-rules` always run, `test-honesty` and `test-soundness`
   run when a test changed, `security` runs whenever a changed file is not surely docs, an
@@ -317,8 +310,7 @@ The pieces, top to bottom:
   dropped. Every attribute the change adds or removes, and every changed `.gitattributes` or
   `.github/linguist.yml`, is listed for the lenses as suspicious, and the selection record in
   the audit trace keeps each file's label, the attribute differences and each lens's
-  decision with its reason. Selection is told how many reports the host's own scan made, so it can skip
-  `static-analysis` when there is nothing to settle. Each chosen lens then
+  decision with its reason. Each chosen lens then
   runs in a session of its own. Without a `select` pool, selection runs on the default
   harness's small model (Claude Code: `haiku` at `medium`, Codex: `gpt-6-luna` at `high`); a harness with no known small model
   needs that pool. Each lens and the selection run in a container of
@@ -404,8 +396,8 @@ The pieces, top to bottom:
   comments), shows the previously raised ones, and collapses the
   rest into `<details>` blocks: out-of-diff findings, pre-existing defects, test gaps,
   documentation findings, nits (never posted inline),
-  pre-existing reminders, and the review details (per-file verdicts, static checks,
-  warnings, filtered items, and the run environment with the lens outcomes). Each
+  and the review details (per-file verdicts, filtered items, and the run environment
+  with the lens outcomes). Each
   finding appears in one place only. Later pushes still read comments in the earlier
   wording: a trailing `Lenses: a, b.` sentence and a `🐇 Verified at` reply.
 - **Later pushes.** A pull request Leveret has not reviewed yet gets its whole change
@@ -712,16 +704,15 @@ pipeline and its containers. The shapes are in `src/app/review-details.ts` (`Rev
 with samples in `test/fixtures/review-details*.json`. The dashboard checks the ID is a UUID and
 asks the instance that owns the review; the instance finds the containers from its own record.
 
-The pipeline is a list of stages, in order: prepare, static analysis, then the runner's stages
+The pipeline is a list of stages, in order: prepare, analysis, then the runner's stages
 for its discovery mode (lens selection, lenses, code identity, grouping by cause, truth check,
 reachability gate, verifier, suggested fixes; or review and verifier), then posting. Each stage has a state
 (pending, running, done, failed, or skipped), times, usage, counts in and out, and a short note.
 Its steps are the model sessions and host decisions within it: one per lens,
 each with the reason selection gave when it skipped that lens, each grouping, truth
-and gate session, and one per static-analysis engine. Each step has the same fields plus the
+and gate session. Each step has the same fields plus the
 containers that served it and, for a session, its route: harness, model, the effort asked for
-and the effort it ran at. The App adds the static-analysis engine steps; the runner writes the
-rest to its progress file. They hold names,
+and the effort it ran at. The runner writes them to its progress file. They hold names,
 states, times, counts, routes, notes and usage (below) only, never a prompt. Every note is cut
 to 300 characters. The host writes every note except a skipped lens's reason when a selection session
 decided it: that reason is model output. A note can name a file and line of the checkout, so
@@ -783,9 +774,9 @@ loaded, so a reloaded change to `prices` also updates the estimates of finished 
 
 A stage can also carry details: lists of what it did, item by item, each with a state
 (chosen, skipped, done, failed, posted, updated, withheld or kept), a note, a duration and
-counts. Preparing records the checkout, the base and the review's scope. The static analysis
-records each engine as a step (files scanned, findings found and kept, duration, why it did not
-run), and what the filters dropped and the caveat cards the host chose as details. Lens selection records each
+counts. Preparing records the checkout, the base and the review's scope. The analysis
+stage records the caveat cards the host chose. (Reviews from before the engines' removal
+also show each engine as a step there.) Lens selection records each
 lens, chosen or skipped, and whether the host's rules or the session decided it. Code identity
 and grouping record the findings they joined. The truth check and the gate record each
 finding's verdict: a cause without a demonstrated consequence is kept for the summary, and only
@@ -793,11 +784,11 @@ an unreachable one is withheld. The verifier records its verdicts by grade, the 
 record those kept and why others were declined, and posting records each comment it posted or
 updated.
 
-Each container has its role (harness, egress proxy, engine, code intelligence, or project
-command), harness, image, state, exit code, health, start and finish times, the steps
+Each container has its role (harness, egress proxy, code intelligence, or, in older
+reviews, engine or project command), harness, image, state, exit code, health, start and finish times, the steps
 and stages it served, and, for a harness, the route its sessions ran on. After a failover, each
 container keeps its own route. A container a session's phase starts (its harness, its egress proxy, its
-code intelligence, a project command) serves that step; an engine container serves the static analysis. The App reads
+code intelligence) serves that step. The App reads
 only those fields, with one `docker inspect` call. It never reads a container's environment,
 mounts, or the harness's login. A container the runtime no longer knows is `removed`, and keeps
 the times its review first and last saw it running; when the runtime does not answer, its state
@@ -810,7 +801,7 @@ Each container also carries the end of its output: the last 300 lines, at most 2
   and, for Claude Code and Codex, subagent starts and ends with a count. Reasoning is what the
   provider gives out: a summary from Claude, short headings from Codex.
 - Any other line, such as a harness's stderr, stays plain text. So does the log of a container
-  that runs its own command, such as an engine or an egress proxy.
+  that runs its own command, such as an egress proxy.
 
 Each harness process's output is copied, in whole lines, to
 `operator-output/<container>.<harness>.log` in the review's private runner directory (mode
@@ -831,7 +822,7 @@ to, so a ref survives a rotation and the history's whole copy. A ref whose line 
 whose offset now holds another line, answers 404, as does an ACP message whose line both
 files start alike at that offset while its chunks go on differently. An ACP message whose chunks
 span a rotation reads on into the newer file, within 4 MiB of output read from its line on.
-Entries from the container runtime's own logs (an engine's, an egress proxy's) carry no ref:
+Entries from the container runtime's own logs (such as an egress proxy's) carry no ref:
 those lines have no file to read again.
 
 The runner also records each session's inputs and output beside the harness output:
@@ -869,8 +860,8 @@ the operator token reads it, and nothing of it goes to stdout or the App's logs.
 The learnings editor shows `.leveret/memory.jsonl` from the last trusted base the
 server observed for that repository. Saving valid JSONL creates a host-owned
 override in `$LEVERET_DATA/operator-learnings`, used by future reviews of that
-repository in place of its versioned file. A review takes one snapshot for both the
-engine and the runner. A stale editor must reload before saving again. Versioned
+repository in place of its versioned file. A review takes one snapshot for the
+whole run. A stale editor must reload before saving again. Versioned
 learnings larger than 128 KiB must be edited in the repository.
 
 #### Prometheus
@@ -927,10 +918,8 @@ Its working directory holds Leveret's standing instructions and the checkout und
 settings are material to review, never instructions. Without a container runtime the
 runner refuses to start. The container reaches the internet but not local networks.
 
-`leveret_probe` runs one command from the reviewed checkout, such as its tests, in a
-fresh container of its own: no network, no credentials and no MCP socket, a throwaway
-writable copy of the checkout, and the tools volume's toolchains. The harness container
-never runs the checkout's code.
+No Leveret tool runs the reviewed checkout's code, and the harness container never
+runs it either.
 [DESIGN.md](../DESIGN.md#runner-standardization-owner-decision-updated-2026-12-03)
 has the full isolation model.
 
@@ -1077,11 +1066,10 @@ work-item data cannot select any of these variables. Specialized discovery,
 concurrency, and routing remain experiments until the frozen parity decision
 passes.
 
-`LEVERET_EVIDENCE_PACK` names a mode-0600 `leveret.evidence-pack/v1` JSON file
+`LEVERET_EVIDENCE_PACK` names a mode-0600 `leveret.evidence-pack/v2` JSON file
 outside the reviewed checkout. It is the single bounded handoff for changed-file
-dispositions, project/workflow facts, analyzer applicability and lifecycle, and
-profile/memory-suppressed leads. Custom runners must validate its base/head and
-hash before use; static analyzer cleanliness is explicitly not semantic coverage.
+dispositions and project/workflow facts. Custom runners must validate its base/head
+and hash before use.
 
 `LEVERET_GUIDANCE` names a mode-0600 `leveret.guidance-result/v1` JSON file
 outside the checkout. It contains only host-packaged, source-pinned caveat cards,
@@ -1098,9 +1086,7 @@ recorded as `diff-only`; custom runners should report the same omission rather
 than fetching mutable PR text.
 
 For autonomous reviews, `.leveret.yml` and `.leveret/memory.jsonl` are read from
-the trusted base commit, not the pull-request head. Custom profile engines are not
-executed by the App runner path; use built-in engines or an explicitly sandboxed custom
-harness.
+the trusted base commit, not the pull-request head.
 
 The runner's reviewer can read those trusted rulings but cannot write new ones. Its
 verdicts are retained in the run artifact, while versioned repo memory and human
@@ -1126,8 +1112,7 @@ reaches the harness through Leveret's per-phase MCP server, next to the other
 Leveret tools.
 Checkout-provided resources remain untrusted.
 
-Without any runner configured, reviews are deterministic-only: engine findings
-post directly and the walkthrough says the agent lenses did not run.
+Without any runner configured, a review fails: there is nothing to review with.
 
 ### Restarts and deploys
 
@@ -1329,7 +1314,7 @@ Each phase attempt's session JSONL holds the harness's event stream: assistant
 messages, the harness's own tool calls, Leveret tool calls and results, usage and the
 terminal status. Leveret also records the exact turn prompt with its hashes, per-tool
 metrics, token usage per attempt (input, cached input, cache write, output,
-reasoning), App/scanner/publication events, and subprocess metadata and full output.
+reasoning), App/publication events, and subprocess metadata and full output.
 Large payloads are stored once as SHA-256 blobs.
 
 Credential fields, authorization headers, private keys, known token formats, and

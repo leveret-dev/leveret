@@ -1,11 +1,10 @@
 import { LENSES_SENTENCE, lensMarker, renderResolutions } from "./incremental.js";
-import type { Finding, ScanResult } from "../findings.js";
 import type { PostWalkLeadAccounting } from "../runner/post-walk-leads.js";
 import type { GateRow } from "../runner/lenses.js";
 import { suggestionBlock, type Suggestion } from "../runner/suggest.js";
 import { majorChange, type ReviewScope } from "../review-scope.js";
 
-// Rendering the verify output + scan result into the published review: tier-grouped
+// Rendering the verify output into the published review: tier-grouped
 // inline comments and the what-was-checked walkthrough. Pure functions — the App's
 // GitHub calls stay thin and untestworthy.
 
@@ -50,7 +49,6 @@ export interface VerifyOutput {
   run_configuration?: {
     capabilities?: {
       lsp?: boolean;
-      probe?: boolean;
       lsp_error?: string;
       serena_version?: string;
       host_commands_missing?: string[];
@@ -143,7 +141,7 @@ function notCheckedLine({ lenses, findings, leads, threads, by }: NonNullable<Ve
   const parts = [
     ...(lenses.length ? [`${lenses.length} ${lenses.length === 1 ? "lens" : "lenses"} (${lenses.map((lens) => `\`${lens}\``).join(", ")})`] : []),
     ...(findings ? [plural(findings, "finding")] : []),
-    ...(leads ? [plural(leads, "static-analysis report")] : []),
+    ...(leads ? [plural(leads, "deterministic lead")] : []),
     ...(threads ? [plural(threads, "previous finding")] : []),
   ];
   return `⚠️ **Not checked:** ${parts.join(", ")}. Blocked by ${by}.`;
@@ -152,7 +150,6 @@ function notCheckedLine({ lenses, findings, leads, threads, by }: NonNullable<Ve
 /** The review's summary comment: actionable findings in sight, everything else in collapsed blocks. */
 export function renderWalkthrough(
   v: VerifyOutput,
-  scan: ScanResult,
   scope?: ReviewScope,
   inlinePosted = true,
 ): string {
@@ -202,40 +199,22 @@ export function renderWalkthrough(
   }
   for (const [heading, items] of sectioned) s.push(...details(`${heading} (${items.length})`, items.flatMap(summaryItem)));
   if (nits.length > 0) s.push(...details(`Nits (${nits.length})`, nits.flatMap(summaryItem)));
-  if (scan.reminders.length > 0) {
-    s.push(...details(`Pre-existing reminders (${scan.reminders.length})`, [
-      ...scan.reminders.map((f: Finding) => `- \`${f.file}:${f.line}\` (\`${f.engine}/${f.rule}\`) — ${f.message}`),
-    ]));
-  }
 
   const filtered: string[] = [];
-  let filteredCount = scan.preExisting;
-  for (const sup of scan.suppressed) {
-    filteredCount += sup.count;
-    filtered.push(`- \`${sup.rule}\`: ${sup.count} suppressed (${sup.reason})`);
-  }
-  if (scan.preExisting > 0) filtered.push(`- ${plural(scan.preExisting, "pre-existing finding")} outside this PR's delta`);
   for (const verdict of v.verdicts) {
     // an unchecked finding has its own section
     if (verdict.grade === "actionable" || verdict.grade === "unchecked") continue;
-    filteredCount += 1;
     filtered.push(`- \`${verdict.id}\`: ${GRADE_WORDS[verdict.grade] ?? words(verdict.grade)}${verdict.reason ? ` — ${verdict.reason}` : ""}`);
   }
 
   const body: string[] = [];
-  // a deterministic-only review has no per-file verdicts
   if (v.coverage.files.length > 0) {
     body.push("#### Files reviewed", "| File | Result |", "| --- | --- |");
     for (const f of v.coverage.files) body.push(`| \`${f.file}\` | ${VERDICT_WORDS[f.verdict] ?? words(f.verdict).replace(/^./, (c) => c.toUpperCase())}${f.note ? ` — ${f.note}` : ""} |`);
     body.push("");
   }
-  body.push("#### Static checks", "| Check | Status | Found | Kept |", "| --- | --- | --- | --- |");
-  for (const e of scan.engines) body.push(`| \`${e.engine}\` | ${e.status} | ${e.found ?? "—"} | ${e.kept ?? "—"} |`);
-  if (scan.baseErrors.length > 0) {
-    body.push("", "#### Warnings", ...scan.baseErrors.map((e) => `- \`${e.engine}\`: ${e.status}${e.detail ? ` — ${e.detail}` : ""}`));
-  }
-  if (filtered.length > 0) body.push("", "#### Filtered items", ...filtered);
-  body.push("", "#### Run environment");
+  if (filtered.length > 0) body.push("#### Filtered items", ...filtered, "");
+  body.push("#### Run environment");
   const capabilities = v.run_configuration?.capabilities;
   if (capabilities) {
     const lsp = capabilities.lsp
@@ -243,16 +222,13 @@ export function renderWalkthrough(
       : capabilities.lsp_error
         ? "unavailable — startup failed; details are in the private run artifact"
         : "unavailable — no language server staged for this checkout";
-    const probe = capabilities.probe
-      ? "available, in a separate container per call"
-      : "unavailable — no review sandbox declared";
-    body.push(`- **LSP:** ${lsp}`, `- **Sandboxed probes:** ${probe}`);
+    body.push(`- **LSP:** ${lsp}`);
     if (capabilities.host_commands_missing?.length) body.push(`- **Missing on the Leveret host:** ${capabilities.host_commands_missing.map((cmd) => `\`${cmd}\``).join(", ")}`);
   }
   body.push(`- **Lenses:** ${v.coverage.lenses.map((l) => `\`${l.lens}\` (${l.outcome})`).join(", ") || "none"}`);
   const checked = v.coverage.files.filter((f) => f.verdict !== "not-examined").length;
   s.push(...details(
-    `Review details — ${checked > 0 ? `${plural(checked, "file")} checked · ` : ""}${plural(scan.engines.length, "static check")} · ${plural(filteredCount, "item")} filtered`,
+    `Review details — ${checked > 0 ? `${plural(checked, "file")} checked · ` : ""}${plural(filtered.length, "item")} filtered`,
     body,
   ));
   return s.join("\n").trimEnd();

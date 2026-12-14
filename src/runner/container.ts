@@ -1,7 +1,7 @@
 import { execFile, spawn, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { accessSync, constants, existsSync, readFileSync } from "node:fs";
-import { chmod, chown, lchown, lstat, mkdir, readdir, realpath, stat, writeFile } from "node:fs/promises";
+import { chmod, chown, lchown, mkdir, readdir, realpath, stat, writeFile } from "node:fs/promises";
 import { networkInterfaces } from "node:os";
 import { delimiter, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -30,7 +30,7 @@ export const CONTAINER_HOSTNAME = "leveret";
  * review-start containers mount it whole; a harness container mounts its version's CLI paths from it read-only.
  */
 export const CLI_VOLUME = "leveret-harness-cli";
-/** The volume holding Serena, its language servers, their toolchains and the scan engines (`leveret-serena install`); harness containers mount it too. */
+/** The volume holding Serena, its language servers and their toolchains (`leveret-serena install`); harness containers mount it too. */
 export const TOOLS_VOLUME = "leveret-tools";
 
 /** Leveret's package (dist/, node_modules/ and package.json) is mounted here read-only, not baked into the image. */
@@ -92,20 +92,6 @@ export async function shareWithContainer(dir: string): Promise<void> {
   if (process.getuid?.() !== 0) return;
   await chown(dir, 0, CONTAINER_UID);
   await chmod(dir, 0o750);
-}
-
-/**
- * `shareWithContainer` for a whole tree Leveret wrote: group `CONTAINER_UID` gets read (and directory search) access
- * on every entry, whatever the umask was; others get nothing new.
- */
-export async function shareTreeWithContainer(dir: string): Promise<void> {
-  if (process.getuid?.() !== 0) return;
-  for (const path of [dir, ...(await readdir(dir, { recursive: true })).map((entry) => join(dir, entry))]) {
-    const { mode } = await lstat(path);
-    if ((mode & 0o170000) === 0o120000) continue; // a symlink's own mode is unused
-    await chown(path, 0, CONTAINER_UID);
-    await chmod(path, (mode & 0o7777) | ((mode & 0o170000) === 0o040000 ? 0o050 : 0o040));
-  }
 }
 
 /** Who the harness runs as inside the container, and who must own the run's files for it to use them. */

@@ -2,75 +2,19 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
-import { astSearch } from "./astsearch.js";
 import { context } from "./context.js";
 import { loadContract } from "./prompts.js";
 import { learn, memoryList, remember } from "./memory.js";
-import { scan } from "./scan.js";
 
 const server = new McpServer({ name: "leveret", version: "0.1.0" });
-
-server.registerTool(
-  "scan",
-  {
-    description:
-      "Run the applicable static-analysis engines (semgrep security rules, gitleaks secrets, " +
-      "shellcheck, ruff, actionlint, zizmor, osv-scanner, govulncheck, typos, jscpd, ast-grep rule packs, " +
-      "custom SARIF) over a " +
-      "change set and return normalized findings plus per-engine status " +
-      "(findings | clean | filtered | not-applicable | missing | error, with found/kept counts). " +
-      "Findings are review LEADS, not verdicts: validate each against current code. " +
-      "Give either base (git ref; scans base...HEAD changed files, secrets over base..HEAD " +
-      "commits) or an explicit files list (repo-relative). A .leveret.yml profile in the " +
-      "repo (or profilePath) scopes engines by path and suppresses priced rules; " +
-      "suppressions come back tallied with their reasons, never silently.",
-    inputSchema: {
-      repo: z.string().describe("absolute path to the git repo / worktree to scan"),
-      base: z.string().optional().describe("git base ref, e.g. origin/devel"),
-      files: z.array(z.string()).optional().describe("explicit repo-relative files"),
-      engines: z
-        .array(z.string())
-        .optional()
-        .describe("restrict to these engine ids (default: all applicable)"),
-      profilePath: z
-        .string()
-        .optional()
-        .describe("profile file overriding <repo>/.leveret.yml"),
-    },
-  },
-  // The local server scans the operator's own working tree, which may be a linked worktree gitleaks must read.
-  async (args) => ({
-    content: [{ type: "text", text: JSON.stringify(await scan({ ...args, followGitFile: true }), null, 1) }],
-  }),
-);
-
-server.registerTool(
-  "ast_search",
-  {
-    description:
-      "Structural code search via ast-grep: match a syntax-aware pattern (metavariables like " +
-      "$X, $$$ARGS) instead of text. Use for 'every call site shaped like this' questions " +
-      "a text grep gets wrong. Returns file/line/matched text.",
-    inputSchema: {
-      repo: z.string().describe("absolute path to the repo to search"),
-      pattern: z.string().describe("ast-grep pattern, e.g. foo($$$ARGS)"),
-      lang: z.string().describe("language id: php, python, bash, javascript, typescript, ..."),
-      paths: z.array(z.string()).optional().describe("restrict to these paths (default repo root)"),
-    },
-  },
-  async (args) => ({
-    content: [{ type: "text", text: JSON.stringify(await astSearch(args), null, 1) }],
-  }),
-);
 
 server.registerTool(
   "context",
   {
     description:
-      "Prioritization context for reviewing a change — NOT findings: per-function " +
-      "cyclomatic complexity (lizard, multi-language), 12-month git churn, and " +
-      "last-touched date per file. High complexity in a high-churn file deserves the " +
-      "deepest review; use this to decide where to dig before reading code.",
+      "Prioritization context for reviewing a change — NOT findings: 12-month git " +
+      "churn and last-touched date per file. A high-churn file deserves the deepest " +
+      "review; use this to decide where to dig before reading code.",
     inputSchema: {
       repo: z.string().describe("absolute path to the repo"),
       files: z.array(z.string()).describe("repo-relative files to profile"),
@@ -150,7 +94,7 @@ server.registerPrompt(
   "review",
   {
     description:
-      "Contract for the read-only review agent: gather scan leads, context, diff and " +
+      "Contract for the read-only review agent: gather context, diff and " +
       "cross-file blast radius, run every lens, emit falsifiable concerns as JSON.",
     argsSchema: { repo: z.string(), base: z.string() },
   },

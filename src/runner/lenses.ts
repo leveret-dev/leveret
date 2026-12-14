@@ -16,15 +16,6 @@ import { CHANGE_REPO, CONTAINER_HOME } from "./run-dir.js";
 export const LENS_DIR = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "agents", "lenses");
 const STAGE_FILES = { common: "COMMON.md", select: "SELECT.md", merge: "MERGE.md", probe: "PROBE.md", gate: "GATE.md", suggest: "SUGGEST.md", previous: "PREVIOUS.md" } as const;
 const LENS_NAME = /^[a-z][a-z0-9-]*$/;
-/**
- * The tools that return the engines' output, and the one lens whose session gets them: no other lens leans on what
- * the engines happened to flag (`docs/research/review-lenses/README.md`, "A static-analysis lens").
- */
-export const ENGINE_OUTPUT_TOOLS: readonly string[] = ["leveret_scan"];
-export const ENGINE_LENS = "static-analysis";
-/** How many distinct reports the host's own scan of the whole change made: the `ENGINE_LENS` lens runs only with one. */
-export const engineReports = (pack: { leads: { totalAfterSuppression: number; deduplicated: number } }): number =>
-  pack.leads.totalAfterSuppression - pack.leads.deduplicated;
 /** Selection, the merge and the probe are agents of their own, as is the verifier: no lens may take their names. */
 const RESERVED = new Set(["verifier", "select", "merge", "probe", "gate", "suggest", "previous"]);
 

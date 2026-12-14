@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { analysisView, describeContainers, ENTRY_REF, fullEntry, inspectContainers, linkContainers, pipeline, readTail, reviewUsage, shortArgs, stepSessions, TAIL_BYTES, TAIL_LINES, transcript, type ReviewDetails } from "../src/app/review-details.js";
+import { describeContainers, ENTRY_REF, fullEntry, inspectContainers, linkContainers, pipeline, readTail, reviewUsage, shortArgs, stepSessions, TAIL_BYTES, TAIL_LINES, transcript, type ReviewDetails } from "../src/app/review-details.js";
 import { trackContainer } from "../src/runner/container.js";
 import { localLauncher } from "../src/runner/harness.js";
 import { progressSchema } from "../src/app/activity.js";
@@ -771,33 +771,5 @@ describe("the data contract's fixtures", () => {
         if (entry.ref) expect(entry.ref).toMatch(ENTRY_REF);
       }
     }
-  });
-});
-
-describe("analysisView", () => {
-  it("makes a step of each engine and says what the filters dropped and which cards the host chose", () => {
-    const scan = {
-      findings: [], preExisting: 3, reminders: [{} as never], suppressed: [{ rule: "go/unchecked", count: 2, reason: "generated code" }],
-      baseErrors: [{ engine: "semgrep", status: "error" as const, detail: "exit 2" }],
-      engines: [
-        { engine: "semgrep", status: "findings" as const, found: 5, kept: 2, selectedFiles: ["a.ts", "b.ts"], durationMs: 81 },
-        { engine: "ruff", status: "not-applicable" as const, selectedFiles: [], durationMs: 1 },
-        { engine: "gitleaks", status: "error" as const, detail: "exit 1", selectedFiles: ["a.ts"] },
-      ],
-    };
-    const view = analysisView(scan, false, ["card-1"]);
-    expect(view.steps).toEqual([
-      { id: "engine-semgrep", stage: "analysis", label: "semgrep", state: "done", durationMs: 81, counts: { in: 5, out: 2 }, note: "findings · 2 files selected" },
-      { id: "engine-ruff", stage: "analysis", label: "ruff", state: "skipped", durationMs: 1, counts: {}, note: "not-applicable" },
-      { id: "engine-gitleaks", stage: "analysis", label: "gitleaks", state: "failed", counts: {}, note: "error · 1 file selected · exit 1" },
-    ]);
-    expect(view.details.map((detail) => detail.title)).toEqual(["Filters", "Caveat cards chosen"]);
-    expect(view.details[0]!.items).toEqual([
-      { name: "already at the base", counts: { out: 3 } },
-      { name: "suppressed: go/unchecked", counts: { out: 2 }, note: "generated code" },
-      { name: "reminders near the change", state: "kept", counts: { out: 1 } },
-      { name: "base pass: semgrep", state: "failed", note: "error · exit 2" },
-    ]);
-    expect(analysisView(scan, true, []).steps[0]!.note).toBe("cached · findings · 2 files selected");
   });
 });

@@ -38,7 +38,7 @@ flowchart TD
 
     subgraph mcp["🔌 leveret MCP server"]
         direction LR
-        TOOLS["🔍 scan · 🌳 ast_search · 📊 context"]:::core
+        TOOLS["📊 context"]:::core
         MEM["🧠 remember · memory · learn"]:::core
     end
 
@@ -50,7 +50,7 @@ flowchart TD
     end
 
     A -- "prompts + tool calls" --> mcp
-    TOOLS -- "read code, apply<br>profile + memory" --> repo
+    TOOLS -- "read git history" --> repo
     MEM -- "write verdicts<br>+ conventions" --> STORE
     STORE -. "rulings injected<br>into the contracts" .-> A
     classDef core fill:#7ed6a2,stroke:#3d9e6a,color:#111
@@ -61,9 +61,8 @@ flowchart TD
 - The **prompts** (`review`, `verify`) are the agent contracts, served with your
   repo's accumulated rulings — conventions and fingerprint reasons — substituted
   in, so the agent reviews with the repo's case law.
-- The **tools** are the deterministic layer: `scan` applies delta, profile, and
-  memory before any lead reaches the agent; `ast_search` and `context` ground
-  structural claims and prioritize attention; `remember` and `learn` write the
+- The **tools** are the deterministic layer: `context` prioritizes attention by
+  churn and recency; `remember` and `learn` write the
   verdicts and rulings back to the store, which is versioned in the repo.
 - Your client supplies the model and the sandbox: probes the agent executes run
   under your normal tool permissions. This path is deliberately not standardized —

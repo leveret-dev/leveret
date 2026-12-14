@@ -4,29 +4,22 @@ import { lstat, mkdir, readFile, realpath, rename, rm, writeFile } from "node:fs
 import { basename, dirname, extname, join, resolve } from "node:path";
 import { parse } from "yaml";
 import { validateChangeManifestCheckout, type ChangeFile, type ChangeManifest } from "./change-evidence.js";
-import { ENGINES, type Engine } from "./engines/registry.js";
-import { engineIdentity, engineVersions } from "./engines/sandbox.js";
-import type { ContainerRuntime } from "./runner/container.js";
-import { executableIdentity, run, safeChildEnvironment, type ExecutableIdentity } from "./exec.js";
-import type { EngineReport, Finding, ScanResult } from "./findings.js";
+import { run, safeChildEnvironment } from "./exec.js";
 import { pathIsInside } from "./path.js";
 import type { Profile } from "./profile.js";
 import type { ProjectFacts } from "./project-facts.js";
 
-export const EVIDENCE_PACK_SCHEMA = "leveret.evidence-pack/v1" as const;
+export const EVIDENCE_PACK_SCHEMA = "leveret.evidence-pack/v2" as const;
 export const MAX_EVIDENCE_PACK_BYTES = 256 * 1024;
-const MAX_LEADS = 200;
 const MAX_OMITTED_IDS = 100;
 const MAX_WORKFLOW_FILES = 20;
 const MAX_WORKFLOW_JOBS = 100;
 const MAX_WORKFLOW_STEPS = 300;
 const MAX_STEP_TEXT = 48;
 const MAX_TEXT = 1_000;
-const MAX_SELECTED_FILES = 200;
 
 export type FileDispositionName = "selected" | "ignored" | "generated" | "binary" | "lock" | "deleted" | "no-reviewable";
 export type FileKind = "source" | "test" | "workflow" | "manifest" | "publisher" | "documentation" | "asset" | "unknown";
-export type AnalyzerLifecycle = "not_applicable" | "started" | "completed" | "degraded" | "failed";
 
 export interface FileDisposition {
   path: string;
@@ -82,44 +75,9 @@ export interface WorkflowFact {
   evidenceId: string;
 }
 
-export interface AnalyzerFact {
-  id: string;
-  applicability: "applicable" | "not_applicable";
-  lifecycle: AnalyzerLifecycle;
-  reason: string;
-  definitionSha256: string;
-  configSha256: string;
-  profileSourceSha256: string | null;
-  ruleSources: Array<{ path: string; sha256: string | null; error: string | null }>;
-  executable: ExecutableIdentity | null;
-  selectedFiles: string[];
-  omittedSelectedFileIds: string[];
-  omittedSelectedFileCount: number;
-  counts: { found: number | null; surviving: number; reminders: number; suppressed: number };
-  durationMs: number | null;
-  cache: "unknown";
-  evidenceIds: string[];
-  semanticCoverage: false;
-  staticResult: EngineReport["status"] | "not-run";
-  detail: string | null;
-}
-
-export interface EvidenceLead {
-  id: string;
-  evidenceId: string;
-  engine: string;
-  rule: string;
-  severity: Finding["severity"];
-  file: string;
-  range: { start: number; end: number };
-  message: string;
-  provenance: "introduced" | "pre-existing" | "unknown";
-  source: "finding" | "reminder";
-}
-
 export interface EvidencePack {
   schema: typeof EVIDENCE_PACK_SCHEMA;
-  version: 1;
+  version: 2;
   base: string;
   head: string;
   range: string;
@@ -128,8 +86,6 @@ export interface EvidencePack {
     projectFactsSha256: string;
     profileConfigSha256: string;
     profileSourceSha256: string | null;
-    engineRegistrySha256: string;
-    scanResultSha256: string;
   };
   files: FileDisposition[];
   project: ProjectFacts & {
@@ -141,30 +97,17 @@ export interface EvidencePack {
     omittedFileCount: number;
     errors: string[];
   };
-  analyzers: AnalyzerFact[];
-  leads: {
-    items: EvidenceLead[];
-    totalAfterSuppression: number;
-    deduplicated: number;
-    omittedIds: string[];
-    omittedIdCount: number;
-    omittedIdsTruncated: number;
-  };
-  suppression: { entries: ScanResult["suppressed"]; preExisting: number };
   completeness: {
     manifestTruncated: boolean;
     errors: string[];
-    staticCleanIsSemanticCoverage: false;
   };
   limits: {
     maxPackBytes: number;
     contextBytes: number;
-    maxLeads: number;
     maxWorkflowFiles: number;
     maxWorkflowJobs: number;
     maxWorkflowSteps: number;
     maxStepTextBytes: number;
-    maxSelectedFilesPerAnalyzer: number;
   };
 }
 
@@ -180,12 +123,7 @@ export interface CreateEvidencePackOptions {
   manifest: ChangeManifest;
   profile: Profile;
   profilePath?: string;
-  rulesRoot?: string;
   project: ProjectFacts;
-  scan: ScanResult;
-  engines?: Engine[];
-  /** The runtime whose tools volume identifies the built-in engines. */
-  runtime?: ContainerRuntime;
 }
 
 export interface LoadEvidencePackExpected {
@@ -426,112 +364,10 @@ async function workflowFacts(repo: string, manifest: ChangeManifest): Promise<Ev
   return { files, omittedFileIds: omitted.slice(0, MAX_OMITTED_IDS), omittedFileCount: omitted.length, errors: errors.slice(0, 100).map((error) => clip(error)) };
 }
 
-function normalizeLeads(scan: ScanResult): EvidencePack["leads"] {
-  const candidates = [
-    ...scan.findings.map((finding) => ({ finding, source: "finding" as const })),
-    ...scan.reminders.map((finding) => ({ finding, source: "reminder" as const })),
-  ].map(({ finding, source }) => {
-    const range = { start: finding.line, end: finding.endLine ?? finding.line };
-    const mechanism = { engine: finding.engine, rule: finding.rule, file: finding.file, range };
-    return {
-      id: `L-${canonicalSha256(mechanism).slice(0, 16)}`,
-      evidenceId: evidenceId("scan", mechanism),
-      engine: finding.engine,
-      rule: finding.rule,
-      severity: finding.severity,
-      file: finding.file,
-      range,
-      message: clip(finding.message),
-      provenance: finding.provenance ?? "unknown",
-      source,
-    } satisfies EvidenceLead;
-  }).sort((left, right) => left.id.localeCompare(right.id) || left.message.localeCompare(right.message) || left.source.localeCompare(right.source));
-  const unique = new Map<string, EvidenceLead>();
-  for (const lead of candidates) if (!unique.has(lead.id)) unique.set(lead.id, lead);
-  const all = [...unique.values()].sort((left, right) => left.file.localeCompare(right.file) || left.range.start - right.range.start || left.engine.localeCompare(right.engine) || left.rule.localeCompare(right.rule));
-  const items = all.slice(0, MAX_LEADS);
-  const omitted = all.slice(MAX_LEADS).map((lead) => lead.id);
-  return {
-    items,
-    totalAfterSuppression: candidates.length,
-    deduplicated: candidates.length - all.length,
-    omittedIds: omitted.slice(0, MAX_OMITTED_IDS),
-    omittedIdCount: omitted.length,
-    omittedIdsTruncated: Math.max(0, omitted.length - MAX_OMITTED_IDS),
-  };
-}
-
 async function optionalFileSha256(path: string | undefined): Promise<string | null> {
   if (!path) return null;
   try { return createHash("sha256").update(await readFile(path)).digest("hex"); }
   catch { return null; }
-}
-
-async function ruleSources(root: string, paths: string[]): Promise<AnalyzerFact["ruleSources"]> {
-  return Promise.all(paths.slice().sort().map(async (path) => {
-    try {
-      const base = await realpath(root);
-      const resolved = await realpath(resolve(base, path));
-      if (!pathIsInside(base, resolved)) throw new Error("rule source escapes trusted root");
-      return { path, sha256: createHash("sha256").update(await readFile(resolved)).digest("hex"), error: null };
-    } catch (error) {
-      return { path, sha256: null, error: clip(error instanceof Error ? error.message : String(error)) };
-    }
-  }));
-}
-
-function customDefinition(profile: Profile, id: string): { bin: string; source: unknown } | undefined {
-  const definition = profile.custom.find((item) => item.id === id);
-  return definition ? { bin: definition.command[0]!, source: definition } : undefined;
-}
-
-async function analyzerFacts(options: CreateEvidencePackOptions, leads: EvidenceLead[], profileSourceSha256: string | null): Promise<AnalyzerFact[]> {
-  const installed = options.engines ?? ENGINES;
-  let versions: Promise<Record<string, string>> | undefined;
-  const reports = new Map(options.scan.engines.map((report) => [report.engine, report]));
-  const ids = [...new Set([...installed.map((engine) => engine.id), ...reports.keys()])].sort();
-  return Promise.all(ids.map(async (id) => {
-    const engine = installed.find((candidate) => candidate.id === id);
-    const custom = customDefinition(options.profile, id);
-    const report = reports.get(id);
-    const selected = [...new Set(report?.selectedFiles ?? [])].sort();
-    const applicable = selected.length > 0 || (report !== undefined && report.status !== "not-applicable");
-    const baseError = options.scan.baseErrors.find((item) => item.engine === id);
-    const lifecycle: AnalyzerLifecycle = !applicable ? "not_applicable" : report?.status === "error" || report?.status === "missing" ? "failed" : baseError ? "degraded" : report ? "completed" : "failed";
-    const profileConfig = options.profile.engines[id] ?? {};
-    const sources = await ruleSources(options.rulesRoot ?? options.repo, profileConfig.rules ?? []);
-    const definition = engine ? { id: engine.id, bin: engine.bin, select: String(engine.select), scan: String(engine.scan) } : custom?.source ?? { id, unavailable: true };
-    // Built-in engines run from the tools volume; only a custom engine's command is on the host.
-    let executable: ExecutableIdentity | null = null;
-    if (applicable && engine) executable = engineIdentity(engine.bin, await (versions ??= engineVersions(options.runtime)));
-    else if (applicable && custom?.bin) executable = await executableIdentity(custom.bin, options.repo);
-    const analyzerLeadIds = leads.filter((lead) => lead.engine === id).map((lead) => lead.evidenceId);
-    const statusEvidence = evidenceId("analyzer", { id, report, baseError });
-    const suppressed = options.scan.suppressed.filter((entry) => entry.rule.startsWith(`${id}/`)).reduce((count, entry) => count + entry.count, 0);
-    const reminders = options.scan.reminders.filter((finding) => finding.engine === id).length;
-    const omittedSelected = selected.slice(MAX_SELECTED_FILES).map((path) => evidenceId("file", path));
-    return {
-      id,
-      applicability: applicable ? "applicable" : "not_applicable",
-      lifecycle,
-      reason: !applicable ? (report ? "engine selector and trusted profile selected no reviewable changed files" : "engine was not selected for this run") : lifecycle === "failed" ? clip(report?.detail ?? "engine did not complete") : lifecycle === "degraded" ? clip(baseError?.detail ?? "base comparison degraded") : "applicable engine completed",
-      definitionSha256: canonicalSha256(definition),
-      configSha256: canonicalSha256(profileConfig),
-      profileSourceSha256,
-      ruleSources: sources,
-      executable,
-      selectedFiles: selected.slice(0, MAX_SELECTED_FILES),
-      omittedSelectedFileIds: omittedSelected.slice(0, MAX_OMITTED_IDS),
-      omittedSelectedFileCount: omittedSelected.length,
-      counts: { found: report?.found ?? null, surviving: options.scan.findings.filter((finding) => finding.engine === id).length, reminders, suppressed },
-      durationMs: report?.durationMs ?? null,
-      cache: "unknown",
-      evidenceIds: [statusEvidence, ...analyzerLeadIds].sort(),
-      semanticCoverage: false,
-      staticResult: report?.status ?? "not-run",
-      detail: report?.detail ? clip(report.detail) : baseError?.detail ? clip(baseError.detail) : null,
-    } satisfies AnalyzerFact;
-  }));
 }
 
 function relevantFacts(path: string, project: EvidencePack["project"], workflows: EvidencePack["workflows"]): FileDisposition["facts"] {
@@ -565,12 +401,10 @@ export async function createEvidencePack(options: CreateEvidencePackOptions): Pr
       facts: relevantFacts(file.path, project, workflows),
     } satisfies FileDisposition;
   }).sort((left, right) => left.path.localeCompare(right.path));
-  const leads = normalizeLeads(options.scan);
-  const analyzers = await analyzerFacts(options, leads.items, profileSourceSha256);
-  const context = { files, project, workflows, analyzers, leads };
+  const context = { files, project, workflows };
   const pack: EvidencePack = {
     schema: EVIDENCE_PACK_SCHEMA,
-    version: 1,
+    version: 2,
     base: options.manifest.base,
     head: options.manifest.head,
     range: options.manifest.range,
@@ -579,29 +413,21 @@ export async function createEvidencePack(options: CreateEvidencePackOptions): Pr
       projectFactsSha256: canonicalSha256(options.project),
       profileConfigSha256: canonicalSha256(options.profile),
       profileSourceSha256,
-      engineRegistrySha256: canonicalSha256((options.engines ?? ENGINES).map((engine) => ({ id: engine.id, bin: engine.bin, select: String(engine.select), scan: String(engine.scan) }))),
-      scanResultSha256: canonicalSha256(options.scan),
     },
     files,
     project,
     workflows,
-    analyzers,
-    leads,
-    suppression: { entries: options.scan.suppressed.slice().sort((a, b) => a.rule.localeCompare(b.rule)), preExisting: options.scan.preExisting },
     completeness: {
       manifestTruncated: options.manifest.truncated,
       errors: [...options.manifest.errors, ...options.manifest.files.flatMap((file) => file.errors.map((error) => `${file.path}: ${error}`)), ...workflows.errors].slice(0, 200).map((error) => clip(error)),
-      staticCleanIsSemanticCoverage: false,
     },
     limits: {
       maxPackBytes: MAX_EVIDENCE_PACK_BYTES,
       contextBytes: Buffer.byteLength(JSON.stringify(context)),
-      maxLeads: MAX_LEADS,
       maxWorkflowFiles: MAX_WORKFLOW_FILES,
       maxWorkflowJobs: MAX_WORKFLOW_JOBS,
       maxWorkflowSteps: MAX_WORKFLOW_STEPS,
       maxStepTextBytes: MAX_STEP_TEXT,
-      maxSelectedFilesPerAnalyzer: MAX_SELECTED_FILES,
     },
   };
   validateEvidencePack(pack);
@@ -621,15 +447,15 @@ function sha(value: unknown): value is string { return typeof value === "string"
 export function validateEvidencePack(value: unknown): EvidencePack {
   const pack = record(value);
   if (!pack) throw new Error("evidence pack must be an object");
-  exactKeys(pack, ["schema", "version", "base", "head", "range", "provenance", "files", "project", "workflows", "analyzers", "leads", "suppression", "completeness", "limits"], "evidence pack");
-  if (pack.schema !== EVIDENCE_PACK_SCHEMA || pack.version !== 1) throw new Error(`unsupported evidence pack schema ${String(pack.schema)}`);
+  exactKeys(pack, ["schema", "version", "base", "head", "range", "provenance", "files", "project", "workflows", "completeness", "limits"], "evidence pack");
+  if (pack.schema !== EVIDENCE_PACK_SCHEMA || pack.version !== 2) throw new Error(`unsupported evidence pack schema ${String(pack.schema)}`);
   if (typeof pack.base !== "string" || typeof pack.head !== "string" || !/^[a-f0-9]{40,64}$/u.test(pack.base) || !/^[a-f0-9]{40,64}$/u.test(pack.head) || pack.range !== `${pack.base}...${pack.head}`) throw new Error("invalid evidence pack base/head identity");
   const provenance = record(pack.provenance);
   if (!provenance) throw new Error("invalid evidence pack provenance");
-  exactKeys(provenance, ["changeManifestSha256", "projectFactsSha256", "profileConfigSha256", "profileSourceSha256", "engineRegistrySha256", "scanResultSha256"], "evidence pack provenance");
-  for (const key of ["changeManifestSha256", "projectFactsSha256", "profileConfigSha256", "engineRegistrySha256", "scanResultSha256"]) if (!sha(provenance[key])) throw new Error(`invalid evidence pack ${key}`);
+  exactKeys(provenance, ["changeManifestSha256", "projectFactsSha256", "profileConfigSha256", "profileSourceSha256"], "evidence pack provenance");
+  for (const key of ["changeManifestSha256", "projectFactsSha256", "profileConfigSha256"]) if (!sha(provenance[key])) throw new Error(`invalid evidence pack ${key}`);
   if (provenance.profileSourceSha256 !== null && !sha(provenance.profileSourceSha256)) throw new Error("invalid evidence pack profileSourceSha256");
-  if (!Array.isArray(pack.files) || !Array.isArray(pack.analyzers)) throw new Error("invalid evidence pack scope arrays");
+  if (!Array.isArray(pack.files)) throw new Error("invalid evidence pack scope arrays");
   const filePaths = new Set<string>();
   for (const entry of pack.files) {
     const file = record(entry);
@@ -640,24 +466,7 @@ export function validateEvidencePack(value: unknown): EvidencePack {
     if (!["selected", "ignored", "generated", "binary", "lock", "deleted", "no-reviewable"].includes(String(file.disposition))) throw new Error(`invalid disposition for ${file.path}`);
     if (typeof file.reason !== "string" || typeof file.language !== "string" || typeof file.kind !== "string" || typeof file.evidenceId !== "string") throw new Error(`incomplete disposition for ${file.path}`);
   }
-  const analyzerIds = new Set<string>();
-  for (const entry of pack.analyzers) {
-    const analyzer = record(entry);
-    if (!analyzer || typeof analyzer.id !== "string" || analyzerIds.has(analyzer.id)) throw new Error("duplicate or invalid analyzer record");
-    analyzerIds.add(analyzer.id);
-    if (!["applicable", "not_applicable"].includes(String(analyzer.applicability)) || !["not_applicable", "started", "completed", "degraded", "failed"].includes(String(analyzer.lifecycle)) || analyzer.cache !== "unknown" || analyzer.semanticCoverage !== false) throw new Error(`invalid analyzer lifecycle ${analyzer.id}`);
-    if ((analyzer.applicability === "not_applicable") !== (analyzer.lifecycle === "not_applicable")) throw new Error(`inconsistent analyzer applicability ${analyzer.id}`);
-  }
-  const leads = record(pack.leads);
-  if (!leads || !Array.isArray(leads.items)) throw new Error("invalid evidence pack leads");
-  const leadIds = new Set<string>();
-  for (const entry of leads.items) {
-    const lead = record(entry);
-    if (!lead || typeof lead.id !== "string" || leadIds.has(lead.id) || typeof lead.evidenceId !== "string") throw new Error("duplicate or invalid evidence lead");
-    leadIds.add(lead.id);
-  }
-  if (!record(pack.project) || !record(pack.workflows) || !record(pack.suppression) || !record(pack.completeness) || !record(pack.limits)) throw new Error("invalid evidence pack sections");
-  if (record(pack.completeness)?.staticCleanIsSemanticCoverage !== false) throw new Error("evidence pack must not claim semantic coverage from static analysis");
+  if (!record(pack.project) || !record(pack.workflows) || !record(pack.completeness) || !record(pack.limits)) throw new Error("invalid evidence pack sections");
   return value as EvidencePack;
 }
 

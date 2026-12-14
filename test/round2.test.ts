@@ -1,20 +1,13 @@
-import { engineTmp } from "./engine-tmp.js";
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { ENGINES } from "../src/engines/registry.js";
-import { remember } from "../src/memory.js";
+import { memoryList, remember } from "../src/memory.js";
 import { loadContract } from "../src/prompts.js";
-import { scan } from "../src/scan.js";
-import { engineIt } from "./engines-ready.js";
-
-const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 
 describe("memory store hardening (R9, R18)", () => {
   it("a half-specified anchor is a config error, not a silent class-wide suppression", async () => {
-    const repo = engineTmp(join(tmpdir(), "lev-anchor-"));
+    const repo = mkdtempSync(join(tmpdir(), "lev-anchor-"));
     writeFileSync(join(repo, "a.py"), "x = 1\n");
     await expect(
       remember({ repo, fp: "ruff/F821/a.py", grade: "false-positive", reason: "r", anchorFile: "a.py" }),
@@ -25,58 +18,16 @@ describe("memory store hardening (R9, R18)", () => {
   });
 
   it("a malformed memory line names the file and line number instead of a bare SyntaxError", async () => {
-    const repo = engineTmp(join(tmpdir(), "lev-badmem-"));
+    const repo = mkdtempSync(join(tmpdir(), "lev-badmem-"));
     writeFileSync(join(repo, "a.py"), "print(foo)\n");
     mkdirSync(join(repo, ".leveret"));
     writeFileSync(
       join(repo, ".leveret", "memory.jsonl"),
       '{"fp":"ruff/F821/**","grade":"priced-noise","reason":"ok","created":"2026-08-21"}\n<<<<<<< HEAD\n',
     );
-    await expect(scan({ repo, files: ["a.py"], engines: ["ruff"] })).rejects.toThrow(
+    await expect(memoryList({ repo })).rejects.toThrow(
       /memory\.jsonl:2/,
     );
-  });
-});
-
-describe("semgrep registry knob (R13)", () => {
-  engineIt("registry packs keep their registry rule ids, though they load from the tools volume", async () => {
-    const repo = engineTmp(join(tmpdir(), "lev-sgids-"));
-    writeFileSync(join(repo, "a.py"), 'import subprocess\nsubprocess.call("ls " + x, shell=True)\n');
-    const r = await scan({ repo, files: ["a.py"], engines: ["semgrep"] });
-    expect(r.findings.map((f) => f.rule)).toContain("python.lang.security.audit.subprocess-shell-true.subprocess-shell-true");
-  });
-
-  it("registry: false with no rule packs makes semgrep not-applicable instead of fetching semgrep.dev", async () => {
-    const repo = engineTmp(join(tmpdir(), "lev-sgreg-"));
-    writeFileSync(join(repo, "a.py"), "x = 1\n");
-    writeFileSync(join(repo, ".leveret.yml"), "engines:\n  semgrep:\n    registry: false\n");
-    const r = await scan({ repo, files: ["a.py"], engines: ["semgrep"] });
-    expect(r.engines).toEqual([expect.objectContaining({ engine: "semgrep", status: "not-applicable", selectedFiles: [], durationMs: expect.any(Number) })]);
-  });
-
-  engineIt("registry: false with a local rule pack still runs the pack (offline path)", async () => {
-    const repo = engineTmp(join(tmpdir(), "lev-sgoff-"));
-    writeFileSync(join(repo, "a.py"), "y = eval('1')\n");
-    writeFileSync(
-      join(repo, "rules.yml"),
-      "rules:\n  - id: local-no-eval\n    languages: [python]\n    severity: WARNING\n    message: eval\n    pattern: eval(...)\n",
-    );
-    writeFileSync(
-      join(repo, ".leveret.yml"),
-      'engines:\n  semgrep:\n    registry: false\n    rules: ["rules.yml"]\n',
-    );
-    const r = await scan({ repo, files: ["a.py"], engines: ["semgrep"] });
-    expect(r.findings.some((f) => f.rule.endsWith("local-no-eval"))).toBe(true);
-  });
-});
-
-describe("description drift (R16)", () => {
-  it("the scan tool description names every registered engine", () => {
-    const serverSource = readFileSync(join(root, "src/server.ts"), "utf8");
-    const desc = serverSource.slice(0, serverSource.indexOf("ast_search"));
-    for (const e of ENGINES) {
-      expect(desc, `scan description omits engine ${e.id}`).toContain(e.id);
-    }
   });
 });
 
