@@ -260,6 +260,7 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
       // a scope that cannot be worked out costs a full review, never the review itself
       let change: PrChange | undefined;
       let scope: ReviewScope;
+      let scoped = true;
       try {
         change = await prChange(work, base, job.headSha);
         scope = majorChangeScope(await reviewScope(work, base, job.headSha, change, basis.last, (sha) =>
@@ -268,10 +269,11 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
         async (sha) => access ? changeFromDiff(await compareDiff(access, job.repo, base, sha)) : null), change, base);
       } catch (error) {
         log.warn("review scope failed; reviewing the whole change", { err: error });
+        scoped = false;
         scope = { schema: "leveret.review-scope/v1", mode: "full", from: base, head: job.headSha, files: Object.keys(change ?? {}).sort(), interdiff: "", reason: "the change since the last review could not be worked out" };
       }
       // with no review to narrow to, why: none on record, the reviews could not be read, or a full review was asked for
-      if (!basis.last) scope = { ...scope, reason: basis.reason, ...(basis.source === "full-review-requested" ? { requested: true as const } : {}) };
+      if (!basis.last) scope = { ...scope, ...(scoped ? { reason: basis.reason } : {}), ...(basis.source === "full-review-requested" ? { requested: true as const } : {}) };
       // after the scope: it fetches a last reviewed head the clone lacks, which the boundary then reads
       const boundary = await incrementalDependencyBoundary(work, basis.last?.head ?? null, job.headSha);
       await audit?.record("repository", "incremental_range", { ...boundary, last_review_source: basis.source });
@@ -900,7 +902,8 @@ async function trackReview(job: Extract<Job, { kind: "review" }>, access?: GitHu
     }
     outcome = await reviewJob(settled, access, active);
   } finally {
-    if (ticket) settler.leave(ticket);
+    // a no-op once the ticket's wait has ended; else it never waited its turn out, and hands it on
+    if (ticket) settler.leave(ticket, true);
     active.finish(active.signal.aborted ? "cancelled" : outcome);
   }
 }

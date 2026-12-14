@@ -91,6 +91,23 @@ describe("settling before a review", () => {
     expect(results.sort()).toEqual(["command:true", "full:cancelled", "push:false"]);
   });
 
+  it("hands the turn back when the request ahead leaves before it waits, and not once it has had its turn", async () => {
+    const { settler, advance } = clock();
+    const results: string[] = [];
+    const full = settler.enter("o/r#1", true, true);
+    void settler.wait(settler.enter("o/r#1", true), 100).then((go) => results.push(`command:${go}`));
+    // cancelled or skipped before its wait: the review that would have run never does
+    settler.leave(full, true);
+    await advance(100);
+    expect(results).toEqual(["command:true"]);
+    const ran = settler.enter("o/r#2", true, true);
+    void settler.wait(settler.enter("o/r#2", false), 100).then((go) => results.push(`push:${go}`));
+    void settler.wait(ran, 100).then((go) => results.push(`full:${go}`));
+    await advance(100);
+    settler.leave(ran, true);
+    expect(results.sort()).toEqual(["command:true", "full:true", "push:false"]);
+  });
+
   it("stops waiting when the review is cancelled", async () => {
     const settler = new Settler();
     const controller = new AbortController();

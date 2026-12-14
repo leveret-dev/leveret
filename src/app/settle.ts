@@ -40,11 +40,17 @@ export class Settler {
     return request;
   }
 
-  /** Drops a request that will not wait, such as one its settings skip. */
-  leave(request: SettleTicket): void {
+  /** Drops a request that will not wait, such as one its settings skip. One `abandoned` while ahead (cancelled,
+   * skipped, failed before its review) hands its turn to the newest of the best-ranked requests still waiting. */
+  leave(request: SettleTicket, abandoned = false): void {
     const waiting = this.waiting.get(request.key);
-    waiting?.delete(request);
-    if (waiting?.size === 0) this.waiting.delete(request.key);
+    if (!waiting?.delete(request)) return;
+    if (waiting.size === 0) this.waiting.delete(request.key);
+    else if (abandoned && !request.superseded) {
+      const rest = [...waiting];
+      const best = Math.max(...rest.map(rank));
+      rest.findLast((other) => rank(other) === best)!.superseded = false;
+    }
   }
 
   /** Resolves once the pull request is quiet: true when this request should run. */
@@ -57,13 +63,7 @@ export class Settler {
       }
       return !request.superseded;
     } catch (error) {
-      // cancelled while ahead: the newest of the best-ranked requests still waiting takes its turn
-      if (!request.superseded) {
-        const rest = [...this.waiting.get(request.key) ?? []].filter((other) => other !== request);
-        const best = Math.max(...rest.map(rank));
-        const next = rest.findLast((other) => rank(other) === best);
-        if (next) next.superseded = false;
-      }
+      this.leave(request, true);
       throw error;
     } finally {
       this.leave(request);
