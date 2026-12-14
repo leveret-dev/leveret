@@ -2295,7 +2295,7 @@ describe("runReview with a scripted harness", () => {
       if (!/^# Your lens: /m.test(turn.prompt)) stepPrompts.push(turn.prompt);
       if (turn.prompt.includes("# Selection: choose the lenses that run")) value = { lenses: LENS_NAMES.map((lens) => ({ lens, decision: "skip", reason: "nothing to find" })) };
       // one lens ran out of time for the only changed file
-      else { lensPrompts.push(turn.prompt); value = { candidates: [], report: "nothing found", ...(/^# Your lens: security$/m.test(turn.prompt) ? { not_checked: ["src/app.js"] } : {}) }; }
+      else { lensPrompts.push(turn.prompt); value = { candidates: [], report: "nothing found", ...(/^# Your lens: security$/m.test(turn.prompt) ? { not_checked: ["src/app.js", "src/elsewhere.js", "../etc/passwd"] } : {}) }; }
       const reply = await turn.call("leveret_submit_phase", value);
       if (reply.isError) throw new Error(reply.text);
     });
@@ -2328,7 +2328,8 @@ describe("runReview with a scripted harness", () => {
     expect(a.identities.prompt_sha256).not.toBe(b.identities.prompt_sha256);
     // a file a lens did not examine is published as not examined, not as fine
     expect(coverage).toContainEqual({ file: "src/app.js", verdict: "not-examined", note: "not examined by the security lens" });
-    // ...and makes the review partial, so its head is not recorded as complete and the file is reviewed again
+    // ...and makes the review partial, so its head is not recorded as complete and the file is reviewed again; a path
+    // the lens was not given does not count
     expect(notChecked).toEqual({ lenses: [], files: ["src/app.js"], findings: 0, leads: 0, threads: 0, by: "a lens" });
   });
 
