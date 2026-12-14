@@ -124,7 +124,7 @@ function claudeResultUsage(result: ResultMessage, seen: Seen, observed: Usage): 
   return { ...models.reduce<Counts>(addUsage, { ...ZERO }), models, ...facts(seen) };
 }
 
-const facts = (seen: Seen) => ({ compactions: seen.compactions, ...(seen.quota ? { weeklyQuota: seen.quota } : {}), ...(seen.quota && seen.resetsAt ? { weeklyResetsAt: seen.resetsAt } : {}) });
+const facts = (seen: Seen) => ({ compactions: seen.compactions, ...(seen.quota ? { weeklyQuota: seen.quota } : {}), ...(seen.resetsAt ? { weeklyResetsAt: seen.resetsAt } : {}) });
 
 /** With no result, the API calls seen so far, per model with each one's largest prompt. */
 function callsUsage(calls: Iterable<{ model?: string; counts: Counts }>, seen: Seen): Usage {
@@ -238,14 +238,15 @@ export class ClaudeTurn {
       }
     } else if (message.type === "rate_limit_event") {
       const info = message.rate_limit_info;
-      // older builds report the window's share flat, beside its type
-      const utilization = info?.unifiedWindows?.seven_day?.utilization ?? (info?.rateLimitType === "seven_day" ? info.utilization : undefined);
+      // older builds report the window's share and reset flat, beside its type
+      const week = typeof info?.unifiedWindows?.seven_day?.utilization === "number" ? info.unifiedWindows.seven_day : info?.rateLimitType === "seven_day" ? info : undefined;
+      const utilization = week?.utilization;
       // A drop is a new quota week: the share counts from its first reading.
       if (typeof utilization === "number" && utilization >= 0 && utilization <= 1) {
         seen.quota = { start: seen.quota && utilization >= seen.quota.end ? seen.quota.start : utilization, end: utilization };
-        // the reset of the window the share came from, in epoch seconds
-        const resetsAt = info?.unifiedWindows?.seven_day?.utilization !== undefined ? info.unifiedWindows.seven_day.resetsAt : info?.resetsAt;
-        if (typeof resetsAt === "number" && Number.isFinite(resetsAt) && resetsAt > 0) seen.resetsAt = resetsAt * 1000;
+        // the reset of the same reading, in epoch seconds: an earlier reading's may be another week's
+        const resetsAt = week?.resetsAt;
+        seen.resetsAt = typeof resetsAt === "number" && Number.isFinite(resetsAt) && resetsAt > 0 ? resetsAt * 1000 : undefined;
       }
       if (info?.status === "rejected") {
         const kind = info.rateLimitType;

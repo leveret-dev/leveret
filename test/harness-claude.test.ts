@@ -258,6 +258,13 @@ ${emit(
     expect(events.at(-1)).toMatchObject({ type: "terminal", status: "failed", usage: { unreported: true } });
   });
 
+  it("drops an earlier reading's reset when a new week's share comes without one", async () => {
+    const quota = (utilization: number, resetsAt?: number) => ({ type: "rate_limit_event", rate_limit_info: { status: "allowed", unifiedWindows: { seven_day: { utilization, ...(resetsAt ? { resetsAt } : {}) } } } });
+    const events = await collect((await new ClaudeHarness(fakeClaude(emit(quota(0.8, 1_900_000_000), quota(0.1), success)).command).open(open)).runTurn("x", new AbortController().signal));
+    expect(events.at(-1)).toMatchObject({ usage: { weeklyQuota: { start: 0.1, end: 0.1 } } });
+    expect((events.at(-1) as { usage: object }).usage).not.toHaveProperty("weeklyResetsAt");
+  });
+
   it("reads a weekly share and its reset reported flat beside their window type", async () => {
     const flat = { type: "rate_limit_event", rate_limit_info: { status: "allowed_warning", rateLimitType: "seven_day", utilization: 0.92, resetsAt: 1_900_000_000 } };
     const events = await collect((await new ClaudeHarness(fakeClaude(emit(flat, success)).command).open(open)).runTurn("x", new AbortController().signal));

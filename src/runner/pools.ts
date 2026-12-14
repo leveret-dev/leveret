@@ -51,7 +51,7 @@ export interface PoolData {
   quotas: Record<string, Quota>;
 }
 
-export interface Quota { used: number; resetsAt: number }
+interface Quota { used: number; resetsAt: number }
 
 /** Whether process `pid` still runs on this host (one owned by another user counts). */
 export const alive = (pid: number): boolean => {
@@ -150,13 +150,27 @@ function readPoolData(file: string, now: number): PoolData {
   const inFlight = Object.fromEntries(Object.entries(record(data.inFlight, Array.isArray))
     .filter(([key]) => { try { return (JSON.parse(key) as unknown[]).length === 4; } catch { return false; } })
     .map(([key, entries]) => [key, (entries as unknown[]).filter(running)]));
-  // a quota whose window has reset says nothing of the new one
-  const quotas = record(data.quotas, (quota): quota is Quota => {
-    const { used, resetsAt } = (typeof quota === "object" && quota !== null ? quota : {}) as Partial<Quota>;
-    return typeof used === "number" && used >= 0 && used <= 1 && typeof resetsAt === "number" && resetsAt > now;
-  });
+  const quotas = record(data.quotas, (quota): quota is Quota => validQuota(quota, now));
   return { limited, turns, inFlight, quotas };
 }
+
+const DAY_MS = 24 * 3_600_000;
+
+/**
+ * A quota reading worth keeping: a share from 0 to 1 of a window that has not reset yet (once it has, the reading says
+ * nothing of the new one) and resets within a week and a day (a later reset is a misread).
+ */
+function validQuota(quota: unknown, now: number): quota is Quota {
+  const { used, resetsAt } = (typeof quota === "object" && quota !== null ? quota : {}) as Partial<Quota>;
+  return typeof used === "number" && used >= 0 && used <= 1 && typeof resetsAt === "number" && resetsAt > now && resetsAt <= now + 8 * DAY_MS;
+}
+
+/**
+ * Two readings of one credential's quota: the later window's or, within one window (resets less than a day apart), the
+ * larger share, since a session's last reading may be older than another session's.
+ */
+const mergeQuota = (a: Quota | undefined, b: Quota): Quota =>
+  !a ? b : Math.abs(a.resetsAt - b.resetsAt) < DAY_MS ? { used: Math.max(a.used, b.used), resetsAt: Math.max(a.resetsAt, b.resetsAt) } : a.resetsAt > b.resetsAt ? a : b;
 
 /**
  * How fast `quota`'s unused share is lost if left unused: the share left per millisecond until its reset. The member
@@ -197,7 +211,7 @@ export class PoolSelector {
   private own(data: PoolData): PoolData {
     for (const [key, at] of Object.entries(this.memory.limited)) data.limited[key] = Math.max(at, data.limited[key] ?? -Infinity);
     Object.assign(data.turns, this.memory.turns);
-    Object.assign(data.quotas, Object.fromEntries(Object.entries(this.memory.quotas).filter(([, { resetsAt }]) => resetsAt > this.now())));
+    for (const [key, quota] of Object.entries(this.memory.quotas)) if (validQuota(quota, this.now())) data.quotas[key] = mergeQuota(data.quotas[key], quota);
     for (const [key, entries] of Object.entries(data.inFlight)) data.inFlight[key] = entries.filter((entry) => entry !== SELF);
     for (const key of this.open) (data.inFlight[key] ??= []).push(SELF);
     return data;
@@ -343,8 +357,10 @@ export class PoolSelector {
 
   /** Records the weekly quota a session on `member` last reported: `used`, a share from 0 to 1, and `resetsAt`, in epoch ms. */
   quota(member: PoolMember, used: number, resetsAt: number): void {
-    if (!(used >= 0 && used <= 1 && resetsAt > this.now())) return;
-    this.memory.quotas[memberKey(member)] = { used, resetsAt };
+    const quota = { used, resetsAt };
+    if (!validQuota(quota, this.now())) return;
+    const key = memberKey(member);
+    this.memory.quotas[key] = mergeQuota(this.memory.quotas[key], quota);
     this.update(() => {});
   }
 

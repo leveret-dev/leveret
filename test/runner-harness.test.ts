@@ -443,7 +443,8 @@ describe("runPhase through a harness", () => {
 
   it("spends the Claude account whose weekly quota resets soonest first, as each session reports its quota", async () => {
     const day = 24 * 3_600_000;
-    const quotas: Record<string, { used: number; resetsAt: number }> = { one: { used: 0.2, resetsAt: Date.now() + 6 * day }, two: { used: 0.5, resetsAt: Date.now() + day } };
+    // the second account's first reading would rank it last: its last one, which counts, ranks it first
+    const quotas: Record<string, { start: number; end: number; resetsAt: number }> = { one: { start: 0.2, end: 0.2, resetsAt: Date.now() + 6 * day }, two: { start: 0.99, end: 0.5, resetsAt: Date.now() + day } };
     const tokens: string[] = [];
     const inner = accountHarness(() => false, tokens);
     const reporting: Harness = {
@@ -454,7 +455,7 @@ describe("runPhase through a harness", () => {
         return {
           async *runTurn(prompt, signal) {
             for await (const event of session.runTurn(prompt, signal)) {
-              yield event.type === "terminal" ? { ...event, usage: { ...event.usage!, weeklyQuota: { start: quota.used, end: quota.used }, weeklyResetsAt: quota.resetsAt } } : event;
+              yield event.type === "terminal" ? { ...event, usage: { ...event.usage!, weeklyQuota: { start: quota.start, end: quota.end }, weeklyResetsAt: quota.resetsAt } } : event;
             }
           },
           close: () => session.close(),
@@ -1077,18 +1078,19 @@ for (let i = 0; i < 200; i++) selector.take({ strategy: "round-robin", routes: [
       const pool: RoutePool = { ...two, strategy: "reset-aware" };
       // the first account, with more left but six days to its reset, against the second, half used but resetting tomorrow
       first.quota(pool.routes[0]!, 0.2, now + 6 * day);
-      const learn = taken(second.take(pool));
-      expect(learn.index).toBe(1);
-      learn.end();
-      first.quota(pool.routes[1]!, 0.5, now + day);
       const take = () => { const { index, end } = taken(second.take(pool)); end(); return index; };
+      expect(take()).toBe(1);
+      first.quota(pool.routes[1]!, 0.5, now + day);
       expect(take()).toBe(1);
       // nearly spent, it now loses less than the other would
       second.quota(pool.routes[1]!, 0.99, now + day);
       expect(take()).toBe(0);
-      // a reading out of range, or for a window that already reset, is not recorded
+      // a reading out of range, for a window that already reset or one that resets past a week, is not recorded
       second.quota(pool.routes[1]!, 1.5, now + day);
       second.quota(pool.routes[1]!, 0.1, now - 1);
+      second.quota(pool.routes[1]!, 0.1, now + 30 * day);
+      // nor does a session's older, lower reading of the same week replace it
+      first.quota(pool.routes[1]!, 0.5, now + day);
       expect(take()).toBe(0);
       expect(readPoolState(state).quotas).toEqual({ [JSON.stringify(["claude", "a"])]: { used: 0.2, resetsAt: now + 6 * day }, [JSON.stringify(["claude", "b"])]: { used: 0.99, resetsAt: now + day } });
       // once its window resets, the second account's quota is unknown again, so it goes first
