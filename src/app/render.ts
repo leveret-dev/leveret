@@ -356,3 +356,15 @@ export function autoOffMessage(mention: string): string {
     `Anyone with write access can request a review by commenting \`${mention} review\`.`,
   ].join("\n");
 }
+
+/** The one notice of a pull request whose follow-up reviews pause: it changed while a review of it ran. */
+export function pausedMessage(mention: string): string {
+  return [
+    "🐇 **Follow-up reviews paused**: this pull request seems to be in active development, since it changed while a review of it was running.",
+    "",
+    `The running review still finishes and publishes. To resume reviews, comment \`${mention} resume\` or \`${mention} review\`.`,
+  ].join("\n");
+}
+
+/** The one notice of the manual requests that wait for the running review of their pull request. */
+export const QUEUED_MESSAGE = "A review is already underway. A new review is queued and will be picked up when the current one finishes, if any changes are detected.";

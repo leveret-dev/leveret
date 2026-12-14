@@ -94,8 +94,8 @@ it("merges every reachable instance, routes controls to the owner, labels metric
     expect.objectContaining({ id: done.id, instance: "8091", status: "succeeded" }),
   ]));
   expect((listed[listed.length - 1] as { id: string }).id).toBe(draining.id);
-  expect(listed.find((item) => (item as { id: string }).id === earlier.id)).toMatchObject({ instance: "8090", canRetry: false });
-  expect(await instances.retry(earlier.id)).toBe("conflict");
+  // a retry of a pull request another instance reviews is accepted: it waits for that review
+  expect(listed.find((item) => (item as { id: string }).id === earlier.id)).toMatchObject({ instance: "8090", canRetry: true });
 
   expect(await instances.cancel(live.id)).toBe("accepted");
   expect(live.signal.aborted).toBe(true);

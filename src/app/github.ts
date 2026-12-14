@@ -95,7 +95,7 @@ export async function postReview(
       await pause(Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter * 1000 : 10_000);
       const login = await access.botLogin();
       const reviews = await fetchReviews(access, repo, pr).catch(() => { throw inlineFailure; });
-      // the same body from the last minute: an earlier or concurrent review of this head says something else or is older
+      // the same body from the last minute: an earlier review of this head says something else or is older
       const body = walkthrough(true).trim();
       const created = reviews.find((r) => r.user?.login === login && r.commit_id === headSha
         && r.body?.trim() === body && Date.parse(r.submitted_at ?? "") >= startedAt - 60_000);
