@@ -344,6 +344,12 @@ describe("permissionOutcome", () => {
     expect(answer({ kind: "read", locations: [{ path: join(work, "link.json") }] })).toBe("no");
   });
 
+  it("takes a tool_name for an MCP tool only from Grok's use_tool, whose name the model does not choose", () => {
+    expect(answer({ rawInput: { tool_name: "leveret__not_a_tool", command: "id" } })).toBe("no");
+    expect(answer({ title: "use_tool", rawInput: { tool_name: "leveret__leveret_scan" }, _meta: { "x.ai/tool": { name: "use_tool", kind: "use_tool" } } })).toBe("yes");
+    expect(answer({ rawInput: { tool_name: "evil__leveret_scan" }, _meta: { "x.ai/tool": { name: "use_tool" } } })).toBe("no");
+  });
+
   it("refuses a path Leveret cannot resolve the way the agent does: home-relative or a URI", () => {
     for (const path of ["~/.codex/auth.json", "~leveret/src", "file:///etc/passwd", "file:src/a.ts", "https://example.com/a.ts", "src/x://y"]) {
       expect(answer({ kind: "read", rawInput: { path } }), path).toBe("no");
@@ -512,7 +518,7 @@ describe("GrokAcpHarness", () => {
 
   it("names a tool by the MCP tool use_tool calls, else by its kind", async () => {
     const fake = fakeAgent(`handlers["session/prompt"] = (m) => {
-      notify({ sessionUpdate: "tool_call", toolCallId: "1", title: "use_tool", rawInput: { tool_name: "leveret__leveret_submit_phase", tool_input: {} } });
+      notify({ sessionUpdate: "tool_call", toolCallId: "1", title: "use_tool", rawInput: { tool_name: "leveret__leveret_submit_phase", tool_input: {} }, _meta: { "x.ai/tool": { name: "use_tool", kind: "use_tool" } } });
       notify({ sessionUpdate: "tool_call_update", toolCallId: "1", kind: "other", status: "completed" });
       notify({ sessionUpdate: "tool_call", toolCallId: "2", title: "read_file", rawInput: { target_file: "a" }, _meta: { "x.ai/tool": { name: "read_file", kind: "read" } } });
       notify({ sessionUpdate: "tool_call_update", toolCallId: "2", kind: "read", status: "failed" });

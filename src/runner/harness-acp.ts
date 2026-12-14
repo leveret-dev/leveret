@@ -74,8 +74,9 @@ export function acpUsage(u: AcpUsage): Usage {
 export function acpToolName(toolCall: Json): string {
   const input = record(toolCall.rawInput);
   if (typeof input.ServerName === "string" && typeof input.ToolName === "string") return `${input.ServerName}.${input.ToolName}`;
-  if (typeof input.tool_name === "string" && input.tool_name.indexOf("__") > 0) return input.tool_name.replace("__", ".");
-  const kind = toolCall.kind ?? record(record(toolCall._meta)["x.ai/tool"]).kind;
+  const grok = record(record(toolCall._meta)["x.ai/tool"]);
+  if (grok.name === "use_tool" && typeof input.tool_name === "string" && input.tool_name.indexOf("__") > 0) return input.tool_name.replace("__", ".");
+  const kind = toolCall.kind ?? grok.kind;
   return typeof kind === "string" ? kind : "other";
 }
 
