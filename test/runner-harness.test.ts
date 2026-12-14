@@ -2549,6 +2549,8 @@ describe("runReview with a scripted harness", () => {
       // its report lists no skipped file, so it vouches for none
       expect(result.coverage.files).toContainEqual(expect.objectContaining({ note: expect.stringMatching(/^not examined by the .*concurrency/) }));
       expect(JSON.stringify(result.coverage.files)).not.toContain("architecture");
+      // ...and the review is partial for what it was given, though other lenses read it
+      expect(result.not_checked.files).toEqual(["src/app.js"]);
     }, 60_000);
 
     it("does not tell a lens with a previous finding to judge to skip anything", async () => {

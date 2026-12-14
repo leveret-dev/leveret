@@ -1485,7 +1485,8 @@ export interface LensResult {
   coverage: Array<{ lens: string; outcome: string }>;
   /** The lenses the provider blocked. */
   notRun: string[];
-  /** The reviewed files a lens that ran did not examine: the review is partial for them. */
+  /** The reviewed files no lens that ran examined, or that the filter kept a resumed lens from: the review is partial
+   * for them. */
   unexamined: string[];
   /** What blocked sessions that a lens, or a finding's checks, depended on (`BlockedError.by`). */
   blockedBy: ReadonlySet<string>;
@@ -2622,7 +2623,7 @@ export async function runReview(options: ReviewOptions): Promise<void> {
       findings: lenses?.findings.report.filter((item) => item.unchecked).length ?? 0,
       leads: verifyBlocked ? leadExpectations.length : 0,
       threads: verifyBlocked ? priorThreadIds.length : 0,
-      // a lens that ran and left a file unexamined was not blocked
+      // files no lens examined, with no session blocked outright
       by: causes.size ? blockers(causes) : "a lens",
     };
     if (unchecked.lenses.length || unchecked.files.length || unchecked.findings || verifyBlocked) out.not_checked = unchecked;

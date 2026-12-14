@@ -147,7 +147,7 @@ function notCheckedLine({ lenses, files = [], findings, leads, threads, by }: No
     ...(leads ? [plural(leads, "deterministic lead")] : []),
     ...(threads ? [plural(threads, "previous finding")] : []),
   ];
-  // a lens that ran and left a file unexamined was not blocked: it says so itself
+  // files no lens examined, or that the filter kept a resumed lens from: no session was blocked outright
   const named = files.slice(0, 10).map((file) => `\`${file}\``).join(", ") + (files.length > 10 ? `, and ${files.length - 10} more` : "");
   const parts = [...blocked, ...(files.length ? [`${plural(files.length, "file")} a lens did not examine (${named})`] : [])];
   return `⚠️ **Not checked:** ${parts.join(", ")}.${blocked.length ? ` Blocked by ${by}.` : ""}`;
