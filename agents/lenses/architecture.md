@@ -3,7 +3,8 @@
 **What correct means.** The change follows the applicable design decisions on which component owns a
 responsibility, which dependencies are allowed, and how data or state moves between components. Wherever it adds
 or alters a member of a family (things doing one job behind one interface: providers, drivers, handlers, variants,
-modes, platforms, endpoints, configuration sections), that member does everything its siblings do, and what the
+modes, platforms, endpoints, configuration sections; or the paths that run one operation: interactive, scheduled,
+at boot, on retry, rollback or recovery), that member does everything its siblings do, and what the
 change gives one member reaches every member that needs it.
 
 ## Design sources
@@ -20,7 +21,8 @@ independent evidence shows it was accepted and applies. Record a conflict you ca
   scope); and a verdict: `conforming`, `divergence`, `unresolved design conflict`, `no applicable decision` (name
   the sources checked), or `unexamined`.
 - Every family the change touches, with all members, untouched ones included: every place that enumerates it
-  (registrations, switches, tables, schemas, interfaces, documentation, test lists), and a grid of members against
+  (registrations, switches, tables, schemas, interfaces, documentation, test lists; for an operation, every entry
+  point, timer, boot step, retry, rollback and recovery handler that runs it), and a grid of members against
   jobs (input validation, each kind of failure, limits, cleanup, reporting, logging, documentation, tests), each
   cell filled by reading the member, not assumed from its neighbour.
 

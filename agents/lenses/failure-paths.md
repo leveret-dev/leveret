@@ -20,7 +20,9 @@ failure either ends in a correct state or is reported truthfully to someone who 
 3. **A rewrite is equivalent to what it replaces,** except where the change says otherwise: same inputs, boundaries
    included, same values, order, exactness and leftovers.
 4. **Each failure is followed to its end:** whether it is noticed, what it is turned into on the way, and whether
-   what comes out is still true.
+   what comes out is still true. A failed read, query or check never passes for an empty, absent, matching or
+   permitting result, or for a silent default; absent or malformed data is failure, not data; a transient failure
+   is not handled as permanent, nor the reverse.
 5. **What was already done is accounted for.** Establish which effects persist at failure, and whether state,
    copies or records kept from before still describe reality once the operation failed or was undone.
 6. **The caller is told the truth** about its state (no failure after the effect, no success without it), and
@@ -28,5 +30,6 @@ failure either ends in a correct state or is reported truthfully to someone who 
 7. **Persistent failure stays bounded:** no unbounded retries, restarts or output, and no retry of an effect
    unsafe to repeat.
 8. **Fallbacks work and do not hide the problem.** Who learns the fallback was taken, and was its path exercised?
-9. **Unexpected failures are contained,** including those inside handling and cleanup code. Absent and malformed
-   data is failure, not data.
+9. **Unexpected failures are contained,** including inside handling and cleanup code; a failed cleanup, log or
+   status write never replaces the outcome of the work it follows, and is reported beside it when the caller must
+   know (a step that makes the effect durable is part of the work).
