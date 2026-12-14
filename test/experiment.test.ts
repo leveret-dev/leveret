@@ -106,6 +106,8 @@ describe("experiment scheduler and routing", () => {
         [{ ...config, route: { strategy: "failover", routes: [{ ...route, account: "a" }] }, accounts: { a: { harness: "claude", variable: "CLAUDE_CODE_OAUTH_TOKEN", env: "A" } } }, /account a is a claude account, not codex/],
         [{ ...config, route: { strategy: "failover", routes: [{ ...route, account: "a" }] }, accounts: { a: { harness: "codex", variable: "PATH", env: "A" } } }, /codex reads CODEX_API_KEY or OPENAI_API_KEY, not PATH/],
         [{ ...config, route: { strategy: "failover", routes: [{ ...route, account: "a" }] }, accounts: { a: { harness: "codex", login: "relative.json" } } }, /an absolute path/],
+        // a lens merged into another names its successor
+        [{ schema: "leveret.model-routing/v3", mode: "routed", routes: { correctness: one(route), "test-honesty": one(route), "contract-operability": one(route), verifier: one(route), cleanup: one(route) } }, /unknown agent cleanup \(merged into project-rules\)/],
       ] as const) {
         const badBytes = Buffer.from(JSON.stringify(bad));
         writeFileSync(path, badBytes);

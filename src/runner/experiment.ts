@@ -5,7 +5,7 @@ import { z } from "zod";
 import { pathIsInside } from "../path.js";
 import { HARNESS_IDS } from "./harness.js";
 import { EFFORT_LEVELS, HARNESS_LOGIN_VARS, SMALL_MODELS, type Effort } from "./harness-env.js";
-import { LENS_NAMES } from "./lenses.js";
+import { LENS_NAMES, MERGED_INTO } from "./lenses.js";
 
 export const DISCOVERY_SCHEDULERS = ["serial/v1", "bounded-concurrent/v1"] as const;
 export type DiscoverySchedulerId = typeof DISCOVERY_SCHEDULERS[number];
@@ -70,6 +70,11 @@ export const LEG_PHASES = ["correctness", "test-honesty", "contract-operability"
 export const LENS_STEPS = ["select"] as const;
 /** The steps of lens discovery after the lenses: the probe, then the same/different check (`merge`); each runs on the verifier's route and web policy unless given its own. */
 export const VERIFIER_STEPS = ["merge", "probe"] as const;
+/** The error for a name that is no agent: a removed lens names the lens that took over its job, any other name `valid`. */
+export const unknownAgent = (name: string, valid?: string): string => {
+  const hint = MERGED_INTO.has(name) ? `merged into ${MERGED_INTO.get(name)}` : valid;
+  return `unknown agent ${name}${hint ? ` (${hint})` : ""}`;
+};
 /** Every agent a route or a web policy can name: the legs, the verifier, the lens steps and each lens (a lens may share a leg's name). */
 export const ROUTED_PHASES: readonly string[] = [...new Set([...LEG_PHASES, ...LENS_STEPS, ...VERIFIER_STEPS, ...LENS_NAMES])];
 export type RoutedPhase = string;
@@ -82,7 +87,7 @@ const routingSchema = z.discriminatedUnion("mode", [
     routes: z.object({ correctness: entrySchema, "test-honesty": entrySchema, "contract-operability": entrySchema, verifier: entrySchema })
       .catchall(entrySchema)
       .superRefine((routes, ctx) => {
-        for (const name of Object.keys(routes)) if (!ROUTED_PHASES.includes(name)) ctx.addIssue({ code: "custom", path: [name], message: `unknown agent ${name}` });
+        for (const name of Object.keys(routes)) if (!ROUTED_PHASES.includes(name)) ctx.addIssue({ code: "custom", path: [name], message: unknownAgent(name) });
       }),
     ...accountsField,
   }).strict(),

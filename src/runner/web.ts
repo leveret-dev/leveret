@@ -1,4 +1,4 @@
-import { ROUTED_PHASES, VERIFIER_STEPS, type RoutedPhase } from "./experiment.js";
+import { ROUTED_PHASES, VERIFIER_STEPS, unknownAgent, type RoutedPhase } from "./experiment.js";
 
 /**
  * Web access per agent. Each agent is one harness launch, named as the model-routing file names its route; in
@@ -20,7 +20,7 @@ function web(value: unknown, what: string): Web {
 }
 
 function agent(name: string, what: string): RoutedPhase {
-  if (!WEB_AGENTS.includes(name as RoutedPhase)) throw new Error(`${what}: unknown agent ${name} (${AGENT_LIST})`);
+  if (!WEB_AGENTS.includes(name as RoutedPhase)) throw new Error(`${what}: ${unknownAgent(name, AGENT_LIST)}`);
   return name as RoutedPhase;
 }
 

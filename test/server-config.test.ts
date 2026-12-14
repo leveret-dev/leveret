@@ -146,16 +146,19 @@ review:
   model: gpt-6.2-sol
   effort: medium
   discovery: { mode: lenses/v1 }
-  webAgents: { external-contracts: on, security: off }
+  webAgents: { contracts: on, security: off }
   routes:
     security: { strategy: failover, routes: [{ harness: claude, model: claude-opus-5-5, effort: high }] }
     select: { strategy: failover, routes: [{ harness: claude, model: haiku, effort: low }] }
 `);
-    expect(loaded.env).toMatchObject({ LEVERET_DISCOVERY_MODE: "lenses/v1", LEVERET_WEB_AGENTS: "external-contracts=on,security=off" });
+    expect(loaded.env).toMatchObject({ LEVERET_DISCOVERY_MODE: "lenses/v1", LEVERET_WEB_AGENTS: "contracts=on,security=off" });
     expect(loaded.routing?.routes.security).toEqual({ strategy: "failover", routes: [{ harness: "claude", model: "claude-opus-5-5", effort: "high" }] });
     // a lens without a route is left to the runner's default, so a file that routes no lens keeps its digest
-    expect(loaded.routing?.routes).not.toHaveProperty("cleanup");
+    expect(loaded.routing?.routes).not.toHaveProperty("architecture");
     await expect(load("schema: leveret.server-config/v1\nreview: { discovery: { mode: specialized/v1, scheduler: bounded-concurrent/v1, concurrency: 17 } }\n")).rejects.toThrow("from 1 through 16");
+    // a lens merged into another fails with its successor's name, in web settings and routes alike
+    await expect(load("schema: leveret.server-config/v1\nreview: { webAgents: { local-logic: off } }\n")).rejects.toThrow("unknown agent local-logic (merged into failure-paths)");
+    await expect(load("schema: leveret.server-config/v1\nreview: { routes: { sibling-parity: { strategy: failover, routes: [{ harness: codex }] } } }\n")).rejects.toThrow("unknown agent sibling-parity (merged into architecture)");
     // lens discovery has no per-review cap: a file or environment that still sets one fails to load
     await expect(load("schema: leveret.server-config/v1\nreview: { discovery: { mode: lenses/v1, concurrency: 8 } }\n")).rejects.toThrow("(review.discovery.concurrency) was removed for lenses/v1");
     await expect(load("schema: leveret.server-config/v1\nreview: { discovery: { mode: lenses/v1 } }\n", { LEVERET_DISCOVERY_CONCURRENCY: "8" })).rejects.toThrow("LEVERET_DISCOVERY_CONCURRENCY");
