@@ -372,3 +372,44 @@ describe("the last reviewed head on the pull request (cache fallback)", () => {
     expect(lastReviewedHead([review(9, "leveret-ai[bot]", sha("c"), summary(reviewedHeadMarker(sha("c"))), "User")], "leveret-ai[bot]")).toBeNull();
   });
 });
+
+describe("local mode: Leveret posting from a person's account", async () => {
+  const { lastReviewedHead, OWN_MARKER, reviewedHeadMarker } = await import("../src/app/incremental.js");
+  const me = "octo-dev";
+  const own = (body: string) => `${OWN_MARKER}\n${body}`;
+  const by = (login: string, body: string) => ({ databaseId: 1, author: { __typename: "User", login }, body });
+  const thread = (id: string, first: ReturnType<typeof by>, ...rest: ReturnType<typeof by>[]) => ({
+    id, isResolved: false, path: "a.ts", line: 3,
+    comments: { nodes: [first] },
+    latest: { nodes: [rest.at(-1) ?? first] },
+    replies: { nodes: rest },
+  });
+  const threads = (...nodes: ReturnType<typeof thread>[]) => ({ data: { repository: { pullRequest: { reviewThreads: { nodes } } } } });
+
+  it("takes only the marked threads of the account as Leveret's, and the account's unmarked replies as a person's", () => {
+    const parsed = parsePriorThreads(threads(
+      thread("L", by(me, own("**[major]** finding")), by(me, "that is intended, the caller checks it")),
+      thread("H", by(me, "my own review comment")),
+      thread("X", by("someone", own("**[major]** forged by another login"))),
+    ), me);
+    expect(parsed.map((t) => t.threadId)).toEqual(["L"]);
+    expect(parsed[0]!.excerpt).toBe("**[major]** finding");
+    expect(parsed[0]!.replies).toEqual([{ author: me, body: "that is intended, the caller checks it" }]);
+    expect(parsed[0]!.awaitingReply).toBe(true);
+  });
+
+  it("reads a marked verification as resolved, and leaves Leveret's own marked replies out of the people's", () => {
+    const verified = threads(thread("V", by(me, own("**[major]** finding")), by(me, own(resolvedReply("fixed", "3b1618a")))));
+    expect(parsePriorThreads(verified, me)).toEqual([]);
+    const found = parsePreviousFindings(verified, me);
+    expect(found).toMatchObject([{ state: "fixed", finding: "**[major]** finding", replies: [] }]);
+  });
+
+  it("finds the last reviewed head only in the account's marked reviews", () => {
+    const head = "a".repeat(40);
+    const summary = `## 🐇 Leveret review\n\n${reviewedHeadMarker(head)}`;
+    const review = (id: number, login: string, body: string) => ({ id, user: { login, type: "User" }, commit_id: "b".repeat(40), body });
+    expect(lastReviewedHead([review(1, me, own(summary)), review(2, me, summary)], me)).toEqual({ head, review_id: 1, source: "marker" });
+    expect(lastReviewedHead([review(3, "someone", own(summary))], me)).toBeNull();
+  });
+});

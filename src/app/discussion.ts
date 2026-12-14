@@ -1,5 +1,6 @@
 import type { Discussion } from "../runner/discussion.js";
 import { canWrite, type GitHubAccess } from "./github.js";
+import { OWN_MARKER } from "./incremental.js";
 import { REVIEW_COMMAND } from "./webhook.js";
 
 /** Every truth and gate session carries the decisions: at most what the description itself may take (`work-item.ts`). */
@@ -131,7 +132,8 @@ export async function readDiscussion(
   const read = await Promise.allSettled(numbers.map((number) => beforeLookups(readItem(access, repo, number))));
   signal?.throwIfAborted();
 
-  const usable = (text: Text) => text.author?.__typename !== "Bot" && text.author?.login && text.body.trim() && !REVIEW_COMMAND.test(text.body.trim())
+  // what Leveret posted from a person's account (local mode) is no person's word either
+  const usable = (text: Text) => text.author?.__typename !== "Bot" && !text.body.startsWith(OWN_MARKER) && text.author?.login && text.body.trim() && !REVIEW_COMMAND.test(text.body.trim())
     && text.createdAt < before && (text.lastEditedAt ?? "") < before;
   const nodes = <T>(connection: { nodes: (T | null)[] } | undefined): T[] => (connection?.nodes ?? []).filter((node) => node !== null);
   const unread = (connection: Newest<unknown> | undefined) => (connection ? connection.totalCount - nodes(connection).length : 0);

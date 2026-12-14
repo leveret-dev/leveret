@@ -1,6 +1,6 @@
 import { App, Octokit } from "octokit";
 import type { InlineComment } from "./render.js";
-import { bare, type PullReview } from "./incremental.js";
+import { bare, OWN_MARKER, type PullReview } from "./incremental.js";
 import { FULL_REVIEW_ACTION, isManualReview, REVIEW_COMMAND_ACTION, REVIEW_RETRY_ACTION, reviewJobFor, type Job } from "./webhook.js";
 
 // Thin GitHub App client: everything interesting happens in render/webhook/runner;
@@ -35,6 +35,10 @@ export interface GitHubAccess {
   octokit(): Promise<Octokit>;
   botLogin(): Promise<string>;
   token(): Promise<string>;
+  /** Local mode: the login is a person's account, so every body Leveret posts carries `OWN_MARKER`, the only way to tell it from that person's own. */
+  person?: true;
+  /** Local mode's draft publication: the review stays pending, for the person to edit and submit; nothing else is posted. */
+  draft?: true;
 }
 
 export function appAccess(app: App, installationId: number): GitHubAccess {
@@ -48,10 +52,13 @@ export function appAccess(app: App, installationId: number): GitHubAccess {
   };
 }
 
-export function tokenAccess(token: string, login = "leveret-ai[bot]"): GitHubAccess {
+export function tokenAccess(token: string, login = "leveret-ai[bot]", as: Pick<GitHubAccess, "person" | "draft"> = {}): GitHubAccess {
   const octokit = new ThrottledOctokit({ auth: token });
-  return { octokit: async () => octokit, botLogin: async () => login, token: async () => token };
+  return { octokit: async () => octokit, botLogin: async () => login, token: async () => token, ...as };
 }
+
+/** A body as `access` posts it: marked as Leveret's when the login is a person's. */
+const mark = (access: GitHubAccess, body: string): string => (access.person ? `${OWN_MARKER}\n${body}` : body);
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
@@ -77,14 +84,16 @@ export async function postReview(
     repo: name,
     pull_number: pr,
     commit_id: headSha,
-    event: "COMMENT" as const,
+    // no event leaves the review pending: only its author sees it until they submit it
+    ...(access.draft ? {} : { event: "COMMENT" as const }),
   };
+  const body = (inlinePosted: boolean): string => mark(access, walkthrough(inlinePosted));
   const startedAt = Date.now();
   try {
     const response = await octokit.rest.pulls.createReview({
       ...base,
-      body: walkthrough(true),
-      comments: inline.map((c) => ({ path: c.path, line: c.line, side: "RIGHT" as const, ...(c.start_line ? { start_line: c.start_line, start_side: "RIGHT" as const } : {}), body: c.body })),
+      body: body(true),
+      comments: inline.map((c) => ({ path: c.path, line: c.line, side: "RIGHT" as const, ...(c.start_line ? { start_line: c.start_line, start_side: "RIGHT" as const } : {}), body: mark(access, c.body) })),
       request: { retries: 0 },
     });
     return { id: response.data.id, inline: true };
@@ -96,12 +105,12 @@ export async function postReview(
       const login = await access.botLogin();
       const reviews = await fetchReviews(access, repo, pr).catch(() => { throw inlineFailure; });
       // the same body from the last minute: an earlier review of this head says something else or is older
-      const body = walkthrough(true).trim();
+      const posted = body(true).trim();
       const created = reviews.find((r) => r.user?.login === login && r.commit_id === headSha
-        && r.body?.trim() === body && Date.parse(r.submitted_at ?? "") >= startedAt - 60_000);
+        && r.body?.trim() === posted && Date.parse(r.submitted_at ?? "") >= startedAt - 60_000);
       if (created) return { id: created.id, inline: true };
     }
-    const response = await octokit.rest.pulls.createReview({ ...base, body: walkthrough(false), request: { retries: 0 } });
+    const response = await octokit.rest.pulls.createReview({ ...base, body: body(false), request: { retries: 0 } });
     return { id: response.data.id, inline: false, inlineFailure };
   }
 }
@@ -112,9 +121,11 @@ export async function postComment(
   issue: number,
   body: string,
 ): Promise<number> {
+  // a draft publishes nothing but its pending review: no comment, so no id to edit later
+  if (access.draft) return 0;
   const octokit = await access.octokit();
   const [owner, name] = repo.split("/") as [string, string];
-  const r = await octokit.rest.issues.createComment({ owner, repo: name, issue_number: issue, body });
+  const r = await octokit.rest.issues.createComment({ owner, repo: name, issue_number: issue, body: mark(access, body) });
   return r.data.id;
 }
 
@@ -124,9 +135,10 @@ export async function updateComment(
   commentId: number,
   body: string,
 ): Promise<void> {
+  if (access.draft) return;
   const octokit = await access.octokit();
   const [owner, name] = repo.split("/") as [string, string];
-  await octokit.rest.issues.updateComment({ owner, repo: name, comment_id: commentId, body });
+  await octokit.rest.issues.updateComment({ owner, repo: name, comment_id: commentId, body: mark(access, body) });
 }
 
 /** Whether `login` holds write, maintain or admin on the repository (GitHub reports maintain as `write`). */
@@ -253,6 +265,7 @@ export async function replyInThread(
   commentId: number,
   body: string,
 ): Promise<void> {
+  if (access.draft) return;
   const octokit = await access.octokit();
   const [owner, name] = repo.split("/") as [string, string];
   await octokit.rest.pulls.createReplyForReviewComment({
@@ -260,7 +273,7 @@ export async function replyInThread(
     repo: name,
     pull_number: pr,
     comment_id: commentId,
-    body,
+    body: mark(access, body),
   });
 }
 
@@ -325,6 +338,7 @@ export async function reviewForRetry(
 
 /** 👀 on the comment that asked for a review: it was taken. Needs Issues: write. */
 export async function reactToComment(access: GitHubAccess, repo: string, commentId: number): Promise<void> {
+  if (access.draft) return;
   const octokit = await access.octokit();
   const [owner, name] = repo.split("/") as [string, string];
   await octokit.rest.reactions.createForIssueComment({ owner, repo: name, comment_id: commentId, content: "eyes" });
