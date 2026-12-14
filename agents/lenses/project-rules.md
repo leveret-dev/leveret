@@ -27,8 +27,8 @@ nothing it made obsolete remains.
    written is read: a parameter always given the same value, a branch no input reaches and a result no caller
    looks at are unused. Each seam, hook, exported name or branch in production code has a production user.
 4. **Nothing superseded remains, and each thing exists once.** What the change replaces or makes unreachable is
-   gone, with its options, configuration, tests and describing text. Nothing elsewhere in the change or the
-   codebase already does the job of an added unit.
+   gone, with its options, configuration, tests and describing text; text about what the change alters
+   describes its new behaviour, every added case included. Nothing elsewhere already does an added unit's job.
 5. **Every mechanism is paid for by a stated need.** For each layer, option, generalisation and handled scenario,
    name the need, whether the scenario can occur where the code runs, and whether something smaller would serve.
    Each edit serves the stated purpose; report one that does not, harmless or not.
