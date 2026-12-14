@@ -75,5 +75,7 @@ it("keeps a pause and a queued request on disk, so a new server instance sees th
   expect(await restarted.take(pr)).toBeUndefined();
   // nothing is left of a closed pull request, and reading another creates nothing
   expect(await restarted.running({ repo: "o/r", pr: 9 })).toBeUndefined();
-  expect(await readdir(dir)).toEqual([]);
+  const [hash] = await readdir(dir);
+  expect(await readdir(join(dir, hash!))).toEqual(["pr-7"]);
+  expect(await readdir(join(dir, hash!, "pr-7"))).toEqual([]);
 });

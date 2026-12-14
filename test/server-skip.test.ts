@@ -40,7 +40,8 @@ it("skips an automatic review the base branch's settings turn off without waitin
     vi.restoreAllMocks();
     vi.unstubAllEnvs();
     for (const listener of process.listeners("SIGHUP")) if (!signals.has(listener)) process.off("SIGHUP", listener);
-    await rm(dir, { recursive: true, force: true });
+    // the last review still records its history as the test ends
+    await rm(dir, { recursive: true, force: true, maxRetries: 10 });
   });
   const config = join(dir, "config.yml");
   const key = join(dir, "key.pem");
