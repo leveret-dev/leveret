@@ -31,4 +31,5 @@ failure either ends in a correct state or is reported truthfully to someone who 
    unsafe to repeat.
 8. **Fallbacks work and do not hide the problem.** Who learns the fallback was taken, and was its path exercised?
 9. **Unexpected failures are contained,** including inside handling and cleanup code; a failed cleanup, log or
-   status write is reported beside the outcome of the work it follows, never in its place.
+   status write is reported beside the outcome of the work it follows, never in its place (a step that makes the
+   effect durable is part of the work).

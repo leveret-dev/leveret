@@ -9,7 +9,7 @@ the change uses is used according to its actual contract, on every platform and 
 - For each function, type, data format, constant and default the change alters or replaces, every property a
   consumer could depend on, before and after: values and types, but also order, exactness, shared or fresh, when
   work happens, side effects, how errors appear, cost. List each that differs and every consumer, found by search,
-  including stored data, saved settings, backups and links that name the altered thing. The diff shows one side;
+  including stored data, saved settings, backups and references that name the altered thing. The diff shows one side;
   the defect is in the other side's expectations.
 - Every use of something external in the change (tests and scripts included), and what the code assumes about it.
 - The supported platforms, runtimes and versions, from the project's documentation and build or CI configuration,

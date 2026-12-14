@@ -3,8 +3,8 @@
 **What correct means.** The change follows the applicable design decisions on which component owns a
 responsibility, which dependencies are allowed, and how data or state moves between components. Wherever it adds
 or alters a member of a family (things doing one job behind one interface: providers, drivers, handlers, variants,
-modes, platforms, endpoints, configuration sections, and the paths that carry out one operation: interactive,
-scheduled, at boot, on retry, rollback or recovery), that member does everything its siblings do, and what the
+modes, platforms, endpoints, configuration sections; or the paths that run one operation: interactive, scheduled,
+at boot, on retry, rollback or recovery), that member does everything its siblings do, and what the
 change gives one member reaches every member that needs it.
 
 ## Design sources
