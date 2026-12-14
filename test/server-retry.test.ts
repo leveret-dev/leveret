@@ -24,7 +24,8 @@ vi.mock("node:http", async (original) => ({
   ...await original<typeof import("node:http")>(),
   createServer: (handle: RequestListener) => ({ listen: () => ready.resolve(handle) }),
 }));
-vi.mock("../src/app/instance-api.js", () => ({
+vi.mock("../src/app/instance-api.js", async (original) => ({
+  ...await original<typeof import("../src/app/instance-api.js")>(),
   listenForInstance: async (_dir: string, _port: number, served: ReviewActivity) => { activity.resolve(served); return "socket"; },
 }));
 vi.mock("../src/audit.js", async (original) => ({ ...await original<typeof import("../src/audit.js")>(), createAuditRun: vi.fn().mockRejectedValue(new Error("stop at review setup")) }));

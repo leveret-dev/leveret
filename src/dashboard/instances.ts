@@ -53,7 +53,8 @@ export function mergeMetrics(replies: Reply[]): string {
   return [...families.values()].flat().join("\n") + "\n";
 }
 
-interface Review { id: string; repo: string; pr: number; status: string; startedAt: string; canRetry: boolean; instance: string; restored?: boolean }
+/** `reviewing`: the head a review that holds its pull request's turn reviews; absent from a server older than that. */
+export interface Review { id: string; repo: string; pr: number; headSha: string; reviewing?: string | null; status: string; startedAt: string; canRetry: boolean; instance: string; restored?: boolean }
 
 /** The App server instances that serve an instance API in `dir` (src/app/instance-api.ts), seen as one. */
 export class Instances implements Activity {
@@ -151,7 +152,7 @@ export class Instances implements Activity {
     const key = `${review.repo.toLowerCase()}#${review.pr}`;
     // a retry of a pull request under review, on any instance, waits for it (docs/app.md)
     if (this.retrying.has(key)) return "conflict";
-    // held until the owner answers: by then the retried review runs, so a later listing sees it
+    // held until the owner answers: by then it lists the retried request, running or waiting for its turn
     this.retrying.add(key);
     try {
       return await this.control(id, "retry");

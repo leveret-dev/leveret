@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { createHmac } from "node:crypto";
-import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import { createServer as createNetServer } from "node:net";
 import type { IncomingMessage, RequestListener, ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -25,11 +26,17 @@ const { ready, activity, events, upstream, reviews, gates, comments } = vi.hoist
 const pr = () => ({ number: 7, state: "open", title: "t", head: { sha: upstream.head },
   base: { ref: "main", sha: upstream.base, repo: { full_name: "o/r", clone_url: upstream.dir } } });
 
+// a blue/green peer's review is looked at again every 15 seconds: at once here
+vi.mock("node:timers/promises", async (original) => {
+  const timers = await original<typeof import("node:timers/promises")>();
+  return { ...timers, setTimeout: (ms: number, value?: unknown, options?: object) => timers.setTimeout(Math.min(ms, 50), value, options) };
+});
 vi.mock("node:http", async (original) => ({
   ...await original<typeof import("node:http")>(),
   createServer: (handle: RequestListener) => ({ listen: () => ready.resolve(handle) }),
 }));
-vi.mock("../src/app/instance-api.js", () => ({
+vi.mock("../src/app/instance-api.js", async (original) => ({
+  ...await original<typeof import("../src/app/instance-api.js")>(),
   listenForInstance: async (_dir: string, _port: number, served: ReviewActivity) => { activity.resolve(served); return "socket"; },
 }));
 // recording a scope with something to review ends the review there, once its gate opens
@@ -122,14 +129,14 @@ it("pauses follow-up reviews of a pull request in active development, and queues
   let commentId = 0;
   const command = (body: string) => deliver("issue_comment", { action: "created", issue: { number: 7, pull_request: {} },
     repository: { full_name: "o/r" }, comment: { id: ++commentId, user: { login: "writer", type: "User" }, body } });
-  const settled = (count: number) => vi.waitFor(async () => {
-    const all = await served.list();
-    if (all.length < count || all.filter((review) => review.status !== "running").length < count - running()) throw new Error("not there yet");
-    return all;
-  }, { timeout: 30_000, interval: 20 });
   // the reviews that hold a gate
   let held = 0;
-  const running = () => held;
+  // `count` requests listed, all ended but the reviews that hold a gate and `waiting` more
+  const settled = (count: number, waiting = 0) => vi.waitFor(async () => {
+    const all = await served.list();
+    if (all.length < count || all.filter((review) => review.status !== "running").length < count - held - waiting) throw new Error("not there yet");
+    return all;
+  }, { timeout: 30_000, interval: 20 });
   const scopes = () => events.filter((event) => event.name === "review_scope").map((event) => event.payload);
   const hold = async (send: () => void) => {
     const gate = Promise.withResolvers<void>();
@@ -161,47 +168,75 @@ it("pauses follow-up reviews of a pull request in active development, and queues
   expect(comments[1]).toContain("`@leveret-ai resume`");
   expect(comments[1]).toContain("`@leveret-ai review`");
 
-  // two writers' requests during it queue one review, with one notice
+  // two writers' requests during it make one waiting request, with one notice
   command("@leveret-ai review");
-  await settled(5);
+  await vi.waitFor(() => { if (!comments.includes(QUEUED)) throw new Error("not queued"); }, { timeout: 30_000, interval: 20 });
   command("@leveret-ai full review");
-  await settled(6);
+  await settled(6, 1);
   expect(comments.slice(2)).toEqual([QUEUED]);
+  expect((await served.list())[0]).toMatchObject({ status: "skipped", reason: expect.stringContaining("queued with the request") });
   expect(scopes()).toHaveLength(1);
 
-  // the review ends; the queued one reviews the head the pull request has by then, and lifts the pause
+  // the review ends; the waiting one reviews the head the pull request has by then, and lifts the pause
   upstream.head = await commit({ "a.ts": "a\nb\nc\n" });
   first();
   await vi.waitFor(() => { if (scopes().length < 2) throw new Error("not picked up"); }, { timeout: 30_000, interval: 20 });
   expect(scopes()[1]).toMatchObject({ mode: "full", head: upstream.head, requested: true });
-  await settled(7);
+  await settled(6);
   expect(scopes()).toHaveLength(2);
   push();
   await vi.waitFor(() => { if (scopes().length < 3) throw new Error("the pause was not lifted"); }, { timeout: 30_000, interval: 20 });
 
-  // a queued request with nothing new since the review it waited for reviews nothing
-  await settled(8);
+  // a waiting request with nothing new since the review it waited for reviews nothing
+  await settled(7);
   const second = await hold(push);
   command("@leveret-ai resume");
-  await settled(10);
-  expect(comments.at(-1)).toBe(QUEUED);
+  await vi.waitFor(() => { if (comments.at(-1) !== QUEUED) throw new Error("not queued"); }, { timeout: 30_000, interval: 20 });
   // the running review publishes this head
   reviews.push({ id: 3, user: { login: "leveret-ai[bot]", type: "Bot" }, commit_id: upstream.head, body: `## 🐇 Leveret review\n\n<!-- leveret:reviewed-head=${upstream.head} -->` });
   second();
-  const all = await settled(11);
+  const all = await settled(9);
   expect(all[0]).toMatchObject({ status: "skipped", reason: "no change since the last reviewed head", headSha: upstream.head });
 
   // closing the pull request forgets its pause
-  const prs = join(dir, "data", "pull-requests");
+  const pauses = join(dir, "data", "paused");
   upstream.head = await commit({ "a.ts": "a\nb\nc\nd\n" });
   const third = await hold(push);
   upstream.head = await commit({ "a.ts": "a\nb\nc\nd\ne\n" });
   push();
-  await settled(13);
+  await settled(11);
   third();
-  await settled(13);
-  const [repository] = await readdir(prs);
-  expect(await readdir(join(prs, repository!, "pr-7"))).toEqual(["paused"]);
+  await settled(11);
+  expect(await readdir(pauses)).toHaveLength(1);
   deliver("pull_request", { action: "closed", pull_request: pr() });
-  await vi.waitFor(async () => { if ((await readdir(join(prs, repository!, "pr-7"))).length) throw new Error("not cleared"); }, { timeout: 30_000, interval: 20 });
+  await vi.waitFor(async () => { if ((await readdir(pauses)).length) throw new Error("not cleared"); }, { timeout: 30_000, interval: 20 });
+
+  // a review a blue/green peer runs holds the pull request the same way, read from its instance socket
+  const peerReviews: object[] = [{ id: "peer", repo: "o/r", pr: 7, headSha: "h0", reviewing: "h0", status: "running", startedAt: "", canRetry: false }];
+  const peer = createNetServer((socket) => socket.once("data", () => {
+    const body = JSON.stringify(peerReviews);
+    socket.end(`HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: ${Buffer.byteLength(body)}\r\nconnection: close\r\n\r\n${body}`);
+  }));
+  await mkdir(join(dir, "data", "instances"), { recursive: true });
+  await new Promise<void>((resolve) => peer.listen(join(dir, "data", "instances", "8091.sock"), resolve));
+  onTestFinished(() => new Promise<void>((resolve) => peer.close(() => resolve())));
+  // the server's own switch decides before any pause
+  await writeFile(join(dir, "absent.yml"), "schema: leveret.server-config/v1\nreview:\n  auto: false\n");
+  push();
+  await settled(12);
+  expect((await served.list())[0]).toMatchObject({ status: "skipped", reason: "automatic reviews are off in the server configuration" });
+  expect(await readdir(pauses)).toEqual([]);
+  await writeFile(join(dir, "absent.yml"), "schema: leveret.server-config/v1\n");
+  const notices = comments.length;
+  push();
+  await settled(13);
+  expect(comments.slice(notices)).toEqual([expect.stringContaining("active development")]);
+  expect((await served.list())[0]).toMatchObject({ status: "skipped", reason: expect.stringContaining("paused") });
+  command("@leveret-ai review");
+  await vi.waitFor(() => { if (comments.at(-1) !== QUEUED) throw new Error("not queued"); }, { timeout: 30_000, interval: 20 });
+  // a request still waiting on the peer is no review there
+  peerReviews[0] = { ...peerReviews[0], reviewing: null };
+  upstream.head = await commit({ "a.ts": "a\nb\nc\nd\ne\nf\n" });
+  await vi.waitFor(() => { if (scopes().at(-1)?.head !== upstream.head) throw new Error("not picked up"); }, { timeout: 30_000, interval: 20 });
+  expect((await served.list()).find((review) => review.reviewing === upstream.head)).toMatchObject({ action: "review-command" });
 }, 60_000);
