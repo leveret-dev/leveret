@@ -186,7 +186,9 @@ node dist/app/server.js
 The box answers `/.well-known/leveret?repo=…&iid=…` only for served repositories.
 For deliveries it verifies the proxy key, five-minute timestamp window, raw body,
 repository, installation, event, GitHub delivery ID, and sealed-configuration hash
-before using the bearer token. Tokens and webhook bodies are never persisted.
+before using the bearer token. Raw webhook bodies are never persisted; a job's token is
+kept only in its private journal entry (mode 0600) until the job ends, so a restart or
+handover can resume it (`$LEVERET_DATA/jobs/<port>/`, below).
 
 Keep the signing-key JSON host-owned. When the proxy announces a rotating key,
 install the new public key before its `kid` becomes current; retain old keys only
@@ -225,6 +227,14 @@ are ignored. It reacts with 👀 to the comment and reviews the pull request's c
 head as a normal review job, with the usual incremental rules. A merged pull request
 can be reviewed this way too; one closed without merging cannot. The command works
 whether `auto` is on or off, and it overrides `review.skipTitle`.
+
+To review the whole pull request again, comment `@<app> full review` instead (as with
+`review`, case and spacing do not matter).
+The same people may ask, it waits for the same quiet period and gets the same 👀
+reaction, but it ignores the last completed review: the agents get the whole change,
+not only what changed since then. Leveret still reads its earlier review threads, so
+it judges its earlier findings again and does not post them twice. The summary says
+`full re-review, as requested`.
 
 `review.enabled: false` always wins: Leveret neither reviews nor posts anything, not
 even for the command.
@@ -406,9 +416,17 @@ The pieces, top to bottom:
   change differs from it, compared without line numbers so that a rebase that leaves
   the change alone is not a change; the agents get those files and the interdiff, and
   read the rest of the pull request as context. A push that changes nothing (a clean
-  rebase, an empty commit) gets a short comment instead of a review. When the cache has
-  no copy and GitHub no longer serves the last reviewed head (a force-push), the review
-  covers the whole change and the walkthrough says so; it always states the range it
+  rebase that leaves the lines next to the pull request's edits alone, an empty commit)
+  gets a short comment instead of a review. When the cache has
+  no record of the last review (a miss, a rejected record, or `LEVERET_CACHE=0`), the
+  last reviewed head comes from the App's own newest completed review on the pull
+  request: the `<!-- leveret:reviewed-head=<sha> -->` marker at the end of its summary,
+  or, for a review posted before the marker existed, the commit it was posted on. Only
+  reviews posted as the App's bot login count, and a partial review is skipped; the
+  audit trace's `cache_metadata` and `incremental_range` events record where the head
+  came from. When `git fetch` cannot read the last reviewed head (a force-push), its
+  change is read from GitHub's compare diff instead; only when neither works does the
+  review cover the whole change, and the walkthrough says so; it always states the range it
   reviewed. A push whose changed lines since the last review are more than half of the
   reviewed change's is reviewed in full again; the scope in the audit trace records both
   counts. Under `lenses/v1`, selection then reads only the files the push changed, every
@@ -441,7 +459,7 @@ The pieces, top to bottom:
   had no push, review request or reply on a finding for `review.settle` (2 minutes by
   default). A `@leveret-ai review` comment gets its 👀 reaction at once; the review
   then waits like any other. Of the requests that waited together, only the newest runs,
-  and one someone asked for wins over an automatic one; it follows the head the pull
+  and one someone asked for wins over an automatic one (a `full review` over any other); it follows the head the pull
   request settled on. An operator retry starts at once.
 - **The learn feed.** Human replies on findings are captured raw to
   `learn-feed.jsonl` in the data dir; an agent session later ingests rulings into
@@ -691,11 +709,15 @@ handover moves it to the live one.
 It runs from its own checkout, `/opt/leveret-dashboard`: to update it, check out the new
 version there, run `npm ci && npm run build`, then `systemctl restart leveret-dashboard`.
 
-The dashboard lists active reviews and the last 100 completed reviews of each
-instance since that instance started. It shows the repository, PR, trigger, elapsed time, and active phases
+The dashboard lists active reviews and each instance's completed reviews: those kept
+in its review history (30 days by default), or without a history the last 100 since
+that instance started. It shows the repository, PR, trigger, elapsed time, and active phases
 and containers. Cancel interrupts running commands and waits for their cleanup.
 Once publication starts, cancel is unavailable. Retry fetches the PR's current
-head and runs a full review. It requires
+head and reviews it like `@<app> review`: incrementally, when an earlier completed review is on record
+(a retried `full review` stays a full one).
+A relayed review's retry runs on the installation token its delivery brought, even on a server that also
+holds App credentials of its own. It requires
 working GitHub access for that PR. A PR closed without merging or an expired relay credential makes
 retry unavailable.
 
@@ -1268,7 +1290,8 @@ The production App enables the host-owned versioned review cache by default at
 `$LEVERET_DATA/cache/review-v1`. Set `LEVERET_DATA` to a private directory outside
 every reviewed checkout; Leveret rejects roots that contain, or are contained by,
 the checkout and rejects symlink/path traversal. `LEVERET_CACHE=0` forces a
-deterministic cold run. Frozen replay uses the same cache by default, accepts
+cold run of the cache: no cached result or record is used, though the App's own
+completed reviews on the pull request still narrow a later review (see "Later pushes"). Frozen replay uses the same cache by default, accepts
 `--cache-root PATH`, and supports `--no-cache` for cold comparisons.
 
 Entries are partitioned by the canonical repository identity and pull request.

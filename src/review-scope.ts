@@ -26,6 +26,8 @@ export interface ReviewScope {
   /** The last review's per-file diff against the current one, for every file that differs (incremental only). */
   interdiff: string;
   reason: string;
+  /** A person asked for the whole change again (`@<app> full review`). */
+  requested?: true;
   /** Changed lines of the reviewed change and of the change since (#104 section 2.3), when a review is on record. */
   lines?: { reviewed: number; since_review: number };
 }
@@ -47,24 +49,51 @@ export async function prChange(repo: string, base: string, head: string): Promis
   const plain = noAttributes(head);
   const names = (await git(repo, [...plain, "diff", "--name-only", "-z", ...DIFF_FLAGS, range])).split("\0").filter(Boolean);
   const patch = await git(repo, [...plain, "diff", "-U3", "--full-index", ...DIFF_FLAGS, range]);
-  // git prints one `diff --git` section per file, in the order --name-only lists them; a type change (file to
-  // symlink) prints two sections with the same header line for its one name
+  const sections = diffSections(patch);
+  if (sections.length !== names.length) throw new Error(`git diff listed ${names.length} files but printed ${sections.length} sections`);
+  return Object.fromEntries(sections.map((section, index) => [names[index]!, normalizeSection(section)]));
+}
+
+/** git prints one `diff --git` section per file; a type change (file to symlink) prints two with the same header line. */
+function diffSections(patch: string): string[] {
   const sections: string[] = [];
   for (const section of patch.split(/^(?=diff --git )/m).filter(Boolean)) {
     const previous = sections.at(-1);
     if (previous !== undefined && previous.slice(0, previous.indexOf("\n")) === section.slice(0, section.indexOf("\n"))) sections[sections.length - 1] = previous + section;
     else sections.push(section);
   }
-  if (sections.length !== names.length) throw new Error(`git diff listed ${names.length} files but printed ${sections.length} sections`);
-  return Object.fromEntries(sections.map((section, index) => {
-    // a binary file's blob ids are the only sign its content changed
-    const binary = /^Binary files /m.test(section);
-    const normalized = section.split("\n")
-      .filter((line) => !/^(?:dis)?similarity index /.test(line) && (binary || !line.startsWith("index ")))
-      .map((line) => line.startsWith("@@ ") ? `@@${line.replace(/^@@ [^@]* @@/, "")}` : line)
-      .join("\n");
-    return [names[index]!, normalized];
-  }));
+  return sections;
+}
+
+function normalizeSection(section: string): string {
+  // a binary file's blob ids are the only sign its content changed
+  const binary = /^Binary files /m.test(section);
+  return section.split("\n")
+    .filter((line) => !/^(?:dis)?similarity index /.test(line) && (binary || !line.startsWith("index ")))
+    .map((line) => line.startsWith("@@ ") ? `@@${line.replace(/^@@ [^@]* @@/, "")}` : line)
+    .join("\n");
+}
+
+/**
+ * The pull request's change as `prChange` gives it, read from a unified diff the hosting made (GitHub's compare diff),
+ * for an old head git can no longer fetch; null when a file's name cannot be read from its section.
+ */
+// shortcut: a file whose own name is quoted (escaped) gives up the whole diff; parse git's C-quoting if such paths turn up
+export function changeFromDiff(patch: string): PrChange | null {
+  // an empty body is no diff of a reviewed change: Octokit gives one for a response body it failed to read
+  if (!patch) return null;
+  const change: [string, string][] = [];
+  for (const section of diffSections(patch)) {
+    const renamed = /^rename to (.+)$/m.exec(section)?.[1];
+    // both sides name the same path unless renamed; a quoted path matches neither (a rename's quoted source is not read)
+    const name = renamed ?? /^diff --git a\/(.+) b\/\1\n/.exec(section)?.[1];
+    if (!name || name.startsWith("\"")) return null;
+    // the hosting abbreviates blob ids, a binary file's only sign of change, so they never match prChange's full ones
+    if (/^Binary files /m.test(section)) return null;
+    change.push([name, normalizeSection(section)]);
+  }
+  // as prChange builds it: an assignment would drop a file named `__proto__`
+  return Object.fromEntries(change);
 }
 
 async function commitReadable(repo: string, sha: string): Promise<boolean> {
@@ -153,6 +182,8 @@ export async function reviewScope(
   change: PrChange,
   last: { head: string; change?: PrChange } | null,
   fetch: (sha: string) => Promise<void>,
+  /** the change at an old head git cannot fetch, from elsewhere (the hosting's API); null when it cannot be read */
+  recover: (sha: string) => Promise<PrChange | null> = async () => null,
 ): Promise<ReviewScope> {
   const now = new Map(Object.entries(change));
   const full = (reason: string): ReviewScope => ({ schema: "leveret.review-scope/v1", mode: "full", from: base, head, files: [...now.keys()].sort(), interdiff: "", reason });
@@ -161,6 +192,7 @@ export async function reviewScope(
   if (!reviewed) {
     if (!await commitReadable(repo, last.head)) await fetch(last.head).catch(() => {});
     if (await commitReadable(repo, last.head)) reviewed = await prChange(repo, base, last.head);
+    else reviewed = await recover(last.head).catch(() => null) ?? undefined;
   }
   if (!reviewed) return full(`the last reviewed head ${last.head} is no longer available`);
   const old = new Map(Object.entries(reviewed));
@@ -178,6 +210,26 @@ export async function reviewScope(
     reason: differing.length === 0 ? "the pull request's own change is unchanged since the last review" : "changes since the last review",
     lines,
   };
+}
+
+/**
+ * The earlier completed review this one narrows to: the cache's record; without one, the head of this App's last
+ * completed review on the pull request (`reviewScope` compares the change at that head with the current one, so a
+ * rebase narrows as well as a push); none when a person asked for a full review or nothing is on record.
+ */
+export async function lastReview(
+  { full, cached, fromPullRequest }: { full: boolean; cached: { head: string; change?: PrChange } | null; fromPullRequest: () => Promise<{ head: string; review_id: number; source: string } | null> },
+): Promise<{ last: { head: string; change?: PrChange } | null; source: "cache" | "pull-request" | "none" | "full-review-requested"; reason: string; review_id?: number }> {
+  if (full) return { last: null, source: "full-review-requested", reason: "a full re-review was requested" };
+  if (cached) return { last: cached, source: "cache", reason: "the cache's last completed review" };
+  let found: Awaited<ReturnType<typeof fromPullRequest>>;
+  try {
+    found = await fromPullRequest();
+  } catch (error) {
+    return { last: null, source: "none", reason: `the pull request's reviews could not be read: ${String(error)}` };
+  }
+  if (!found) return { last: null, source: "none", reason: "no earlier completed review on record" };
+  return { last: { head: found.head }, source: "pull-request", reason: `the App's review ${found.review_id} on the pull request (${found.source})`, review_id: found.review_id };
 }
 
 /** The change since the last review is more than half of the reviewed one. */

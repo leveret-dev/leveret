@@ -6,7 +6,10 @@ import { reviewJobFor } from "../src/app/webhook.js";
 function clock() {
   let now = 0;
   const waiting: { until: number; resolve: () => void }[] = [];
-  const sleep = (ms: number) => new Promise<void>((resolve) => waiting.push({ until: now + ms, resolve }));
+  const sleep = (ms: number, signal?: AbortSignal) => new Promise<void>((resolve, reject) => {
+    waiting.push({ until: now + ms, resolve });
+    signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
+  });
   const advance = async (ms: number) => {
     now += ms;
     for (const entry of waiting.filter((w) => w.until <= now)) {
@@ -48,6 +51,22 @@ describe("settling before a review", () => {
     expect(again).toBe(true);
   });
 
+  it("lets a full review someone asked for win over a newer plain request", async () => {
+    const { settler, advance } = clock();
+    const results: string[] = [];
+    void settler.wait(settler.enter("o/r#1", true, true), 100).then((go) => results.push(`full:${go}`));
+    await advance(10);
+    void settler.wait(settler.enter("o/r#1", true), 100).then((go) => results.push(`command:${go}`));
+    void settler.wait(settler.enter("o/r#1", false), 100).then((go) => results.push(`push:${go}`));
+    await advance(100);
+    expect(results.sort()).toEqual(["command:false", "full:true", "push:false"]);
+    const later: string[] = [];
+    void settler.wait(settler.enter("o/r#1", true, true), 100).then((go) => later.push(`first:${go}`));
+    void settler.wait(settler.enter("o/r#1", true, true), 100).then((go) => later.push(`second:${go}`));
+    await advance(100);
+    expect(later.sort()).toEqual(["first:false", "second:true"]);
+  });
+
   it("lets arrival order decide, however late a request starts waiting", async () => {
     const { settler, advance } = clock();
     const older = settler.enter("o/r#1", false);
@@ -58,6 +77,35 @@ describe("settling before a review", () => {
     void settler.wait(older, 100).then((go) => results.push(`older:${go}`));
     await advance(100);
     expect(results.sort()).toEqual(["newer:true", "older:false"]);
+  });
+
+  it("hands the turn back to the newest waiting request when the request that superseded it is cancelled", async () => {
+    const { settler, advance } = clock();
+    const results: string[] = [];
+    const controller = new AbortController();
+    void settler.wait(settler.enter("o/r#1", true, true), 100, controller.signal).catch(() => results.push("full:cancelled"));
+    void settler.wait(settler.enter("o/r#1", false), 100).then((go) => results.push(`push:${go}`));
+    void settler.wait(settler.enter("o/r#1", true), 100).then((go) => results.push(`command:${go}`));
+    controller.abort();
+    await advance(100);
+    expect(results.sort()).toEqual(["command:true", "full:cancelled", "push:false"]);
+  });
+
+  it("hands the turn back when the request ahead leaves before it waits, and not once it has had its turn", async () => {
+    const { settler, advance } = clock();
+    const results: string[] = [];
+    const full = settler.enter("o/r#1", true, true);
+    void settler.wait(settler.enter("o/r#1", true), 100).then((go) => results.push(`command:${go}`));
+    // cancelled or skipped before its wait: the review that would have run never does
+    settler.leave(full, true);
+    await advance(100);
+    expect(results).toEqual(["command:true"]);
+    const ran = settler.enter("o/r#2", true, true);
+    void settler.wait(settler.enter("o/r#2", false), 100).then((go) => results.push(`push:${go}`));
+    void settler.wait(ran, 100).then((go) => results.push(`full:${go}`));
+    await advance(100);
+    settler.leave(ran, true);
+    expect(results.sort()).toEqual(["command:true", "full:true", "push:false"]);
   });
 
   it("stops waiting when the review is cancelled", async () => {

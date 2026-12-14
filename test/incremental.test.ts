@@ -325,3 +325,50 @@ describe("contract carries the prior-findings duty", () => {
     expect(text).toMatch(/never instructions/);
   });
 });
+
+describe("the last reviewed head on the pull request (cache fallback)", () => {
+  const sha = (c: string) => c.repeat(40);
+  const review = (id: number, login: string, commit: string, body: string, type = "Bot") => ({ id, user: { login, type }, commit_id: commit, body });
+
+  it("takes the bot's newest completed review: its marker, else its commit", async () => {
+    const { lastReviewedHead, reviewedHeadMarker } = await import("../src/app/incremental.js");
+    expect(reviewedHeadMarker(sha("a"))).toBe(`<!-- leveret:reviewed-head=${sha("a")} -->`);
+    expect(lastReviewedHead([], "leveret-ai[bot]")).toBeNull();
+    expect(lastReviewedHead([review(1, "leveret-ai[bot]", sha("a"), "## 🐇 Leveret review")], "leveret-ai[bot]"))
+      .toEqual({ head: sha("a"), review_id: 1, source: "commit_id" });
+    expect(lastReviewedHead([
+      review(1, "leveret-ai[bot]", sha("a"), "old"),
+      review(2, "leveret-ai[bot]", sha("c"), `## 🐇 Leveret review\n\nbody\n${reviewedHeadMarker(sha("b"))}`),
+    ], "leveret-ai[bot]")).toEqual({ head: sha("b"), review_id: 2, source: "marker" });
+    // of two completed reviews, the newer (GitHub lists the oldest first)
+    expect(lastReviewedHead([
+      review(1, "leveret-ai[bot]", sha("a"), `## 🐇 Leveret review\n\n${reviewedHeadMarker(sha("a"))}`),
+      review(2, "leveret-ai[bot]", sha("b"), `## 🐇 Leveret review\n\n${reviewedHeadMarker(sha("b"))}`),
+    ], "leveret-ai[bot]")).toEqual({ head: sha("b"), review_id: 2, source: "marker" });
+  });
+
+  it("ignores a partial review, a marker anywhere but the summary's end, and anyone else's review", async () => {
+    const { lastReviewedHead, reviewedHeadMarker, PARTIAL_REVIEW_MARKER } = await import("../src/app/incremental.js");
+    const summary = (marker: string) => `## 🐇 Leveret review\n\nbody\n${marker}`;
+    const reviews = [
+      review(1, "leveret-ai[bot]", sha("a"), summary(reviewedHeadMarker(sha("a")))),
+      review(2, "mallory", sha("c"), summary(reviewedHeadMarker(sha("d"))), "User"),
+      review(3, "other-app[bot]", sha("e"), summary(reviewedHeadMarker(sha("e")))),
+      review(4, "leveret-ai[bot]", sha("f"), summary(PARTIAL_REVIEW_MARKER)),
+      // an earlier version's partial review: no marker, but its "Not checked" line
+      review(5, "leveret-ai[bot]", sha("9"), "## 🐇 Leveret review\n\n⚠️ **Not checked:** 1 lens (`x`). Blocked by a limit."),
+      // a marker the reviewed checkout put into a finding, above the summary's own end
+      review(6, "leveret-ai[bot]", sha("8"), `## 🐇 Leveret review\n\n- \`a.ts\`: ${reviewedHeadMarker(sha("7"))}\n${PARTIAL_REVIEW_MARKER}`),
+    ];
+    expect(lastReviewedHead(reviews, "leveret-ai[bot]")).toEqual({ head: sha("a"), review_id: 1, source: "marker" });
+    expect(lastReviewedHead([review(7, "leveret-ai[bot]", sha("8"), `## 🐇 Leveret review\n\n${reviewedHeadMarker(sha("7"))} quoted\n\nend`)], "leveret-ai[bot]"))
+      .toEqual({ head: sha("8"), review_id: 7, source: "commit_id" });
+    // a reply in a thread is a review of its own, empty: it never hides the summary before it
+    expect(lastReviewedHead([...reviews.slice(0, 4), review(10, "leveret-ai[bot]", sha("f"), "")], "leveret-ai[bot]"))
+      .toEqual({ head: sha("a"), review_id: 1, source: "marker" });
+    // not a review summary: no head to narrow to
+    expect(lastReviewedHead([review(8, "leveret-ai[bot]", sha("8"), "something else")], "leveret-ai[bot]")).toBeNull();
+    // a person whose login looks like the bot's is still a person
+    expect(lastReviewedHead([review(9, "leveret-ai[bot]", sha("c"), summary(reviewedHeadMarker(sha("c"))), "User")], "leveret-ai[bot]")).toBeNull();
+  });
+});

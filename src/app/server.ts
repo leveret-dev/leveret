@@ -11,7 +11,7 @@ import { createGuidanceResult, writeGuidanceResult, SEMANTIC_DATA_SHA256, SEMANT
 import { CAVEAT_CARD_SET_SHA256 } from "../caveat-cards.js";
 import { loadProfile, parseProfile } from "../profile.js";
 import { projectFacts, type ProjectFacts } from "../project-facts.js";
-import { appAccess, canWrite, fetchReviewThreads, fileAtCommit, makeApp, reactToComment, reviewForCommand, reviewForRetry, postComment, postReview, replyInThread, tokenAccess, updateComment, type GitHubAccess } from "./github.js";
+import { appAccess, canWrite, compareDiff, fetchReviews, fetchReviewThreads, fileAtCommit, makeApp, reactToComment, reviewForCommand, reviewForRetry, postComment, postReview, replyInThread, tokenAccess, updateComment, type GitHubAccess } from "./github.js";
 import { ReviewActivity, type ActiveReview, type ReviewOutcome } from "./activity.js";
 import { Settler, type SettleTicket } from "./settle.js";
 import { OperatorLearnings } from "./learnings.js";
@@ -21,8 +21,8 @@ import type { DetailItem } from "../runner/operator-progress.js";
 import { ReviewHistory } from "./review-history.js";
 import { CONFIG_VARIABLES, configReloader, routingOverlay, RUNNER_TIMEOUT_MS, runnerArgv, type LoadedConfig } from "./config.js";
 import { readDiscussion } from "./discussion.js";
-import { bare, parsePreviousFindings, parsePriorThreads, resolvedThreads, threadReplies, type PreviousFinding, type PriorFinding } from "./incremental.js";
-import { majorChangeScope, prChange, reviewScope, scopeLifecycle, unchangedSinceReview, type PrChange, type ReviewScope } from "../review-scope.js";
+import { bare, lastReviewedHead, parsePreviousFindings, parsePriorThreads, resolvedThreads, threadReplies, type PreviousFinding, type PriorFinding } from "./incremental.js";
+import { changeFromDiff, lastReview, majorChangeScope, prChange, reviewScope, scopeLifecycle, unchangedSinceReview, type PrChange, type ReviewScope } from "../review-scope.js";
 import {
   convertManifestCode,
   loadCredentials,
@@ -38,7 +38,7 @@ import { ackMessage, autoOffMessage, doneMessage, failMessage, renderInline, ren
 import { markPostWalkLeadPublication } from "../runner/post-walk-leads.js";
 import { formatLine, makeLogger } from "./log.js";
 import { materializeTrustedReviewState, versionedMemory, type TrustedMemoryOverlay, type TrustedReviewState } from "../trusted-state.js";
-import { isManualReview, preBodyReject, readCappedBody, REVIEW_RETRY_ACTION, reviewSkip, routeEvent, verifySignature, type Job } from "./webhook.js";
+import { FULL_REVIEW_ACTION, isManualReview, preBodyReject, readCappedBody, reviewSkip, routeEvent, verifySignature, type Job } from "./webhook.js";
 import { relayChallengeAllowed, relayConfigFromEnv, verifyRelayDelivery } from "./relay.js";
 import { missingHostCommands, mustRun, run, runStreaming, safeChildEnvironment } from "../exec.js";
 import { writeWorkItem } from "../work-item.js";
@@ -249,21 +249,34 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
         enabled: env.LEVERET_CACHE !== "0",
       });
       const lastCompleted = await cache.readLastCompleted();
-      await audit?.record("repository", "cache_metadata", cache.lastCompletedDecision);
-      const boundary = await incrementalDependencyBoundary(work, lastCompleted?.head ?? null, job.headSha);
-      await audit?.record("repository", "incremental_range", boundary);
+      // a disabled cache is a cold run: its record narrows nothing, though the App's reviews on the pull request do
+      const basis = await lastReview({
+        full: job.action === FULL_REVIEW_ACTION,
+        cached: cache.enabled ? lastCompleted : null,
+        fromPullRequest: async () => access ? lastReviewedHead(await fetchReviews(access, job.repo, job.pr), await access.botLogin()) : null,
+      });
+      const lastReviewRecord = { source: basis.source, head: basis.last?.head ?? null, reason: basis.reason, ...(basis.review_id ? { review_id: basis.review_id } : {}) };
+      await audit?.record("repository", "cache_metadata", { ...cache.lastCompletedDecision, last_review: lastReviewRecord });
       // a scope that cannot be worked out costs a full review, never the review itself
       let change: PrChange | undefined;
       let scope: ReviewScope;
+      let scoped = true;
       try {
         change = await prChange(work, base, job.headSha);
-        // a disabled cache is a cold run: the last review's record narrows nothing
-        scope = majorChangeScope(await reviewScope(work, base, job.headSha, change, cache.enabled && job.action !== REVIEW_RETRY_ACTION ? lastCompleted : null, (sha) =>
-          mustRun("git", ["fetch", "--quiet", "origin", sha], work, { ...gitOptions, env: gitEnv })), change, base);
+        scope = majorChangeScope(await reviewScope(work, base, job.headSha, change, basis.last, (sha) =>
+          mustRun("git", ["fetch", "--quiet", "origin", sha], work, { ...gitOptions, env: gitEnv }),
+        // a head a force-push left unreachable: GitHub still serves its diff
+        async (sha) => access ? changeFromDiff(await compareDiff(access, job.repo, base, sha)) : null), change, base);
       } catch (error) {
         log.warn("review scope failed; reviewing the whole change", { err: error });
+        scoped = false;
         scope = { schema: "leveret.review-scope/v1", mode: "full", from: base, head: job.headSha, files: Object.keys(change ?? {}).sort(), interdiff: "", reason: "the change since the last review could not be worked out" };
       }
+      // with no review to narrow to, why: none on record, the reviews could not be read, or a full review was asked for
+      if (!basis.last) scope = { ...scope, ...(scoped ? { reason: basis.reason } : {}), ...(basis.source === "full-review-requested" ? { requested: true as const } : {}) };
+      // after the scope: it fetches a last reviewed head the clone lacks, which the boundary then reads
+      const boundary = await incrementalDependencyBoundary(work, basis.last?.head ?? null, job.headSha);
+      await audit?.record("repository", "incremental_range", { ...boundary, last_review_source: basis.source });
       active?.signal.throwIfAborted();
       await audit?.record("repository", "review_scope", scope);
       if (unchangedSinceReview(scope)) {
@@ -711,7 +724,7 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
     if (access && (!cancelled || ackId !== undefined)) {
       // the retry command needs the App's login; without it the notice still says how to retry
       const body = cancelled ? "🐇 **Review cancelled by the instance operator.**" : failMessage(err, runId,
-        await access.botLogin().then((login) => `@${bare(login)}`, () => undefined));
+        await access.botLogin().then((login) => `@${bare(login)}`, () => undefined), job.action === FULL_REVIEW_ACTION);
       const notice = cancelled ? "cancellation notice" : "failure notice";
       try {
         if (ackId) await updateComment(access, job.repo, ackId, body);
@@ -820,9 +833,6 @@ async function dispatch(job: Job, access?: GitHubAccess): Promise<void> {
     return;
   }
   settler.note(prKey(job));
-  // seen at once, reviewed once the pull request settles
-  await reactToComment(access, job.repo, job.commentId).catch((error: unknown) =>
-    process.stderr.write(`${formatLine("warn", "review command reaction failed", { component: "app", repo: job.repo, pr: job.pr }, { err: error })}\n`));
   await trackReview(review, access);
 }
 
@@ -863,7 +873,7 @@ async function trackReview(job: Extract<Job, { kind: "review" }>, access?: GitHu
     return true;
   } : undefined);
   // registered on arrival: the reads below finish in any order, and arrival decides which request goes ahead
-  const ticket = job.action === REVIEW_RETRY_ACTION ? undefined : settler.enter(prKey(job), isManualReview(job.action));
+  const ticket = job.event === "operator" ? undefined : settler.enter(prKey(job), isManualReview(job.action), job.action === FULL_REVIEW_ACTION);
   let outcome: ReviewOutcome = "failed";
   try {
     // a review the settings turn down is skipped at once: the quiet period only debounces reviews that run. The
@@ -879,6 +889,11 @@ async function trackReview(job: Extract<Job, { kind: "review" }>, access?: GitHu
       await announceSkip(job, access, skip);
       return;
     }
+    // seen at once, reviewed once the pull request settles; a repository whose settings turn the review down hears nothing
+    if (access && job.event === "issue_comment" && job.commentId) {
+      await reactToComment(access, job.repo, job.commentId).catch((error: unknown) =>
+        process.stderr.write(`${formatLine("warn", "review command reaction failed", { component: "app", repo: job.repo, pr: job.pr }, { err: error })}\n`));
+    }
     const settled = await settle(job, access, active.signal, ticket);
     if (typeof settled === "string") {
       outcome = "skipped";
@@ -887,7 +902,8 @@ async function trackReview(job: Extract<Job, { kind: "review" }>, access?: GitHu
     }
     outcome = await reviewJob(settled, access, active);
   } finally {
-    if (ticket) settler.leave(ticket);
+    // a no-op once the ticket's wait has ended; else it never waited its turn out, and hands it on
+    if (ticket) settler.leave(ticket, true);
     active.finish(active.signal.aborted ? "cancelled" : outcome);
   }
 }
@@ -903,12 +919,13 @@ async function settle(job: Extract<Job, { kind: "review" }>, access: GitHubAcces
   if (!ticket || (!asked && !(await configuration.reload()).autoReview)) return job;
   const configured = Number(liveEnv().LEVERET_SETTLE_MS);
   const quietMs = Number.isFinite(configured) && configured >= 0 && liveEnv().LEVERET_SETTLE_MS !== undefined ? configured : 2 * 60_000;
-  if (!await settler.wait(ticket, quietMs, signal)) return "a newer request reviews this pull request";
+  if (!await settler.wait(ticket, quietMs, signal)) return "another request reviews this pull request";
   if (!access || quietMs === 0) return job;
   try {
     const current = await reviewForRetry(job, access, job);
     if (!current) return "the pull request is closed or no longer reachable";
-    if (current.headSha === job.headSha) return job;
+    // the same head, read again: a pull request retargeted meanwhile is reviewed against its new base
+    if (current.headSha === job.headSha) return current;
     // a newer push has its own automatic request (perhaps on another instance); a request someone asked for follows the head
     return asked ? current : "a newer push has its own review";
   } catch (error) {
@@ -958,16 +975,23 @@ export async function main(): Promise<void> {
   // state token -> the org the setup page was opened for (undefined = personal
   // account); the callback needs it to link at the right App settings page
   const setupStates = new Map<string, string | undefined>();
+  // the token each relayed job's access runs on: its operator retry is journaled with it, App credentials or not
+  const relayTokens = new WeakMap<GitHubAccess, string>();
   /** A relay delivery runs on the installation token it came with; a direct one on the App's own. */
   const accessFor = (job: Job, token?: string): GitHubAccess | undefined => {
-    if (token) return tokenAccess(token, process.env.LEVERET_RELAY_BOT_LOGIN ?? "leveret-ai[bot]");
+    if (token) {
+      const relayed = tokenAccess(token, process.env.LEVERET_RELAY_BOT_LOGIN ?? "leveret-ai[bot]");
+      relayTokens.set(relayed, token);
+      return relayed;
+    }
     if (creds && job.installationId) return appAccess(makeApp({ appId: creds.appId, privateKey: creds.privateKey }), job.installationId);
     return undefined;
   };
   // each server keeps its own journal: blue/green peers share the data directory (docs/app.md)
   const queue = jobQueue(join(DATA_DIR, "jobs", String(port)), ({ job, token }) => dispatch(job, accessFor(job, token)));
-  // a relay server has no App credentials: its retry runs on the token the original delivery brought
-  enqueue = async (job, access) => queue.accept(job, creds ? undefined : await access.token());
+  // a relayed review's retry runs on the token the original delivery brought: a server's own App credentials are
+  // another App, not installed where the relay's is
+  enqueue = async (job, access) => queue.accept(job, relayTokens.get(access));
   // a gone process's leftovers: its containers go before its unfinished jobs run again
   const resumeJournal = async (): Promise<void> => {
     try {

@@ -305,9 +305,18 @@ describe("rendering", () => {
       "- **Lenses:** `correctness-hostile-inputs` (2 concerns), `test-honesty` (clean)",
       "",
       "</details>",
+      "",
+      `<!-- leveret:reviewed-head=${"2".repeat(40)} -->`,
     ].join("\n"));
     // internal telemetry stays in the private artifact
     expect(md).not.toContain("Discovery");
+  });
+
+  it("says a requested full re-review is one, and marks a partial review as no head to narrow to", () => {
+    const md = renderWalkthrough({ ...layoutOutput, not_checked: { lenses: ["test-honesty"], findings: 0, leads: 0, threads: 0, by: "a provider limit" } }, { ...scope, requested: true });
+    expect(md).toContain("Reviewed `1111111..2222222` (full re-review, as requested · 2 files).");
+    expect(md.endsWith("<!-- leveret:partial-review -->")).toBe(true);
+    expect(md).not.toContain("leveret:reviewed-head");
   });
 
   it("says so when nothing is actionable, and keeps the other blocks", () => {
@@ -462,6 +471,8 @@ describe("acknowledgement messages", () => {
     expect(failMessage(new Error("runner exploded"), "run-1", "@leveret-acme")).toBe(
       "🐇 **Review failed**\n\n```text\nError: runner exploded\n```\n\nComment `@leveret-acme review` or push a new commit to retry.\n\n<sub>Run ID: `run-1`</sub>",
     );
+    // a failed full review is retried as one
+    expect(failMessage(new Error("x"), "run-1", "@leveret-acme", true)).toContain("Comment `@leveret-acme full review` or push");
     // without the App's login, and with an error that would close the fence
     const msg = failMessage(new Error("bad ``` fence"));
     expect(msg).toContain("```text\nError: bad `` fence\n```");
@@ -600,6 +611,21 @@ describe("manual review command (#171)", () => {
     expect(route({ ...comment("@leveret-ai review"), action: "edited" })).toBeNull();
   });
 
+  it("routes `@<app> full review` as a full review command, from the same writers", async () => {
+    const { reviewForCommand } = await import("../src/app/github.js");
+    const { isManualReview, reviewSkip } = await import("../src/app/webhook.js");
+    expect(route(comment("@leveret-ai review"))).not.toHaveProperty("full");
+    expect(route(comment(" @Leveret-AI  Full   review "))).toMatchObject({ kind: "review-command", mention: "Leveret-AI", full: true });
+    for (const body of ["@leveret-ai fullreview", "@leveret-ai full", "@leveret-ai full review now", "full review", "@leveret-ai review full"]) {
+      expect(route(comment(body))).toBeNull();
+    }
+    const job = await reviewForCommand(route(comment("@leveret-ai full review")) as never, fakeAccess("write").access);
+    expect(job).toMatchObject({ kind: "review", action: "full-review-command", event: "issue_comment", commentId: 55, requestedBy: "maintainer", installationId: 42 });
+    expect(isManualReview(job!.action)).toBe(true);
+    expect(reviewSkip({ enabled: true, auto: false }, job!.action, "t")).toBeNull();
+    expect(await reviewForCommand(route(comment("@leveret-ai full review")) as never, fakeAccess("read").access)).toBeNull();
+  });
+
   it("a write-access mention of this App reviews the current head of an open or merged pull request", async () => {
     const { reviewForCommand } = await import("../src/app/github.js");
     for (const permission of ["admin", "write"]) {
@@ -691,6 +717,8 @@ describe("manual review command (#171)", () => {
     await expect(reviewForRetry(previous, merged)).resolves.toMatchObject({ action: "operator-retry" });
     await expect(reviewForRetry(previous, merged, { ...previous, action: "review-command" })).resolves.toMatchObject({ action: "review-command" });
     await expect(reviewForRetry(previous, merged, previous)).resolves.toBeNull();
+    // a retried full review is still one, run at once like any retry
+    await expect(reviewForRetry({ ...previous, action: "full-review-command" }, access)).resolves.toMatchObject({ event: "operator", action: "full-review-command" });
   });
 
   it("review.auto false skips automatic events but not the command; enabled false wins and stays silent", async () => {

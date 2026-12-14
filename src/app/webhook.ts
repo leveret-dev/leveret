@@ -89,6 +89,8 @@ export type Job =
       author: string;
       /** the login the comment mentions; the App checks it is its own */
       mention: string;
+      /** `@<app> full review`: the whole change, not only what changed since the last review */
+      full?: true;
       deliveryId?: string;
       installationId?: number;
     }
@@ -108,12 +110,15 @@ const REVIEW_ACTIONS = new Set(["opened", "synchronize", "reopened", "ready_for_
 
 /** The action a review job carries when a writer's `@<app> review` comment asked for it. */
 export const REVIEW_COMMAND_ACTION = "review-command";
+/** The action of a writer's `@<app> full review`: the whole change again, as if no review were on record. */
+export const FULL_REVIEW_ACTION = "full-review-command";
 export const REVIEW_RETRY_ACTION = "operator-retry";
 
-export const isManualReview = (action: string): boolean => action === REVIEW_COMMAND_ACTION || action === REVIEW_RETRY_ACTION;
+export const isManualReview = (action: string): boolean =>
+  action === REVIEW_COMMAND_ACTION || action === FULL_REVIEW_ACTION || action === REVIEW_RETRY_ACTION;
 
-/** The whole comment must be the command: a mention, then `review`, nothing else. */
-export const REVIEW_COMMAND = /^@([A-Za-z0-9-]+)\s+review$/i;
+/** The whole comment must be the command: a mention, then `review` or `full review`, nothing else. */
+export const REVIEW_COMMAND = /^@([A-Za-z0-9-]+)\s+(full\s+)?review$/i;
 
 export interface PullRequest {
   number: number;
@@ -196,6 +201,7 @@ export function routeEvent(event: string, payload: PullPayload, deliveryId?: str
       commentId: c.id,
       author: c.user.login,
       mention: command[1]!,
+      ...(command[2] ? { full: true as const } : {}),
       ...(deliveryId ? { deliveryId } : {}),
       ...(payload.installation ? { installationId: payload.installation.id } : {}),
     };

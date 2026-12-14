@@ -4,7 +4,8 @@ import { parse } from "yaml";
 export interface ReviewConfig {
   /** false = Leveret stays out of this repository's PRs, silently; it beats `auto` and the review command */
   enabled: boolean;
-  /** false = no review on PR events; only an `@<app> review` comment from a writer starts one */
+  /** false = no review on PR events; only a writer's `@<app> review` or `@<app> full review` comment, or an
+   * operator's retry, starts one */
   auto: boolean;
   /** regex; a matching PR title opts that PR out */
   skipTitle?: string;
