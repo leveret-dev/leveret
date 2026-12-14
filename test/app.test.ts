@@ -466,6 +466,15 @@ describe("acknowledgement messages", () => {
     expect(doneMessage(output)).toBe("🐇 **Review incomplete** — no actionable findings in what was checked (1 unchecked finding in the summary).");
   });
 
+  it("names the files a lens did not examine as not checked, without a blocker when nothing was blocked", () => {
+    const output: VerifyOutput = { ...verifyOutput, report: [], not_checked: { lenses: [], files: ["a.ts", "b.ts"], findings: 0, leads: 0, threads: 0, by: "the AI provider's " } };
+    const md = renderWalkthrough(output, { schema: "leveret.review-scope/v1", mode: "incremental", from: "1".repeat(40), head: "2".repeat(40), files: ["a.ts", "b.ts"], interdiff: "x" });
+    expect(md).toContain("⚠️ **Not checked:** 2 files a lens did not examine (`a.ts`, `b.ts`).\n");
+    expect(md).toContain("<!-- leveret:partial-review -->");
+    expect(md).not.toContain("leveret:reviewed-head");
+    expect(doneMessage(output)).toBe("🐇 **Review incomplete** — no actionable findings in what was checked.");
+  });
+
   it("the failure edit says what broke instead of vanishing", async () => {
     const { failMessage } = await import("../src/app/render.js");
     expect(failMessage(new Error("runner exploded"), "run-1", "@leveret-acme")).toBe(

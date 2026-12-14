@@ -45,7 +45,7 @@ export interface VerifyOutput {
     files: { file: string; verdict: string; note?: string }[];
   };
   /** What the provider kept from being checked, and `by` what of it (its cybersecurity filter, its limits); unset when it blocked nothing that matters. */
-  not_checked?: { lenses: string[]; findings: number; leads: number; threads: number; by: string };
+  not_checked?: { lenses: string[]; files?: string[]; findings: number; leads: number; threads: number; by: string };
   run_configuration?: {
     capabilities?: {
       lsp?: boolean;
@@ -138,14 +138,16 @@ function scopeLine(scope: ReviewScope): string {
   return `Reviewed ${range} (full review · ${plural(scope.files.length, "file")}).`;
 }
 
-function notCheckedLine({ lenses, findings, leads, threads, by }: NonNullable<VerifyOutput["not_checked"]>): string {
-  const parts = [
+function notCheckedLine({ lenses, files = [], findings, leads, threads, by }: NonNullable<VerifyOutput["not_checked"]>): string {
+  const blocked = [
     ...(lenses.length ? [`${lenses.length} ${lenses.length === 1 ? "lens" : "lenses"} (${lenses.map((lens) => `\`${lens}\``).join(", ")})`] : []),
     ...(findings ? [plural(findings, "finding")] : []),
     ...(leads ? [plural(leads, "deterministic lead")] : []),
     ...(threads ? [plural(threads, "previous finding")] : []),
   ];
-  return `⚠️ **Not checked:** ${parts.join(", ")}. Blocked by ${by}.`;
+  // a lens that ran and left a file unexamined was not blocked: it says so itself
+  const parts = [...blocked, ...(files.length ? [`${plural(files.length, "file")} a lens did not examine (${files.map((file) => `\`${file}\``).join(", ")})`] : [])];
+  return `⚠️ **Not checked:** ${parts.join(", ")}.${blocked.length ? ` Blocked by ${by}.` : ""}`;
 }
 
 /** The review's summary comment: actionable findings in sight, everything else in collapsed blocks. */

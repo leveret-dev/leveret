@@ -1485,6 +1485,8 @@ export interface LensResult {
   coverage: Array<{ lens: string; outcome: string }>;
   /** The lenses the provider blocked. */
   notRun: string[];
+  /** The reviewed files a lens that ran did not examine: the review is partial for them. */
+  unexamined: string[];
   /** What blocked sessions that a lens, or a finding's checks, depended on (`BlockedError.by`). */
   blockedBy: ReadonlySet<string>;
   runs: LensRun[];
@@ -1659,6 +1661,8 @@ export async function runLenses(options: LensOptions): Promise<LensResult> {
   const skipped = new Set(runs.filter((run) => run.filter_resumed).map((run) => run.lens));
   const unseen = [...[...reports].map(([lens, report]) => [lens, report.not_checked ?? (skipped.has(lens) ? assigned : [])] as const), ...notRun.map((lens) => [lens, assigned] as const)];
   for (const [lens, files] of unseen) for (const file of files) unexamined.set(file, [...unexamined.get(file) ?? [], lens]);
+  // a lens that ran and left a reviewed file unexamined (a blocked lens is already not run)
+  const unread = [...new Set(unseen.filter(([lens]) => reports.has(lens)).flatMap(([, files]) => files))].filter((file) => assigned.includes(file)).sort();
   // Stage 1, code identity, then stage 2, grouping by cause (#194): one session per batch sees the groups formed so far,
   // one representative each, and the new findings, never all pairs. Where a session fails, code joins a finding to a
   // group whose representative sits on the same line of its file.
@@ -1923,6 +1927,7 @@ export async function runLenses(options: LensOptions): Promise<LensResult> {
     suggestions,
     coverage,
     notRun,
+    unexamined: unread,
     blockedBy,
     runs,
     wall_duration_ms: Math.max(0, performance.now() - started),
@@ -2610,12 +2615,13 @@ export async function runReview(options: ReviewOptions): Promise<void> {
     const out = verify as Record<string, unknown>;
     const unchecked = {
       lenses: lenses?.notRun ?? [],
+      files: lenses?.unexamined ?? [],
       findings: lenses?.findings.report.filter((item) => item.unchecked).length ?? 0,
       leads: verifyBlocked ? leadExpectations.length : 0,
       threads: verifyBlocked ? priorThreadIds.length : 0,
       by: blockers(causes),
     };
-    if (unchecked.lenses.length || unchecked.findings || verifyBlocked) out.not_checked = unchecked;
+    if (unchecked.lenses.length || unchecked.files.length || unchecked.findings || verifyBlocked) out.not_checked = unchecked;
     out.run_configuration = {
       harness: verifierRoute.harness,
       harnesses: harnesses,
