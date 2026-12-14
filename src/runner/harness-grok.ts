@@ -1,9 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { posix } from "node:path";
 import { createInterface } from "node:readline";
-import { AcpHarness, type AcpFlavor } from "./harness-acp.js";
+import { AcpHarness, type AcpFlavor, type RpcError } from "./harness-acp.js";
 import { HARNESS_SETTINGS_DIR } from "./harness-env.js";
-import { addUsage, appendTail, exitMessage, graceKill, limitOf, localLauncher, toml, UNREPORTED_USAGE, type Harness, type HarnessEvent, type HarnessOpenOptions, type HarnessSession, type ProcessLauncher, type Usage } from "./harness.js";
+import { addUsage, appendTail, exitMessage, graceKill, limitOf, localLauncher, toml, UNREPORTED_USAGE, type Harness, type HarnessEvent, type HarnessOpenOptions, type HarnessSession, type Limit, type ProcessLauncher, type Usage } from "./harness.js";
 
 /** The name of Leveret's MCP server in Grok's config; its tools are `leveret__<tool>`. */
 const MCP_SERVER = "leveret";
@@ -162,6 +162,8 @@ async function* reminded(options: HarnessOpenOptions, launcher: ProcessLauncher,
       ...(first.usage.unreported && event.usage.unreported ? { unreported: true } : { unreported: undefined }),
       // a reminder run that reported no counts names no model they ran on
       ...(event.usage.unreported ? { reportedModel: first.usage.reportedModel } : {}),
+      // the largest prompt of either run decides a long-context price
+      ...(first.usage.peakContext || event.usage.peakContext ? { peakContext: Math.max(first.usage.peakContext ?? 0, event.usage.peakContext ?? 0) } : {}),
     } } : event;
   }
 }
@@ -290,6 +292,20 @@ export function grokAcpUsage(response: Record<string, unknown>): Usage | undefin
   };
 }
 
+/** Grok's JSON-RPC code for a turn a rate limit ended. */
+const RATE_LIMITED = -32003;
+
+/**
+ * The limit an agent's error names by its own code (Grok's `-32003`, its message telling a usage limit from a rate
+ * limit) or by the HTTP status of the failed model call; `false` for a status that is none. Undefined: no verdict.
+ */
+export function grokErrorLimit(error: RpcError): Limit | false | undefined {
+  if (error.code === RATE_LIMITED) return limitOf(error.message) ?? "short";
+  const status = record(error.data).http_status;
+  if (typeof status !== "number") return undefined;
+  return status === 429 ? "short" : status === 503 || status === 529 ? "capacity" : false;
+}
+
 /**
  * `grok agent stdio` (`LEVERET_GROK_DRIVER=acp`), the same sandbox as `grok -p`: Leveret's MCP server from the pinned
  * `config.toml`, the login from `GROK_HOME` or `XAI_API_KEY` (no `authenticate`, which starts a sign-in), model and
@@ -303,6 +319,7 @@ export const grokFlavor: AcpFlavor = {
   configMcp: true,
   resumes: true,
   usage: grokAcpUsage,
+  errorLimit: grokErrorLimit,
 };
 
 /** Grok over ACP: one `grok agent stdio` process and session per harness session (#248), the reminder as its next prompt. */
@@ -313,9 +330,6 @@ export class GrokAcpHarness extends AcpHarness {
 
   override async open(options: HarnessOpenOptions): Promise<HarnessSession> {
     const session = await super.open(options);
-    return {
-      runTurn: (prompt, signal) => reminded(options, this.launcher, prompt, signal, (text) => session.runTurn(text, signal)),
-      close: () => session.close(),
-    };
+    return { ...session, runTurn: (prompt, signal) => reminded(options, this.launcher, prompt, signal, (text) => session.runTurn(text, signal)) };
   }
 }

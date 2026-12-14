@@ -180,6 +180,18 @@ handlers["session/set_config_option"] = (m) => reply(m.id, { configOptions: m.pa
     await session.close();
   });
 
+  it("keeps a message whole across a thought, so a diagnostic it quotes is no error", async () => {
+    const chunk = (kind: string, text: string) => `notify({ sessionUpdate: "${kind}", content: { type: "text", text: ${JSON.stringify(text)} } });`;
+    const fake = fakeAgent(`handlers["session/prompt"] = (m) => { ${chunk("agent_message_chunk", "The log shows:\n")} ${chunk("agent_thought_chunk", "hmm")} ${chunk("agent_message_chunk", "⚠ agent executor error: Error 400.")} reply(m.id, { stopReason: "end_turn" }); };`);
+    const session = await new AntigravityHarness(fake.command).open(open);
+    const events = await collect(session.runTurn("x", never)).finally(() => session.close());
+    expect(events).toEqual([
+      { type: "thinking", text: "hmm" },
+      { type: "message", text: "The log shows:\n⚠ agent executor error: Error 400." },
+      { type: "terminal", status: "completed", usage: UNREPORTED },
+    ]);
+  });
+
   it("keeps what the model says after an executor error", async () => {
     const chunk = (text: string) => `notify({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: ${JSON.stringify(text)} } });`;
     const fake = fakeAgent(`handlers["session/prompt"] = (m) => { ${chunk("\n⚠ agent executor error: Error 400.\n")} notify({ sessionUpdate: "tool_call", toolCallId: "t1", title: "read", status: "in_progress" }); ${chunk("The answer.")} reply(m.id, { stopReason: "end_turn" }); };`);
@@ -516,14 +528,23 @@ describe("GrokAcpHarness", () => {
 
   it("reads limits from Grok's error code and HTTP status, not from the message", async () => {
     const failing = (error: string) => fakeAgent(`handlers["session/prompt"] = (m) => send({ id: m.id, error: ${error} });`);
-    const limited = await turn(new GrokAcpHarness(failing(`{ code: -32003, message: "Rate limited", data: "API error (status 429 Too Many Requests): rate_limit_exceeded" }`).command));
-    expect(limited).toEqual([{ type: "terminal", status: "failed", session: "s-1", rateLimited: "short", usage: UNREPORTED,
-      error: "session/prompt: Rate limited: API error (status 429 Too Many Requests): rate_limit_exceeded" }]);
-    const overloaded = await turn(new GrokAcpHarness(failing(`{ code: -32603, message: "Internal error", data: { message: "API error (status 529)", http_status: 529 } }`).command));
-    expect(overloaded.at(-1)).toMatchObject({ status: "failed", rateLimited: "capacity", error: "session/prompt: Internal error: API error (status 529)" });
-    const server = await turn(new GrokAcpHarness(failing(`{ code: -32603, message: "Internal error", data: { message: "rate limit middleware failed", http_status: 500 } }`).command));
-    expect(server.at(-1)).toMatchObject({ status: "failed" });
-    expect(server.at(-1)).not.toHaveProperty("rateLimited");
+    const status = async (code: number, message: string) => (await turn(new GrokAcpHarness(failing(`{ code: -32603, message: "Internal error", data: { message: "${message}", http_status: ${code} } }`).command))).at(-1);
+    // messages that say nothing of a limit: only the code or the status can tell
+    expect(await turn(new GrokAcpHarness(failing(`{ code: -32003, message: "Refused", data: "the request failed" }`).command))).toEqual([
+      { type: "terminal", status: "failed", session: "s-1", rateLimited: "short", usage: UNREPORTED, error: "session/prompt: Refused: the request failed" },
+    ]);
+    expect(await status(429, "the request failed")).toMatchObject({ status: "failed", rateLimited: "short" });
+    expect(await status(503, "the request failed")).toMatchObject({ status: "failed", rateLimited: "capacity" });
+    expect(await status(529, "the request failed")).toMatchObject({ status: "failed", rateLimited: "capacity", error: "session/prompt: Internal error: the request failed" });
+    // a status that is no limit overrules a message that reads like one
+    const server = await status(500, "429 Too Many Requests");
+    expect(server).toMatchObject({ status: "failed" });
+    expect(server).not.toHaveProperty("rateLimited");
+    // Grok's code means nothing from Antigravity, whose limits still come from its message
+    const antigravity = await new AntigravityHarness(failing(`{ code: -32003, message: "Refused", data: "the request failed" }`).command).open(open);
+    const [ended] = await collect(antigravity.runTurn("x", never)).finally(() => antigravity.close());
+    expect(ended).toMatchObject({ status: "failed" });
+    expect(ended).not.toHaveProperty("rateLimited");
   });
 
   it("keeps a rate limit Grok was retrying through the end of an interrupted turn, until the model goes on", async () => {
@@ -599,6 +620,12 @@ handlers["session/prompt"] = (m) => m.params.prompt[0].text === "crash" ? proces
     writeFileSync(flag, "");
     await turn(new GrokAcpHarness(fake.command), { ...grokOpen, reminder: { flag, prompt: "call the submission tool" } });
     expect(sent(fake.record(), "session/prompt")).toHaveLength(1);
+  });
+
+  it("keeps the larger peak context of the turn and its reminder", async () => {
+    const fake = fakeAgent(`handlers["session/prompt"] = (m) => { notify({ sessionUpdate: "usage_update", used: m.params.prompt[0].text === "x" ? 950 : 100, size: 2000 }); reply(m.id, { stopReason: "end_turn" }); };`);
+    const events = await turn(new GrokAcpHarness(fake.command), { ...grokOpen, reminder: { flag: join(dir, "never.submitted"), prompt: "call the submission tool" } });
+    expect(events.at(-1)).toMatchObject({ status: "completed", usage: { peakContext: 950, contextWindow: 2000 } });
   });
 
   it("leaves a replayed prompt out of the operator's copy of the output", async () => {

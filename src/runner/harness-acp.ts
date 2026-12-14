@@ -39,6 +39,11 @@ export interface AcpFlavor {
   resumes?: boolean;
   /** The error an agent message reports for a turn the agent still ends with `end_turn`. */
   turnError?(message: string): string | undefined;
+  /**
+   * The limit a failed prompt's JSON-RPC error names by the agent's own code, `false` for a code that names none;
+   * undefined, or no such method, leaves the verdict to the error's text.
+   */
+  errorLimit?(error: RpcError): Limit | false | undefined;
   /** The turn's usage from the `session/prompt` response; by default ACP's `usage` (`acpUsage`). */
   usage?(response: Json): Usage | undefined;
 }
@@ -214,20 +219,6 @@ interface Agent {
   listener?: (method: string, params: Json) => void;
 }
 
-/** Grok's JSON-RPC code for a turn a rate limit ended. */
-const RATE_LIMITED = -32003;
-
-/**
- * The limit an agent's error names by its own code (Grok's `-32003`, its message telling a usage limit from a rate
- * limit) or by the HTTP status of the failed model call; `false` for a status that is none. Undefined: no verdict.
- */
-export function errorLimit(error: RpcError | undefined): Limit | false | undefined {
-  if (error?.code === RATE_LIMITED) return limitOf(error.message) ?? "short";
-  const status = record(error?.data).http_status;
-  if (typeof status !== "number") return undefined;
-  return status === 429 ? "short" : status === 503 || status === 529 ? "capacity" : false;
-}
-
 /** A stdout line that echoes the prompt (a resumed session's history): the operator's copy of the output leaves it out. */
 export function echoesPrompt(line: string): boolean {
   let message: Json;
@@ -310,8 +301,6 @@ export class AcpHarness implements Harness {
           break;
         }
         case "agent_thought_chunk": {
-          // what the model said before it went back to thinking is a message of its own
-          if (current.text) flush();
           current.retrying = undefined;
           const content = record(update.content);
           if (content.type === "text" && typeof content.text === "string") current.thought += content.text;
@@ -376,7 +365,7 @@ export class AcpHarness implements Harness {
         const resumed = flavor.resumes ? sessionId : undefined;
         const created = resumed ? await connection.request("session/resume", { sessionId: resumed, ...params }) : await connection.request("session/new", params);
         const id = resumed ?? String(created.sessionId);
-        if (flavor.resumes) sessionId = id;
+        sessionId = id;
         if (flavor.configModel) {
           const listed = (result: Json) => (Array.isArray(result.configOptions) ? result.configOptions : []).map(record);
           const configOptions = new Map(listed(created).map((o) => [o.id, o]));
@@ -447,7 +436,7 @@ export class AcpHarness implements Harness {
       const providerError = [current.error, error?.message].filter(Boolean).join("\n");
       // The error's own code decides; without one, the limit Grok was retrying, then the agent's own error, and only a
       // turn its exit ended falls back to stderr.
-      const coded = errorLimit(error);
+      const coded = error && flavor.errorLimit?.(error);
       const rateLimited = coded === undefined ? current.retrying ?? limitOf(current.error ?? (exit ? undefined : error?.message) ?? stderr) : coded || undefined;
       const session = flavor.resumes && current.sessionId ? { session: current.sessionId } : {};
       followed = false;
