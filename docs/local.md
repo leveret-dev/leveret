@@ -77,9 +77,12 @@ the review with inline findings and walkthrough, replies that verify fixes, and 
 `publish: draft` leaves the review **pending**: only the account sees it, on the pull
 request's *Files changed* tab, and can edit, delete or submit it. Nothing else is
 posted. GitHub allows one pending review per person on a pull request: while your
-previous draft is still pending, Leveret skips the next review of that pull request
-(before any model work) and says why in `review_status` and the dashboard. Submit or
-delete the draft, then ask again. Replies in a draft's threads reach Leveret only once
+pending review is open (Leveret's draft or one you started yourself), Leveret skips the
+next review of that pull request before any model work, and says why in
+`review_status` and the dashboard. Submit or delete it, then push, comment
+`@<login> review` or call `review_pull_request`: a review request on a head already
+requested once does not ask again. A pending review you start while a review runs
+makes that review fail at publication; its result stays in the dashboard. Replies in a draft's threads reach Leveret only once
 it is submitted.
 
 Every body Leveret posts from the account starts with a hidden
@@ -118,5 +121,7 @@ reach it, so run local mode on a computer only you use.
   open pull requests or new comments. A personal token allows 5,000 requests an hour,
   so a one-minute poll fits about 25 repositories. `poll` takes values from `10s` to `24h`.
 - Repositories are listed one by one; there is no `owner/*`.
+- Local mode keeps its job journal in `jobs/local-<port>`, apart from an App's, and has
+  no blue/green handover: `scripts/handover-journal.sh` moves App journals only.
 - A comment made in the same second as the newest comment of the previous read, but
   after that read, is missed.

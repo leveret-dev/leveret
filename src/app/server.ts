@@ -1001,12 +1001,12 @@ async function trackReview(job: Extract<Job, { kind: "review" }>, access?: GitHu
           release();
           continue;
         }
+        // checked as the turn is taken: the person may have submitted their draft while this request waited
+        if (access?.draft && await pendingReview(access, reviewed.repo, reviewed.pr)) {
+          return skipBecause(`@${await access.botLogin()} has a pending review on this pull request, and GitHub allows one: submit or delete it, then push or ask with @${await access.botLogin()} review or the review_pull_request tool`);
+        }
         // a request someone made lifts the pause
         if (manual) await paused.resume(reviewed);
-        // checked last, as the turn is taken: the person may have submitted their draft while this request waited
-        if (access?.draft && await pendingReview(access, reviewed.repo, reviewed.pr)) {
-          return skipBecause("an earlier draft review of this pull request is still pending: submit or delete it, then ask again");
-        }
         outcome = await reviewJob(reviewed, access, active);
         return;
       }
@@ -1156,7 +1156,7 @@ export async function main(): Promise<void> {
   const live = () => configuration.current.local ?? local!;
   let creds = local ? null : await loadCredentials(DATA_DIR, process.env);
   // an App set up in this data directory takes no webhooks here: say so, rather than leave its pull requests unreviewed
-  if (local && await loadCredentials(DATA_DIR, process.env)) process.stdout.write(`${formatLine("warn", "local mode ignores the GitHub App set up in this data directory: its webhooks are refused", { component: "app", data: DATA_DIR })}\n`);
+  if (local && await loadCredentials(DATA_DIR, process.env).catch(() => null)) process.stdout.write(`${formatLine("warn", "local mode ignores the GitHub App set up in this data directory: its webhooks are refused", { component: "app", data: DATA_DIR })}\n`);
   const relayConfig = local ? null : relayConfigFromEnv(process.env);
   const port = bound.port;
   instance = String(port);
