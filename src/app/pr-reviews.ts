@@ -140,8 +140,9 @@ export class PullRequestReviews {
     }
   }
 
-  /** Forgets the pause and the queued request of a pull request that closed. Its empty directory stays, as the
-   * review cache's does: removing it would race a write that just created it. */
+  /** Forgets the pause and the queued request of a pull request that closed. shortcut: its empty directory stays, as
+   * the review cache's does, since removing it would race a write that just created it; prune empty ones at start if
+   * their number ever matters. */
   async clear(pr: PullRequest): Promise<void> {
     await Promise.all(["paused", "queued"].map((name) => rm(join(this.dir(pr), name), { force: true })));
   }

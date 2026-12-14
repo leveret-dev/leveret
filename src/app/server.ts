@@ -932,23 +932,13 @@ async function trackReview(job: Extract<Job, { kind: "review" }>, access?: GitHu
     }
     claimed = true;
     try {
-      if (isManualReview(reviewed.action)) {
-        // a request someone made lifts the pause, and stands for what queued behind an earlier review: a full
-        // review among that makes this one full
-        await pullRequests.resume(reviewed);
-        if ((await pullRequests.take(reviewed))?.full && reviewed.action !== FULL_REVIEW_ACTION && access) {
-          // shortcut: a head that moved since the claim is reviewed under the claimed head's mark, which only decides
-          // whether a push of that same head pauses; claim again with the new head if that ever misleads
-          const full = await reviewForRetry(reviewed, access, { ...reviewed, action: FULL_REVIEW_ACTION }).catch(() => null);
-          // a lookup that failed leaves the full review queued, behind this one
-          if (full) reviewed = full;
-          else await pullRequests.queue(reviewed, true);
-        }
-      }
+      // a request someone made lifts the pause
+      if (isManualReview(reviewed.action)) await pullRequests.resume(reviewed);
       outcome = await reviewJob(reviewed, access, active);
     } finally {
       // taken while the mark still holds, so only this review's outcome decides what the queued request becomes, and
-      // again once it is gone, for a request that queued in between
+      // again once it is gone, for a request that queued in between (shortcut: a request that saw the mark go and
+      // went ahead itself may also be started here; the second review is incremental, so it finds nothing new)
       try {
         if (access && enqueue) queued = await pullRequests.take(reviewed);
       } finally {
@@ -1006,11 +996,9 @@ async function pickUp(finished: Extract<Job, { kind: "review" }>, outcome: Revie
     if (!claimed && await pullRequests.running(finished) === undefined) queued = await pullRequests.take(finished);
     if (!queued) return;
     const current = await reviewForRetry(finished, access, { action: REVIEW_COMMAND_ACTION, event: "operator" });
-    if (!current) {
-      // closed (its close cleared the queue), or past this review's token, such as a relay token after its hour
-      process.stderr.write(`${formatLine("warn", "the queued review was dropped: the pull request is closed or no longer reachable", { component: "app", repo: finished.repo, pr: finished.pr })}\n`);
-      return;
-    }
+    // closed, or past this review's token, such as a relay token after its hour: the next review of the pull request,
+    // on a token of its own, starts it (shortcut: a closed one keeps it until it reopens)
+    if (!current) throw new Error("the pull request is closed or no longer reachable");
     const full = queued.full && !(outcome === "succeeded" && current.headSha === finished.headSha);
     await enqueue(full ? await reviewForRetry(finished, access, { action: FULL_REVIEW_ACTION, event: "operator" }) ?? current : current, access);
   } catch (error) {
