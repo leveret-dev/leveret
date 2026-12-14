@@ -258,7 +258,8 @@ pull request runs does not start:
   retry) is queued, and the pull request gets one comment: "A review is already underway. A
   new review is queued and will be picked up when the current one finishes, if any changes
   are detected." Requests queued behind the same review make one, a `full review` among them
-  winning. When the running review ends, the queued one starts at once on the pull request's
+  winning. When the running review ends, the queued one starts at once (from a draining
+  instance, once the handover moves it to the live one) on the pull request's
   newest head, incrementally from that review: a head it left unchanged gets the usual
   "nothing new" comment, not a second review. A queued `full review` stays full unless the
   review it waited for succeeded on that same head.
