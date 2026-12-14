@@ -377,7 +377,7 @@ export async function runTrial(plan: TrialPlan, rows: CorpusRow[], options: RunT
           project: facts,
         });
         if (!cachedPack.value) cache!.stage(evidenceKey, evidencePack);
-        const evidencePackFile = await writeEvidencePack(checkout, join(runnerDir, "evidence-pack.v1.json"), evidencePack);
+        const evidencePackFile = await writeEvidencePack(checkout, join(runnerDir, "evidence-pack.json"), evidencePack);
         const guidanceKey = cache!.key("guidance-selection", plan.base, plan.head, {
           evidence_pack_sha256: evidencePackFile.sha256,
           trusted_base: plan.base,

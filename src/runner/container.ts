@@ -95,7 +95,7 @@ export async function shareWithContainer(dir: string): Promise<void> {
 }
 
 /** Who the harness runs as inside the container, and who must own the run's files for it to use them. */
-export interface ContainerIdentity {
+interface ContainerIdentity {
   /** `uid:gid` for `run --user` and `exec --user`. */
   user: string;
   /** Rootless Podman maps the host user to the same uid inside (`--userns keep-id`). */
@@ -171,9 +171,9 @@ async function checkMemoryLimit(runtime: ContainerRuntime, user: string, name: s
   }
 }
 
-export const DEFAULT_CONTAINER_LIMITS: ContainerLimits = { memory: "4g" };
+const DEFAULT_CONTAINER_LIMITS: ContainerLimits = { memory: "4g" };
 
-export function withDefaultCpus(limits: ContainerLimits, daemonCpus: number | undefined): ContainerLimits {
+function withDefaultCpus(limits: ContainerLimits, daemonCpus: number | undefined): ContainerLimits {
   return limits.cpus || !daemonCpus ? limits : { ...limits, cpus: String(Math.min(2, daemonCpus)) };
 }
 
@@ -296,7 +296,7 @@ export async function availableToolchains(runtime: ContainerRuntime, image = LEV
 const TOOLS_MOUNT = ["--mount", `type=volume,src=${TOOLS_VOLUME},dst=${LSP_ROOT},readonly`];
 
 /** A missing named volume would be created empty by a `run` that mounts it. */
-export const toolsVolumeExists = (runtime: ContainerRuntime): Promise<boolean> => runtimeCall(runtime, ["volume", "inspect", TOOLS_VOLUME]).then(() => true, () => false);
+const toolsVolumeExists = (runtime: ContainerRuntime): Promise<boolean> => runtimeCall(runtime, ["volume", "inspect", TOOLS_VOLUME]).then(() => true, () => false);
 
 /**
  * The `run` argv of the helper that blocks local networks: it joins the harness container's network
@@ -331,12 +331,12 @@ export function egressProxyArgs(spec: Pick<ContainerSpec, "name" | "image" | "pa
 }
 
 /** Waits, as the harness user, until the egress proxy accepts connections on the container's loopback. */
-export const PROXY_READY = 'const net = require("node:net"); const until = Date.now() + 15000; '
+const PROXY_READY = 'const net = require("node:net"); const until = Date.now() + 15000; '
   + 'const attempt = () => net.connect(Number(process.argv[1]), "127.0.0.1").on("connect", function () { this.destroy(); process.exit(0); })'
   + '.on("error", () => Date.now() < until ? setTimeout(attempt, 100) : process.exit(1)); attempt();';
 
 /** The host's own IPv4 addresses: the bridge reaches the host through any of them, public ones included. */
-export function hostAddresses(): string[] {
+function hostAddresses(): string[] {
   return Object.values(networkInterfaces()).flat().filter((a) => a && a.family === "IPv4" && !a.internal).map((a) => a!.address);
 }
 
@@ -536,7 +536,7 @@ const BOOT = ((): string => {
  * Labels a container with the process that starts it (the App server, a runner, a CLI review) as `<pid>@<boot>`,
  * so a server's start removes only the containers of an owner that is gone.
  */
-export const ownerLabel = (): string[] => ["--label", `leveret.owner=${process.pid}@${BOOT}`];
+const ownerLabel = (): string[] => ["--label", `leveret.owner=${process.pid}@${BOOT}`];
 
 /**
  * Removes every container whose owner process is gone, as a server that died mid-review leaves them; another live

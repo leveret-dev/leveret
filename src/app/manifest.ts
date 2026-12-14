@@ -170,8 +170,7 @@ const shq = (value: string): string => `'${value.replaceAll("'", `'\\''`)}'`;
 
 /** The restart line the page prints has to be the command this process was
  * actually started with: "node dist/app/server.js" only resolves from the repo
- * root, and a restart that forgets LEVERET_RUNNER silently downgrades every
- * review to the deterministic-only fallback. */
+ * root, and a restart that forgets LEVERET_RUNNER fails every review. */
 export function restartCommand(
   env: Record<string, string | undefined>,
   argv: string[],

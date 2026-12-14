@@ -32,17 +32,13 @@ server.registerTool(
       "Persist a graded verdict to the repo's review memory (.leveret/memory.jsonl) so " +
       "the finding class never re-surfaces ungraded. Grades: priced-noise (true but the " +
       "repo prices fixing it at zero) or false-positive (the claim is wrong). Only drops " +
-      "are stored — actionable findings are reported, not remembered. Give anchorFile + " +
-      "anchorLine to pin an instance verdict to its source line: the memory dies when " +
-      "that line changes. Omit the anchor for a class-wide verdict (fp may use a glob).",
+      "are stored — actionable findings are reported, not remembered. The fp may use a glob.",
     inputSchema: {
       repo: z.string().describe("absolute path to the reviewed repo"),
-      fp: z.string().describe("fingerprint: engine/RULE/path-or-glob, e.g. shellcheck/SC2016/tests/**"),
+      fp: z.string().describe("fingerprint: source/RULE/path-or-glob, e.g. security/missing-auth/src/admin/**"),
       grade: z.enum(["priced-noise", "false-positive"]),
       reason: z.string().describe("why this class is priced or false — mandatory, auditable"),
       author: z.string().optional().describe("who graded (agent id or human)"),
-      anchorFile: z.string().optional().describe("repo-relative file for an instance anchor"),
-      anchorLine: z.number().optional().describe("1-based line the verdict anchors to"),
     },
   },
   async (args) => ({
@@ -54,10 +50,9 @@ server.registerTool(
   "memory",
   {
     description:
-      "List the repo's review-memory entries (fingerprint, grade, reason, created, " +
-      "lastApplied). Use lastApplied to spot dead pricing worth deleting, and repeated " +
-      "same-rule entries under one subtree as candidates for promotion to a glob memory " +
-      "or a .leveret.yml profile rule.",
+      "List the repo's review-memory entries (fingerprints with grade and reason, and " +
+      "conventions). Repeated same-rule entries under one subtree are candidates for " +
+      "one glob memory.",
     inputSchema: {
       repo: z.string().describe("absolute path to the reviewed repo"),
     },

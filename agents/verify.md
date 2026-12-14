@@ -41,8 +41,7 @@ reachability are not evidence that a lead is clean.
    - **false-positive** — the claim is wrong. Requires the refuting fact.
 5. Where the harness exposes `leveret.remember` backed by a durable trusted store,
    persist every `priced-noise` and `false-positive` verdict (`{repo: "{{REPO}}",
-   fp, grade, reason}`; anchor instance verdicts with `anchorFile`/`anchorLine`) so
-   the class never re-litigates. Otherwise grade it without persistence. Never store
+   fp, grade, reason}`) so the class never re-litigates. Otherwise grade it without persistence. Never store
    `actionable`.
 
 A claim you can neither refute nor ground is graded `"dropped"` in `verdicts` (with

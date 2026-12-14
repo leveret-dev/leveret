@@ -201,9 +201,8 @@ describe("review history", () => {
         steps: [{ id: "select", stage: "select", label: "lens selection", state: "done", containers: ["leveret-0123456789ab"], route, sessions: 1 }],
       }));
       run.trackProgress(progress);
-      // what the App runs itself: an engine of the static analysis, with what it found
-      run.step("engine-semgrep", { stage: "analysis", label: "semgrep", state: "done", durationMs: 12, counts: { out: 2 } });
-      run.stage("analysis", { state: "done", details: [{ title: "Engines", items: [{ name: "semgrep", state: "done", durationMs: 12, counts: { out: 2 } }] }] });
+      // what the App runs itself: the analysis, with the caveat cards it chose
+      run.stage("analysis", { state: "done", details: [{ title: "Caveat cards chosen", items: [{ name: "card-a", state: "chosen" }] }] });
       await mkdir(operatorOutputDir(progress));
       const line = JSON.stringify({ type: "assistant", message: { content: [{ type: "text", text: "the lens found nothing" }] } });
       await writeFile(join(operatorOutputDir(progress), "leveret-0123456789ab.claude.log"), `lens\t${line}\n`);
@@ -222,11 +221,11 @@ describe("review history", () => {
       expect(after.cancel(run.id)).toBe("missing");
       const details = await after.details(run.id);
       expect(JSON.stringify(details!.containers)).toContain("the lens found nothing");
-      // the route, the host's details and the App's steps outlast the review; so do the session's inputs
+      // the route, the host's details and the App's stages outlast the review; so do the session's inputs
       expect(details!.containers[0]).toMatchObject({ route, steps: ["select"], stages: ["select"] });
       const stages = Object.fromEntries(details!.stages.map((stage) => [stage.id, stage]));
       expect(stages.select).toMatchObject({ details: [selected], steps: [{ id: "select", route, sessions: 1 }] });
-      expect(stages.analysis).toMatchObject({ details: [{ title: "Engines" }], steps: [{ id: "engine-semgrep", stage: "analysis", counts: { out: 2 } }] });
+      expect(stages.analysis).toMatchObject({ details: [{ title: "Caveat cards chosen" }] });
       expect(await after.sessions(run.id, "select")).toEqual({ sessions: [session] });
       expect((await stat(join(history, run.id, "output", "session.select.1.json"))).mode & 0o777).toBe(0o600);
       expect((await stat(history)).mode & 0o777).toBe(0o700);

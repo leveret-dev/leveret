@@ -51,6 +51,7 @@ it("acknowledges an automatic webhook without starting review setup when host au
   vi.stubEnv("LEVERET_PRIVATE_KEY_PATH", key);
   vi.stubEnv("LEVERET_WEBHOOK_SECRET", "fixture secret");
   vi.stubEnv("LEVERET_SETTLE_MS", "0");
+  vi.stubEnv("LEVERET_RUNNER", "true");
   await import("../src/app/server.js");
   const handler = await ready.promise;
 

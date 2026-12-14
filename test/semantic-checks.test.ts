@@ -45,7 +45,7 @@ function fixture(): { repo: string; outside: string; evidence: EvidencePackFile 
   writeFileSync(join(repo, "tests/recipe.py"), `"""Setup:\nuv sync\npython -m pytest tests/smoke\n"""\n`);
   writeFileSync(join(repo, "scripts/publish.sh"), "#!/bin/sh\nprintf '%s\\n' artifact\n");
   const evidencePack = pack();
-  return { repo, outside, evidence: { path: join(outside, "evidence-pack.v1.json"), pack: evidencePack, sha256: "c".repeat(64), bytes: 1 } };
+  return { repo, outside, evidence: { path: join(outside, "evidence-pack.json"), pack: evidencePack, sha256: "c".repeat(64), bytes: 1 } };
 }
 
 afterEach(() => { for (const path of created.splice(0)) rmSync(path, { recursive: true, force: true }); });

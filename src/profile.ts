@@ -27,11 +27,11 @@ export async function loadProfile(path: string): Promise<Profile> {
   } catch {
     return EMPTY;
   }
-  return parseProfile(raw, path);
+  return parseProfile(raw);
 }
 
-/** A `.leveret.yml` document's profile; `path` names it in errors. */
-export function parseProfile(raw: string, path: string): Profile {
+/** A `.leveret.yml` document's profile. */
+export function parseProfile(raw: string): Profile {
   const doc = (parse(raw) ?? {}) as {
     review?: { enabled?: boolean; auto?: boolean; skipTitle?: string; web?: unknown; webAgents?: unknown };
   };

@@ -55,8 +55,7 @@ flowchart TD
    silent: exact-mechanism deduplication, overflow IDs/bytes, verifier rationale, and
    publication state remain separate structured accounting.
 3. **Memory that learns from humans.** `.leveret/memory.jsonl`, versioned in the
-   reviewed repo: fingerprint verdicts (optionally anchored to a source line — the
-   memory dies when the line changes) plus **conventions** — free-text rulings
+   reviewed repo: fingerprint verdicts plus **conventions** — free-text rulings
    taught by maintainers via `learn`, injected into the agent prompts as repo case
    law, able both to suppress noise and to *raise* findings that violate them.
 4. **Adversarial contracts.** The discovery walk runs five lenses (correctness and

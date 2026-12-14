@@ -18,7 +18,7 @@ import { projectFacts } from "../src/project-facts.js";
 const root = mkdtempSync(join(tmpdir(), "leveret-evidence-pack-"));
 const repo = join(root, "repo");
 const manifestPath = join(root, "change-evidence.v1.json");
-const packPath = join(root, "evidence-pack.v1.json");
+const packPath = join(root, "evidence-pack.json");
 const env = {
   ...process.env,
   GIT_AUTHOR_NAME: "Leveret Test",

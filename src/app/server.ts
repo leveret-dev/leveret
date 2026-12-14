@@ -69,7 +69,7 @@ const runnerWeb = (env: Env) => ({ web: env.LEVERET_WEB ?? "on", agents: env.LEV
 // The App layer: GitHub plumbing only. It holds the App key and webhook secret —
 // never a model credential. The BYOAI seam is LEVERET_RUNNER: a user-supplied
 // command (their agent, their provider, their hardware) that turns the bounded
-// evidence pack into a verified report. Without one, reviews run deterministic-only.
+// evidence pack into a verified report. Without one, a review fails.
 //
 // Unconfigured servers boot into SETUP MODE: /setup drives GitHub's App Manifest
 // flow, creating an App the USER owns (webhook pre-pointed here) and storing the
@@ -125,6 +125,15 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
   const route = runnerRoute(config);
   const runId = active?.id ?? randomUUID();
   const bound = { runId, prUrl: `https://github.com/${job.repo}/pull/${job.pr}` };
+  const runnerCommand = env.LEVERET_RUNNER;
+  if (!runnerCommand) {
+    // fail before the acknowledgement and the clone: without a runner there is nothing to review with
+    const error = new Error("no runner is configured (runner.command or LEVERET_RUNNER): there is nothing to review with");
+    active?.beginPublication();
+    process.stdout.write(`${formatLine("error", "review failed", bound, { err: error })}\n`);
+    if (access) await postComment(access, job.repo, job.pr, failMessage(error, runId)).catch(() => {});
+    throw error;
+  }
   let audit;
   try {
     audit = await createAuditRun(auditConfig(DATA_DIR, env), runId);
@@ -194,7 +203,7 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
         host: {
           source: config.sha256 ? "configuration file and process environment" : "process environment",
           config_file: { path: config.path, sha256: config.sha256 },
-          runner: env.LEVERET_RUNNER ?? null,
+          runner: runnerCommand,
           harness: route.harness,
           model: route.model,
           thinking: route.effort,
@@ -340,7 +349,7 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
       }
       const facts = cachedProjectFacts ?? await projectFacts(work);
       if (!cachedProjectFacts) cache.stage(factsKey, facts);
-      const evidencePackPath = join(runnerWork, "evidence-pack.v1.json");
+      const evidencePackPath = join(runnerWork, "evidence-pack.json");
       const evidenceKey = cache.key("evidence-pack", base, job.headSha, {
         manifest_sha256: manifestSha256,
         project_key: cache.keyDigest(factsKey),
@@ -439,99 +448,95 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
       active?.stage("analysis", { state: "done", details: cards.length ? [{ title: "Caveat cards chosen", items: cards.map((id) => ({ name: id, state: "chosen" as const })) }] : [] });
       const modelStartedAt = performance.now();
       let verify: VerifyOutput;
-      if (env.LEVERET_RUNNER) {
-        const workItemFile = await writeWorkItem(runnerWork, job.workItem);
-        await audit?.record("app", "work_item_materialized", {
-          schema: job.workItem.schema,
-          path_role: "outside-checkout runner input",
-          sha256: workItemFile.sha256,
-          bytes: workItemFile.bytes,
-        });
-        // the default route the configuration file sets reaches the runner as its flags
-        const [cmd, ...args] = runnerArgv(env.LEVERET_RUNNER, config) as [string, ...string[]];
-        const runnerTimeout = Number(env.LEVERET_RUNNER_TIMEOUT_MS ?? RUNNER_TIMEOUT_MS);
-        if (!Number.isFinite(runnerTimeout) || runnerTimeout <= 0) {
-          throw new Error("LEVERET_RUNNER_TIMEOUT_MS must be a positive number");
-        }
-        const cacheRunPath = join(runnerWork, "cache-run.v1.json");
-        const scopePath = join(runnerWork, "review-scope.v1.json");
-        await writeFile(scopePath, `${JSON.stringify(scope)}\n`);
-        // per-phase routes from the configuration file reach the runner as its routing file
-        const routingEnv = await routingOverlay(config, runnerWork);
-        await writeFile(cacheRunPath, `${stableJson({
-          schema: "leveret.review-cache-run/v1",
-          enabled: cache.enabled,
-          incremental: boundary,
-          artifacts: cache.decisions,
-          optional_dependency_sandbox: "disabled",
-        })}\n`);
-        const progressPath = join(runnerWork, "operator-progress.json");
-        active?.trackProgress(progressPath);
-        const runnerEnv: Env = {
-          ...env,
-          ...routingEnv,
-          // pool turns, in-flight sessions and rate limits, shared by every review on the host
-          LEVERET_POOL_STATE: join(DATA_DIR, "pool-state.json"),
-          LEVERET_REPO: work,
-          LEVERET_BASE: base,
-          LEVERET_WORK_ITEM: workItemFile.path,
-          LEVERET_CHANGE_MANIFEST: evidencePath,
-          LEVERET_EVIDENCE_PACK: evidencePackFile.path,
-          LEVERET_EVIDENCE_PACK_SHA256: evidencePackFile.sha256,
-          LEVERET_GUIDANCE: guidanceFile.path,
-          LEVERET_CACHE_RUN: cacheRunPath,
-          LEVERET_GUIDANCE_SHA256: guidanceFile.sha256,
-          LEVERET_REQUIRE_INDEXES: env.LEVERET_REQUIRE_INDEXES ?? "1",
-          ...(prior.length > 0 ? { LEVERET_PRIOR: join(runnerWork, "prior.json") } : {}),
-          ...(discussion ? { LEVERET_DISCUSSION: join(runnerWork, "discussion.json") } : {}),
-          ...(previous.length > 0 ? { LEVERET_PREVIOUS: join(runnerWork, "previous.json") } : {}),
-          ...(scope.mode === "incremental" ? { LEVERET_SCOPE: scopePath } : {}),
-          ...(active ? { LEVERET_OPERATOR_PROGRESS: progressPath, LEVERET_OPERATOR_RUN_ID: active.id } : {}),
-          ...(memoryOverlay ? { LEVERET_TRUSTED_MEMORY: memoryOverlay.path, LEVERET_TRUSTED_MEMORY_SHA256: memoryOverlay.sha256 } : {}),
-          ...(audit ? { LEVERET_TRACE_DIR: audit.partialDir, LEVERET_RUN_ID: runId, LEVERET_DATA: DATA_DIR } : {}),
-        };
-        delete runnerEnv.LEVERET_DASHBOARD_TOKEN;
-        delete runnerEnv.LEVERET_METRICS_TOKEN;
-        if (!memoryOverlay) {
-          delete runnerEnv.LEVERET_TRUSTED_MEMORY;
-          delete runnerEnv.LEVERET_TRUSTED_MEMORY_SHA256;
-        }
-        await audit?.record("lifecycle", "runner_started", { argv: [cmd, ...args], cwd: runnerWork, environment_names: Object.keys(runnerEnv).sort() });
-        let diagnosticBuffer = "";
-        const emitDiagnostic = (line: string): void => {
-          const detail = redactAuditText(line);
-          log.info("runner diagnostic", {
-            ...(audit?.config.policies.operational === "full" ? { detail: detail.slice(0, 2000) } : {}),
-            bytes: Buffer.byteLength(line),
-            sha256: createHash("sha256").update(line).digest("hex"),
-            truncated: detail.length > 2000,
-          });
-        };
-        active?.signal.throwIfAborted();
-        runnerLaunched = true;
-        const r = await runStreaming(cmd, args, runnerWork, {
-          maxBuffer: 64 * 1024 * 1024,
-          timeoutMs: runnerTimeout,
-          signal: active?.signal,
-          env: runnerEnv,
-          onStderr: (chunk) => {
-            diagnosticBuffer += chunk.toString("utf8");
-            const lines = diagnosticBuffer.split("\n");
-            diagnosticBuffer = lines.pop() ?? "";
-            for (const line of lines) emitDiagnostic(line);
-          },
-        });
-        if (diagnosticBuffer) emitDiagnostic(diagnosticBuffer);
-        log.info("runner exited", { code: r.code, signal: r.signal, timedOut: r.timedOut, truncated: r.truncated });
-        active?.signal.throwIfAborted();
-        if (r.code !== 0) throw new Error(`runner failed with exit ${r.code}${r.signal ? ` (${r.signal})` : ""}`);
-        await audit?.record("result", "runner_output_received", { raw: r.stdout });
-        await audit?.validateCapturedEvents();
-        verify = JSON.parse(r.stdout) as VerifyOutput;
-        await audit?.record("result", "runner_output_parsed", { raw: r.stdout, parsed: verify });
-      } else {
-        throw new Error("no runner is configured (runner.command or LEVERET_RUNNER): there is nothing to review with");
+      const workItemFile = await writeWorkItem(runnerWork, job.workItem);
+      await audit?.record("app", "work_item_materialized", {
+        schema: job.workItem.schema,
+        path_role: "outside-checkout runner input",
+        sha256: workItemFile.sha256,
+        bytes: workItemFile.bytes,
+      });
+      // the default route the configuration file sets reaches the runner as its flags
+      const [cmd, ...args] = runnerArgv(runnerCommand, config) as [string, ...string[]];
+      const runnerTimeout = Number(env.LEVERET_RUNNER_TIMEOUT_MS ?? RUNNER_TIMEOUT_MS);
+      if (!Number.isFinite(runnerTimeout) || runnerTimeout <= 0) {
+        throw new Error("LEVERET_RUNNER_TIMEOUT_MS must be a positive number");
       }
+      const cacheRunPath = join(runnerWork, "cache-run.v1.json");
+      const scopePath = join(runnerWork, "review-scope.v1.json");
+      await writeFile(scopePath, `${JSON.stringify(scope)}\n`);
+      // per-phase routes from the configuration file reach the runner as its routing file
+      const routingEnv = await routingOverlay(config, runnerWork);
+      await writeFile(cacheRunPath, `${stableJson({
+        schema: "leveret.review-cache-run/v1",
+        enabled: cache.enabled,
+        incremental: boundary,
+        artifacts: cache.decisions,
+        optional_dependency_sandbox: "disabled",
+      })}\n`);
+      const progressPath = join(runnerWork, "operator-progress.json");
+      active?.trackProgress(progressPath);
+      const runnerEnv: Env = {
+        ...env,
+        ...routingEnv,
+        // pool turns, in-flight sessions and rate limits, shared by every review on the host
+        LEVERET_POOL_STATE: join(DATA_DIR, "pool-state.json"),
+        LEVERET_REPO: work,
+        LEVERET_BASE: base,
+        LEVERET_WORK_ITEM: workItemFile.path,
+        LEVERET_CHANGE_MANIFEST: evidencePath,
+        LEVERET_EVIDENCE_PACK: evidencePackFile.path,
+        LEVERET_EVIDENCE_PACK_SHA256: evidencePackFile.sha256,
+        LEVERET_GUIDANCE: guidanceFile.path,
+        LEVERET_CACHE_RUN: cacheRunPath,
+        LEVERET_GUIDANCE_SHA256: guidanceFile.sha256,
+        LEVERET_REQUIRE_INDEXES: env.LEVERET_REQUIRE_INDEXES ?? "1",
+        ...(prior.length > 0 ? { LEVERET_PRIOR: join(runnerWork, "prior.json") } : {}),
+        ...(discussion ? { LEVERET_DISCUSSION: join(runnerWork, "discussion.json") } : {}),
+        ...(previous.length > 0 ? { LEVERET_PREVIOUS: join(runnerWork, "previous.json") } : {}),
+        ...(scope.mode === "incremental" ? { LEVERET_SCOPE: scopePath } : {}),
+        ...(active ? { LEVERET_OPERATOR_PROGRESS: progressPath, LEVERET_OPERATOR_RUN_ID: active.id } : {}),
+        ...(memoryOverlay ? { LEVERET_TRUSTED_MEMORY: memoryOverlay.path, LEVERET_TRUSTED_MEMORY_SHA256: memoryOverlay.sha256 } : {}),
+        ...(audit ? { LEVERET_TRACE_DIR: audit.partialDir, LEVERET_RUN_ID: runId, LEVERET_DATA: DATA_DIR } : {}),
+      };
+      delete runnerEnv.LEVERET_DASHBOARD_TOKEN;
+      delete runnerEnv.LEVERET_METRICS_TOKEN;
+      if (!memoryOverlay) {
+        delete runnerEnv.LEVERET_TRUSTED_MEMORY;
+        delete runnerEnv.LEVERET_TRUSTED_MEMORY_SHA256;
+      }
+      await audit?.record("lifecycle", "runner_started", { argv: [cmd, ...args], cwd: runnerWork, environment_names: Object.keys(runnerEnv).sort() });
+      let diagnosticBuffer = "";
+      const emitDiagnostic = (line: string): void => {
+        const detail = redactAuditText(line);
+        log.info("runner diagnostic", {
+          ...(audit?.config.policies.operational === "full" ? { detail: detail.slice(0, 2000) } : {}),
+          bytes: Buffer.byteLength(line),
+          sha256: createHash("sha256").update(line).digest("hex"),
+          truncated: detail.length > 2000,
+        });
+      };
+      active?.signal.throwIfAborted();
+      runnerLaunched = true;
+      const r = await runStreaming(cmd, args, runnerWork, {
+        maxBuffer: 64 * 1024 * 1024,
+        timeoutMs: runnerTimeout,
+        signal: active?.signal,
+        env: runnerEnv,
+        onStderr: (chunk) => {
+          diagnosticBuffer += chunk.toString("utf8");
+          const lines = diagnosticBuffer.split("\n");
+          diagnosticBuffer = lines.pop() ?? "";
+          for (const line of lines) emitDiagnostic(line);
+        },
+      });
+      if (diagnosticBuffer) emitDiagnostic(diagnosticBuffer);
+      log.info("runner exited", { code: r.code, signal: r.signal, timedOut: r.timedOut, truncated: r.truncated });
+      active?.signal.throwIfAborted();
+      if (r.code !== 0) throw new Error(`runner failed with exit ${r.code}${r.signal ? ` (${r.signal})` : ""}`);
+      await audit?.record("result", "runner_output_received", { raw: r.stdout });
+      await audit?.validateCapturedEvents();
+      verify = JSON.parse(r.stdout) as VerifyOutput;
+      await audit?.record("result", "runner_output_parsed", { raw: r.stdout, parsed: verify });
       const modelDurationMs = Math.max(0, performance.now() - modelStartedAt);
       const snapshots = verify.report.map((item) => {
         const grade = verify.verdicts.find((verdict) => verdict.id === item.id)?.grade ?? "unverifiable";
@@ -577,7 +582,7 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
         evidence_pack_sha256: evidencePackFile.sha256,
         guidance_sha256: guidanceFile.sha256,
         trusted_base: base,
-        runner: env.LEVERET_RUNNER,
+        runner: runnerCommand,
         ...route,
         // the model the runner reports serving: a routed or failed-over one, or a harness default with its CLI
         model: typeof runConfiguration.model === "string" ? runConfiguration.model : route.model,
@@ -841,7 +846,7 @@ async function announceSkip(job: Extract<Job, { kind: "review" }>, access: GitHu
 async function settingsSkip(job: Extract<Job, { kind: "review" }>, access: GitHubAccess): Promise<Skip | null> {
   try {
     const raw = await fileAtCommit(access, job.repo, job.baseSha, ".leveret.yml");
-    return reviewSkip(parseProfile(raw ?? "", ".leveret.yml").review, job.action, job.title);
+    return reviewSkip(parseProfile(raw ?? "").review, job.action, job.title);
   } catch (error) {
     process.stderr.write(`${formatLine("warn", "could not read the repository's settings ahead of the review", { component: "app", repo: job.repo, pr: job.pr }, { err: error })}\n`);
     return null;

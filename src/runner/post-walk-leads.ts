@@ -161,9 +161,7 @@ export function buildPostWalkLeadStream(guidance: GuidanceResult, options: Build
   const maxBytes = options.maxBytes ?? DEFAULT_POST_WALK_MAX_BYTES;
   if (!Number.isSafeInteger(maxLeads) || maxLeads < 0 || !Number.isSafeInteger(maxBytes) || maxBytes < 0) throw new Error("post-walk lead limits must be non-negative safe integers");
 
-  const candidates = [
-    ...guidance.ruleLeads.map(ruleLead),
-  ].filter((lead) => !options.files || options.files.includes(lead.file)).sort((left, right) => left.priority - right.priority || left.mission.localeCompare(right.mission) || left.file.localeCompare(right.file) || (left.range.start ?? 0) - (right.range.start ?? 0) || left.mechanism.localeCompare(right.mechanism) || left.id.localeCompare(right.id));
+  const candidates = guidance.ruleLeads.map(ruleLead).filter((lead) => !options.files || options.files.includes(lead.file)).sort((left, right) => left.priority - right.priority || left.mission.localeCompare(right.mission) || left.file.localeCompare(right.file) || (left.range.start ?? 0) - (right.range.start ?? 0) || left.mechanism.localeCompare(right.mechanism) || left.id.localeCompare(right.id));
 
   const unique = new Map<string, CandidateLead>();
   const removedIds: string[] = [];

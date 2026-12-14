@@ -2,19 +2,21 @@ import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { memoryList, remember } from "../src/memory.js";
+import { memoryList, rulingsText } from "../src/memory.js";
 import { loadContract } from "../src/prompts.js";
 
 describe("memory store hardening (R9, R18)", () => {
-  it("a half-specified anchor is a config error, not a silent class-wide suppression", async () => {
+  it("an anchored entry from an earlier version stays out of the rulings: nothing checks its line any more", async () => {
     const repo = mkdtempSync(join(tmpdir(), "lev-anchor-"));
-    writeFileSync(join(repo, "a.py"), "x = 1\n");
-    await expect(
-      remember({ repo, fp: "ruff/F821/a.py", grade: "false-positive", reason: "r", anchorFile: "a.py" }),
-    ).rejects.toThrow(/anchor/);
-    await expect(
-      remember({ repo, fp: "ruff/F821/a.py", grade: "false-positive", reason: "r", anchorLine: 0, anchorFile: "a.py" }),
-    ).rejects.toThrow(/anchor/);
+    mkdirSync(join(repo, ".leveret"));
+    writeFileSync(
+      join(repo, ".leveret", "memory.jsonl"),
+      '{"fp":"ruff/F821/a.py","grade":"false-positive","reason":"pinned","anchor":"' + "a".repeat(64) + '","created":"2026-08-21"}\n' +
+        '{"fp":"ruff/F821/**","grade":"priced-noise","reason":"class-wide","created":"2026-08-21"}\n',
+    );
+    const text = await rulingsText(repo);
+    expect(text).toContain("class-wide");
+    expect(text).not.toContain("pinned");
   });
 
   it("a malformed memory line names the file and line number instead of a bare SyntaxError", async () => {

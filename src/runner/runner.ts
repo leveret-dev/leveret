@@ -2066,7 +2066,7 @@ export async function runReview(options: ReviewOptions): Promise<void> {
             profilePath: trusted.profilePath,
             project: facts,
           });
-          return writeEvidencePack(repo, join(runtimeDir, "evidence-pack.v1.json"), pack);
+          return writeEvidencePack(repo, join(runtimeDir, "evidence-pack.json"), pack);
         })();
     const evidencePack = evidencePackFile.pack;
     await audit?.record("repository", "evidence_pack", {
@@ -2296,8 +2296,7 @@ export async function runReview(options: ReviewOptions): Promise<void> {
     let singleDiscoveryIdentity: { prompt_sha256: string; system_prompt_sha256: string; tools: { names: string[]; schema_sha256: string } } | undefined;
     if (runtime.discoveryMode === "single") {
       const discoveryInput = singleDiscoveryInput(evidencePack, guidance);
-      const discoveryTools = bundle.tools;
-      const discoveryToolIdentity = phaseToolIdentityWithSubmission(discoveryTools, reviewSubmission);
+      const discoveryToolIdentity = phaseToolIdentityWithSubmission(bundle.tools, reviewSubmission);
       const discoverySystemPrompt = buildPhaseInstructions(discoveryToolIdentity.names);
       const reviewPrompt = [
         contractText(await loadContract("review", { repo, base: pinnedBase, rulingsRepo: trusted.root })),
@@ -2322,7 +2321,7 @@ export async function runReview(options: ReviewOptions): Promise<void> {
       const review = await phaseRun("review", "verifier", {
         prompt: reviewPrompt,
         instructions: discoverySystemPrompt,
-        tools: discoveryTools,
+        tools: bundle.tools,
         submission: reviewSubmission,
       });
       reviewOutput = parseReviewOutput(review);
