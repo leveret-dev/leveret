@@ -72,17 +72,22 @@ export class Instances implements Activity {
     }
   }
 
-  /** Each reachable instance's answer; a stale socket or a stopped instance is skipped. */
-  private async each(method: string, path: string): Promise<Reply[]> {
+  /** Each reachable instance's answer; a stale socket or a stopped instance is skipped, and with `strict` any other
+   * failure throws. */
+  private async each(method: string, path: string, strict = false): Promise<Reply[]> {
     const replies = await Promise.all((await this.sockets()).map((name) =>
-      call(join(this.dir, name), method, path).then((body) => ({ instance: name.slice(0, -".sock".length), body }), () => undefined)));
+      call(join(this.dir, name), method, path).then((body) => ({ instance: name.slice(0, -".sock".length), body }), (error: unknown) => {
+        if (strict && !gone(error)) throw error;
+        return undefined;
+      })));
     return replies.filter((reply) => reply !== undefined);
   }
 
-  async list(): Promise<Review[]> {
+  /** Every instance's reviews; `strict` throws when a live instance does not answer, instead of leaving it out. */
+  async list(strict = false): Promise<Review[]> {
     const byId = new Map<string, Review>();
     // every instance reads the others' history: a review shows once, from the instance that still holds it live
-    for (const { instance, body } of await this.each("GET", "/api/activity")) {
+    for (const { instance, body } of await this.each("GET", "/api/activity", strict)) {
       for (const review of JSON.parse(body) as Review[]) {
         const known = byId.get(review.id);
         if (!known || (known.restored && !review.restored)) byId.set(review.id, { ...review, instance: review.instance ?? instance });

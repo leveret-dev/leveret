@@ -248,8 +248,10 @@ blue/green pair. A review counts as running from the moment it has waited out it
 period (below) until it has published; requests that are still waiting are merged by the
 quiet period as before. Each instance keeps its running reviews in memory and asks its peer,
 through the peer's instance socket (`$LEVERET_DATA/instances/<port>.sock`), whether it reviews
-the pull request. A request that arrives, or finishes waiting, while a review of its pull
-request runs does not start:
+the pull request; a peer that does not answer counts as reviewing it. On the first deploy of
+this version, the old instance does not ask the new one, so a request still in its quiet period
+there can start beside a review on the new one. A request that arrives, or finishes waiting,
+while a review of its pull request runs does not start:
 
 - **An automatic one** (a push, a reopened or ready-for-review pull request) means the pull
   request is in active development. Leveret pauses its follow-up reviews and posts one
@@ -258,7 +260,7 @@ request runs does not start:
   reason. The running review still finishes and publishes. A redelivery of the head under
   review does not pause.
 - **A manual one** (`@<app> review`, `@<app> full review`, `@<app> resume`, or a dashboard
-  retry) waits, and the pull request gets one comment: "A review is already underway. A
+  retry) waits, without a quiet period, and the pull request gets one comment: "A review is already underway. A
   new review is queued and will be picked up when the current one finishes, if any changes
   are detected." Requests made while one waits join it, a `full review` among them
   winning; the dashboard lists them as skipped. When the running review ends, the waiting

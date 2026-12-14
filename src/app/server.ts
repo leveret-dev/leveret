@@ -825,12 +825,12 @@ async function learnFeedJob(job: Extract<Job, { kind: "learn-feed" }>, access?: 
 }
 
 /** One routed job's work; a review command becomes a review only when its author may ask. */
-async function dispatch(job: Job, access?: GitHubAccess, resumed = false): Promise<void> {
+async function dispatch(job: Job, access?: GitHubAccess): Promise<void> {
   // a review command counts once it is one: a mention of another App or a reader's request is no activity
   if (job.kind === "review") settler.note(prKey(job));
   if (job.kind === "learn-feed") return learnFeedJob(job, access);
   if (job.kind === "pull-request-closed") return paused.resume(job);
-  if (job.kind === "review") return trackReview(job, access, resumed);
+  if (job.kind === "review") return trackReview(job, access);
   if (!access) return;
   const review = await reviewForCommand(job, access).catch((error: unknown) => {
     process.stderr.write(`${formatLine("warn", "review command failed", { component: "app", repo: job.repo, pr: job.pr }, { err: error })}\n`);
@@ -872,8 +872,8 @@ async function settingsSkip(job: Extract<Job, { kind: "review" }>, access: GitHu
   }
 }
 
-/** One review request, from its arrival to its review; `resumed` when a restart ran it again from the journal. */
-async function trackReview(job: Extract<Job, { kind: "review" }>, access?: GitHubAccess, resumed = false): Promise<void> {
+/** One review request, from its arrival to its review. */
+async function trackReview(job: Extract<Job, { kind: "review" }>, access?: GitHubAccess): Promise<void> {
   const active = operatorActivity.start(job, access ? async () => {
     const retry = await reviewForRetry(job, access);
     if (!retry) return false;
@@ -915,13 +915,18 @@ async function trackReview(job: Extract<Job, { kind: "review" }>, access?: GitHu
       await reactToComment(access, job.repo, job.commentId).catch((error: unknown) =>
         process.stderr.write(`${formatLine("warn", "review command reaction failed", { component: "app", repo: job.repo, pr: job.pr }, { err: error })}\n`));
     }
+    const manual = isManualReview(job.action);
     // a push while a review of the pull request runs is active development, whether or not that review ends
     // before this request settles
-    if (!isManualReview(job.action)) {
-      const early = await automaticHeld(job, access, resumed);
+    if (!manual) {
+      const early = await automaticHeld(job, access);
       if (early) return skipBecause(early);
     }
-    const settled = await settle(job, access, active.signal, ticket);
+    // a manual request that finds a review running waits for it at once: its quiet period would let that review end
+    // unseen, and an unchanged head then be reviewed again
+    const busy = manual && (reviewing.has(prKey(job)) || await peerReview(job) !== undefined);
+    if (busy && ticket) settler.leave(ticket, true);
+    const settled = busy ? job : await settle(job, access, active.signal, ticket);
     if (typeof settled === "string") return skipBecause(settled);
     if (await serverOff()) return;
     reviewed = settled;
@@ -930,16 +935,16 @@ async function trackReview(job: Extract<Job, { kind: "review" }>, access?: GitHu
     let queued: { full: boolean } | undefined;
     try {
       for (;;) {
-        if (!isManualReview(reviewed.action)) {
-          const held = await automaticHeld(reviewed, access, resumed);
+        if (!manual) {
+          const held = await automaticHeld(reviewed, access);
           if (held) return skipBecause(held);
         }
         const running = reviewing.get(key) ?? await peerReview(reviewed);
-        if (running && !isManualReview(reviewed.action)) continue;
         if (running) {
+          if (!manual) continue;
           const waiter = waiting.get(key);
           if (waiter && waiter !== queued) {
-            waiter.full ||= queued?.full === true || reviewed.action === FULL_REVIEW_ACTION;
+            waiter.full ||= queued?.full || reviewed.action === FULL_REVIEW_ACTION;
             return skipBecause("queued with the request that waits for the running review of this pull request");
           }
           // registered before the notice is posted, so a request made meanwhile joins it
@@ -973,7 +978,7 @@ async function trackReview(job: Extract<Job, { kind: "review" }>, access?: GitHu
             continue;
           }
           // a request someone made lifts the pause
-          if (isManualReview(reviewed.action)) await paused.resume(reviewed);
+          if (manual) await paused.resume(reviewed);
           outcome = await reviewJob(reviewed, access, active);
           return;
         } finally {
@@ -1009,27 +1014,35 @@ const until = <T>(promise: Promise<T>, signal: AbortSignal): Promise<T> => Promi
   signal.addEventListener("abort", () => reject(signal.reason), { once: true });
 })]);
 
+const running = (review: { status: string }): boolean => review.status === "running" || review.status === "cancelling";
+
 /** The review of the pull request a blue/green peer runs. A server older than the `reviewing` field counts each of
- * its unfinished requests as one. */
+ * its unfinished requests as one, and a peer that does not answer counts as reviewing it: two reviews never run
+ * together. Its end gives how the review ended, as this instance's own reviews do. */
 async function peerReview(job: { repo: string; pr: number }): Promise<Turn | undefined> {
-  const found = (await instances.list()).find((review) => review.instance !== instance && prKey(review) === prKey(job)
-    && (review.status === "running" || review.status === "cancelling") && review.reviewing !== null);
+  const reviews = await instances.list(true).catch((error: unknown) => {
+    process.stderr.write(`${formatLine("warn", "a blue/green peer did not answer: its reviews count as running", { component: "app", repo: job.repo, pr: job.pr }, { err: error })}\n`);
+    return undefined;
+  });
+  const found = reviews ? reviews.find((review) => review.instance !== instance && prKey(review) === prKey(job) && running(review) && review.reviewing !== null)
+    : { id: "", headSha: "", reviewing: undefined };
   if (!found) return undefined;
   return { head: found.reviewing ?? found.headSha, end: async (signal) => {
     do await delay(15_000, undefined, { signal }); while (await peerReview(job));
-    return undefined;
+    const last = (await instances.list().catch(() => [])).find((review) => review.id === found.id);
+    return last && !running(last)
+      ? { head: last.reviewing ?? last.headSha, outcome: last.status as ReviewOutcome } : undefined;
   } };
 }
 
-/** Why an automatic request does not run: its pull request is paused (unless a restart resumed it: it may be the
- * review that was running), or another review of it runs, which pauses it, with one notice. */
-async function automaticHeld(job: ReviewJob, access: GitHubAccess | undefined, resumed: boolean): Promise<string | null> {
-  if (!resumed && await paused.paused(job)) return "follow-up reviews of this pull request are paused";
+/** Why an automatic request does not run: its pull request is paused, or another review of it runs, which pauses it,
+ * with one notice. */
+async function automaticHeld(job: ReviewJob, access: GitHubAccess | undefined): Promise<string | null> {
+  if (await paused.paused(job)) return "follow-up reviews of this pull request are paused";
   const running = reviewing.get(prKey(job)) ?? await peerReview(job);
   if (!running) return null;
-  // a redelivery, or a draft marked ready: nothing changed while the review ran; a resumed request may be the review
-  // that was running
-  if (running.head === job.headSha || resumed) return "a review of this head is running";
+  // a redelivery, or a draft marked ready: nothing changed while the review ran
+  if (running.head === job.headSha) return "a review of this head is running";
   if (await paused.pause(job) && access) await notify(job, access, async () => pausedMessage(`@${bare(await access.botLogin())}`));
   return "another review of this pull request is running: follow-up reviews are paused";
 }
@@ -1037,8 +1050,7 @@ async function automaticHeld(job: ReviewJob, access: GitHubAccess | undefined, r
 /** The waited-for request, on the pull request's newest head, incremental from the review it waited for: a full one
  * stays full unless that review succeeded on this same head. Null when the pull request closed or cannot be read. */
 async function waitedFor(job: ReviewJob, access: GitHubAccess, full: boolean, after: Finished): Promise<ReviewJob | null> {
-  const as = (action: string) => reviewForRetry(job, access, { action, event: job.event, ...(job.deliveryId ? { deliveryId: job.deliveryId } : {}),
-    ...(job.commentId ? { commentId: job.commentId } : {}), ...(job.requestedBy ? { requestedBy: job.requestedBy } : {}) });
+  const as = (action: string) => reviewForRetry(job, access, { ...job, action });
   const current = await as(full ? FULL_REVIEW_ACTION : job.action);
   if (!current || !full || after?.outcome !== "succeeded" || after.head !== current.headSha) return current;
   return as(REVIEW_COMMAND_ACTION);
@@ -1133,7 +1145,7 @@ export async function main(): Promise<void> {
     return undefined;
   };
   // each server keeps its own journal: blue/green peers share the data directory (docs/app.md)
-  const queue = jobQueue(join(DATA_DIR, "jobs", String(port)), ({ job, token, attempts }) => dispatch(job, accessFor(job, token), Boolean(attempts)));
+  const queue = jobQueue(join(DATA_DIR, "jobs", String(port)), ({ job, token }) => dispatch(job, accessFor(job, token)));
   // a relayed review's retry runs on the token the original delivery brought: a server's own App credentials are
   // another App, not installed where the relay's is
   enqueue = async (job, access) => queue.accept(job, relayTokens.get(access));
