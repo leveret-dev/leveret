@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { createHmac } from "node:crypto";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import type { IncomingMessage, RequestListener, ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -143,12 +143,18 @@ it("pauses follow-up reviews of a pull request in active development, and queues
 
   // a review runs; pushes during it pause the pull request, with one notice
   const first = await hold(push);
+  // a redelivery of the head under review is no development
   push();
   await settled(2);
+  expect(comments).toHaveLength(1);
+  upstream.head = await commit({ "a.ts": "a\nb2\n" });
   push();
-  const pausedList = await settled(3);
+  await settled(3);
+  upstream.head = await commit({ "a.ts": "a\nb3\n" });
+  push();
+  const pausedList = await settled(4);
   expect(pausedList.filter((review) => review.status === "skipped").map((review) => review.reason)).toEqual([
-    expect.stringContaining("paused"), expect.stringContaining("paused"),
+    expect.stringContaining("paused"), expect.stringContaining("paused"), "a review of this head is running",
   ]);
   expect(comments).toHaveLength(2);
   expect(comments[1]).toContain("active development");
@@ -157,9 +163,9 @@ it("pauses follow-up reviews of a pull request in active development, and queues
 
   // two writers' requests during it queue one review, with one notice
   command("@leveret-ai review");
-  await settled(4);
-  command("@leveret-ai full review");
   await settled(5);
+  command("@leveret-ai full review");
+  await settled(6);
   expect(comments.slice(2)).toEqual([QUEUED]);
   expect(scopes()).toHaveLength(1);
 
@@ -168,20 +174,34 @@ it("pauses follow-up reviews of a pull request in active development, and queues
   first();
   await vi.waitFor(() => { if (scopes().length < 2) throw new Error("not picked up"); }, { timeout: 30_000, interval: 20 });
   expect(scopes()[1]).toMatchObject({ mode: "full", head: upstream.head, requested: true });
-  await settled(6);
+  await settled(7);
   expect(scopes()).toHaveLength(2);
   push();
   await vi.waitFor(() => { if (scopes().length < 3) throw new Error("the pause was not lifted"); }, { timeout: 30_000, interval: 20 });
 
   // a queued request with nothing new since the review it waited for reviews nothing
-  await settled(7);
+  await settled(8);
   const second = await hold(push);
   command("@leveret-ai resume");
-  await settled(9);
+  await settled(10);
   expect(comments.at(-1)).toBe(QUEUED);
   // the running review publishes this head
   reviews.push({ id: 3, user: { login: "leveret-ai[bot]", type: "Bot" }, commit_id: upstream.head, body: `## 🐇 Leveret review\n\n<!-- leveret:reviewed-head=${upstream.head} -->` });
   second();
-  const all = await settled(10);
+  const all = await settled(11);
   expect(all[0]).toMatchObject({ status: "skipped", reason: "no change since the last reviewed head", headSha: upstream.head });
+
+  // closing the pull request forgets its pause
+  const prs = join(dir, "data", "pull-requests");
+  upstream.head = await commit({ "a.ts": "a\nb\nc\nd\n" });
+  const third = await hold(push);
+  upstream.head = await commit({ "a.ts": "a\nb\nc\nd\ne\n" });
+  push();
+  await settled(13);
+  third();
+  await settled(13);
+  const [repository] = await readdir(prs);
+  expect(await readdir(join(prs, repository!, "pr-7"))).toEqual(["paused"]);
+  deliver("pull_request", { action: "closed", pull_request: pr() });
+  await vi.waitFor(async () => { if ((await readdir(prs)).length) throw new Error("not cleared"); }, { timeout: 30_000, interval: 20 });
 }, 60_000);

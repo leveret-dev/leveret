@@ -146,8 +146,7 @@ export class Instances implements Activity {
 
   cancel(id: string): Promise<ControlResult> { return this.control(id, "cancel"); }
   async retry(id: string): Promise<ControlResult> {
-    const reviews = await this.list();
-    const review = reviews.find((item) => item.id === id);
+    const review = (await this.list()).find((item) => item.id === id);
     if (!review) return this.control(id, "retry");
     const key = `${review.repo.toLowerCase()}#${review.pr}`;
     // a retry of a pull request under review, on any instance, waits for it (docs/app.md)
