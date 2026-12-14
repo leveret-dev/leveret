@@ -240,9 +240,10 @@ export class ClaudeTurn {
       const info = message.rate_limit_info;
       // older builds report the window's share and reset flat, beside its type
       const week = typeof info?.unifiedWindows?.seven_day?.utilization === "number" ? info.unifiedWindows.seven_day : info?.rateLimitType === "seven_day" ? info : undefined;
-      const utilization = week?.utilization;
+      // usage can run past the window's cap: a share above 1 is the whole quota
+      const utilization = typeof week?.utilization === "number" ? Math.min(week.utilization, 1) : undefined;
       // A drop is a new quota week: the share counts from its first reading.
-      if (typeof utilization === "number" && utilization >= 0 && utilization <= 1) {
+      if (typeof utilization === "number" && utilization >= 0) {
         seen.quota = { start: seen.quota && utilization >= seen.quota.end ? seen.quota.start : utilization, end: utilization };
         // the reset of the same reading, in epoch seconds: an earlier reading's may be another week's
         const resetsAt = week?.resetsAt;
