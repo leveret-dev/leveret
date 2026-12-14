@@ -106,8 +106,17 @@ const previousSchema = z.object({
 export type PreviousFinding = z.infer<typeof previousSchema> & { id: string };
 
 /** The host's previous findings, numbered, each owned only by the lenses of this set. */
+/** Lenses folded into another: a previous finding a removed lens raised belongs to the lens that took over its job. */
+const MERGED_INTO = new Map([
+  ["cleanup", "project-rules"], ["internal-interactions", "contracts"], ["external-contracts", "contracts"],
+  ["local-logic", "failure-paths"], ["sibling-parity", "architecture"],
+]);
+
 export function parsePrevious(value: unknown, names: readonly string[]): PreviousFinding[] {
-  return z.array(previousSchema).parse(value).map((item, index) => ({ id: `P${index + 1}`, ...item, lenses: item.lenses.filter((lens) => names.includes(lens)) }));
+  return z.array(previousSchema).parse(value).map((item, index) => ({
+    id: `P${index + 1}`, ...item,
+    lenses: [...new Set(item.lenses.map((lens) => MERGED_INTO.get(lens) ?? lens))].filter((lens) => names.includes(lens)),
+  }));
 }
 
 /** A lens reviewer's return (COMMON.md "Return"): the candidates as rows, the rest as Markdown. */

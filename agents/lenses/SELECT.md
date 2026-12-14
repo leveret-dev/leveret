@@ -21,9 +21,7 @@ which lenses run on it. You do not review.
    |---|---|
    | `test-honesty`, `test-soundness` | Tests changed, or behaviour changed. A behaviour change without a test change is what these lenses report. |
    | `ui-behaviour` | UI files changed, or something the UI consumes changed (API shapes, CLI output, error messages). |
-   | `local-logic`, `failure-paths`, `state-consistency`, `concurrency`, `resources`, `security`, `internal-interactions`, `external-contracts` | Code changed. A version bump of a vendored dependency is code for `external-contracts`. |
-   | `cleanup`, `sibling-parity` | Code changed. |
-   | `architecture` | Code changed in a way that adds or alters a responsibility, a dependency between components, or how data or state moves between them. |
+   | `failure-paths`, `state-consistency`, `concurrency`, `resources`, `security`, `contracts`, `architecture` | Code changed. A version bump of a vendored dependency is code for `contracts`. |
 
 3. Be quick. Skim; do not analyse and do not run anything.
 

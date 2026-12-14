@@ -2104,7 +2104,7 @@ describe("runReview with a scripted harness", () => {
         selectModel = turn.options.model;
         selectPrompt = turn.prompt;
         toolLists.set("select", await turn.listTools());
-        // ui-behaviour is skipped with a reason; concurrency is skipped without one and cleanup left out, so both run
+        // ui-behaviour is skipped with a reason; concurrency is skipped without one and architecture left out, so both run
         const reply = await turn.call("leveret_submit_phase", { lenses: [{ lens: "ui-behaviour", decision: "skip", reason: "no UI in this change" }, { lens: "concurrency", decision: "skip" }] });
         if (reply.isError) throw new Error(reply.text);
       } else if (lens) {
@@ -2116,7 +2116,7 @@ describe("runReview with a scripted harness", () => {
         // and every lens takes a known time, so the sessions' sum is well above the wall time of four at once
         await new Promise((resolve) => setTimeout(resolve, 40));
         // two lenses report one problem at one line, in different words
-        const candidates = lens === "security" || lens === "local-logic"
+        const candidates = lens === "security" || lens === "failure-paths"
           ? [{ id: "C1", file: "src/app.js", line: 3, title: lens === "security" ? "Off by one" : "Loop stops one short", reach: "default", confidence: "sure", scenario: "items [1, 2]", consequence: "total 1, not 3", reasoning: "the bound stops one short" }]
           : [];
         const reply = await turn.call("leveret_submit_phase", { candidates, report: `inventory of ${lens}` });
@@ -2139,7 +2139,7 @@ describe("runReview with a scripted harness", () => {
         stages.push("suggest");
         // the session sees the head's own lines, numbered, and writes only the replacement
         expect(turn.prompt).toContain("3:   for (let i = 0; i < items.length - 1; i++) sum += items[i];");
-        const reply = await turn.call("leveret_submit_phase", { rows: [{ id: "local-logic/C1", start_line: 3, end_line: 3, replacement: "  for (let i = 0; i < items.length; i++) sum += items[i];" }] });
+        const reply = await turn.call("leveret_submit_phase", { rows: [{ id: "failure-paths/C1", start_line: 3, end_line: 3, replacement: "  for (let i = 0; i < items.length; i++) sum += items[i];" }] });
         if (reply.isError) throw new Error(reply.text);
       } else if (turn.prompt.includes("## New findings\n")) {
         stages.push("merge");
@@ -2243,10 +2243,10 @@ describe("runReview with a scripted harness", () => {
     expect(verifyPrompt).toContain("intended: see the caller");
     // the verifier sees what the lenses already publish, so it can drop a lead for the same defect
     expect(verifyPrompt).toContain("## Findings the lens probe already confirmed");
-    expect(verifyPrompt).toMatch(/"id": "local-logic\/C1",\s*"file": "src\/app.js",\s*"line": 3,\s*"title": "Loop stops one short"/);
+    expect(verifyPrompt).toMatch(/"id": "failure-paths\/C1",\s*"file": "src\/app.js",\s*"line": 3,\s*"title": "Loop stops one short"/);
     // the security lens ran on its own route and without the web; the others on the default route, with it
     expect(lensTurns.get("security")).toEqual({ model: "sec-model", web: "off" });
-    expect(lensTurns.get("local-logic")).toEqual({ model: "gpt-test", web: "on" });
+    expect(lensTurns.get("failure-paths")).toEqual({ model: "gpt-test", web: "on" });
     // the small diff of the targets is in the brief; reading material is not
     expect(lensPrompts.get("security")).toContain("Its whole patch is below");
     expect(lensPrompts.get("security")).toMatch(/^diff --git a\/src\/app\.js b\/src\/app\.js$/m);
@@ -2257,24 +2257,24 @@ describe("runReview with a scripted harness", () => {
     expect(lensRunsAtMerge).toHaveLength(1);
     expect(fake.runs.filter(existsSync)).toEqual([]);
     // judged one problem: published once, with both lenses
-    expect(result.report).toEqual([expect.objectContaining({ id: "local-logic/C1", file: "src/app.js", tier: "major", scope: "in-diff", lenses: ["local-logic", "security"] })]);
+    expect(result.report).toEqual([expect.objectContaining({ id: "failure-paths/C1", file: "src/app.js", tier: "major", scope: "in-diff", lenses: ["failure-paths", "security"] })]);
     expect(result.report[0].evidence).toContain("Consequence: a list of three totals 1, not 3");
     // the fix applies to the head's line 3 and reaches the report
     expect(result.report[0].suggestion).toEqual({ start_line: 3, line: 3, code: "  for (let i = 0; i < items.length; i++) sum += items[i];" });
     expect(result.coverage.lenses.find((lens: { lens: string }) => lens.lens === "suggest").outcome).toMatch(/^1 of 1 inline finding got a suggestion in 1 session, \d+s; \d+ tokens$/);
-    expect(result.verdicts).toContainEqual({ id: "local-logic/C1", grade: "actionable" });
+    expect(result.verdicts).toContainEqual({ id: "failure-paths/C1", grade: "actionable" });
     const discovery = result.run_configuration.discovery;
-    expect(discovery).toMatchObject({ mode: "lenses/v1", scheduler: null, probe: [{ id: "local-logic/C1", row: { verdict: "confirmed" } }, { id: "security/C1", row: { verdict: "confirmed", evidence: "read the loop bound" } }], combined: { same: [["local-logic/C1", "security/C1"]] }, gate: [{ findings: ["local-logic/C1", "security/C1"], verdict: "demonstrated", impact: "High" }] });
+    expect(discovery).toMatchObject({ mode: "lenses/v1", scheduler: null, probe: [{ id: "failure-paths/C1", row: { verdict: "confirmed" } }, { id: "security/C1", row: { verdict: "confirmed", evidence: "read the loop bound" } }], combined: { same: [["failure-paths/C1", "security/C1"]] }, gate: [{ findings: ["failure-paths/C1", "security/C1"], verdict: "demonstrated", impact: "High" }] });
     expect(discovery.lenses).toHaveLength(selected.length);
     expect(discovery.selection).toMatchObject({ status: "completed", route: { model: "select-model" }, usage: { cachedInput: 900 } });
-    expect(discovery.selection.decisions).toContainEqual({ lens: "cleanup", run: true, reason: "not mentioned by selection" });
+    expect(discovery.selection.decisions).toContainEqual({ lens: "architecture", run: true, reason: "not mentioned by selection" });
     expect(discovery.selection.facts).toMatchObject({ labels: { "src/app.js": "uncertain" }, forced: ["claims-vs-code", "project-rules", "security"] });
     // reading material is not reviewed: coverage never calls it fine
     expect(result.coverage.files).toContainEqual(expect.objectContaining({ file: "package-lock.json", verdict: "not-examined" }));
     expect(result.coverage.lenses.find((lens: { lens: string }) => lens.lens === "ui-behaviour").outcome).toBe("skipped by selection: no UI in this change");
-    expect(result.coverage.lenses[0].outcome).toMatch(/^chose 15 of 17 lenses in \d+s; codex\/select-model at low effort; 1060 tokens$/);
+    expect(result.coverage.lenses[0].outcome).toMatch(/^chose 11 of 13 lenses in \d+s; codex\/select-model at low effort; 1060 tokens$/);
     expect(discovery.lenses.find((run: { lens: string }) => run.lens === "security")).toMatchObject({ status: "completed", candidates: 1, route: { model: "sec-model" }, web: { web: "off", source: "env" }, usage: { cachedInput: 900 } });
-    expect(result.run_configuration.web).toHaveProperty("external-contracts");
+    expect(result.run_configuration.web).toHaveProperty("contracts");
     expect(result.run_configuration.web).not.toHaveProperty("correctness");
     expect(result.coverage.lenses.find((lens: { lens: string }) => lens.lens === "security").outcome).toMatch(/^1 candidates in \d+s; codex\/sec-model at low effort; web off; 1060 tokens$/);
     // worker time counts every session, not the discovery's wall time: at least selection and each lens
@@ -2541,11 +2541,11 @@ describe("runReview with a scripted harness", () => {
       const { result, prompts, outcome } = await review(/^# Your lens: (?:concurrency|security)$/m, {}, {}, (prompt) => Object.assign(new Error(FLAGGED), { session: lens(prompt) }));
       expect(result.not_checked.lenses).toEqual(["security"]);
       expect(outcome("concurrency")).toMatch(/^0 candidates in .*; resumed after the AI provider's cybersecurity filter blocked it, so it can have skipped part of the change$/);
-      expect(outcome("cleanup")).not.toContain("resumed");
+      expect(outcome("architecture")).not.toContain("resumed");
       expect(prompts.filter((prompt) => prompt === FILTER_RESUME_PROMPT)).toHaveLength(1);
       // its report lists no skipped file, so it vouches for none
       expect(result.coverage.files).toContainEqual(expect.objectContaining({ note: expect.stringMatching(/^not examined by the .*concurrency/) }));
-      expect(JSON.stringify(result.coverage.files)).not.toContain("cleanup");
+      expect(JSON.stringify(result.coverage.files)).not.toContain("architecture");
     }, 60_000);
 
     it("does not tell a lens with a previous finding to judge to skip anything", async () => {
@@ -2594,7 +2594,7 @@ describe("runReview with a scripted harness", () => {
     writeFileSync(priorFile, JSON.stringify([{ threadId: "T1", path: "src/app.js", line: 3, excerpt: "**[major]** Off by one" }]));
     const previousFile = join(dir, "previous.json");
     writeFileSync(previousFile, JSON.stringify([
-      { threadId: "T1", state: "open", path: "src/app.js", line: 3, originalLine: 3, finding: "**[major]** Off by one", lenses: ["local-logic"], replies: [{ author: "author", body: "fixed in the next push" }] },
+      { threadId: "T1", state: "open", path: "src/app.js", line: 3, originalLine: 3, finding: "**[major]** Off by one", lenses: ["failure-paths"], replies: [{ author: "author", body: "fixed in the next push" }] },
       { threadId: "T2", state: "rejected", path: "src/app.js", line: 5, originalLine: 5, finding: "**[major]** Injection", lenses: ["security"], replies: [{ author: "author", body: "PRIVATE-REPLY-TEXT" }] },
     ]));
     let selectPrompt = "";
@@ -2609,9 +2609,9 @@ describe("runReview with a scripted harness", () => {
       } else if (lens) {
         lensPrompts.set(lens, turn.prompt);
         // the lens owning P1 must judge it
-        const verdicts = lens === "local-logic" ? [{ id: "P1", verdict: "fixed", evidence: "src/app.js:3 now loops to <" }]
+        const verdicts = lens === "failure-paths" ? [{ id: "P1", verdict: "fixed", evidence: "src/app.js:3 now loops to <" }]
           : lens === "security" ? [{ id: "P2", verdict: "rejection holds", evidence: "trusted input" }] : [];
-        if (lens === "local-logic") expect((await turn.call("leveret_submit_phase", { candidates: [], report: "r" })).text).toContain("no verdict for P1");
+        if (lens === "failure-paths") expect((await turn.call("leveret_submit_phase", { candidates: [], report: "r" })).text).toContain("no verdict for P1");
         const reply = await turn.call("leveret_submit_phase", { candidates: [], report: "r", ...(verdicts.length ? { previous: verdicts } : {}) });
         if (reply.isError) throw new Error(reply.text);
       } else {
@@ -2634,17 +2634,17 @@ describe("runReview with a scripted harness", () => {
     expect(selectPrompt).toContain(`- "src/app.js": uncertain`);
     expect(selectPrompt).not.toContain(`- "src/other.js": uncertain`);
     // the forced floor plus the lens owning the open finding
-    expect([...lensPrompts.keys()].sort()).toEqual(["claims-vs-code", "local-logic", "project-rules", "security"]);
-    expect(lensPrompts.get("local-logic")).toContain(LENS_SET.previous);
-    expect(lensPrompts.get("local-logic")).toContain("fixed in the next push");
+    expect([...lensPrompts.keys()].sort()).toEqual(["claims-vs-code", "failure-paths", "project-rules", "security"]);
+    expect(lensPrompts.get("failure-paths")).toContain(LENS_SET.previous);
+    expect(lensPrompts.get("failure-paths")).toContain("fixed in the next push");
     expect(lensPrompts.get("claims-vs-code")).not.toContain(LENS_SET.previous);
     // the verifier resolving the thread sees the lens's verdict on it
     expect(verifyPrompt).toContain("## The lenses' verdicts on their previous findings");
-    expect(verifyPrompt).toMatch(/"threadId": "T1",\s*"lens": "local-logic",\s*"verdict": "fixed"/);
+    expect(verifyPrompt).toMatch(/"threadId": "T1",\s*"lens": "failure-paths",\s*"verdict": "fixed"/);
     // a rejected thread is not the verifier's to resolve
     expect(verifyPrompt).not.toContain('"threadId": "T2"');
     expect(result.run_configuration.discovery.previous.verdicts).toEqual([
-      { lens: "local-logic", threadId: "T1", state: "open", id: "P1", verdict: "fixed", evidence: "src/app.js:3 now loops to <" },
+      { lens: "failure-paths", threadId: "T1", state: "open", id: "P1", verdict: "fixed", evidence: "src/app.js:3 now loops to <" },
       { lens: "security", threadId: "T2", state: "rejected", id: "P2", verdict: "rejection holds", evidence: "trusted input" },
     ]);
     // thread text reaches the lens prompts, never the output
