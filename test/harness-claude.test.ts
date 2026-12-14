@@ -185,7 +185,7 @@ ${emit(
   it("reports each model's context window and largest prompt, the compactions and the weekly quota's first and last share", async () => {
     const call = (id: string, model: string, input: number, read: number, write: number) =>
       ({ type: "assistant", message: { id, model, role: "assistant", content: [], usage: { input_tokens: input, cache_read_input_tokens: read, cache_creation_input_tokens: write, output_tokens: 1 } } });
-    const quota = (utilization: number) => ({ type: "rate_limit_event", rate_limit_info: { status: "allowed", unifiedWindows: { seven_day: { utilization, resetsAt: 1 } } } });
+    const quota = (utilization: number) => ({ type: "rate_limit_event", rate_limit_info: { status: "allowed", unifiedWindows: { seven_day: { utilization, resetsAt: 1_900_000_000 } } } });
     const fake = fakeClaude(emit(
       quota(0.72),
       call("m1", "claude-opus-5-5", 10, 1000, 200),
@@ -207,6 +207,7 @@ ${emit(
       ],
       compactions: [812345],
       weeklyQuota: { start: 0.72, end: 0.74 },
+      weeklyResetsAt: 1_900_000_000_000,
     } });
   });
 
@@ -257,10 +258,10 @@ ${emit(
     expect(events.at(-1)).toMatchObject({ type: "terminal", status: "failed", usage: { unreported: true } });
   });
 
-  it("reads a weekly share reported flat beside its window type", async () => {
-    const flat = { type: "rate_limit_event", rate_limit_info: { status: "allowed_warning", rateLimitType: "seven_day", utilization: 0.92 } };
+  it("reads a weekly share and its reset reported flat beside their window type", async () => {
+    const flat = { type: "rate_limit_event", rate_limit_info: { status: "allowed_warning", rateLimitType: "seven_day", utilization: 0.92, resetsAt: 1_900_000_000 } };
     const events = await collect((await new ClaudeHarness(fakeClaude(emit(flat, success)).command).open(open)).runTurn("x", new AbortController().signal));
-    expect(events.at(-1)).toMatchObject({ usage: { weeklyQuota: { start: 0.92, end: 0.92 } } });
+    expect(events.at(-1)).toMatchObject({ usage: { weeklyQuota: { start: 0.92, end: 0.92 }, weeklyResetsAt: 1_900_000_000_000 } });
   });
 
   it("reports an exit without a result as failed, with the stderr tail and the usage seen so far", async () => {

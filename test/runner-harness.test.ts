@@ -432,13 +432,39 @@ describe("runPhase through a harness", () => {
     expect(tokens).toEqual(["one", "two", "three"]);
     // each attempt records the strategy and the member it ran on, by account name
     expect(options.usage.map(({ strategy, member, account }) => ({ strategy, member, account }))).toEqual([
-      { strategy: "failover", member: 0, account: "env:CLAUDE_CODE_OAUTH_TOKEN" },
-      { strategy: "failover", member: 1, account: "env:CLAUDE_CODE_OAUTH_TOKEN_2" },
-      { strategy: "failover", member: 2, account: "env:CLAUDE_CODE_OAUTH_TOKEN_3" },
+      { strategy: "reset-aware", member: 0, account: "env:CLAUDE_CODE_OAUTH_TOKEN" },
+      { strategy: "reset-aware", member: 1, account: "env:CLAUDE_CODE_OAUTH_TOKEN_2" },
+      { strategy: "reset-aware", member: 2, account: "env:CLAUDE_CODE_OAUTH_TOKEN_3" },
     ]);
     // A later phase, on another agent's route, starts on the account that worked.
     await expect(runPhase(phaseOptions(undefined!, on("correctness")))).resolves.toEqual({ ids: ["R1", "R2"] });
     expect(tokens).toEqual(["one", "two", "three", "three"]);
+  });
+
+  it("spends the Claude account whose weekly quota resets soonest first, as each session reports its quota", async () => {
+    const day = 24 * 3_600_000;
+    const quotas: Record<string, { used: number; resetsAt: number }> = { one: { used: 0.2, resetsAt: Date.now() + 6 * day }, two: { used: 0.5, resetsAt: Date.now() + day } };
+    const tokens: string[] = [];
+    const inner = accountHarness(() => false, tokens);
+    const reporting: Harness = {
+      id: "claude",
+      async open(openOpts) {
+        const session = await inner.open(openOpts);
+        const quota = quotas[openOpts.env.CLAUDE_CODE_OAUTH_TOKEN ?? ""]!;
+        return {
+          async *runTurn(prompt, signal) {
+            for await (const event of session.runTurn(prompt, signal)) {
+              yield event.type === "terminal" ? { ...event, usage: { ...event.usage!, weeklyQuota: { start: quota.used, end: quota.used }, weeklyResetsAt: quota.resetsAt } } : event;
+            }
+          },
+          close: () => session.close(),
+        };
+      },
+    };
+    const { on } = reviewPool(reporting, { PATH: "/usr/bin:/bin", CLAUDE_CODE_OAUTH_TOKEN: "one", CLAUDE_CODE_OAUTH_TOKEN_2: "two" }, undefined, undefined, new PoolSelector(poolState()));
+    // the first two phases learn each account's quota; then the one that resets tomorrow goes first
+    for (let phase = 0; phase < 3; phase++) await expect(runPhase(phaseOptions(undefined!, on()))).resolves.toEqual({ ids: ["R1", "R2"] });
+    expect(tokens).toEqual(["one", "two", "two"]);
   });
 
   it("waits on the last Claude account once every one is rate-limited, and gives a later phase its first try on the one limited longest ago", async () => {
@@ -457,7 +483,7 @@ describe("runPhase through a harness", () => {
     expect(tokens).toEqual(["one", ...later.map(() => "one")]);
     // each limit is in the host's state, by credential: no token
     const key = (name: string) => JSON.stringify(["claude", `env:${name}`]);
-    expect(readPoolState(state)).toEqual({ limited: { [key("CLAUDE_CODE_OAUTH_TOKEN")]: expect.any(Number), [key("CLAUDE_CODE_OAUTH_TOKEN_2")]: expect.any(Number) }, turns: {}, inFlight: {} });
+    expect(readPoolState(state)).toEqual({ limited: { [key("CLAUDE_CODE_OAUTH_TOKEN")]: expect.any(Number), [key("CLAUDE_CODE_OAUTH_TOKEN_2")]: expect.any(Number) }, turns: {}, inFlight: {}, quotas: {} });
   });
 
   it("moves concurrent legs together: two legs limited on one account both land on the next", async () => {
@@ -1043,6 +1069,34 @@ for (let i = 0; i < 200; i++) selector.take({ strategy: "round-robin", routes: [
       expect(readPoolState(state).limited).toEqual({});
     });
 
+    it("spends first, under reset-aware, the quota that resets soonest, after learning any account's it does not know", () => {
+      const state = poolState();
+      let now = Date.now();
+      const day = 24 * 3_600_000;
+      const [first, second] = [new PoolSelector(state, () => now), new PoolSelector(state, () => now)];
+      const pool: RoutePool = { ...two, strategy: "reset-aware" };
+      // the first account, with more left but six days to its reset, against the second, half used but resetting tomorrow
+      first.quota(pool.routes[0]!, 0.2, now + 6 * day);
+      const learn = taken(second.take(pool));
+      expect(learn.index).toBe(1);
+      learn.end();
+      first.quota(pool.routes[1]!, 0.5, now + day);
+      const take = () => { const { index, end } = taken(second.take(pool)); end(); return index; };
+      expect(take()).toBe(1);
+      // nearly spent, it now loses less than the other would
+      second.quota(pool.routes[1]!, 0.99, now + day);
+      expect(take()).toBe(0);
+      // a reading out of range, or for a window that already reset, is not recorded
+      second.quota(pool.routes[1]!, 1.5, now + day);
+      second.quota(pool.routes[1]!, 0.1, now - 1);
+      expect(take()).toBe(0);
+      expect(readPoolState(state).quotas).toEqual({ [JSON.stringify(["claude", "a"])]: { used: 0.2, resetsAt: now + 6 * day }, [JSON.stringify(["claude", "b"])]: { used: 0.99, resetsAt: now + day } });
+      // once its window resets, the second account's quota is unknown again, so it goes first
+      now += day;
+      expect(take()).toBe(1);
+      expect(Object.keys(readPoolState(state).quotas)).toEqual([JSON.stringify(["claude", "a"])]);
+    });
+
     it("tells full from out: a pool whose members are all tried has none, however full", () => {
       const selector = new PoolSelector(poolState(), Date.now, 1);
       taken(selector.take(one("a")));
@@ -1095,6 +1149,7 @@ for (let i = 0; i < 200; i++) selector.take({ strategy: "round-robin", routes: [
           limited: { [JSON.stringify(["claude", "b"])]: expect.any(Number) },
           turns: { [poolKey(pool)]: 1 },
           inFlight: { [memberId(one("a").routes[0]!)]: [processEntry(process.pid)], [memberId(one("c").routes[0]!)]: [processEntry(process.pid)] },
+          quotas: {},
         });
         expect(stderr).toHaveBeenCalledTimes(1);
       } finally {
@@ -2787,7 +2842,7 @@ describe("runReview with a scripted harness", () => {
     ]);
     expect(output).not.toContain("secret-main");
     // the limit is in the host's state for every later review, by credential, and no session is left in flight
-    expect(JSON.parse(readFileSync(state, "utf8"))).toEqual({ limited: { [JSON.stringify(["codex", "main"])]: expect.any(Number) }, turns: {}, inFlight: {} });
+    expect(JSON.parse(readFileSync(state, "utf8"))).toEqual({ limited: { [JSON.stringify(["codex", "main"])]: expect.any(Number) }, turns: {}, inFlight: {}, quotas: {} });
     // the summaries name the member that served each phase, not the pool's first
     expect(configuration.model).toBe("codex/gpt-test");
     expect(configuration.discovery.route).toEqual({ harness: "codex", model: "gpt-test", effort: "low", effectiveEffort: "low", strategy: "failover", member: 1 });
