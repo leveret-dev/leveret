@@ -25,10 +25,8 @@ export interface ActiveReview {
   beginPublication(): void;
   /** Why the review is skipped: the reason a later `finish("skipped")` records. */
   skipBecause(reason: string): void;
-  /** Reports a stage the App runs itself: preparing the checkout, the static analysis, posting. */
+  /** Reports a stage the App runs itself: preparing the checkout, the analysis, posting. */
   stage(stage: Stage, report: StageReport): void;
-  /** Adds or changes a step the App runs itself within one of its stages: an engine of the static analysis. */
-  step(id: string, patch: Partial<Step> & Pick<Step, "stage" | "label">): void;
   /** Keeps the runner's last progress and its containers' output before the runner's folder goes. */
   settle(): Promise<void>;
   finish(outcome: ReviewOutcome): void;
@@ -105,7 +103,6 @@ interface ReviewRecord {
   publishing: boolean;
   /** The stages the App runs itself, and their steps. */
   appStages: Partial<Record<Stage, StageReport>>;
-  appSteps: Map<string, Step>;
   /** The runner's last progress, kept by `settle` once its folder is about to go. */
   final?: Progress;
   /** Its containers as `settle` last saw them, output included. */
@@ -166,7 +163,7 @@ export class ReviewActivity {
       if (this.records.has(row.id)) continue;
       this.records.set(row.id, {
         id: row.id, review: row.review, startedAt: row.startedAt, start: 0, abort: new AbortController(), retry: undefined,
-        containers: new Set(), seen: new Map(), publishing: false, appStages: {}, appSteps: new Map(),
+        containers: new Set(), seen: new Map(), publishing: false, appStages: {},
         result: { outcome: outcomes.includes(row.outcome as ReviewOutcome) ? row.outcome as ReviewOutcome : "failed", elapsedMs: row.elapsedMs, finishedAt: row.finishedAt, ...(row.reason ? { reason: row.reason } : {}) },
         restored: row.instance,
       });
@@ -190,7 +187,7 @@ export class ReviewActivity {
     const abort = new AbortController();
     const record: ReviewRecord = {
       id, review: { repo, pr, headSha, action }, startedAt: new Date().toISOString(), start: performance.now(),
-      abort, retry, containers: new Set(), seen: new Map(), publishing: false, appStages: {}, appSteps: new Map(),
+      abort, retry, containers: new Set(), seen: new Map(), publishing: false, appStages: {},
     };
     this.records.set(id, record);
     let skipReason: string | undefined;
@@ -209,10 +206,6 @@ export class ReviewActivity {
       },
       beginPublication: () => { abort.signal.throwIfAborted(); record.publishing = true; },
       stage: (stage, report) => { record.appStages[stage] = stageReported(record.appStages[stage], report); },
-      step: (stepId, patch) => {
-        if (!record.appSteps.has(stepId) && record.appSteps.size >= MAX_STEPS) return;
-        record.appSteps.set(stepId, { state: "pending", ...record.appSteps.get(stepId), ...patch, ...(patch.note === undefined ? {} : { note: patch.note.slice(0, 300) }), id: stepId });
-      },
       settle: async () => {
         if (!record.progressFile || record.final) return;
         record.final = await this.current(record);
@@ -239,7 +232,7 @@ export class ReviewActivity {
           this.history?.save(
             { id, review: record.review, startedAt: record.startedAt, finishedAt: record.result.finishedAt, elapsedMs: Math.round(elapsedMs), outcome, ...(record.result.reason ? { reason: record.result.reason } : {}), instance: this.history.instance },
             // the output stays in the copied files, read again when asked for
-            { final: record.final, appStages: record.appStages, appSteps: [...record.appSteps.values()], snapshot: record.snapshot?.map(({ output: _output, ...rest }) => rest) },
+            { final: record.final, appStages: record.appStages, snapshot: record.snapshot?.map(({ output: _output, ...rest }) => rest) },
           );
         } catch {
           // a full disk loses the review's history, never the review
@@ -310,7 +303,8 @@ export class ReviewActivity {
     const stored = record.result && this.history ? await this.history.details(id) as StoredDetails | undefined : undefined;
     const current = stored?.final ?? await this.current(record);
     const view = await this.view(record, current);
-    const appSteps = stored ? stored.appSteps ?? [] : [...record.appSteps.values()];
+    // reviews from before the engines' removal stored the App's own steps (one per engine)
+    const appSteps = stored?.appSteps ?? [];
     const stages = pipeline({ plan: current.plan, stages: { ...current.stages, ...(stored?.appStages ?? record.appStages) }, steps: [...appSteps, ...current.steps], finished: Boolean(record.result), prices: this.prices() });
     let containers: DescribedContainer[];
     if (stored?.snapshot) {

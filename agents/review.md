@@ -11,27 +11,18 @@ be verified and will be dropped.
 ## Inputs to gather (in this order)
 
 1. The supplied exact-base/head scope, applicability, workflow facts, and change
-   manifest. These intentionally exclude scan, semantic-rule, mutation, and hunt
+   manifest. These intentionally exclude semantic-rule, mutation, and hunt
    leads until after this walk.
-2. `leveret.context` on the changed files — per-function complexity, churn, and
-   recency. High complexity in a high-churn file gets your deepest read; do not
-   spend your budget evenly.
+2. `leveret.context` on the changed files — churn and recency. A high-churn file
+   gets your deepest read; do not spend your budget evenly.
 3. Bounded `leveret_diff` patch requests for manifest paths. Start with prioritized
    files, use hunk/range selection where useful, follow cursors, and record every
    omitted path or hunk. There is no whole-diff route and you do not need the full
    text of every changed file.
 4. **Blast radius — mandatory.** For every changed function, class, constant, or
    config key, find its callers and dependents using the Serena LSP tools where
-   available, otherwise `leveret.ast_search` and `git grep`, to check whether the
-   change breaks them; state explicitly which changed symbols you traced and what
-   you found.
-   For a supported Java method, use `leveret_java_references` with a position
-   inside the exact declaration name token and the appropriate base/head side
-   before inferring callers structurally. Follow continuation cursors and cite
-   the returned evidence ID. Distinguish checked calls from method-reference
-   expressions; unresolved sites and skipped roots limit coverage, and an empty
-   checked list is never proof of safety. When the capability is unavailable
-   or fails, say so rather than labeling a text or AST match checked.
+   available, otherwise `git grep`, to check whether the change breaks them; state
+   explicitly which changed symbols you traced and what you found.
 5. The work item's stated intent (issue, spec, PR description) when provided.
 
 ## Repo rulings (accumulated case law — apply them)

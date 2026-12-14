@@ -1,4 +1,3 @@
-import { engineTmp } from "./engine-tmp.js";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -6,15 +5,13 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { learn, memoryList } from "../src/memory.js";
 import { loadContract } from "../src/prompts.js";
-import { scan } from "../src/scan.js";
-import { engineIt } from "./engines-ready.js";
 
 // learn: human feedback becomes memory. Conventions are fingerprint-free teaching
 // text — injected into the agent prompts, able to both suppress and raise; they
 // never participate in mechanical fingerprint matching.
 
 function pyRepo(): string {
-  const repo = engineTmp(join(tmpdir(), "lev-learn-"));
+  const repo = mkdtempSync(join(tmpdir(), "lev-learn-"));
   execFileSync("git", ["init", "-qb", "main"], { cwd: repo });
   writeFileSync(join(repo, "app.py"), "print(foo)\n");
   return repo;
@@ -41,14 +38,6 @@ describe("learn (conventions)", () => {
     const repo = pyRepo();
     await expect(learn({ repo, text: "", author: "x" })).rejects.toThrow(/text/);
     await expect(learn({ repo, text: "rule", author: "" })).rejects.toThrow(/author/);
-  });
-
-  engineIt("conventions never participate in mechanical fingerprint suppression", async () => {
-    const repo = pyRepo();
-    await learn({ repo, text: "undefined names are fine here (not really)", author: "t" });
-    const r = await scan({ repo, files: ["app.py"], engines: ["ruff"] });
-    // the F821 finding must survive: conventions are for the agents, not layer 2
-    expect(r.findings.some((f) => f.rule === "F821")).toBe(true);
   });
 });
 

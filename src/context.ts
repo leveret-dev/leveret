@@ -1,18 +1,7 @@
-import { engineSandbox } from "./engines/sandbox.js";
 import { run } from "./exec.js";
-import type { ContainerRuntime } from "./runner/container.js";
 
-// Prioritization context for the review agent: not findings, signal. A function
-// with high complexity in a file churned thirty times this year deserves the
-// deepest read; a one-line change in a stable leaf does not.
-
-export interface FunctionInfo {
-  name: string;
-  line: number;
-  endLine: number;
-  ccn: number;
-  nloc: number;
-}
+// Prioritization context for the review agent: not findings, signal. A file churned thirty times this year deserves
+// the deepest read; a one-line change in a stable leaf does not.
 
 export interface FileContext {
   file: string;
@@ -20,50 +9,11 @@ export interface FileContext {
   churn: number | null;
   /** date of the last commit touching it, or null for untracked files */
   lastTouched: string | null;
-  /** null when complexity could not be measured — a missing tool must not read
-   * as "zero-complexity stable code" and invert the prioritization signal */
-  functions: FunctionInfo[] | null;
-  /** set when a backing tool was missing or failed */
+  /** set when git failed */
   error?: string;
 }
 
-// lizard --csv: nloc,ccn,tokens,params,length,"name@start-end@file",file,name,long_name,start,end
-function parseLizard(csv: string): Map<string, FunctionInfo[]> {
-  const byFile = new Map<string, FunctionInfo[]>();
-  for (const line of csv.split("\n")) {
-    if (!line.trim()) continue;
-    const m = line.match(/^(\d+),(\d+),\d+,\d+,\d+,"[^"]*",("?)(.*?)\3,("?)(.*?)\5,"?.*?"?,(\d+),(\d+)$/);
-    if (!m) continue;
-    const [, nloc, ccn, , file, , name, start, end] = m;
-    const list = byFile.get(file!) ?? [];
-    list.push({
-      name: name!,
-      line: Number(start),
-      endLine: Number(end),
-      ccn: Number(ccn),
-      nloc: Number(nloc),
-    });
-    byFile.set(file!, list);
-  }
-  return byFile;
-}
-
-export async function context(opts: { repo: string; files: string[]; runtime?: ContainerRuntime }): Promise<FileContext[]> {
-  let functions: Map<string, FunctionInfo[]> | null = null;
-  let lizardError: string | undefined;
-  // lizard parses the checkout, so it runs in the engine sandbox like the scan engines.
-  const sandbox = await engineSandbox([opts.repo], opts.runtime);
-  if ("missing" in sandbox || !sandbox.engines.lizard) {
-    lizardError = `lizard unavailable (${"missing" in sandbox ? sandbox.missing : "not on the tools volume"}): complexity unavailable`;
-  } else {
-    const lizard = await sandbox.run("lizard", ["--csv", ...opts.files], opts.repo);
-    if (lizard.code === 0) {
-      functions = parseLizard(lizard.stdout);
-    } else {
-      lizardError = `lizard rc=${lizard.code}: ${lizard.stderr.slice(0, 200)}`;
-    }
-  }
-
+export async function context(opts: { repo: string; files: string[] }): Promise<FileContext[]> {
   const out: FileContext[] = [];
   for (const file of opts.files) {
     const log = await run(
@@ -77,10 +27,7 @@ export async function context(opts: { repo: string; files: string[]; runtime?: C
       file,
       churn: gitOk ? dates.length : null,
       lastTouched: dates[0] ?? null,
-      functions: functions ? (functions.get(file) ?? []) : null,
-      ...(lizardError || !gitOk
-        ? { error: [lizardError, gitOk ? null : `git log rc=${log.code}`].filter(Boolean).join("; ") }
-        : {}),
+      ...(gitOk ? {} : { error: `git log rc=${log.code}` }),
     });
   }
   return out;

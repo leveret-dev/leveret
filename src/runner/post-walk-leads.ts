@@ -1,4 +1,3 @@
-import type { EvidenceLead, EvidencePack, FileKind } from "../evidence-pack.js";
 import type { GuidanceLead, GuidanceResult, SemanticRuleId } from "../semantic-checks.js";
 
 export const POST_WALK_LEADS_SCHEMA = "leveret.post-walk-leads/v1" as const;
@@ -12,7 +11,7 @@ export type LeadDisposition = "adopted/verified" | "priced" | "refuted" | "ignor
 export interface PostWalkLead {
   id: string;
   source_id: string;
-  source: "scan" | "guidance-rule";
+  source: "guidance-rule";
   mechanism: string;
   mission: LeadMission;
   priority: number;
@@ -40,7 +39,6 @@ export interface PostWalkLeadStream {
   walk: { completed: true; completed_order: 1 };
   source_hashes: {
     evidence_pack_sha256: string;
-    scan_result_sha256: string;
     guidance_sha256: string;
     rule_set_sha256: string;
     card_set_sha256: string;
@@ -117,17 +115,6 @@ const RULE_MISSIONS: Record<SemanticRuleId, LeadMission> = {
 };
 
 
-function missionForFile(kind: FileKind | undefined): LeadMission {
-  if (kind === "test") return "test-honesty";
-  if (kind === "workflow" || kind === "manifest" || kind === "publisher" || kind === "documentation") return "contract-operability";
-  return "correctness";
-}
-
-function scanPriority(lead: EvidenceLead): number {
-  if (lead.source === "reminder") return 50;
-  return lead.severity === "error" ? 10 : lead.severity === "warning" ? 20 : 30;
-}
-
 function unknownReachability(): PostWalkLead["reachability"] {
   return {
     state: "unknown",
@@ -140,28 +127,6 @@ function unknownReachability(): PostWalkLead["reachability"] {
 
 function withDedupeKey(value: Omit<PostWalkLead, "lifecycle">): CandidateLead {
   return { ...value, dedupeKey: `${value.source}\0${value.mechanism}\0${value.file}\0${value.range.start ?? ""}\0${value.range.end ?? ""}` };
-}
-
-function scanLead(lead: EvidenceLead, pack: EvidencePack): CandidateLead {
-  const analyzer = pack.analyzers.find((item) => item.id === lead.engine);
-  const kind = pack.files.find((file) => file.path === lead.file)?.kind;
-  return withDedupeKey({
-    id: `scan:${lead.id}`,
-    source_id: lead.id,
-    source: "scan",
-    mechanism: `${lead.engine}/${lead.rule}`,
-    mission: missionForFile(kind),
-    priority: scanPriority(lead),
-    file: lead.file,
-    range: lead.range,
-    message: lead.message,
-    evidence: { ids: [lead.evidenceId], sha256: null, excerpt: null },
-    provenance: { engine: lead.engine, finding: lead.provenance, kind: lead.source },
-    selected_facts: analyzer?.evidenceIds ?? [],
-    limitations: analyzer?.detail ?? null,
-    applicability: analyzer ? `${analyzer.applicability}/${analyzer.lifecycle}: ${analyzer.reason}` : "survived trusted scan applicability and suppression; analyzer detail unavailable",
-    reachability: unknownReachability(),
-  });
 }
 
 function ruleLead(lead: GuidanceLead): CandidateLead {
@@ -190,16 +155,13 @@ function itemBytes(item: PostWalkLead): number {
 }
 
 /** Build the sole bounded deterministic lead handoff. Calling this before discovery is a contract error. */
-export function buildPostWalkLeadStream(pack: EvidencePack, guidance: GuidanceResult, options: BuildOptions): PostWalkLeadStream {
+export function buildPostWalkLeadStream(guidance: GuidanceResult, options: BuildOptions): PostWalkLeadStream {
   if (!options.walkCompleted) throw new Error("post-walk leads require completed discovery");
   const maxLeads = options.maxLeads ?? DEFAULT_POST_WALK_MAX_LEADS;
   const maxBytes = options.maxBytes ?? DEFAULT_POST_WALK_MAX_BYTES;
   if (!Number.isSafeInteger(maxLeads) || maxLeads < 0 || !Number.isSafeInteger(maxBytes) || maxBytes < 0) throw new Error("post-walk lead limits must be non-negative safe integers");
 
-  const candidates = [
-    ...pack.leads.items.map((lead) => scanLead(lead, pack)),
-    ...guidance.ruleLeads.map(ruleLead),
-  ].filter((lead) => !options.files || options.files.includes(lead.file)).sort((left, right) => left.priority - right.priority || left.mission.localeCompare(right.mission) || left.file.localeCompare(right.file) || (left.range.start ?? 0) - (right.range.start ?? 0) || left.mechanism.localeCompare(right.mechanism) || left.id.localeCompare(right.id));
+  const candidates = guidance.ruleLeads.map(ruleLead).filter((lead) => !options.files || options.files.includes(lead.file)).sort((left, right) => left.priority - right.priority || left.mission.localeCompare(right.mission) || left.file.localeCompare(right.file) || (left.range.start ?? 0) - (right.range.start ?? 0) || left.mechanism.localeCompare(right.mechanism) || left.id.localeCompare(right.id));
 
   const unique = new Map<string, CandidateLead>();
   const removedIds: string[] = [];
@@ -231,7 +193,6 @@ export function buildPostWalkLeadStream(pack: EvidencePack, guidance: GuidanceRe
     walk: { completed: true, completed_order: 1 },
     source_hashes: {
       evidence_pack_sha256: options.evidencePackSha256,
-      scan_result_sha256: pack.provenance.scanResultSha256,
       guidance_sha256: options.guidanceSha256,
       rule_set_sha256: guidance.provenance.ruleSetSha256,
       card_set_sha256: guidance.provenance.cardSetSha256,

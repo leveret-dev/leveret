@@ -6,21 +6,17 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { auditConfig, createAuditRun, type AuditWriter, redactAuditText, withAuditTrace } from "../audit.js";
 import { materializeChangeEvidence, openChangeEvidence, type ChangeManifest } from "../change-evidence.js";
-import { createEvidencePack, writeEvidencePack, type EvidencePack } from "../evidence-pack.js";
+import { createEvidencePack, EVIDENCE_PACK_SCHEMA, writeEvidencePack, type EvidencePack } from "../evidence-pack.js";
 import { createGuidanceResult, writeGuidanceResult, SEMANTIC_DATA_SHA256, SEMANTIC_RULE_SET_SHA256, type GuidanceResult } from "../semantic-checks.js";
 import { CAVEAT_CARD_SET_SHA256 } from "../caveat-cards.js";
 import { loadProfile, parseProfile } from "../profile.js";
-import { scan } from "../scan.js";
-import type { Finding, ScanResult } from "../findings.js";
-import { ENGINES } from "../engines/registry.js";
-import { engineIdentity, engineVersions } from "../engines/sandbox.js";
 import { projectFacts, type ProjectFacts } from "../project-facts.js";
 import { appAccess, canWrite, fetchReviewThreads, fileAtCommit, makeApp, reactToComment, reviewForCommand, reviewForRetry, postComment, postReview, replyInThread, tokenAccess, updateComment, type GitHubAccess } from "./github.js";
 import { ReviewActivity, type ActiveReview, type ReviewOutcome } from "./activity.js";
 import { Settler, type SettleTicket } from "./settle.js";
 import { OperatorLearnings } from "./learnings.js";
 import { listenForInstance } from "./instance-api.js";
-import { analysisView, describeContainers } from "./review-details.js";
+import { describeContainers } from "./review-details.js";
 import type { DetailItem } from "../runner/operator-progress.js";
 import { ReviewHistory } from "./review-history.js";
 import { CONFIG_VARIABLES, configReloader, routingOverlay, RUNNER_TIMEOUT_MS, runnerArgv, type LoadedConfig } from "./config.js";
@@ -38,7 +34,7 @@ import {
   saveCredentials,
   type AppCredentials,
 } from "./manifest.js";
-import { ackMessage, autoOffMessage, doneMessage, failMessage, renderInline, renderWalkthrough, skipMessage, unchangedMessage, type Tier, type VerifyOutput } from "./render.js";
+import { ackMessage, autoOffMessage, doneMessage, failMessage, renderInline, renderWalkthrough, skipMessage, unchangedMessage, type VerifyOutput } from "./render.js";
 import { markPostWalkLeadPublication } from "../runner/post-walk-leads.js";
 import { formatLine, makeLogger } from "./log.js";
 import { materializeTrustedReviewState, versionedMemory, type TrustedMemoryOverlay, type TrustedReviewState } from "../trusted-state.js";
@@ -58,7 +54,6 @@ import {
   incrementalDependencyBoundary,
   publicationDecisions,
   projectFactsCacheSchema,
-  scanResultCacheSchema,
   stableJson,
   type LastCompleted,
 } from "../review-cache.js";
@@ -74,7 +69,7 @@ const runnerWeb = (env: Env) => ({ web: env.LEVERET_WEB ?? "on", agents: env.LEV
 // The App layer: GitHub plumbing only. It holds the App key and webhook secret —
 // never a model credential. The BYOAI seam is LEVERET_RUNNER: a user-supplied
 // command (their agent, their provider, their hardware) that turns the bounded
-// evidence pack into a verified report. Without one, reviews run deterministic-only.
+// evidence pack into a verified report. Without one, a review fails.
 //
 // Unconfigured servers boot into SETUP MODE: /setup drives GitHub's App Manifest
 // flow, creating an App the USER owns (webhook pre-pointed here) and storing the
@@ -115,34 +110,6 @@ const configuration = configReloader(CONFIG_PATH, process.env, {
 });
 const APP_CHILD_TIMEOUT_MS = 15 * 60_000;
 
-/** deterministic-only fallback: engine findings become the report directly */
-function reportFromScan(result: ScanResult): VerifyOutput {
-  const tier = (f: Finding): Tier =>
-    f.severity === "error" ? "major" : f.severity === "warning" ? "minor" : "nit";
-  return {
-    report: result.findings.map((f, i) => ({
-      id: `D${i + 1}`,
-      file: f.file,
-      line: f.line,
-      title: `${f.engine}/${f.rule}: ${f.message}`,
-      tier: tier(f),
-      severity: f.severity,
-      scope: "in-diff",
-      evidence: `reported by ${f.engine} (deterministic pass; no runner configured)`,
-    })),
-    verdicts: result.findings.map((_, i) => ({ id: `D${i + 1}`, grade: "actionable" })),
-    coverage: {
-      lenses: [
-        {
-          lens: "deterministic-engines",
-          outcome: `${result.findings.length} finding(s); agent lenses NOT run (no LEVERET_RUNNER)`,
-        },
-      ],
-      files: [],
-    },
-  };
-}
-
 async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubAccess, active?: ActiveReview): Promise<ReviewOutcome> {
   const wallStartedAt = performance.now();
   // this review's settings: an edit to the configuration file applies from the next review on
@@ -158,6 +125,15 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
   const route = runnerRoute(config);
   const runId = active?.id ?? randomUUID();
   const bound = { runId, prUrl: `https://github.com/${job.repo}/pull/${job.pr}` };
+  const runnerCommand = env.LEVERET_RUNNER;
+  if (!runnerCommand) {
+    // fail before the acknowledgement and the clone: without a runner there is nothing to review with
+    const error = new Error("no runner is configured (runner.command or LEVERET_RUNNER): there is nothing to review with");
+    active?.beginPublication();
+    process.stdout.write(`${formatLine("error", "review failed", bound, { err: error })}\n`);
+    if (access) await postComment(access, job.repo, job.pr, failMessage(error, runId)).catch(() => {});
+    throw error;
+  }
   let audit;
   try {
     audit = await createAuditRun(auditConfig(DATA_DIR, env), runId);
@@ -171,7 +147,7 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
   log.info("review job started", { headSha: job.headSha, action: job.action });
   await audit?.record("app", "review_job_received", job);
   await audit?.record("app", "work_item_captured", job.workItem);
-  await audit?.writeCapabilities({ scanner: "not-run", node: process.version });
+  await audit?.writeCapabilities({ node: process.version });
   let ackId: number | undefined;
   /** What posting did, comment by comment, for the operator: a failure's notice joins what was posted before it. */
   const posted: DetailItem[] = [];
@@ -227,7 +203,7 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
         host: {
           source: config.sha256 ? "configuration file and process environment" : "process environment",
           config_file: { path: config.path, sha256: config.sha256 },
-          runner: env.LEVERET_RUNNER ?? null,
+          runner: runnerCommand,
           harness: route.harness,
           model: route.model,
           thinking: route.effort,
@@ -311,8 +287,6 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
         }
         return;
       }
-      // a deterministic-only review scans the whole change whatever its scope (below)
-      const prepared = !env.LEVERET_RUNNER && scope.mode === "incremental" ? { mode: "full", reason: "a deterministic-only review scans the whole change", files: Object.keys(change ?? {}) } : scope;
       active?.stage("prepare", {
         state: "done",
         details: [{
@@ -321,7 +295,7 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
             { name: `head ${job.headSha.slice(0, 12)}`, state: "done", note: `pull/${job.pr}/head` },
             { name: `base ${base.slice(0, 12)}`, state: "done", note: job.baseRef },
             { name: "repository learnings", state: "done", note: memoryOverlay ? "the operator's override" : "the base's own file, if any" },
-            { name: `scope: ${prepared.mode}`, state: "chosen", note: prepared.reason, counts: { out: prepared.files.length } },
+            { name: `scope: ${scope.mode}`, state: "chosen", note: scope.reason, counts: { out: scope.files.length } },
             ...(access ? [{ name: "acknowledgement comment", state: ackId ? "posted" as const : "failed" as const }] : []),
           ],
         }],
@@ -361,41 +335,6 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
       });
       const profileSha256 = createHash("sha256").update(stableJson(profile)).digest("hex");
       const manifestSha256 = createHash("sha256").update(stableJson(evidence.manifest)).digest("hex");
-      // the engines run on the review's container runtime, as the runner's harnesses do
-      const containerRuntime = env.LEVERET_CONTAINER_RUNTIME ? resolveSandbox({ runtime: env.LEVERET_CONTAINER_RUNTIME }) : undefined;
-      const versions = await engineVersions(containerRuntime);
-      const engineIdentities = JSON.parse(stableJson(ENGINES.map((engine) => ({
-        id: engine.id,
-        bin: engine.bin,
-        executable: engineIdentity(engine.bin, versions),
-      }))));
-      const scanKey = cache.key("scan-result", base, job.headSha, {
-        manifest_sha256: manifestSha256,
-        profile_sha256: profileSha256,
-        ...(memoryOverlay ? { operator_memory_sha256: memoryOverlay.sha256 } : {}),
-        trusted_base: base,
-        engines: engineIdentities,
-        allow_custom_engines: false,
-      }, boundary);
-      const cachedScan = await cache.get<unknown>(scanKey);
-      await audit?.record("repository", "cache_decision", cachedScan.decision);
-      const parsedScan = cachedScan.value === undefined ? undefined : scanResultCacheSchema.safeParse(cachedScan.value);
-      if (parsedScan && !parsedScan.success) await audit?.record("repository", "cache_decision", cache.invalidate(scanKey, `cached scan result failed strict schema validation: ${parsedScan.error.message}`));
-      const cachedScanResult: ScanResult | undefined = parsedScan?.success ? parsedScan.data : undefined;
-      const result = cachedScanResult ?? await scan({
-        repo: work,
-        base: evidence.manifest.base,
-        manifest: evidence.manifest,
-        profilePath: trusted.profilePath,
-        rulesRoot: trusted.root,
-        memoryRepo: trusted.root,
-        allowCustomEngines: false,
-        control: active,
-        ...(containerRuntime ? { runtime: containerRuntime } : {}),
-      });
-      if (!cachedScanResult) cache.stage(scanKey, result);
-      await audit?.record("repository", "scan_completed", { base_ref: baseRef, base_sha: base, head_sha: job.headSha, scan: result });
-
       const factsKey = cache.key("project-facts", base, job.headSha, {
         manifest_sha256: manifestSha256,
         project_facts_version: 1,
@@ -410,14 +349,13 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
       }
       const facts = cachedProjectFacts ?? await projectFacts(work);
       if (!cachedProjectFacts) cache.stage(factsKey, facts);
-      const evidencePackPath = join(runnerWork, "evidence-pack.v1.json");
+      const evidencePackPath = join(runnerWork, "evidence-pack.json");
       const evidenceKey = cache.key("evidence-pack", base, job.headSha, {
         manifest_sha256: manifestSha256,
-        scan_key: cache.keyDigest(scanKey),
         project_key: cache.keyDigest(factsKey),
         profile_sha256: profileSha256,
         trusted_base: base,
-        engines: engineIdentities,
+        evidence_pack_schema: EVIDENCE_PACK_SCHEMA,
       }, boundary);
       const cachedPack = await cache.get<EvidencePack>(evidenceKey);
       await audit?.record("repository", "cache_decision", cachedPack.decision);
@@ -426,10 +364,7 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
         manifest: evidence.manifest,
         profile,
         profilePath: trusted.profilePath,
-        rulesRoot: trusted.root,
         project: facts,
-        scan: result,
-        engines: ENGINES,
       });
       if (!cachedPack.value) cache.stage(evidenceKey, evidencePack);
       const evidencePackFile = await writeEvidencePack(work, evidencePackPath, evidencePack);
@@ -464,12 +399,7 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
         selected_mutation_ids: [...new Set(guidanceFile.guidance.mutationLeads.map((lead) => lead.mutationId))].sort(),
         hashes: guidanceFile.guidance.provenance,
       });
-      const engineCapabilities = Object.fromEntries(evidencePack.analyzers.map((analyzer) => [
-        analyzer.id,
-        { status: analyzer.staticResult, lifecycle: analyzer.lifecycle, ...(analyzer.executable ?? { available: false }) },
-      ]));
       await audit?.writeCapabilities({
-        scanner: { engines: engineCapabilities },
         evidence_pack: { schema: evidencePack.schema, sha256: evidencePackFile.sha256, bytes: evidencePackFile.bytes },
         guidance: { schema: guidanceFile.guidance.schema, sha256: guidanceFile.sha256, bytes: guidanceFile.bytes },
         node: process.version,
@@ -514,106 +444,99 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
       // without the replies: the record holds no raw thread content
       await audit?.record("repository", "prior_findings", prior.map(({ replies: _replies, ...thread }) => thread));
       active?.signal.throwIfAborted();
-      const analysis = analysisView(result, Boolean(cachedScanResult), guidanceFile.guidance.selectedCards.map((card) => card.id));
-      for (const step of analysis.steps) active?.step(step.id, step);
-      active?.stage("analysis", { state: "done", details: analysis.details });
+      const cards = guidanceFile.guidance.selectedCards.map((card) => card.id);
+      active?.stage("analysis", { state: "done", details: cards.length ? [{ title: "Caveat cards chosen", items: cards.map((id) => ({ name: id, state: "chosen" as const })) }] : [] });
       const modelStartedAt = performance.now();
       let verify: VerifyOutput;
-      if (env.LEVERET_RUNNER) {
-        const workItemFile = await writeWorkItem(runnerWork, job.workItem);
-        await audit?.record("app", "work_item_materialized", {
-          schema: job.workItem.schema,
-          path_role: "outside-checkout runner input",
-          sha256: workItemFile.sha256,
-          bytes: workItemFile.bytes,
-        });
-        // the default route the configuration file sets reaches the runner as its flags
-        const [cmd, ...args] = runnerArgv(env.LEVERET_RUNNER, config) as [string, ...string[]];
-        const runnerTimeout = Number(env.LEVERET_RUNNER_TIMEOUT_MS ?? RUNNER_TIMEOUT_MS);
-        if (!Number.isFinite(runnerTimeout) || runnerTimeout <= 0) {
-          throw new Error("LEVERET_RUNNER_TIMEOUT_MS must be a positive number");
-        }
-        const cacheRunPath = join(runnerWork, "cache-run.v1.json");
-        const scopePath = join(runnerWork, "review-scope.v1.json");
-        await writeFile(scopePath, `${JSON.stringify(scope)}\n`);
-        // per-phase routes from the configuration file reach the runner as its routing file
-        const routingEnv = await routingOverlay(config, runnerWork);
-        await writeFile(cacheRunPath, `${stableJson({
-          schema: "leveret.review-cache-run/v1",
-          enabled: cache.enabled,
-          incremental: boundary,
-          artifacts: cache.decisions,
-          optional_dependency_sandbox: "disabled",
-        })}\n`);
-        const progressPath = join(runnerWork, "operator-progress.json");
-        active?.trackProgress(progressPath);
-        const runnerEnv: Env = {
-          ...env,
-          ...routingEnv,
-          // pool turns, in-flight sessions and rate limits, shared by every review on the host
-          LEVERET_POOL_STATE: join(DATA_DIR, "pool-state.json"),
-          LEVERET_REPO: work,
-          LEVERET_BASE: base,
-          LEVERET_WORK_ITEM: workItemFile.path,
-          LEVERET_CHANGE_MANIFEST: evidencePath,
-          LEVERET_EVIDENCE_PACK: evidencePackFile.path,
-          LEVERET_EVIDENCE_PACK_SHA256: evidencePackFile.sha256,
-          LEVERET_GUIDANCE: guidanceFile.path,
-          LEVERET_CACHE_RUN: cacheRunPath,
-          LEVERET_GUIDANCE_SHA256: guidanceFile.sha256,
-          LEVERET_REQUIRE_INDEXES: env.LEVERET_REQUIRE_INDEXES ?? "1",
-          ...(prior.length > 0 ? { LEVERET_PRIOR: join(runnerWork, "prior.json") } : {}),
-          ...(discussion ? { LEVERET_DISCUSSION: join(runnerWork, "discussion.json") } : {}),
-          ...(previous.length > 0 ? { LEVERET_PREVIOUS: join(runnerWork, "previous.json") } : {}),
-          ...(scope.mode === "incremental" ? { LEVERET_SCOPE: scopePath } : {}),
-          ...(active ? { LEVERET_OPERATOR_PROGRESS: progressPath, LEVERET_OPERATOR_RUN_ID: active.id } : {}),
-          ...(memoryOverlay ? { LEVERET_TRUSTED_MEMORY: memoryOverlay.path, LEVERET_TRUSTED_MEMORY_SHA256: memoryOverlay.sha256 } : {}),
-          ...(audit ? { LEVERET_TRACE_DIR: audit.partialDir, LEVERET_RUN_ID: runId, LEVERET_DATA: DATA_DIR } : {}),
-        };
-        delete runnerEnv.LEVERET_DASHBOARD_TOKEN;
-        delete runnerEnv.LEVERET_METRICS_TOKEN;
-        if (!memoryOverlay) {
-          delete runnerEnv.LEVERET_TRUSTED_MEMORY;
-          delete runnerEnv.LEVERET_TRUSTED_MEMORY_SHA256;
-        }
-        await audit?.record("lifecycle", "runner_started", { argv: [cmd, ...args], cwd: runnerWork, environment_names: Object.keys(runnerEnv).sort() });
-        let diagnosticBuffer = "";
-        const emitDiagnostic = (line: string): void => {
-          const detail = redactAuditText(line);
-          log.info("runner diagnostic", {
-            ...(audit?.config.policies.operational === "full" ? { detail: detail.slice(0, 2000) } : {}),
-            bytes: Buffer.byteLength(line),
-            sha256: createHash("sha256").update(line).digest("hex"),
-            truncated: detail.length > 2000,
-          });
-        };
-        active?.signal.throwIfAborted();
-        runnerLaunched = true;
-        const r = await runStreaming(cmd, args, runnerWork, {
-          maxBuffer: 64 * 1024 * 1024,
-          timeoutMs: runnerTimeout,
-          signal: active?.signal,
-          env: runnerEnv,
-          onStderr: (chunk) => {
-            diagnosticBuffer += chunk.toString("utf8");
-            const lines = diagnosticBuffer.split("\n");
-            diagnosticBuffer = lines.pop() ?? "";
-            for (const line of lines) emitDiagnostic(line);
-          },
-        });
-        if (diagnosticBuffer) emitDiagnostic(diagnosticBuffer);
-        log.info("runner exited", { code: r.code, signal: r.signal, timedOut: r.timedOut, truncated: r.truncated });
-        active?.signal.throwIfAborted();
-        if (r.code !== 0) throw new Error(`runner failed with exit ${r.code}${r.signal ? ` (${r.signal})` : ""}`);
-        await audit?.record("result", "runner_output_received", { raw: r.stdout });
-        await audit?.validateCapturedEvents();
-        verify = JSON.parse(r.stdout) as VerifyOutput;
-        await audit?.record("result", "runner_output_parsed", { raw: r.stdout, parsed: verify });
-      } else {
-        verify = reportFromScan(result);
-        // the deterministic scan covers the whole change, so a prior finding it no longer reports is resolved
-        if (scope.mode === "incremental") scope = { ...scope, mode: "full", files: Object.keys(change ?? {}).sort(), interdiff: "", reason: "a deterministic-only review scans the whole change" };
+      const workItemFile = await writeWorkItem(runnerWork, job.workItem);
+      await audit?.record("app", "work_item_materialized", {
+        schema: job.workItem.schema,
+        path_role: "outside-checkout runner input",
+        sha256: workItemFile.sha256,
+        bytes: workItemFile.bytes,
+      });
+      // the default route the configuration file sets reaches the runner as its flags
+      const [cmd, ...args] = runnerArgv(runnerCommand, config) as [string, ...string[]];
+      const runnerTimeout = Number(env.LEVERET_RUNNER_TIMEOUT_MS ?? RUNNER_TIMEOUT_MS);
+      if (!Number.isFinite(runnerTimeout) || runnerTimeout <= 0) {
+        throw new Error("LEVERET_RUNNER_TIMEOUT_MS must be a positive number");
       }
+      const cacheRunPath = join(runnerWork, "cache-run.v1.json");
+      const scopePath = join(runnerWork, "review-scope.v1.json");
+      await writeFile(scopePath, `${JSON.stringify(scope)}\n`);
+      // per-phase routes from the configuration file reach the runner as its routing file
+      const routingEnv = await routingOverlay(config, runnerWork);
+      await writeFile(cacheRunPath, `${stableJson({
+        schema: "leveret.review-cache-run/v1",
+        enabled: cache.enabled,
+        incremental: boundary,
+        artifacts: cache.decisions,
+        optional_dependency_sandbox: "disabled",
+      })}\n`);
+      const progressPath = join(runnerWork, "operator-progress.json");
+      active?.trackProgress(progressPath);
+      const runnerEnv: Env = {
+        ...env,
+        ...routingEnv,
+        // pool turns, in-flight sessions and rate limits, shared by every review on the host
+        LEVERET_POOL_STATE: join(DATA_DIR, "pool-state.json"),
+        LEVERET_REPO: work,
+        LEVERET_BASE: base,
+        LEVERET_WORK_ITEM: workItemFile.path,
+        LEVERET_CHANGE_MANIFEST: evidencePath,
+        LEVERET_EVIDENCE_PACK: evidencePackFile.path,
+        LEVERET_EVIDENCE_PACK_SHA256: evidencePackFile.sha256,
+        LEVERET_GUIDANCE: guidanceFile.path,
+        LEVERET_CACHE_RUN: cacheRunPath,
+        LEVERET_GUIDANCE_SHA256: guidanceFile.sha256,
+        LEVERET_REQUIRE_INDEXES: env.LEVERET_REQUIRE_INDEXES ?? "1",
+        ...(prior.length > 0 ? { LEVERET_PRIOR: join(runnerWork, "prior.json") } : {}),
+        ...(discussion ? { LEVERET_DISCUSSION: join(runnerWork, "discussion.json") } : {}),
+        ...(previous.length > 0 ? { LEVERET_PREVIOUS: join(runnerWork, "previous.json") } : {}),
+        ...(scope.mode === "incremental" ? { LEVERET_SCOPE: scopePath } : {}),
+        ...(active ? { LEVERET_OPERATOR_PROGRESS: progressPath, LEVERET_OPERATOR_RUN_ID: active.id } : {}),
+        ...(memoryOverlay ? { LEVERET_TRUSTED_MEMORY: memoryOverlay.path, LEVERET_TRUSTED_MEMORY_SHA256: memoryOverlay.sha256 } : {}),
+        ...(audit ? { LEVERET_TRACE_DIR: audit.partialDir, LEVERET_RUN_ID: runId, LEVERET_DATA: DATA_DIR } : {}),
+      };
+      delete runnerEnv.LEVERET_DASHBOARD_TOKEN;
+      delete runnerEnv.LEVERET_METRICS_TOKEN;
+      if (!memoryOverlay) {
+        delete runnerEnv.LEVERET_TRUSTED_MEMORY;
+        delete runnerEnv.LEVERET_TRUSTED_MEMORY_SHA256;
+      }
+      await audit?.record("lifecycle", "runner_started", { argv: [cmd, ...args], cwd: runnerWork, environment_names: Object.keys(runnerEnv).sort() });
+      let diagnosticBuffer = "";
+      const emitDiagnostic = (line: string): void => {
+        const detail = redactAuditText(line);
+        log.info("runner diagnostic", {
+          ...(audit?.config.policies.operational === "full" ? { detail: detail.slice(0, 2000) } : {}),
+          bytes: Buffer.byteLength(line),
+          sha256: createHash("sha256").update(line).digest("hex"),
+          truncated: detail.length > 2000,
+        });
+      };
+      active?.signal.throwIfAborted();
+      runnerLaunched = true;
+      const r = await runStreaming(cmd, args, runnerWork, {
+        maxBuffer: 64 * 1024 * 1024,
+        timeoutMs: runnerTimeout,
+        signal: active?.signal,
+        env: runnerEnv,
+        onStderr: (chunk) => {
+          diagnosticBuffer += chunk.toString("utf8");
+          const lines = diagnosticBuffer.split("\n");
+          diagnosticBuffer = lines.pop() ?? "";
+          for (const line of lines) emitDiagnostic(line);
+        },
+      });
+      if (diagnosticBuffer) emitDiagnostic(diagnosticBuffer);
+      log.info("runner exited", { code: r.code, signal: r.signal, timedOut: r.timedOut, truncated: r.truncated });
+      active?.signal.throwIfAborted();
+      if (r.code !== 0) throw new Error(`runner failed with exit ${r.code}${r.signal ? ` (${r.signal})` : ""}`);
+      await audit?.record("result", "runner_output_received", { raw: r.stdout });
+      await audit?.validateCapturedEvents();
+      verify = JSON.parse(r.stdout) as VerifyOutput;
+      await audit?.record("result", "runner_output_parsed", { raw: r.stdout, parsed: verify });
       const modelDurationMs = Math.max(0, performance.now() - modelStartedAt);
       const snapshots = verify.report.map((item) => {
         const grade = verify.verdicts.find((verdict) => verdict.id === item.id)?.grade ?? "unverifiable";
@@ -659,7 +582,7 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
         evidence_pack_sha256: evidencePackFile.sha256,
         guidance_sha256: guidanceFile.sha256,
         trusted_base: base,
-        runner: env.LEVERET_RUNNER ?? "deterministic-only",
+        runner: runnerCommand,
         ...route,
         // the model the runner reports serving: a routed or failed-over one, or a harness default with its CLI
         model: typeof runConfiguration.model === "string" ? runConfiguration.model : route.model,
@@ -712,7 +635,7 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
             job.repo,
             job.pr,
             job.headSha,
-            (inlinePosted) => renderWalkthrough(publicationVerify, result, scope, inlinePosted),
+            (inlinePosted) => renderWalkthrough(publicationVerify, scope, inlinePosted),
             renderInline(publicationVerify),
           );
         } catch (error) {
@@ -761,7 +684,7 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
           findings: publicationVerify.report.length,
         });
       } else {
-        const walkthrough = renderWalkthrough(publicationVerify, result, scope);
+        const walkthrough = renderWalkthrough(publicationVerify, scope);
         log.info("review completed without GitHub publication", {
           findings: publicationVerify.report.length,
           walkthroughBytes: Buffer.byteLength(walkthrough),
@@ -923,7 +846,7 @@ async function announceSkip(job: Extract<Job, { kind: "review" }>, access: GitHu
 async function settingsSkip(job: Extract<Job, { kind: "review" }>, access: GitHubAccess): Promise<Skip | null> {
   try {
     const raw = await fileAtCommit(access, job.repo, job.baseSha, ".leveret.yml");
-    return reviewSkip(parseProfile(raw ?? "", ".leveret.yml").review, job.action, job.title);
+    return reviewSkip(parseProfile(raw ?? "").review, job.action, job.title);
   } catch (error) {
     process.stderr.write(`${formatLine("warn", "could not read the repository's settings ahead of the review", { component: "app", repo: job.repo, pr: job.pr }, { err: error })}\n`);
     return null;

@@ -12,15 +12,13 @@ import {
   writeEvidencePack,
   type EvidencePack,
 } from "../src/evidence-pack.js";
-import type { Engine } from "../src/engines/registry.js";
-import type { ScanResult } from "../src/findings.js";
 import type { Profile } from "../src/profile.js";
 import { projectFacts } from "../src/project-facts.js";
 
 const root = mkdtempSync(join(tmpdir(), "leveret-evidence-pack-"));
 const repo = join(root, "repo");
 const manifestPath = join(root, "change-evidence.v1.json");
-const packPath = join(root, "evidence-pack.v1.json");
+const packPath = join(root, "evidence-pack.json");
 const env = {
   ...process.env,
   GIT_AUTHOR_NAME: "Leveret Test",
@@ -29,12 +27,9 @@ const env = {
   GIT_COMMITTER_EMAIL: "leveret@example.invalid",
 };
 const git = (args: string[]) => execFileSync("git", args, { cwd: repo, env, encoding: "utf8" }).trim();
-const profile: Profile = { engines: {}, suppress: [], custom: [], reminders: true, review: { enabled: true, auto: true } };
-const engine = (id: string): Engine => ({ id, bin: process.execPath, select: (context) => context.files, scan: async () => [] });
-const engines = [engine("clean"), engine("degraded"), engine("failure"), engine("none")];
+const profile: Profile = { review: { enabled: true, auto: true } };
 let evidence: ChangeEvidence;
 let pack: EvidencePack;
-let scanResult: ScanResult;
 
 beforeAll(async () => {
   mkdirSync(repo);
@@ -82,31 +77,8 @@ jobs:
   git(["-c", "commit.gpgsign=false", "commit", "-m", "head"]);
   evidence = await materializeChangeEvidence(repo, base, manifestPath);
 
-  const findings = Array.from({ length: 205 }, (_, index) => ({
-    engine: "clean",
-    rule: `R${index}`,
-    severity: "warning" as const,
-    file: "src/code.ts",
-    line: index + 1,
-    message: `lead ${index}`,
-    provenance: "introduced" as const,
-  }));
-  findings.push({ ...findings[0]! });
-  scanResult = {
-    findings,
-    reminders: [],
-    engines: [
-      { engine: "clean", status: "clean", found: 0, kept: 0, selectedFiles: ["src/code.ts"], durationMs: 12 },
-      { engine: "degraded", status: "clean", found: 0, kept: 0, selectedFiles: ["tests/code.test.ts"], durationMs: 4 },
-      { engine: "failure", status: "error", detail: "local failure", selectedFiles: ["src/code.ts"], durationMs: 3 },
-      { engine: "none", status: "not-applicable", selectedFiles: [], durationMs: 0 },
-    ],
-    suppressed: [{ rule: "clean/OLD", count: 2, reason: "trusted profile" }],
-    preExisting: 3,
-    baseErrors: [{ engine: "degraded", status: "error", detail: "base failed", selectedFiles: ["tests/code.test.ts"], durationMs: 2 }],
-  };
   const facts = await projectFacts(repo);
-  pack = await createEvidencePack({ repo, manifest: evidence.manifest, profile, project: facts, scan: scanResult, engines });
+  pack = await createEvidencePack({ repo, manifest: evidence.manifest, profile, project: facts });
 }, 30_000);
 
 afterAll(() => rmSync(root, { recursive: true, force: true }));
@@ -145,22 +117,10 @@ describe("evidence pack", () => {
     expect(valid.errors).toEqual([]);
   });
 
-  it("records analyzer applicability/failure/degradation without treating static clean as semantic coverage", () => {
-    expect(pack.analyzers.find((analyzer) => analyzer.id === "clean")).toMatchObject({ applicability: "applicable", lifecycle: "completed", staticResult: "clean", durationMs: 12, cache: "unknown", semanticCoverage: false });
-    expect(pack.analyzers.find((analyzer) => analyzer.id === "degraded")).toMatchObject({ applicability: "applicable", lifecycle: "degraded" });
-    expect(pack.analyzers.find((analyzer) => analyzer.id === "failure")).toMatchObject({ applicability: "applicable", lifecycle: "failed", detail: "local failure" });
-    expect(pack.analyzers.find((analyzer) => analyzer.id === "none")).toMatchObject({ applicability: "not_applicable", lifecycle: "not_applicable" });
-    expect(pack.completeness.staticCleanIsSemanticCoverage).toBe(false);
-  });
-
-  it("produces stable hashes and lead IDs, deduplicates before the cap, and exposes overflow", async () => {
-    const repeated = await createEvidencePack({ repo, manifest: evidence.manifest, profile, project: await projectFacts(repo), scan: scanResult, engines });
+  it("produces stable hashes", async () => {
+    const repeated = await createEvidencePack({ repo, manifest: evidence.manifest, profile, project: await projectFacts(repo) });
     expect(repeated).toEqual(pack);
     expect(pack.provenance.changeManifestSha256).toBe(changeManifestSha256(evidence.manifest));
-    expect(pack.leads.items).toHaveLength(200);
-    expect(pack.leads.deduplicated).toBe(1);
-    expect(pack.leads.omittedIdCount).toBe(5);
-    expect(new Set(pack.leads.items.map((lead) => lead.id)).size).toBe(200);
   });
 
   it("strictly writes and loads outside the checkout and rejects base/head/hash/path mismatches", async () => {

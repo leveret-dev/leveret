@@ -2,7 +2,6 @@ import { createHmac } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { doneMessage, postsInline, renderInline, renderWalkthrough, type ReportItem } from "../src/app/render.js";
 import { MAX_BODY_BYTES, preBodyReject, readCappedBody, routeEvent, verifySignature } from "../src/app/webhook.js";
-import type { ScanResult } from "../src/findings.js";
 import type { VerifyOutput } from "../src/app/render.js";
 import { appAccess, postReview, throttle } from "../src/app/github.js";
 
@@ -144,20 +143,6 @@ const verifyOutput: VerifyOutput = {
   },
 };
 
-const scanResult: ScanResult = {
-  findings: [],
-  engines: [
-    { engine: "ruff", status: "filtered", found: 2, kept: 0 },
-    { engine: "typos", status: "clean", found: 0, kept: 0 },
-  ],
-  suppressed: [{ rule: "typos/typo", count: 3, reason: "fixture plants" }],
-  preExisting: 4,
-  baseErrors: [],
-  reminders: [
-    { engine: "ruff", rule: "F821", severity: "warning", file: "a.ts", line: 40, message: "old defect next door", provenance: "pre-existing" },
-  ],
-};
-
 describe("rendering", () => {
   const layoutOutput: VerifyOutput = {
     ...verifyOutput,
@@ -173,9 +158,9 @@ describe("rendering", () => {
   const scope = { schema: "leveret.review-scope/v1", mode: "full", from: "1".repeat(40), head: "2".repeat(40), files: ["a.ts", "docs/x.md"], interdiff: "", reason: "first review of this pull request" } as const;
 
   it("lists the actionable findings with their evidence only when GitHub rejected the inline comments", () => {
-    const posted = renderWalkthrough(layoutOutput, scanResult, scope);
+    const posted = renderWalkthrough(layoutOutput, scope);
     expect(posted).not.toContain("`a.ts:3`");
-    const fallback = renderWalkthrough(layoutOutput, scanResult, scope, false);
+    const fallback = renderWalkthrough(layoutOutput, scope, false);
     expect(fallback).toContain("### Actionable findings (2)\n\n- 🔴 **Critical** — `a.ts:3`: big thing\n\n  e1\n");
     expect(fallback).toContain("- 🟡 **Minor** — `b.ts:5`: minor thing");
     expect(fallback).toContain("**Suggested fix:** do X\n\n  <details>\n  <summary>Found by 2 lenses</summary>\n\n  - `security`\n  - `failure-paths`\n\n  </details>\n");
@@ -189,7 +174,7 @@ describe("rendering", () => {
       return { data: { id: 9 } };
     } } } };
     const access = { octokit: async () => octokit, botLogin: async () => "leveret-ai[bot]", token: async () => "t" } as never;
-    const result = await postReview(access, "o/r", 7, "2".repeat(40), (posted) => renderWalkthrough(layoutOutput, scanResult, scope, posted), renderInline(layoutOutput));
+    const result = await postReview(access, "o/r", 7, "2".repeat(40), (posted) => renderWalkthrough(layoutOutput, scope, posted), renderInline(layoutOutput));
     expect(result).toMatchObject({ id: 9, inline: false });
     expect(bodies).toHaveLength(2);
     expect(bodies[0]!.inline).toBe(2);
@@ -214,7 +199,7 @@ describe("rendering", () => {
 
   it("returns the review GitHub created despite failing the request, without posting another", async () => {
     const head = "2".repeat(40);
-    const render = (posted: boolean) => renderWalkthrough(layoutOutput, scanResult, scope, posted);
+    const render = (posted: boolean) => renderWalkthrough(layoutOutput, scope, posted);
     const now = new Date().toISOString();
     let posts = 0;
     const waits: number[] = [];
@@ -241,7 +226,7 @@ describe("rendering", () => {
   });
 
   it("posts the summary when a failed review was not created, and fails rather than post blind when the lookup fails", async () => {
-    const render = (posted: boolean) => renderWalkthrough(layoutOutput, scanResult, scope, posted);
+    const render = (posted: boolean) => renderWalkthrough(layoutOutput, scope, posted);
     const limited = Object.assign(new Error("secondary rate limit"), { status: 403 });
     const bodies: number[] = [];
     let listing: () => Promise<unknown[]> = async () => [];
@@ -266,8 +251,8 @@ describe("rendering", () => {
     expect(throttle.onSecondaryRateLimit(60, { method: "GET", request: { retryCount: 1 } })).toBe(false);
   });
 
-  it("shows actionable findings, collapses nits, out-of-diff findings, reminders and details, and lists each finding once", () => {
-    const md = renderWalkthrough(layoutOutput, { ...scanResult, baseErrors: [{ engine: "tsc", status: "failed", detail: "exit 2" }] }, scope);
+  it("shows actionable findings, collapses nits, out-of-diff findings and details, and lists each finding once", () => {
+    const md = renderWalkthrough(layoutOutput, scope);
     expect(md).toBe([
       "## 🐇 Leveret review",
       "",
@@ -303,14 +288,7 @@ describe("rendering", () => {
       "</details>",
       "",
       "<details>",
-      "<summary>Pre-existing reminders (1)</summary>",
-      "",
-      "- `a.ts:40` (`ruff/F821`) — old defect next door",
-      "",
-      "</details>",
-      "",
-      "<details>",
-      "<summary>Review details — 1 file checked · 2 static checks · 9 items filtered</summary>",
+      "<summary>Review details — 1 file checked · 2 items filtered</summary>",
       "",
       "#### Files reviewed",
       "| File | Result |",
@@ -318,24 +296,12 @@ describe("rendering", () => {
       "| `a.ts` | Findings |",
       "| `docs/x.md` | Not examined — prose only |",
       "",
-      "#### Static checks",
-      "| Check | Status | Found | Kept |",
-      "| --- | --- | --- | --- |",
-      "| `ruff` | filtered | 2 | 0 |",
-      "| `typos` | clean | 0 | 0 |",
-      "",
-      "#### Warnings",
-      "- `tsc`: failed — exit 2",
-      "",
       "#### Filtered items",
-      "- `typos/typo`: 3 suppressed (fixture plants)",
-      "- 4 pre-existing findings outside this PR's delta",
       "- `L1`: suppressed — repo convention",
       "- `L2`: not reported — unverifiable",
       "",
       "#### Run environment",
       "- **LSP:** active (`Serena 0.1.4`)",
-      "- **Sandboxed probes:** unavailable — no review sandbox declared",
       "- **Lenses:** `correctness-hostile-inputs` (2 concerns), `test-honesty` (clean)",
       "",
       "</details>",
@@ -345,43 +311,43 @@ describe("rendering", () => {
   });
 
   it("says so when nothing is actionable, and keeps the other blocks", () => {
-    const md = renderWalkthrough({ ...layoutOutput, report: layoutOutput.report.filter((r) => r.id === "R4"), resolutions: [] }, scanResult);
+    const md = renderWalkthrough({ ...layoutOutput, report: layoutOutput.report.filter((r) => r.id === "R4"), resolutions: [] });
     expect(md).toContain("## 🐇 Leveret review\n\n✅ **No actionable findings.**\n\n<details>\n<summary>Nits (1)</summary>");
     expect(md).not.toContain("### Actionable findings");
-    // without per-file verdicts (a deterministic-only review), no empty table
-    const deterministic = renderWalkthrough({ ...layoutOutput, coverage: { ...layoutOutput.coverage, files: [] } }, scanResult);
-    expect(deterministic).not.toContain("#### Files reviewed");
+    // without per-file verdicts, no empty table
+    const unexamined = renderWalkthrough({ ...layoutOutput, coverage: { ...layoutOutput.coverage, files: [] } });
+    expect(unexamined).not.toContain("#### Files reviewed");
     // nothing examined: the summary does not count zero files
-    expect(deterministic).toContain("<summary>Review details — 2 static checks · 9 items filtered</summary>");
+    expect(unexamined).toContain("<summary>Review details — 2 items filtered</summary>");
   });
 
   it("never shows the all-clear while an actionable finding sits outside the diff", () => {
-    const md = renderWalkthrough({ ...layoutOutput, report: layoutOutput.report.filter((r) => r.id === "R3"), resolutions: [] }, scanResult);
+    const md = renderWalkthrough({ ...layoutOutput, report: layoutOutput.report.filter((r) => r.id === "R3"), resolutions: [] });
     expect(md).toContain("## 🐇 Leveret review\n\n**1 actionable finding** (1 out of diff): 🟠 **Major** (1)\n\n<details>");
     expect(md).not.toContain("✅");
     // multi-line details start below their label
-    const fenced = renderWalkthrough({ ...layoutOutput, report: layoutOutput.report.filter((r) => r.id === "R3").map((r) => ({ ...r, evidence: "e3\n```ts\nx()\n```" })), resolutions: [] }, scanResult);
+    const fenced = renderWalkthrough({ ...layoutOutput, report: layoutOutput.report.filter((r) => r.id === "R3").map((r) => ({ ...r, evidence: "e3\n```ts\nx()\n```" })), resolutions: [] });
     expect(fenced).toContain("  - **Details:**\n    e3\n    ```ts\n    x()\n    ```\n  - **Suggested fix:** Apply the same guard.");
   });
 
   it("publishes runner capability degradation instead of hiding it in the raw artifact", () => {
     const output: VerifyOutput = {
       ...verifyOutput,
-      run_configuration: { capabilities: { lsp: false, probe: false, lsp_error: "bundle missing" } },
+      run_configuration: { capabilities: { lsp: false, lsp_error: "bundle missing" } },
     };
-    const md = renderWalkthrough(output, scanResult);
-    expect(md).toContain("- **LSP:** unavailable — startup failed; details are in the private run artifact\n- **Sandboxed probes:** unavailable");
+    const md = renderWalkthrough(output);
+    expect(md).toContain("- **LSP:** unavailable — startup failed; details are in the private run artifact\n");
     expect(md).not.toContain("Missing on the Leveret host");
-    const missing = renderWalkthrough({ ...verifyOutput, run_configuration: { capabilities: { lsp: true, probe: false, host_commands_missing: ["rg"] } } }, scanResult);
-    expect(missing).toContain("- **Sandboxed probes:** unavailable — no review sandbox declared\n- **Missing on the Leveret host:** `rg`");
+    const missing = renderWalkthrough({ ...verifyOutput, run_configuration: { capabilities: { lsp: true, host_commands_missing: ["rg"] } } });
+    expect(missing).toContain("- **LSP:** active\n- **Missing on the Leveret host:** `rg`");
     expect(md).not.toContain("bundle missing");
   });
 
   it("states the reviewed range and how much was reviewed, and says why a push with nothing new got no review", async () => {
     const { unchangedMessage } = await import("../src/app/render.js");
     const incremental = { ...scope, mode: "incremental", files: ["a.ts"], reason: "changes since the last review" } as const;
-    expect(renderWalkthrough(verifyOutput, scanResult, incremental)).toContain("\nReviewed `1111111..2222222` (incremental · 1 file changed since last review).\n");
-    expect(renderWalkthrough(verifyOutput, scanResult, { ...scope, lines: { reviewed: 10, since_review: 6 } }))
+    expect(renderWalkthrough(verifyOutput, incremental)).toContain("\nReviewed `1111111..2222222` (incremental · 1 file changed since last review).\n");
+    expect(renderWalkthrough(verifyOutput, { ...scope, lines: { reviewed: 10, since_review: 6 } }))
       .toContain("\nReviewed `1111111..2222222` (full re-review — over half of the PR changed since the last review).\n");
     expect(unchangedMessage({ ...incremental, files: [] }))
       .toBe("🐇 **Nothing new to review** — this PR's diff is unchanged since `1111111`, so the previous review still stands.");
@@ -422,13 +388,13 @@ describe("placement by origin and kind (#200)", () => {
     const all: VerifyOutput = { ...v, report: [...listed, ...posted] };
     expect(listed.filter(postsInline)).toEqual([]);
     expect(posted.filter(postsInline)).toEqual(posted);
-    const text = renderWalkthrough(all, scanResult);
+    const text = renderWalkthrough(all);
     expect(text).toContain("<summary>Defects triggered only after another failure (3)</summary>");
     for (const { title } of listed) expect(text).toContain(title);
     expect(doneMessage({ ...v, report: listed })).toBe("🐇 **Review complete** — no actionable findings (3 post-failure defects in the summary).");
     // such a defect may come from the change, whatever else the summary lists
     const mixed = [...listed, item("old", { introduced: "pre-existing", kind: "defect" })];
-    expect(renderWalkthrough({ ...v, report: mixed }, scanResult)).toContain("**No actionable findings.**");
+    expect(renderWalkthrough({ ...v, report: mixed })).toContain("**No actionable findings.**");
   });
 
   it("posts inline only a defect the change introduced, or a finding without the fields", () => {
@@ -436,7 +402,7 @@ describe("placement by origin and kind (#200)", () => {
   });
 
   it("lists the rest in the summary under their own headings, each once, counted apart from the actionable ones", () => {
-    const md = renderWalkthrough(v, scanResult);
+    const md = renderWalkthrough(v);
     expect(md).toContain("**2 actionable findings**: 🟠 **Major** (2)");
     expect(md).toContain("<summary>Pre-existing defects (2)</summary>\n\n- 🟠 **Major** — `a.ts:3`: title old\n\n  evidence old\n");
     // one outside the diff still says why it relates
@@ -447,14 +413,14 @@ describe("placement by origin and kind (#200)", () => {
     expect(doneMessage(v)).toBe("🐇 **Review complete** — 2 major (plus 2 pre-existing defects, 2 test gaps, 1 documentation finding in the summary).");
     // a test gap the change introduced is not a defect: the all-clear speaks of defects only
     const none = { ...v, report: report.filter((r) => sectionOf(r)) };
-    expect(renderWalkthrough(none, scanResult)).toContain("✅ **No actionable defects introduced by this change.**");
+    expect(renderWalkthrough(none)).toContain("✅ **No actionable defects introduced by this change.**");
     expect(doneMessage(none)).toBe("🐇 **Review complete** — no actionable defects introduced by this change (2 pre-existing defects, 2 test gaps, 1 documentation finding in the summary).");
   });
 });
 
 describe("brand casing", () => {
   it("published surfaces say Leveret, never lowercase leveret", () => {
-    const md = renderWalkthrough(verifyOutput, scanResult);
+    const md = renderWalkthrough(verifyOutput);
     expect(md).toContain("## 🐇 Leveret review");
     expect(md).not.toMatch(/(^|[^-.\/`a-zA-Z])leveret/);
   });
@@ -482,7 +448,7 @@ describe("acknowledgement messages", () => {
   it("says what the provider's filter kept from being checked, lists those findings without a tier, and posts none inline", () => {
     const unchecked: ReportItem = { id: "U1", file: "a.ts", line: 3, title: "Race", tier: "nit", severity: "info", scope: "in-diff", evidence: "Not checked: x.", unchecked: true };
     const output: VerifyOutput = { ...verifyOutput, report: [unchecked], not_checked: { lenses: ["concurrency"], findings: 1, leads: 0, threads: 2, by: "the AI provider's cybersecurity filter" } };
-    const md = renderWalkthrough(output, scanResult);
+    const md = renderWalkthrough(output);
     expect(md).toContain("⚠️ **Not checked:** 1 lens (`concurrency`), 1 finding, 2 previous findings. Blocked by the AI provider's cybersecurity filter.");
     expect(md).toContain("**No actionable findings in what was checked.**");
     expect(md).not.toContain("✅");

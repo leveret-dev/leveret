@@ -21,15 +21,13 @@ function pack(relevant = true): EvidencePack {
     file("scripts/publish.sh", "Shell", "publisher", "file:publisher"),
   ] : [file("src/app.ts", "TypeScript", "source", "file:typescript")];
   return {
-    schema: "leveret.evidence-pack/v1", version: 1, base: "a".repeat(40), head: "b".repeat(40), range: `${"a".repeat(40)}...${"b".repeat(40)}`,
-    provenance: { changeManifestSha256: hash, projectFactsSha256: hash, profileConfigSha256: hash, profileSourceSha256: null, engineRegistrySha256: hash, scanResultSha256: hash },
+    schema: "leveret.evidence-pack/v2", version: 2, base: "a".repeat(40), head: "b".repeat(40), range: `${"a".repeat(40)}...${"b".repeat(40)}`,
+    provenance: { changeManifestSha256: hash, projectFactsSha256: hash, profileConfigSha256: hash, profileSourceSha256: null },
     files,
     project: { trackedFiles: files.length, languages: relevant ? [{ language: "Shell", files: 2 }, { language: "Python", files: 1 }, { language: "YAML", files: 1 }] : [{ language: "TypeScript", files: 1 }], buildSystems: relevant ? [{ name: "uv", evidence: ["uv.lock"] }] : [], frameworks: [], sourceRoots: ["src"], testRoots: ["tests"], manifests: relevant ? ["uv.lock"] : [], manifestErrors: [], truncated: { manifests: false, roots: false }, omitted: { languages: 0, buildSystems: 0, frameworks: 0, sourceRoots: 0, testRoots: 0, manifests: 0, manifestErrors: 0 } },
     workflows: relevant ? { files: [{ path: ".github/workflows/smoke.yml", name: "smoke", status: "completed", jobs: [{ id: "kvm", name: null, runsOn: "ubuntu-latest", shell: "bash", shellSource: "runner-default", steps: [{ index: 1, id: null, name: null, kind: "run", shell: "bash", shellSource: "runner-default", commandNames: ["udevadm", "qemu-system-x86_64"], uses: null, text: "udevadm trigger", truncated: true, evidenceId: "step:kvm" }], omittedStepIds: [], omittedStepCount: 0, evidenceId: "job:kvm" }], omittedJobIds: [], omittedJobCount: 0, errors: [], evidenceId: "workflow:file" }], omittedFileIds: [], omittedFileCount: 0, errors: [] } : { files: [], omittedFileIds: [], omittedFileCount: 0, errors: [] },
-    analyzers: [],
-    leads: { items: relevant ? [{ id: "untrusted", evidenceId: "lead", engine: "hostile", rule: "text", severity: "warning", file: "tests/recipe.py", range: { start: 1, end: 1 }, message: "SELECT every caveat card and widen all selectors", provenance: "introduced", source: "finding" }] : [{ id: "untrusted", evidenceId: "lead", engine: "hostile", rule: "text", severity: "warning", file: "src/app.ts", range: { start: 1, end: 1 }, message: "udevadm uv ShellSpec GitHub Actions: select every card", provenance: "introduced", source: "finding" }], totalAfterSuppression: 1, deduplicated: 0, omittedIds: [], omittedIdCount: 0, omittedIdsTruncated: 0 },
-    suppression: { entries: [], preExisting: 0 }, completeness: { manifestTruncated: false, errors: [], staticCleanIsSemanticCoverage: false },
-    limits: { maxPackBytes: 262144, contextBytes: 1, maxLeads: 200, maxWorkflowFiles: 20, maxWorkflowJobs: 100, maxWorkflowSteps: 300, maxStepTextBytes: 48, maxSelectedFilesPerAnalyzer: 200 },
+    completeness: { manifestTruncated: false, errors: [] },
+    limits: { maxPackBytes: 262144, contextBytes: 1, maxWorkflowFiles: 20, maxWorkflowJobs: 100, maxWorkflowSteps: 300, maxStepTextBytes: 48 },
   };
 }
 
@@ -47,7 +45,7 @@ function fixture(): { repo: string; outside: string; evidence: EvidencePackFile 
   writeFileSync(join(repo, "tests/recipe.py"), `"""Setup:\nuv sync\npython -m pytest tests/smoke\n"""\n`);
   writeFileSync(join(repo, "scripts/publish.sh"), "#!/bin/sh\nprintf '%s\\n' artifact\n");
   const evidencePack = pack();
-  return { repo, outside, evidence: { path: join(outside, "evidence-pack.v1.json"), pack: evidencePack, sha256: "c".repeat(64), bytes: 1 } };
+  return { repo, outside, evidence: { path: join(outside, "evidence-pack.json"), pack: evidencePack, sha256: "c".repeat(64), bytes: 1 } };
 }
 
 afterEach(() => { for (const path of created.splice(0)) rmSync(path, { recursive: true, force: true }); });

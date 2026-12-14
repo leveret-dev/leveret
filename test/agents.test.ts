@@ -29,7 +29,7 @@ describe("agent contracts", () => {
       const tools = [...text.matchAll(/`leveret\.([a-z_]+)`/g)].map((m) => m[1]);
       // zero matches would make this loop assert nothing — the guard must fail
       // loudly if a rewrite de-backticks the tool references (R19)
-      expect(tools.length, `${name}.md lost its backticked leveret.* references`).toBeGreaterThanOrEqual(2);
+      expect(tools.length, `${name}.md lost its backticked leveret.* references`).toBeGreaterThanOrEqual(1);
       for (const tool of tools) {
         expect(registered, `${name}.md references unknown tool ${tool}`).toContain(tool);
       }
@@ -43,7 +43,7 @@ describe("agent contracts", () => {
     expect(text).toContain("do not search untouched code for defects of its own");
     expect(text).not.toContain("copied pattern");
     expect(text).not.toContain("`leveret.scan`");
-    expect(text).toContain("exclude scan, semantic-rule, mutation, and hunt");
+    expect(text).toContain("exclude semantic-rule, mutation, and hunt");
     expect(text).toContain("`leveret.context`");
     expect(text).toContain("read-only");
   });

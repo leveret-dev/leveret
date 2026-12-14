@@ -22,17 +22,28 @@ leveret replicates each pillar with local, inspectable pieces:
 
 | Pillar | leveret component |
 | --- | --- |
-| Deterministic first pass | engine registry behind the `scan` MCP tool |
-| Structural context | Serena language servers for definitions and references, plus checked Java references from Leveret Inspect, exposed through fixed Leveret tools over MCP. |
-| AST grounding | `ast_search` (ast-grep) + custom rule packs; Serena starts in its own no-network container from the installed language-server volume and warms one symbol query per detected language before model work. |
+| Deterministic first pass | removed 2026-12-14 (see below): the evidence pack and guidance rules remain; analyzers and dependency scanners belong in the client's own CI |
+| Structural context | Serena language servers for definitions and references, exposed through fixed Leveret tools over MCP. Serena starts in its own no-network container from the installed language-server volume and warms one symbol query per detected language before model work. |
 | Verification filter | three-layer filter pipeline (below) ending in a verification agent |
 | Memory | in-repo, versioned finding-verdict store + `remember` tool |
 
 ## Repository and component boundary
 
 `leveret-dev/leveret` is the canonical monorepo. This document describes the TypeScript
-review engine; the independent Kotlin/JVM component is documented in
-[`inspect/README.md`](inspect/README.md).
+review engine.
+
+## Static analysis and execution removed (owner decision, 2026-12-14)
+
+Production data from 149+ runs showed the deterministic tooling added almost nothing:
+about 120 scan leads produced no actionable verdict, the `static-analysis` lens made one
+solo minor finding in 46 runs, the Java inspector (Inspect) was never configured, and
+`leveret_probe` backed 52 of 6,218 published major/minor findings. Leveret therefore no
+longer ships the engine registry (semgrep, gitleaks, shellcheck, ruff, actionlint,
+zizmor, osv-scanner, govulncheck, ast-grep, jscpd, typos), the `scan` and `ast_search`
+tools, the `static-analysis` lens, Inspect and `leveret_java_references`, or the
+`leveret_probe` sandbox. Dependency CVE scanning moves to the client's own CI. The
+sections below that describe those pieces are kept as the record of what was tried;
+old run records that contain their events still render.
 
 ## Evidence so far (2026-08-20, v0.1 probe)
 
@@ -144,6 +155,8 @@ Repo-scope memory lives **in the reviewed repo**, versioned and reviewable —
   maintainer's ruling on it; ingest that same feedback, giving leveret the identical
   training signal CodeRabbit received.
 
+(Superseded 2026-12-14: `scan` and `ast_search` are removed; see above.)
+
 Deliberately not wrapped: LSP diagnostics (client surface), shell probes (the driving agent already executes commands — leveret
 never needs its own sandbox because the agent *is* the sandbox).
 
@@ -186,8 +199,8 @@ review details sit in collapsed `<details>` blocks (revised 2026-12-09):
 - per-lens outcomes — every lens listed with its result, clean included;
 - per-file verdicts for every changed file: `findings / considered-fine /
   not-examined (why)`;
-- the engine table (status, found/kept counts), suppression tallies with reasons,
-  `preExisting` count, base-pass errors, and the reminders section.
+- the run environment. (The engine table, suppression tallies and reminders were
+  removed with the engines on 2026-12-14.)
 
 **Out-of-diff findings are a first-class category**: defects in untouched code that
 correlate with the change (a consumer of an altered contract, for example). The
@@ -339,21 +352,14 @@ Grok turn that completes without that flag is resumed instead (`--resume` of the
 retried once, as is one the provider's cybersecurity filter blocked (after one resume, for most lenses) when its pool has no other provider available; one that exceeds its deadline or is aborted is not. A turn aborted at its deadline gets a bounded grace to report its
 terminal event, so a timed-out phase keeps its token usage.
 
-**Tools over MCP.** Leveret's tools (scan, diff, context, AST search, memory, Java
-references, the read-only Serena proxy, the contained
-read/grep/find/ls tools, the bounded probe, and the submission tool) are served by one MCP server per phase inside the
+**Tools over MCP.** Leveret's tools (diff, context, memory, the read-only Serena proxy,
+the contained read/grep/find/ls tools, and the submission tool) are served by one MCP server per phase inside the
 runner process, over streamable HTTP on a Unix socket in the run directory, behind a
 per-phase bearer token. The harness starts `leveret-mcp-stdio` inside its sandbox as a
 stdio MCP server that forwards to that socket, so no network path to the host is
-needed. Tools that need host binaries (engines, ast-grep) run in the runner,
-outside the harness sandbox; the Serena proxy runs there too, talking over stdio to
-Serena in its own no-network container. Every call's evidence id is the runner's own.
-`leveret_probe` runs the checkout's code (its tests, a build) in a fresh container of its
-own per call, never on the host nor in the harness container: confined like an engine
-sandbox (no capabilities, read-only root, memory, CPU and pids limits, a timeout), with no
-network, no credentials, no run directory and no MCP socket, on a writable copy of the
-checkout in its `/tmp` and the tools volume's toolchains. Its exit, bounded output and an
-optional report file go back to the reviewer as evidence. Native harness tools return no
+needed. The Serena proxy runs in the runner, outside the harness sandbox, talking over
+stdio to Serena in its own no-network container. Every call's evidence id is the
+runner's own. No tool runs the checkout's code. Native harness tools return no
 evidence id; the instructions tell the reviewer to read code it cites through
 `leveret_read`.
 
@@ -390,7 +396,7 @@ memory never load, and the harness process receives only an environment allowlis
 (`PATH`, `LANG`, `TZ` and its own login variables): on CI, `GITHUB_TOKEN` and other
 secrets stay out of the session. Autonomous reviews still materialize `.leveret.yml`
 and repo rulings from the trusted base commit outside the checkout; PR-head policy
-cannot disable review, add an engine, or suppress its own findings.
+cannot disable review or suppress its own findings.
 
 For Claude Code and Codex this is tested end to end against a mock provider inside
 their containers (`test/harness-isolation.integration.test.ts`): a checkout carrying
@@ -511,7 +517,7 @@ per harness.
 ## Agent pipeline
 
 ```
-[diff] → scan (profile + memory applied) ─┐
+[diff] → evidence pack + guidance rules ──┐
          LSP blast radius ────────────────┼→ [review agent] → concerns
          LSP diagnostics on touched files ┘        ↓
                                         [verification agent]
@@ -526,7 +532,7 @@ per harness.
   the diff — cross-file breakage is the class a diff-only reviewer structurally
   misses. Output: concerns with location and claimed impact.
 - **Verification agent** (read-only, adversarial): tries to refute every concern and
-  every surviving lead. Evidence bar: executed probe or cited current code, never
+  every surviving lead. Evidence bar: cited current code, never
   plausibility. Unverifiable → dropped silently. This asymmetry — generation is
   generous, publication is strict — is what keeps the output trustworthy.
 
@@ -564,6 +570,8 @@ treats subscription OAuth as a peer of the API key, never an afterthought.
       security), project-local phpstan/phpcs, custom ast-grep rule packs
 - [x] **P5** — review + verification agent prompt contracts
 - [ ] **P6** — benchmark, then the adoption decision
+- [x] **2026-12-14** — P1, P2's suppressions, P3's auto-apply and P4 removed with the
+      engines (see "Static analysis and execution removed")
 
 ### Current priorities and deployment reality (owner decision, 2026-10-02)
 
@@ -597,13 +605,8 @@ median gate below is retained as written; it does not make speed the next goal.
 **File eligibility.** The owner policy is *no arbitrary file-count limits by
 default*: a review examines the files the change and its evidence require, and
 anything it cannot examine is reported as unexamined rather than silently trimmed.
-Current exception on `main`: the Java bridge rejects repositories with more than
-2,000 Java files outside the configured roots. The removal is not yet shipped.
-An opt-in, client-configured Java file limit is proposed in
-[leveret-dev/leveret#80](https://github.com/leveret-dev/leveret/pull/80), which is
-open and **not merged**; this document does not treat it as shipped. That proposal
-rejects a review above the configured client limit rather than publishing a clean
-or partial success. Any unexamined coverage or failed review must be explicit.
+The Java bridge's 2,000-file rejection went away with the bridge (2026-12-14). Any
+unexamined coverage or failed review must be explicit.
 
 **Bounded mechanics are not eligibility caps.** Tool-output transport bounds,
 per-phase context budgets, the bounded post-walk lead stream (overflow IDs and bytes
@@ -629,11 +632,8 @@ parity thresholds are not weakened by this reprioritization.
 - Shipped (implemented on `main`): the standardized runner (on the official harnesses
   since leveret-dev/leveret#105, Pi before) and fixed index/tool
   adapters, the accounted post-walk lead stream, private audit traces, replay /
-  report / parity tooling, and optional Java reference evidence through Inspect
-  (leveret-dev/leveret#78, merged; real model consumption of that evidence was
-  verified). That verification is a mechanism check, **not** general parity proof.
-- Not yet shipped: removal of the hard-coded 2,000 excluded-Java-file rejection
-  and client-configurable replacement (#80, open).
+  report / parity tooling. (Java reference evidence through Inspect shipped in
+  leveret-dev/leveret#78 and was removed on 2026-12-14.)
 - Next quality work (P6): classify remaining discovery, evidence, verification and
   reporting failures from current traces; fix the highest-leverage cause and prove
   the resulting end-to-end review with controls. Add held-out and organic reviews
@@ -672,7 +672,7 @@ Focused diagnostic replays may select one frozen range with `--range <range-id>`
 Historical repository rulings that postdate the frozen base may be supplied with
 the paired `--trusted-memory <outside-checkout.jsonl>` and
 `--trusted-memory-sha256 <hash>` options. The replay validates the file location
-and hash, uses the same overlay for deterministic scanning and the runner,
+and hash, uses the same overlay for the evidence pack and the runner,
 records its identity in the audit, and includes it in cache keys. Formal parity
 decisions still require the experiment manifest and its five pinned trial IDs.
 

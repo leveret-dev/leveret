@@ -88,8 +88,17 @@ it("skips an automatic review the base branch's settings turn off without waitin
   expect(postComment).toHaveBeenCalledTimes(1);
   expect(audit).not.toHaveBeenCalled();
 
-  // a failed read falls back to the review path, which reads the settings from its clone
+  // without a runner the review fails before its setup, the acknowledgement and the clone
   vi.stubEnv("LEVERET_SETTLE_MS", "0");
+  const failed = Promise.withResolvers<string>();
+  postComment.mockImplementationOnce(async (_access: unknown, _repo: string, _pr: number, body: string) => { failed.resolve(body); return 3; });
+  getContent.mockResolvedValueOnce({ data: "review:\n  auto: true\n" });
+  send("synchronize");
+  expect(await failed.promise).toContain("no runner is configured");
+  expect(audit).not.toHaveBeenCalled();
+
+  // a failed read falls back to the review path, which reads the settings from its clone
+  vi.stubEnv("LEVERET_RUNNER", "true");
   const started = Promise.withResolvers<void>();
   audit.mockImplementationOnce(async () => { started.resolve(); throw new Error("stop at review setup"); });
   getContent.mockRejectedValueOnce(Object.assign(new Error("Server Error"), { status: 500 }));

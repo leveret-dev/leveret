@@ -24,10 +24,6 @@ vi.mock("node:http", async (original) => ({
   ...await original<typeof import("node:http")>(),
   createServer: (handle: RequestListener) => ({ listen: () => ready.resolve(handle) }),
 }));
-vi.mock("../src/scan.js", async (original) => ({
-  ...await original<typeof import("../src/scan.js")>(),
-  scan: async () => ({ findings: [], suppressed: [], reminders: [], engines: [], preExisting: 0, baseErrors: [] }),
-}));
 vi.mock("../src/app/github.js", async (original) => ({
   ...await original<typeof import("../src/app/github.js")>(),
   makeApp: vi.fn(),

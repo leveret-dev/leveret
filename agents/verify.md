@@ -32,13 +32,8 @@ reachability are not evidence that a lead is clean.
    claim may be stale or misread.
 2. Attempt refutation: find the guard the reviewer missed, the caller that never
    passes the feared input, the test that already covers it.
-3. If refutation fails, ground the claim: an **executed probe** (command plus output)
-   where executable off-target, otherwise the exact current code lines that prove
-   it. `leveret.ast_search` settles "every call site shaped like this" claims;
-   plausibility settles nothing.
-   The bounded probe tool returns normal nonzero exits, signals, timeouts, stdout, stderr,
-   and per-stream truncation as structured evidence. Treat a nonzero exit as a
-   result to interpret, not an automatic tool failure.
+3. If refutation fails, ground the claim with the exact current code lines that
+   prove it; plausibility settles nothing.
 4. Assign exactly one grade:
    - **actionable** — real, in scope, worth reporting. Requires evidence from step 3.
    - **priced-noise** — technically true, but fixing it buys nothing here (repo
@@ -46,8 +41,7 @@ reachability are not evidence that a lead is clean.
    - **false-positive** — the claim is wrong. Requires the refuting fact.
 5. Where the harness exposes `leveret.remember` backed by a durable trusted store,
    persist every `priced-noise` and `false-positive` verdict (`{repo: "{{REPO}}",
-   fp, grade, reason}`; anchor instance verdicts with `anchorFile`/`anchorLine`) so
-   the class never re-litigates. Otherwise grade it without persistence. Never store
+   fp, grade, reason}`) so the class never re-litigates. Otherwise grade it without persistence. Never store
    `actionable`.
 
 A claim you can neither refute nor ground is graded `"dropped"` in `verdicts` (with
@@ -118,7 +112,7 @@ Return only JSON; no prose around it:
       }
     },
     {
-      "id": "scan:L1",
+      "id": "rule:L1",
       "grade": "false-positive",
       "reason": "guarded two lines above"
     }
@@ -131,13 +125,13 @@ Return only JSON; no prose around it:
     { "lens": "leads-triage", "outcome": "1 routed lead refuted" }
   ],
   "resolutions": [
-    { "threadId": "T1", "status": "resolved", "note": "attempts now counts total invocations; probe re-run confirms 3 calls for attempts: 3" }
+    { "threadId": "T1", "status": "resolved", "note": "attempts now counts total invocations; the loop at retry.ts:42 runs 3 times for attempts: 3" }
   ]
 }
 ```
 
 Every actionable decision's `finding` carries a **tier** — your judgment of
-importance, distinct from the engine's mechanical `severity`:
+importance, distinct from the mechanical `severity`:
 
 - `"critical"` — merging this breaks correctness, security, or data for real users;
   must be fixed before merge.

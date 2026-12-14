@@ -10,7 +10,6 @@ import {
   type ChangeEvidence,
   type PatchEvidenceRequest,
 } from "../src/change-evidence.js";
-import { scan } from "../src/scan.js";
 
 const root = mkdtempSync(join(tmpdir(), "leveret-change-evidence-"));
 const repo = join(root, "repo");
@@ -74,7 +73,6 @@ describe("change evidence", () => {
     expect(compact.kind).toBe("manifest");
     expect(compact.modelBytes).toBe(Buffer.byteLength(JSON.stringify(evidence.manifest)));
     expect(compact.omitted).toEqual([]);
-    expect((await scan({ repo, base: evidence.manifest.base, manifest: evidence.manifest, engines: [] })).findings).toEqual([]);
   });
 
   it("returns only requested hunks with stable byte-bounded cursor pages and named omissions", async () => {
