@@ -1,0 +1,221 @@
+import { chmodSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterAll, describe, expect, it } from "vitest";
+import { type HarnessEvent, type HarnessOpenOptions, type HarnessSession } from "../src/runner/harness.js";
+import { claudeArgs, claudeEnv } from "../src/runner/harness-claude.js";
+import { ClaudeStreamHarness } from "../src/runner/harness-claude-stream.js";
+
+const dir = mkdtempSync(join(tmpdir(), "leveret-claude-stream-test-"));
+
+const open: HarnessOpenOptions = {
+  cwd: dir,
+  home: "/home/leveret",
+  model: "claude-haiku-5-5",
+  effort: "low",
+  mcp: { command: "/usr/bin/node", args: ["/opt/leveret/mcp-stdio.js"], env: { LEVERET_MCP_SOCKET: "/run/leveret/mcp.sock", LEVERET_MCP_TOKEN: "t" } },
+  env: { PATH: "/usr/bin:/bin", ANTHROPIC_API_KEY: "k" },
+};
+
+interface Rec { argv: string[]; env: Record<string, string>; cwd: string; pid: number; started: number; messages: Array<{ type: string; message: { role: string; content: string } }> }
+
+let scripts = 0;
+/**
+ * A fake `claude --input-format stream-json` that records its argv, env, cwd, pid and every stdin message, one record per
+ * process (`records()`, in the order they started), and plays each user message with `turn(text, n)` (`n` counts the process's messages), which
+ * `body` may replace. `out(event)` writes an event; `result(modelUsage, more)` a result; the default turn names session
+ * `s-1` and succeeds with the process's running totals (`totals`), as Claude Code counts `modelUsage` over the process.
+ */
+function fakeClaude(body = ""): { command: string; records: () => Rec[] } {
+  const base = `claude-${++scripts}.mjs`;
+  const command = join(dir, base);
+  writeFileSync(command, `#!${process.execPath}
+import { appendFileSync } from "node:fs";
+import { createInterface } from "node:readline";
+const path = ${JSON.stringify(`${command}.`)} + process.pid + ".json";
+const rec = { argv: process.argv.slice(2), env: process.env, cwd: process.cwd(), pid: process.pid, started: performance.timeOrigin, messages: [] };
+const save = () => appendFileSync(path, JSON.stringify(rec) + "\\n");
+save();
+const out = (event) => process.stdout.write(JSON.stringify(event) + "\\n");
+const resumed = process.argv.find((arg) => arg.startsWith("--resume="))?.slice(9);
+const session = resumed ?? "s-1";
+const totals = { opus: { inputTokens: resumed ? 1000 : 0, outputTokens: resumed ? 100 : 0, cacheReadInputTokens: 0, cacheCreationInputTokens: 0 } };
+const call = (id, input, output) => {
+  totals.opus.inputTokens += input;
+  totals.opus.outputTokens += output;
+  out({ type: "assistant", message: { id, model: "opus", content: [{ type: "text", text: "on it" }], usage: { input_tokens: input, output_tokens: output } } });
+};
+const result = (more = {}) => out({ type: "result", subtype: "success", is_error: false, result: "ok", session_id: session, usage: {}, modelUsage: JSON.parse(JSON.stringify(totals)), ...more });
+let turn = (text, n) => { out({ type: "system", subtype: "init", session_id: session }); call("m" + n, 10 * n, n); result(); };
+${body}
+let n = 0;
+for await (const line of createInterface({ input: process.stdin })) {
+  const m = JSON.parse(line);
+  rec.messages.push(m);
+  save();
+  turn(m.message.content, ++n);
+}
+`);
+  chmodSync(command, 0o755);
+  // each process appends its whole record on every message: its file's last line is the latest
+  const records = () => readdirSync(dir).filter((name) => name.startsWith(`${base}.`) && name.endsWith(".json"))
+    .map((file) => JSON.parse(readFileSync(join(dir, file), "utf8").trim().split("\n").at(-1)!) as Rec)
+    .sort((a, b) => a.started - b.started);
+  return { command, records };
+}
+
+async function collect(events: AsyncIterable<HarnessEvent>): Promise<HarnessEvent[]> {
+  const out: HarnessEvent[] = [];
+  for await (const event of events) if (event.type !== "activity") out.push(event);
+  return out;
+}
+const terminal = async (session: HarnessSession, prompt = "x", signal = never) => (await collect(session.runTurn(prompt, signal))).at(-1);
+
+const never = new AbortController().signal;
+const isAlive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+const gone = async (pid: number) => {
+  for (let i = 0; i < 100 && isAlive(pid); i++) await new Promise((resolve) => setTimeout(resolve, 20));
+  return !isAlive(pid);
+};
+const limited = `turn = (text, n) => {
+  out({ type: "system", subtype: "init", session_id: session });
+  call("m" + n, 10 * n, n);
+  if (text === "limit") {
+    out({ type: "rate_limit_event", rate_limit_info: { status: "rejected", rateLimitType: "five_hour" } });
+    result({ subtype: "error_during_execution", is_error: true, api_error_status: 429, errors: ["rate limited"] });
+  } else if (text === "crash") process.exit(3);
+  else result();
+};`;
+const sessions: HarnessSession[] = [];
+afterAll(async () => { for (const session of sessions) await session.close(); });
+const opened = async (harness: ClaudeStreamHarness, options = open) => {
+  const session = await harness.open(options);
+  sessions.push(session);
+  return session;
+};
+
+describe("ClaudeStreamHarness", () => {
+  it("starts claude with claude -p's flags and environment and stream-json input, and sends the prompt as a user message", async () => {
+    const fake = fakeClaude();
+    const session = await opened(new ClaudeStreamHarness(fake.command));
+    const events = await collect(session.runTurn("review this", never));
+    expect(events).toEqual([
+      { type: "message", text: "on it" },
+      { type: "terminal", status: "completed", session: "s-1", usage: { input: 10, cachedInput: 0, cacheWrite: 0, output: 1, models: [{ model: "opus", input: 10, cachedInput: 0, cacheWrite: 0, output: 1, peakContext: 10 }], compactions: [] } },
+    ]);
+    const [rec] = fake.records();
+    expect(rec!.argv).toEqual([...claudeArgs(open), "--input-format", "stream-json"]);
+    expect(rec!.env).toEqual(claudeEnv(open));
+    expect(rec!.cwd).toBe(dir);
+    expect(rec!.messages).toEqual([{ type: "user", message: { role: "user", content: "review this" } }]);
+    await session.close();
+    expect(await gone(rec!.pid)).toBe(true);
+  });
+
+  it("sends the follow-up of a rate-limited session as the next message of the process that ran it, counting only its own usage", async () => {
+    const fake = fakeClaude(limited);
+    const harness = new ClaudeStreamHarness(fake.command);
+    const first = await opened(harness);
+    expect(await terminal(first, "limit")).toMatchObject({ status: "failed", rateLimited: "long", session: "s-1", usage: { input: 10, output: 1 } });
+    await first.close();
+    const pid = fake.records()[0]!.pid;
+    expect(isAlive(pid)).toBe(true);
+    const second = await opened(harness, { ...open, resume: "s-1" });
+    // modelUsage counts the process's both turns: the follow-up is its difference
+    expect(await terminal(second, "go on")).toMatchObject({ status: "completed", session: "s-1", usage: { input: 20, output: 2 } });
+    const records = fake.records();
+    expect(records).toHaveLength(1);
+    expect(records[0]!.messages.map(({ message }) => message.content)).toEqual(["limit", "go on"]);
+    await second.close();
+    expect(await gone(pid)).toBe(true);
+  });
+
+  it("resumes the saved session in a new process once the one that ran it has crashed, counting that turn by its calls", async () => {
+    const fake = fakeClaude(limited);
+    const harness = new ClaudeStreamHarness(fake.command);
+    const first = await opened(harness);
+    expect(await terminal(first, "limit")).toMatchObject({ rateLimited: "long" });
+    await first.close();
+    expect(await terminal(await opened(harness, { ...open, resume: "s-1" }), "crash")).toMatchObject({ status: "failed", error: expect.stringContaining("code 3"), session: "s-1" });
+    const third = await opened(harness, { ...open, resume: "s-1" });
+    // the resumed process's modelUsage holds the session's earlier runs: the calls count the turn
+    expect(await terminal(third, "go on")).toMatchObject({ status: "completed", session: "s-1", usage: { input: 10, output: 1 } });
+    const records = fake.records();
+    expect(records.map(({ argv }) => argv.find((arg) => arg.startsWith("--resume")))).toEqual([undefined, "--resume=s-1"]);
+  });
+
+  it("starts a new process resuming the session when its process died while it waited", async () => {
+    const fake = fakeClaude(limited);
+    const harness = new ClaudeStreamHarness(fake.command);
+    const first = await opened(harness);
+    await terminal(first, "limit");
+    await first.close();
+    const [rec] = fake.records();
+    process.kill(rec!.pid, "SIGKILL");
+    expect(await gone(rec!.pid)).toBe(true);
+    expect(await terminal(await opened(harness, { ...open, resume: "s-1" }), "go on")).toMatchObject({ status: "completed", session: "s-1" });
+    expect(fake.records().at(-1)!.argv).toContain("--resume=s-1");
+  });
+
+  it("resumes in a new process, ending the waiting one, when the follow-up runs with other settings", async () => {
+    const fake = fakeClaude(limited);
+    const harness = new ClaudeStreamHarness(fake.command);
+    const first = await opened(harness);
+    await terminal(first, "limit");
+    await first.close();
+    const pid = fake.records()[0]!.pid;
+    expect(await terminal(await opened(harness, { ...open, model: "claude-opus-5-5", resume: "s-1" }), "go on")).toMatchObject({ status: "completed" });
+    expect(await gone(pid)).toBe(true);
+    expect(fake.records().at(-1)!.argv).toEqual(expect.arrayContaining(["--model", "claude-opus-5-5", "--resume=s-1"]));
+  });
+
+  it("ends a waiting process that no follow-up takes up", async () => {
+    const fake = fakeClaude(limited);
+    const session = await opened(new ClaudeStreamHarness(fake.command, 5_000, undefined, 50));
+    await terminal(session, "limit");
+    await session.close();
+    expect(await gone(fake.records()[0]!.pid)).toBe(true);
+  });
+
+  it("ends the process of a session that failed for another reason", async () => {
+    const fake = fakeClaude(`turn = () => { out({ type: "system", subtype: "init", session_id: session }); result({ subtype: "error_max_turns", is_error: true }); };`);
+    const session = await opened(new ClaudeStreamHarness(fake.command));
+    expect(await terminal(session)).toMatchObject({ status: "failed", error: "error_max_turns" });
+    await session.close();
+    expect(await gone(fake.records()[0]!.pid)).toBe(true);
+  });
+
+  it("kills an aborted turn's process and reports it interrupted with the usage seen so far, also when the turn never began", async () => {
+    const fake = fakeClaude(`turn = (text, n) => { out({ type: "system", subtype: "init", session_id: session }); call("m" + n, 10, 1); process.on("SIGTERM", () => {}); };`);
+    const abort = new AbortController();
+    const session = await opened(new ClaudeStreamHarness(fake.command, 50));
+    let last: HarnessEvent | undefined;
+    for await (const event of session.runTurn("x", abort.signal)) {
+      if (event.type === "message") abort.abort();
+      last = event;
+    }
+    expect(last).toMatchObject({ type: "terminal", status: "interrupted", session: "s-1", usage: { input: 10, output: 1 } });
+    expect(await gone(fake.records()[0]!.pid)).toBe(true);
+    const aborted = new AbortController();
+    aborted.abort();
+    expect(await terminal(await opened(new ClaudeStreamHarness(fakeClaude().command)), "x", aborted.signal)).toMatchObject({ status: "interrupted" });
+  });
+
+  it("kills the process when the session closes during a turn, and when the consumer stops iterating early", async () => {
+    const fake = fakeClaude(`turn = (text, n) => { call("m" + n, 10, 1); };`);
+    const session = await opened(new ClaudeStreamHarness(fake.command));
+    const events = session.runTurn("x", never)[Symbol.asyncIterator]();
+    expect((await events.next()).value).toMatchObject({ type: "message" });
+    await session.close();
+    expect(await gone(fake.records()[0]!.pid)).toBe(true);
+    expect((await events.next()).value).toMatchObject({ type: "terminal", status: "interrupted" });
+
+    const early = fakeClaude(`turn = (text, n) => { call("m" + n, 10, 1); };`);
+    for await (const event of (await opened(new ClaudeStreamHarness(early.command))).runTurn("x", never)) if (event.type === "message") break;
+    expect(await gone(early.records()[0]!.pid)).toBe(true);
+  });
+
+  it("reports a missing binary as failed", async () => {
+    expect(await terminal(await opened(new ClaudeStreamHarness(join(dir, "missing"))))).toMatchObject({ status: "failed", error: expect.stringContaining("ENOENT") });
+  });
+});

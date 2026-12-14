@@ -144,6 +144,7 @@ import {
 import { addUsage, BlockedError, FILTER, HARNESS_IDS, LIMITS, UNREPORTED_USAGE, ZERO_USAGE, type Counts, type Harness, type HarnessEvent, type ProcessLauncher, type Usage } from "./harness.js";
 import { DEFAULT_HARNESS, EFFORT_LEVELS, type Effort, harnessEffort, modelLabel, HARNESS_LOGIN_VARS, HARNESS_PROVIDER_HOSTS, HARNESS_SETTINGS_DIR, harnessEnv, harnessTelemetry } from "./harness-env.js";
 import { ClaudeHarness } from "./harness-claude.js";
+import { ClaudeStreamHarness } from "./harness-claude-stream.js";
 import { CodexHarness, refreshCodexLogin } from "./harness-codex.js";
 import { CodexAppServerHarness } from "./harness-codex-app-server.js";
 import { grokConfig, GrokHarness } from "./harness-grok.js";
@@ -255,6 +256,7 @@ export function runtimeConfig(params: RunnerParams, env: Record<string, string |
   if (!EFFORT_LEVELS.includes(effort as Effort)) throw new Error(`--effort must be one of ${EFFORT_LEVELS.join(", ")}, not ${effort}`);
   for (const id of HARNESS_IDS) harnessTelemetry(id, env);
   codexDriver(env);
+  claudeDriver(env);
   const containerRuntime = params.containerRuntime ?? env.LEVERET_CONTAINER_RUNTIME;
   const mode = discoveryMode(params.discoveryMode ?? env.LEVERET_DISCOVERY_MODE);
   return {
@@ -635,9 +637,19 @@ export function codexDriver(env: Record<string, string | undefined>): "exec" | "
   return value;
 }
 
+/**
+ * How Leveret drives Claude Code (`LEVERET_CLAUDE_DRIVER`): `print` (the default) starts `claude -p` for each turn,
+ * `stream` keeps one `claude --input-format stream-json` process per session (#248).
+ */
+export function claudeDriver(env: Record<string, string | undefined>): "print" | "stream" {
+  const value = env.LEVERET_CLAUDE_DRIVER ?? "print";
+  if (value !== "print" && value !== "stream") throw new Error(`LEVERET_CLAUDE_DRIVER must be print or stream, not ${value}`);
+  return value;
+}
+
 export const createHarness: HarnessFactory = (id, launcher, env) => {
   switch (id) {
-    case "claude": return new ClaudeHarness(undefined, undefined, launcher);
+    case "claude": return claudeDriver(env) === "stream" ? new ClaudeStreamHarness(undefined, undefined, launcher) : new ClaudeHarness(undefined, undefined, launcher);
     case "codex": return codexDriver(env) === "app-server" ? new CodexAppServerHarness(undefined, undefined, launcher) : new CodexHarness(undefined, undefined, launcher);
     case "grok": return new GrokHarness(undefined, undefined, launcher);
     case "antigravity": return new AntigravityHarness(undefined, undefined, launcher);

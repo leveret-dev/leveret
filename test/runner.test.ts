@@ -33,6 +33,8 @@ import { installLock, lostServers, parseInstallOutput, SERENA_SITECUSTOMIZE, ser
 import { buildEvidenceTools } from "./evidence-tools.js";
 import { localLauncher, type ProcessLauncher } from "../src/runner/harness.js";
 import { CodexHarness } from "../src/runner/harness-codex.js";
+import { ClaudeHarness } from "../src/runner/harness-claude.js";
+import { ClaudeStreamHarness } from "../src/runner/harness-claude-stream.js";
 import { CodexAppServerHarness } from "../src/runner/harness-codex-app-server.js";
 import { buildLeveretTools } from "../src/runner/tools.js";
 import { createPullRequestWorkItem, writeWorkItem } from "../src/work-item.js";
@@ -86,6 +88,12 @@ describe("runner configuration and tools", () => {
     expect(createHarness("codex", localLauncher, { LEVERET_CODEX_DRIVER: "app-server" })).toBeInstanceOf(CodexAppServerHarness);
   });
 
+  it("drives Claude Code through claude -p unless LEVERET_CLAUDE_DRIVER picks stream", () => {
+    expect(createHarness("claude", localLauncher, {})).toBeInstanceOf(ClaudeHarness);
+    expect(createHarness("claude", localLauncher, { LEVERET_CLAUDE_DRIVER: "print" })).toBeInstanceOf(ClaudeHarness);
+    expect(createHarness("claude", localLauncher, { LEVERET_CLAUDE_DRIVER: "stream" })).toBeInstanceOf(ClaudeStreamHarness);
+  });
+
   it("defaults to Codex on its own default model in a container, and takes the route from flags", () => {
     expect(runtimeConfig({}, {})).toMatchObject({
       harness: "codex",
@@ -102,6 +110,7 @@ describe("runner configuration and tools", () => {
     // A bad telemetry setting for any harness refuses before a run directory or container exists.
     expect(() => runtimeConfig({}, { LEVERET_GROK_TELEMETRY: "maybe" })).toThrow(/LEVERET_GROK_TELEMETRY must be/);
     expect(() => runtimeConfig({}, { LEVERET_CODEX_DRIVER: "rpc" })).toThrow(/LEVERET_CODEX_DRIVER must be exec or app-server, not rpc/);
+    expect(() => runtimeConfig({}, { LEVERET_CLAUDE_DRIVER: "sdk" })).toThrow(/LEVERET_CLAUDE_DRIVER must be print or stream, not sdk/);
     expect(runtimeConfig({}, {}).model).toBeUndefined();
     expect(runtimeConfig(cliParams(["--harness", "claude", "--effort=low", "--max-time", "20m", "--container-runtime", "podman"]), {}))
       .toMatchObject({ harness: "claude", effort: "low", deadlineMs: 20 * 60_000, containerRuntime: "podman" });
