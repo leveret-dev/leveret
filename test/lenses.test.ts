@@ -610,7 +610,7 @@ describe("probe and combine", () => {
 
 describe("lens selection with the host's facts", () => {
   const facts = (forced: string[]): SelectionFacts => ({ labels: { "docs/a.md": "docs" }, readingMaterial: [], binary: [], attributeChanges: [], attributeFiles: [], forced });
-  const select = async (selectionFacts: SelectionFacts | undefined, more: { selection?: "skip" | "run" | "fail" } = {}) => {
+  const select = async (selectionFacts: SelectionFacts | undefined, more: { selection?: "skip" | "run" | "fail"; previous?: PreviousFinding[] } = {}) => {
     const records: Array<[string, unknown]> = [];
     const sessions: Array<{ instructions: string }> = [];
     const result = await runLenses({
@@ -632,6 +632,7 @@ describe("lens selection with the host's facts", () => {
       hunks: new Map(),
       prior: "",
       ...(selectionFacts ? { selectionFacts } : {}),
+      ...(more.previous ? { previous: more.previous } : {}),
     });
     return { ran: result.runs.map((run) => run.lens), sessions, coverage: result.coverage[0]!.outcome, logged: records.find(([event]) => event === "lens_selection")![1] as LensResult["selection"] };
   };
@@ -718,6 +719,13 @@ describe("lens selection with the host's facts", () => {
     expect(ALWAYS_RUN).toContain("security");
     const { ran, logged } = await select(undefined);
     expect(ran).toEqual([...ALWAYS_RUN]);
+    expect(logged.decisions.find((decision) => decision.lens === "security")).toEqual({ lens: "security", run: true, reason: "always runs on this change" });
+  });
+
+  it("says a lens runs for its open finding, not by a host rule", async () => {
+    const open: PreviousFinding = { id: "P1", threadId: "T1", state: "open", path: "src/a.ts", line: 3, originalLine: 3, finding: "**[major]** off by one", lenses: ["concurrency"], replies: [] };
+    const { logged } = await select(facts(["claims-vs-code", "project-rules", "security"]), { previous: [open] });
+    expect(logged.decisions.find((decision) => decision.lens === "concurrency")).toEqual({ lens: "concurrency", run: true, reason: "owns an open finding from an earlier review" });
     expect(logged.decisions.find((decision) => decision.lens === "security")).toEqual({ lens: "security", run: true, reason: "always runs on this change" });
   });
 

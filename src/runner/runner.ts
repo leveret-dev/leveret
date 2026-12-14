@@ -1544,8 +1544,11 @@ export async function runLenses(options: LensOptions): Promise<LensResult> {
   const selectionStarted = performance.now();
   // The host's fixed rules (#180) decide first; the session decides only the rest, and runs only when some are left.
   // A lens owning an open finding runs, to judge the fix and what it brought; a fixed one was judged when it was open.
-  const forced = [...new Set([...options.selectionFacts?.forced ?? ALWAYS_RUN, ...previous.filter((item) => item.state === "open").flatMap((item) => item.lenses)])];
-  const decided = new Map<string, LensDecision>(forced.map((lens) => [lens, { lens, run: true, reason: "always runs on this change" }]));
+  const owning = previous.filter((item) => item.state === "open").flatMap((item) => item.lenses);
+  const decided = new Map<string, LensDecision>([
+    ...owning.map((lens): [string, LensDecision] => [lens, { lens, run: true, reason: "owns an open finding from an earlier review" }]),
+    ...(options.selectionFacts?.forced ?? ALWAYS_RUN).map((lens): [string, LensDecision] => [lens, { lens, run: true, reason: "always runs on this change" }]),
+  ]);
   const undecided = set.lenses.filter((lens) => !decided.has(lens.name));
   // the host's decisions stand whatever the session says of those lenses
   const withDecided = (items: readonly LensDecision[]) => names.map((lens) => decided.get(lens) ?? items.find((item) => item.lens === lens)!);
