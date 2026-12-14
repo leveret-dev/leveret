@@ -287,7 +287,8 @@ export async function reviewForRetry(
     const { data: pr } = await client.rest.pulls.get({ owner, repo, pull_number: job.pr });
     const asked = !as || isManualReview(as.action);
     if (!reviewable(pr, asked) || pr.number !== job.pr || pr.base.repo.full_name.toLowerCase() !== job.repo.toLowerCase()) return null;
-    if (!as) return reviewJobFor(pr, REVIEW_RETRY_ACTION, "operator", undefined, job.installationId);
+    // a retried full review is still one
+    if (!as) return reviewJobFor(pr, job.action === FULL_REVIEW_ACTION ? FULL_REVIEW_ACTION : REVIEW_RETRY_ACTION, "operator", undefined, job.installationId);
     const { action, event, deliveryId, commentId, requestedBy } = as;
     return { ...reviewJobFor(pr, action, event, deliveryId, job.installationId), ...(commentId ? { commentId } : {}), ...(requestedBy ? { requestedBy } : {}) };
   } catch (error) {

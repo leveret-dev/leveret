@@ -715,6 +715,8 @@ describe("manual review command (#171)", () => {
     await expect(reviewForRetry(previous, merged)).resolves.toMatchObject({ action: "operator-retry" });
     await expect(reviewForRetry(previous, merged, { ...previous, action: "review-command" })).resolves.toMatchObject({ action: "review-command" });
     await expect(reviewForRetry(previous, merged, previous)).resolves.toBeNull();
+    // a retried full review is still one, run at once like any retry
+    await expect(reviewForRetry({ ...previous, action: "full-review-command" }, access)).resolves.toMatchObject({ event: "operator", action: "full-review-command" });
   });
 
   it("review.auto false skips automatic events but not the command; enabled false wins and stays silent", async () => {

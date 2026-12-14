@@ -4,9 +4,9 @@ import { setTimeout as delay } from "node:timers/promises";
  * Holds reviews until their pull request goes quiet: every event on a pull request (a push, a review request, a
  * reply on a finding) restarts its quiet period, and a review starts only once the period has passed with no event.
  * Of the reviews that waited together, only the newest request goes ahead, and a request someone asked for wins over
- * an automatic one: it reviews the same, settled head.
+ * an automatic one, and a full review someone asked for over any other: it reviews the same, settled head.
  */
-export interface SettleTicket { readonly key: string; readonly asked: boolean; superseded: boolean }
+export interface SettleTicket { readonly key: string; readonly asked: boolean; readonly full: boolean; superseded: boolean }
 
 export class Settler {
   // shortcut: one small entry per pull request seen, kept until the process restarts (every deploy restarts it)
@@ -24,13 +24,14 @@ export class Settler {
   }
 
   /** Registers a review request as it arrives, so arrival order decides which request goes ahead. */
-  enter(key: string, asked: boolean): SettleTicket {
+  enter(key: string, asked: boolean, full = false): SettleTicket {
     // decided as requests arrive, so requests released together never race over who runs
     const waiting = this.waiting.get(key) ?? new Set();
     this.waiting.set(key, waiting);
-    const request = { key, asked, superseded: false };
+    const request = { key, asked, full, superseded: false };
+    const rank = (ticket: SettleTicket): number => ticket.full ? 2 : ticket.asked ? 1 : 0;
     for (const other of waiting) {
-      if (other.asked === asked || asked) other.superseded = true;
+      if (rank(request) >= rank(other)) other.superseded = true;
       else request.superseded = true;
     }
     waiting.add(request);

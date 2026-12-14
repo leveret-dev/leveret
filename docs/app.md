@@ -455,7 +455,7 @@ The pieces, top to bottom:
   had no push, review request or reply on a finding for `review.settle` (2 minutes by
   default). A `@leveret-ai review` comment gets its 👀 reaction at once; the review
   then waits like any other. Of the requests that waited together, only the newest runs,
-  and one someone asked for wins over an automatic one; it follows the head the pull
+  and one someone asked for wins over an automatic one (a `full review` over any other); it follows the head the pull
   request settled on. An operator retry starts at once.
 - **The learn feed.** Human replies on findings are captured raw to
   `learn-feed.jsonl` in the data dir; an agent session later ingests rulings into
@@ -709,7 +709,8 @@ The dashboard lists active reviews and the last 100 completed reviews of each
 instance since that instance started. It shows the repository, PR, trigger, elapsed time, and active phases
 and containers. Cancel interrupts running commands and waits for their cleanup.
 Once publication starts, cancel is unavailable. Retry fetches the PR's current
-head and reviews it like `@<app> review`: incrementally, when an earlier completed review is on record.
+head and reviews it like `@<app> review`: incrementally, when an earlier completed review is on record
+(a retried `full review` stays a full one).
 A relayed review's retry runs on the installation token its delivery brought, even on a server that also
 holds App credentials of its own. It requires
 working GitHub access for that PR. A PR closed without merging or an expired relay credential makes

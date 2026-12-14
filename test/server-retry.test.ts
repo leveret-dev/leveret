@@ -103,4 +103,9 @@ it("an operator retry of a relayed review runs on the relay's token although the
   expect(await served.retry(failed.id)).toBe("accepted");
   expect(accepted).toHaveLength(2);
   expect(accepted[1]).toMatchObject({ job: { kind: "review", action: "operator-retry", installationId: 42 }, token: "ghs_relay" });
+  // the retry ends (at the same mocked audit failure) before its data directory goes
+  await vi.waitFor(async () => {
+    const reviews = await served.list();
+    if (reviews.length < 2 || reviews.some((review) => !review.canRetry)) throw new Error("the retry is still running");
+  }, { timeout: 5_000 });
 }, 10_000);

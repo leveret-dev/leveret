@@ -38,7 +38,7 @@ import { ackMessage, autoOffMessage, doneMessage, failMessage, renderInline, ren
 import { markPostWalkLeadPublication } from "../runner/post-walk-leads.js";
 import { formatLine, makeLogger } from "./log.js";
 import { materializeTrustedReviewState, versionedMemory, type TrustedMemoryOverlay, type TrustedReviewState } from "../trusted-state.js";
-import { FULL_REVIEW_ACTION, isManualReview, preBodyReject, readCappedBody, REVIEW_RETRY_ACTION, reviewSkip, routeEvent, verifySignature, type Job } from "./webhook.js";
+import { FULL_REVIEW_ACTION, isManualReview, preBodyReject, readCappedBody, reviewSkip, routeEvent, verifySignature, type Job } from "./webhook.js";
 import { relayChallengeAllowed, relayConfigFromEnv, verifyRelayDelivery } from "./relay.js";
 import { missingHostCommands, mustRun, run, runStreaming, safeChildEnvironment } from "../exec.js";
 import { writeWorkItem } from "../work-item.js";
@@ -872,7 +872,7 @@ async function trackReview(job: Extract<Job, { kind: "review" }>, access?: GitHu
     return true;
   } : undefined);
   // registered on arrival: the reads below finish in any order, and arrival decides which request goes ahead
-  const ticket = job.action === REVIEW_RETRY_ACTION ? undefined : settler.enter(prKey(job), isManualReview(job.action));
+  const ticket = job.event === "operator" ? undefined : settler.enter(prKey(job), isManualReview(job.action), job.action === FULL_REVIEW_ACTION);
   let outcome: ReviewOutcome = "failed";
   try {
     // a review the settings turn down is skipped at once: the quiet period only debounces reviews that run. The

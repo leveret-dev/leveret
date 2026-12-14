@@ -48,6 +48,22 @@ describe("settling before a review", () => {
     expect(again).toBe(true);
   });
 
+  it("lets a full review someone asked for win over a newer plain request", async () => {
+    const { settler, advance } = clock();
+    const results: string[] = [];
+    void settler.wait(settler.enter("o/r#1", true, true), 100).then((go) => results.push(`full:${go}`));
+    await advance(10);
+    void settler.wait(settler.enter("o/r#1", true), 100).then((go) => results.push(`command:${go}`));
+    void settler.wait(settler.enter("o/r#1", false), 100).then((go) => results.push(`push:${go}`));
+    await advance(100);
+    expect(results.sort()).toEqual(["command:false", "full:true", "push:false"]);
+    const later: string[] = [];
+    void settler.wait(settler.enter("o/r#1", true, true), 100).then((go) => later.push(`first:${go}`));
+    void settler.wait(settler.enter("o/r#1", true, true), 100).then((go) => later.push(`second:${go}`));
+    await advance(100);
+    expect(later.sort()).toEqual(["first:false", "second:true"]);
+  });
+
   it("lets arrival order decide, however late a request starts waiting", async () => {
     const { settler, advance } = clock();
     const older = settler.enter("o/r#1", false);
