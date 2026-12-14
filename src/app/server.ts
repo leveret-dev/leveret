@@ -933,60 +933,77 @@ async function trackReview(job: Extract<Job, { kind: "review" }>, access?: GitHu
     const key = prKey(reviewed);
     // this request, once it waits for the running review: the manual requests made meanwhile join it
     let queued: { full: boolean } | undefined;
+    // this request's turn, once it took it, and how it ends for the requests that wait for it
+    let mine: Turn | undefined;
+    let finished: (end: Finished) => void = () => {};
+    const take = (): Turn => {
+      const ended = new Promise<Finished>((resolve) => { finished = resolve; });
+      mine = { head: reviewed.headSha, end: (signal) => until(ended, signal) };
+      reviewing.set(key, mine);
+      return mine;
+    };
+    const release = (): void => {
+      if (!mine) return;
+      if (reviewing.get(key) === mine) reviewing.delete(key);
+      mine = undefined;
+      finished({ head: reviewed.headSha, outcome });
+    };
     try {
       for (;;) {
-        if (!manual) {
-          const held = await automaticHeld(reviewed, access);
-          if (held) return skipBecause(held);
+        if (!mine) {
+          if (!manual) {
+            const held = await automaticHeld(reviewed, access);
+            if (held) return skipBecause(held);
+          }
+          const running = reviewing.get(key) ?? await peerReview(reviewed);
+          if (running) {
+            if (!manual) continue;
+            const waiter = waiting.get(key);
+            if (waiter && waiter !== queued) {
+              waiter.full ||= queued?.full || reviewed.action === FULL_REVIEW_ACTION;
+              return skipBecause("queued with the request that waits for the running review of this pull request");
+            }
+            // registered before the notice is posted, so a request made meanwhile joins it
+            const first = !queued;
+            queued ??= { full: reviewed.action === FULL_REVIEW_ACTION };
+            waiting.set(key, queued);
+            if (first && access) await notify(reviewed, access, async () => QUEUED_MESSAGE);
+            const after = await running.end(active.signal);
+            // the requests made from here on queue behind this one
+            waiting.delete(key);
+            // another request of this instance took the turn as that review ended
+            if (reviewing.has(key)) continue;
+            // the turn is this request's while it reads the pull request again: a request made meanwhile waits for it
+            const turn = take();
+            if (access) {
+              const current = await waitedFor(reviewed, access, queued.full, after);
+              // shortcut: a relay token past its hour reads nothing either, so its request ends here, as a resumed relay job does
+              if (!current) return skipBecause("the pull request closed, or could not be read, while its review waited");
+              reviewed = current;
+              turn.head = reviewed.headSha;
+            }
+          } else {
+            // another request of this instance took the turn during the lookups
+            if (reviewing.has(key)) continue;
+            take();
+          }
         }
-        const running = reviewing.get(key) ?? await peerReview(reviewed);
-        if (running) {
-          if (!manual) continue;
-          const waiter = waiting.get(key);
-          if (waiter && waiter !== queued) {
-            waiter.full ||= queued?.full || reviewed.action === FULL_REVIEW_ACTION;
-            return skipBecause("queued with the request that waits for the running review of this pull request");
-          }
-          // registered before the notice is posted, so a request made meanwhile joins it
-          const first = !queued;
-          queued ??= { full: reviewed.action === FULL_REVIEW_ACTION };
-          waiting.set(key, queued);
-          if (first && access) await notify(reviewed, access, async () => QUEUED_MESSAGE);
-          const after = await running.end(active.signal);
-          // the requests made from here on queue behind this one
-          waiting.delete(key);
-          if (access) {
-            const current = await waitedFor(reviewed, access, queued.full, after);
-            // shortcut: a relay token past its hour reads nothing either, so its request ends here, as a resumed relay job does
-            if (!current) return skipBecause("the pull request closed, or could not be read, while its review waited");
-            reviewed = current;
-          }
+        active.review(reviewed.headSha);
+        // a peer that took the turn in the same moment: both step back (shortcut: then neither reviews; a manual
+        // request waits for the other and runs, an automatic one pauses; it takes two instances deciding on one
+        // pull request within the same milliseconds of a deploy)
+        if (await peerReview(reviewed)) {
+          active.review(null);
+          release();
           continue;
         }
-        // another request of this instance took the turn during the lookups
-        if (reviewing.has(key)) continue;
-        let finished!: (end: Finished) => void;
-        const ended = new Promise<Finished>((resolve) => { finished = resolve; });
-        reviewing.set(key, { head: reviewed.headSha, end: (signal) => until(ended, signal) });
-        active.review(reviewed.headSha);
-        try {
-          // a peer that took the turn in the same moment: both step back (shortcut: then neither reviews; a manual
-          // request waits for the other and runs, an automatic one pauses; it takes two instances deciding on one
-          // pull request within the same milliseconds of a deploy)
-          if (await peerReview(reviewed)) {
-            active.review(null);
-            continue;
-          }
-          // a request someone made lifts the pause
-          if (manual) await paused.resume(reviewed);
-          outcome = await reviewJob(reviewed, access, active);
-          return;
-        } finally {
-          reviewing.delete(key);
-          finished({ head: reviewed.headSha, outcome });
-        }
+        // a request someone made lifts the pause
+        if (manual) await paused.resume(reviewed);
+        outcome = await reviewJob(reviewed, access, active);
+        return;
       }
     } finally {
+      release();
       if (queued && waiting.get(key) === queued) waiting.delete(key);
     }
   } finally {

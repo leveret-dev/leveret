@@ -280,4 +280,20 @@ it("pauses follow-up reviews of a pull request in active development, and queues
   push();
   await vi.waitFor(() => { if (scopes().at(-1)?.head !== upstream.head) throw new Error("not reviewed"); }, { timeout: 30_000, interval: 20 });
   await settled(17);
+
+  // a request whose wait ended keeps its turn while it reads the pull request again: one made meanwhile waits for it
+  peerReviews[0] = { ...peerReviews[0], id: "peer-3", reviewing: upstream.head, status: "running" };
+  notices = comments.length;
+  command("@leveret-ai review");
+  await vi.waitFor(() => { if (comments.length === notices) throw new Error("not queued"); }, { timeout: 30_000, interval: 20 });
+  const reading = Promise.withResolvers<void>();
+  const answer = Promise.withResolvers<void>();
+  reads.push(() => { reading.resolve(); return answer.promise; });
+  peerReviews[0] = { ...peerReviews[0], status: "succeeded" };
+  await reading.promise;
+  command("@leveret-ai review");
+  await vi.waitFor(() => { if (comments.length === notices + 1) throw new Error("not queued"); }, { timeout: 30_000, interval: 20 });
+  expect(comments.slice(notices)).toEqual([QUEUED, QUEUED]);
+  answer.resolve();
+  await settled(19);
 }, 60_000);
