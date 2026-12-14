@@ -2329,7 +2329,7 @@ describe("runReview with a scripted harness", () => {
     // a file a lens did not examine is published as not examined, not as fine
     expect(coverage).toContainEqual({ file: "src/app.js", verdict: "not-examined", note: "not examined by the security lens" });
     // ...and makes the review partial, so its head is not recorded as complete and the file is reviewed again
-    expect(notChecked).toMatchObject({ lenses: [], files: ["src/app.js"] });
+    expect(notChecked).toEqual({ lenses: [], files: ["src/app.js"], findings: 0, leads: 0, threads: 0, by: "a lens" });
   });
 
   it("skips merge and probe when no lens reports a candidate, and still has the verifier judge prior findings", async () => {

@@ -476,6 +476,8 @@ describe("acknowledgement messages", () => {
     const output: VerifyOutput = { ...verifyOutput, report: [], not_checked: { lenses: [], files: ["a.ts", "b.ts"], findings: 0, leads: 0, threads: 0, by: "the AI provider's " } };
     const md = renderWalkthrough(output, { schema: "leveret.review-scope/v1", mode: "incremental", from: "1".repeat(40), head: "2".repeat(40), files: ["a.ts", "b.ts"], interdiff: "x" });
     expect(md).toContain("⚠️ **Not checked:** 2 files a lens did not examine (`a.ts`, `b.ts`).\n");
+    const many = Array.from({ length: 12 }, (_, i) => `f${i}.ts`);
+    expect(renderWalkthrough({ ...output, not_checked: { ...output.not_checked!, files: many } })).toContain("(`f0.ts`, `f1.ts`, `f2.ts`, `f3.ts`, `f4.ts`, `f5.ts`, `f6.ts`, `f7.ts`, `f8.ts`, `f9.ts`, and 2 more).");
     expect(md).toContain("<!-- leveret:partial-review -->");
     expect(md).not.toContain("leveret:reviewed-head");
     expect(doneMessage(output)).toBe("🐇 **Review incomplete** — no actionable findings in what was checked.");
@@ -704,10 +706,15 @@ describe("manual review command (#171)", () => {
       comments: { nodes: [{ databaseId: 1, author: { __typename: "Bot", login: "leveret-ai" }, body: id }] },
       latest: { nodes: [] }, replies: { nodes: [] } });
     const cursors: unknown[] = [];
+    let broken: "cursor" | "repeat" | "missing" | undefined;
     const octokit = {
       rest: { repos: { getCollaboratorPermissionLevel: async () => ({ data: { permission: "write" } }) } },
-      graphql: async (_query: string, variables: { after?: string | null }) => {
+      graphql: async (query: string, variables: { after?: string | null }) => {
+        expect(query).toContain("reviewThreads(first: 100, after: $after)");
+        expect(query).toContain("pageInfo { hasNextPage endCursor }");
         cursors.push(variables.after ?? null);
+        if (broken === "missing") return { repository: { pullRequest: null } };
+        if (broken) return { repository: { pullRequest: { reviewThreads: { nodes: [thread("T1")], pageInfo: { hasNextPage: true, endCursor: broken === "repeat" ? "c1" : null } } } } };
         const page = variables.after === "c1" ? [thread("T3")] : [thread("T1"), thread("T2")];
         return { repository: { pullRequest: { reviewThreads: { nodes: page, pageInfo: variables.after === "c1" ? { hasNextPage: false, endCursor: "c2" } : { hasNextPage: true, endCursor: "c1" } } } } };
       },
@@ -716,6 +723,11 @@ describe("manual review command (#171)", () => {
     const threads = await fetchReviewThreads(access, "o/r", 7) as { data: { repository: { pullRequest: { reviewThreads: { nodes: { id: string }[] } } } } };
     expect(threads.data.repository.pullRequest.reviewThreads.nodes.map((node) => node.id)).toEqual(["T1", "T2", "T3"]);
     expect(cursors).toEqual([null, "c1"]);
+    // a page that cannot be followed, or no pull request in the answer, fails the read rather than cutting it short
+    for (const kind of ["cursor", "repeat", "missing"] as const) {
+      broken = kind;
+      await expect(fetchReviewThreads(access, "o/r", 7)).rejects.toThrow(/review threads/);
+    }
   });
 
   it("a read-only user, an unknown user, or another App's mention do nothing, and a failed lookup does not review", async () => {

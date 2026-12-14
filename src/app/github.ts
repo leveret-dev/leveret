@@ -200,13 +200,18 @@ async function queryReviewThreads(access: GitHubAccess, repo: string, pr: number
   const octokit = await access.octokit();
   const [owner, name] = repo.split("/") as [string, string];
   const nodes: unknown[] = [];
-  for (let after: string | null = null; ;) {
-    const page = await queryThreadPage(octokit, owner, name, pr, after);
+  const seen = new Set<string>();
+  let after: string | null = null;
+  do {
+    const page: ThreadPage = await queryThreadPage(octokit, owner, name, pr, after);
     const threads = page.repository?.pullRequest?.reviewThreads;
-    nodes.push(...threads?.nodes ?? []);
-    if (!threads?.pageInfo?.hasNextPage || !threads.pageInfo.endCursor) break;
-    after = threads.pageInfo.endCursor;
-  }
+    // an answer that cannot be all the threads fails the read, which the summary then states
+    if (!threads?.nodes) throw new Error("GitHub returned no review threads for the pull request");
+    nodes.push(...threads.nodes);
+    after = threads.pageInfo?.hasNextPage ? threads.pageInfo.endCursor ?? "" : null;
+    if (after !== null && (!after || seen.has(after))) throw new Error("GitHub's review threads did not page through");
+    if (after) seen.add(after);
+  } while (after);
   return { data: { repository: { pullRequest: { reviewThreads: { nodes } } } } };
 }
 

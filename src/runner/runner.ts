@@ -2619,7 +2619,8 @@ export async function runReview(options: ReviewOptions): Promise<void> {
       findings: lenses?.findings.report.filter((item) => item.unchecked).length ?? 0,
       leads: verifyBlocked ? leadExpectations.length : 0,
       threads: verifyBlocked ? priorThreadIds.length : 0,
-      by: blockers(causes),
+      // a lens that ran and left a file unexamined was not blocked
+      by: causes.size ? blockers(causes) : "a lens",
     };
     if (unchecked.lenses.length || unchecked.files.length || unchecked.findings || verifyBlocked) out.not_checked = unchecked;
     out.run_configuration = {
