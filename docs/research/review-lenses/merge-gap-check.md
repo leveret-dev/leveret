@@ -44,7 +44,7 @@ or failure-handling mistake found by `sibling-parity`. The groups say which obli
 | Group | n | Covered by |
 |---|---:|---|
 | Comments, guides or help left describing the replaced behaviour | 7 | project-rules 4 (describing text) |
-| Text about the changed behaviour that omits a case the change adds | 4 | **Gap.** Obligation 4 asked only for superseded text to go. Sharpened. |
+| Text about the changed behaviour that omits a case the change adds | 4 | claims-vs-code 2 and 5 for text in the change; text outside it is an open gap, left as is (below) |
 | Leftover options, files, staging or test scaffolding, duplicate work | 4 | project-rules 3, 4 |
 | Weak or misdirected tests | 4 | test-honesty, test-soundness |
 | Boundary or decision mistakes | 3 | failure-paths 1 |
@@ -71,9 +71,9 @@ or failure-handling mistake found by `sibling-parity`. The groups say which obli
 | Group | n | Covered by |
 |---|---:|---|
 | An external tool, daemon, protocol or format used against its real semantics (service managers, package tools, HTTP headers, CSV and JSON details, DNS behaviour, shell options) | 33 | contracts 2, 3 |
-| Filesystem path semantics: links, other mounts, pattern characters in a literal path, entries created or swapped during a walk | 7 | **Gap.** contracts 2 said "the edges of the input space" without naming what they are for paths, which every lens found repeatedly. Sharpened. |
+| Filesystem path semantics: links, other mounts, pattern characters in a literal path, entries created or swapped during a walk | 7 | **Gap.** contracts 2 said "the edges of the input space" without naming what they are for paths, which every lens found repeatedly. Sharpened; entries swapped during a walk stay with concurrency 1. |
 | Failure handling around an external call | 8 | failure-paths 4, 6 |
-| Upgrade windows: new code talking to an old component mid-upgrade, a second upgrade after rollback | 5 | **Gap**, as for internal-interactions. Sharpened in the inventory and in contracts 5. |
+| Upgrade windows: new code talking to an old component mid-upgrade, a second upgrade after rollback | 5 | **Gap**, as for internal-interactions. Sharpened in contracts 5. |
 | Test environment assumptions (optional extensions, executable temporary directories) | 6 | contracts 4 (tests and scripts included), test-soundness |
 | Shared ground (ports, locks, a concurrent save) | 4 | contracts 7, concurrency |
 | Stored paths, stale prerequisites in docs, UI logic | 6 | contracts inventory, project-rules 4, failure-paths 1 |
@@ -83,7 +83,7 @@ or failure-handling mistake found by `sibling-parity`. The groups say which obli
 | Group | n | Covered by |
 |---|---:|---|
 | Boundaries, decision points and unexpected input (substring matches, shard counts, validation that a shadowed rule still passes, type surprises) | 25 | failure-paths 1 |
-| A failing item picked again on every retry, or one recurring item taking every retry slot | 2 | **Gap.** failure-paths 7 bounded repetition, not starvation or re-selection. Sharpened. |
+| A failing item picked again on every retry, or one recurring item taking every retry slot | 2 | failure-paths 7, concurrency 5 (everything makes progress) |
 | Path edge cases | 8 | **Gap**, see contracts 2 |
 | Work lost within an operation (an aborted step dropping earlier cleanup, a later write overwriting an earlier one) | 4 | failure-paths 2 |
 | A rewrite that drops a normalisation | 1 | failure-paths 3 |
@@ -100,7 +100,7 @@ or failure-handling mistake found by `sibling-parity`. The groups say which obli
 | The same operation run on another path (boot, rollback, retry, recovery, a draining slot, a synced secondary, one clear action out of several) without the check or handling the main path has | 18 | **Gap.** The family list named providers, modes and endpoints, not the paths that run one operation. Sharpened. |
 | A fix to failure handling given to one service and not its siblings | 22 | architecture 4; failure-paths 4 |
 | Stored references and path edge cases | 6 | contracts inventory and 2 (sharpened) |
-| Stale or incomplete docs | 6 | project-rules 4 (sharpened) |
+| Stale or incomplete docs | 6 | project-rules 4, claims-vs-code 2 and 5 |
 | Ordinary logic or protocol defects | 19 | failure-paths 1, contracts 2 |
 | Other weak tests | 7 | test lenses |
 
@@ -110,13 +110,13 @@ or failure-handling mistake found by `sibling-parity`. The groups say which obli
 
 | Group | ≈n | Covered by |
 |---|---:|---|
-| A failed read, query, stat or lookup taken as empty, absent, default, matching or allowed (a failed version query read as an older version, a failed label read selecting another catalogue) | 45 | failure-paths 4 in spirit, but the old text named only "absent and malformed data is failure", the reverse direction. **Sharpened.** |
+| A failed read, query, stat or lookup taken as empty, absent, matching or allowed (a failed version query read as an older version, a failed label read selecting another catalogue) | 45 | failure-paths 4 in spirit, but the old text named only "absent and malformed data is failure", the reverse direction. **Sharpened** (found already, so a recall aid, not a gap). |
 | Success reported without the effect, or failure after it | 45 | failure-paths 6 |
 | Unbounded retries, restarts or log output | 35 | failure-paths 7 |
-| A failed cleanup, log, progress, audit or status write replacing the real outcome | 35 | failure-paths 9 named failures inside cleanup but not that they must not displace the outcome. **Sharpened.** |
+| A failed cleanup, log, progress, audit or status write replacing the real outcome | 35 | failure-paths 9 named failures inside cleanup but not that they must not displace the outcome. **Sharpened** (recall aid, not a gap). |
 | Malformed input accepted as data | 35 | failure-paths 4 (moved there from 9) |
 | A transient failure handled as permanent (a watcher that ends for good, a pending item dropped) | 6 | **Gap.** Added to failure-paths 4. |
-| The only good copy removed before its replacement was checked | 8 | failure-paths 5 implied it. **Sharpened.** |
+| The only good copy removed before its replacement was checked | 8 | failure-paths 5; state-consistency 3 (old state given up before the new one is secured) |
 | Rollback, migration ordering and recorded state | the rest | failure-paths 5, 8, state-consistency |
 
 ### architecture (72)
@@ -141,19 +141,20 @@ Too few to group; each falls under failure-paths 6, contracts 5, or the test len
 
 | Prompt | Change | Closes |
 |---|---|---|
-| `contracts` inventory | Consumers include stored data, saved settings, backups and links that name the altered thing, and an old version still running mid-upgrade. | Stored-consumer gap (~11 findings across four lenses) |
-| `contracts` 2 | The input-space edges to check for paths: links, other mounts, pattern characters, entries that change while read. | Path edge gap (~29 findings across five lenses) |
-| `contracts` 5 | Adds downgrade or rollback, and restoring an older backup, to install, first run and upgrade. | Upgrade and rollback gap (~14 findings) |
-| `architecture` intro | The family list includes the paths that carry out one operation: interactive, scheduled, at boot, on retry, rollback or recovery. | Parallel-path parity gap (~18 findings) |
-| `failure-paths` 4 | A failed read, query or check never stands for empty, absent, default or allowed; absent or malformed data is failure (moved from 9); transient is not permanent, nor the reverse. | Failure-as-absence and transient gaps (~50 findings) |
-| `failure-paths` 5 | The last good copy outlives the check of its replacement. | Destroy-before-verify (~8) |
-| `failure-paths` 7 | No failing item picked on every attempt or starving the work behind it. | Re-selection and starvation (~3) |
-| `failure-paths` 9 | A failed cleanup, log or status write never replaces the outcome of the work it follows. | Displaced outcome (~35) |
-| `project-rules` 4 | Text about what the change alters describes its new behaviour, every added case included. | Incomplete docs gap (~8) |
+| `contracts` inventory | Consumers include stored data, saved settings, backups and links that name the altered thing. | Stored-consumer gap (~11 findings across four lenses) |
+| `contracts` 2 | The input-space edges to check for paths: links, other mounts, pattern characters. | Path edge gap (~29 findings across five lenses) |
+| `contracts` 5 | Adds old and new versions running side by side, downgrade or rollback, and restoring an older backup, to install, first run and upgrade. | Upgrade and rollback gap (~14 findings) |
+| `architecture` intro and inventory | The family list includes the paths that carry out one operation (interactive, scheduled, at boot, on retry, rollback or recovery), and the inventory enumerates them. | Parallel-path parity gap (~18 findings) |
+| `failure-paths` 4 | A failed read, query or check never passes for an empty, absent, matching or permitting result; absent or malformed data is failure (moved from 9); transient is not permanent, nor the reverse. | Failure-as-absence and transient groups (~50 findings) |
+| `failure-paths` 9 | A failed cleanup, log or status write is reported beside the outcome of the work it follows, never in its place. | Displaced outcome (~35) |
 
-Prompt sizes: `architecture` 3031 to 3140 bytes, `contracts` 3158 to 3415, `failure-paths` 2242 to 2608,
-`project-rules` 2987 to 3042. `failure-paths` grew the most: it now owns the largest share of findings, and its
-obligation 9 lost the sentence that moved to 4.
+Considered and left out: a project-rules clause asking text about the change to cover every case it adds. Its
+evidence is four findings, `claims-vs-code` covers the text inside the change, and project-rules reports
+obligations 3 to 5 as what to remove, which does not fit a missing sentence. Clauses for the last good copy and for
+retry starvation were also dropped: `state-consistency` 3 and `concurrency` 5 already name them.
+
+Prompt sizes: `architecture` 3031 to 3238 bytes, `contracts` 3158 to 3413, `failure-paths` 2242 to 2516,
+`project-rules` unchanged at 2987.
 
 ## Limits
 

@@ -21,7 +21,8 @@ independent evidence shows it was accepted and applies. Record a conflict you ca
   scope); and a verdict: `conforming`, `divergence`, `unresolved design conflict`, `no applicable decision` (name
   the sources checked), or `unexamined`.
 - Every family the change touches, with all members, untouched ones included: every place that enumerates it
-  (registrations, switches, tables, schemas, interfaces, documentation, test lists), and a grid of members against
+  (registrations, switches, tables, schemas, interfaces, documentation, test lists; for an operation, every entry
+  point, timer, boot step, retry and recovery handler that runs it), and a grid of members against
   jobs (input validation, each kind of failure, limits, cleanup, reporting, logging, documentation, tests), each
   cell filled by reading the member, not assumed from its neighbour.
 
