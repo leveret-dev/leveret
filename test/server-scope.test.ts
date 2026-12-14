@@ -29,7 +29,8 @@ vi.mock("node:http", async (original) => ({
   ...await original<typeof import("node:http")>(),
   createServer: (handle: RequestListener) => ({ listen: () => ready.resolve(handle) }),
 }));
-vi.mock("../src/app/instance-api.js", () => ({
+vi.mock("../src/app/instance-api.js", async (original) => ({
+  ...await original<typeof import("../src/app/instance-api.js")>(),
   listenForInstance: async (_dir: string, _port: number, served: ReviewActivity) => { activity.resolve(served); return "socket"; },
 }));
 // the audit trace is where the scope shows; recording it ends the review there

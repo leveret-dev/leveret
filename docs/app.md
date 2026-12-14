@@ -236,8 +236,43 @@ not only what changed since then. Leveret still reads its earlier review threads
 it judges its earlier findings again and does not post them twice. The summary says
 `full re-review, as requested`.
 
+`@<app> resume` is the same command as `@<app> review`, named for lifting a pause (below).
+
 `review.enabled: false` always wins: Leveret neither reviews nor posts anything, not
 even for the command.
+
+#### One review of a pull request at a time
+
+Leveret never runs two reviews of the same pull request, on one instance or across a
+blue/green pair. A review counts as running from the moment it has waited out its quiet
+period (below) until it has published; requests that are still waiting are merged by the
+quiet period as before. Each instance keeps its running reviews in memory and asks its peer,
+through the peer's instance socket (`$LEVERET_DATA/instances/<port>.sock`), whether it reviews
+the pull request; a peer that does not answer counts as reviewing it. On the first deploy of
+this version, the old instance does not ask the new one, so a request still in its quiet period
+there can start beside a review on the new one. A request that arrives, or finishes waiting,
+while a review of its pull request runs does not start:
+
+- **An automatic one** (a push, a reopened or ready-for-review pull request) means the pull
+  request is in active development. Leveret pauses its follow-up reviews and posts one
+  comment saying so, which names `@<app> resume` and `@<app> review`. While paused, automatic
+  requests are skipped without a comment; the dashboard lists each as skipped, with the
+  reason. The running review still finishes and publishes. A redelivery of the head under
+  review does not pause.
+- **A manual one** (`@<app> review`, `@<app> full review`, `@<app> resume`, or a dashboard
+  retry) waits, without a quiet period, and the pull request gets one comment: "A review is already underway. A
+  new review is queued and will be picked up when the current one finishes, if any changes
+  are detected." Requests made while one waits join it, a `full review` among them
+  winning; the dashboard lists them as skipped. When the running review ends, the waiting
+  one reads the pull request again and reviews its newest head, incrementally from that
+  review: a head it left unchanged gets the usual "nothing new" comment, not a second
+  review. A `full review` stays full unless the review it waited for succeeded on that same
+  head. The waiting request stays in the journal, so a restart runs it again; a relayed one
+  waits on the token its delivery brought, so after that token's hour it ends as skipped.
+
+Any manual review lifts the pause when it starts. The pause is a file,
+`$LEVERET_DATA/paused/<sha256 of the repository>-<number>`, so a restart or a handover keeps
+it. Closing or merging the pull request removes it.
 
 The command needs the `issue_comment` webhook event, which GitHub only offers to an
 App with the **Issues** permission; the 👀 reaction needs it at **Read & write**. An
@@ -458,7 +493,8 @@ The pieces, top to bottom:
   newest 100 of each kind are read (in a thread, its newest 100 replies), and up to 64 KiB kept: this pull request takes at most half
   when others have text, and issues come last. The read ends after 60 seconds. The input says
   what was left out or could not be read, and a failed lookup does not fail the review.
-- **Waiting for a quiet pull request.** A review starts only once its pull request has
+- **Waiting for a quiet pull request.** A review starts only once no other review of
+  its pull request runs (see "One review of a pull request at a time") and its pull request has
   had no push, review request or reply on a finding for `review.settle` (2 minutes by
   default). A `@leveret-ai review` comment gets its 👀 reaction at once; the review
   then waits like any other. Of the requests that waited together, only the newest runs,
@@ -684,7 +720,8 @@ Each App server serves its reviews on a unix socket, `$LEVERET_DATA/instances/<p
 (mode 0600; access to the file is the credential). The dashboard reads every socket there, so
 it shows the reviews of all instances, and sends cancel and retry to the instance that runs the
 review. A socket whose server is gone is skipped. The socket path must stay under 108 bytes;
-with a longer `$LEVERET_DATA`, the server logs an error and runs reviews without the dashboard.
+with a longer `$LEVERET_DATA`, the server logs an error and does not start, since a blue/green
+peer sees its running reviews only through that socket.
 The dashboard must run as the user that owns `$LEVERET_DATA`.
 
 ```ini
@@ -716,7 +753,8 @@ The dashboard lists active reviews and each instance's completed reviews: those 
 in its review history (30 days by default), or without a history the last 100 since
 that instance started. It shows the repository, PR, trigger, elapsed time, and active phases
 and containers. Cancel interrupts running commands and waits for their cleanup.
-Once publication starts, cancel is unavailable. Retry fetches the PR's current
+Once publication starts, cancel is unavailable. A retry of a PR under review, on any
+instance, is queued behind that review like `@<app> review`. Retry fetches the PR's current
 head and reviews it like `@<app> review`: incrementally, when an earlier completed review is on record
 (a retried `full review` stays a full one).
 A relayed review's retry runs on the installation token its delivery brought, even on a server that also
@@ -1200,6 +1238,7 @@ code under a running review. Both share `$LEVERET_DATA`:
   server already runs.
 - Each audit run has a directory of its own, named by its run id.
 - `learn-feed.jsonl` takes one appended line per write.
+- `paused/` holds one empty file per paused pull request, created exclusively.
 - `pool-state.json` is already shared by every runner process, under a lock file.
 - Each instance keeps its own journal, `jobs/<port>/`, so neither reads or deletes the other's
   entries. `scripts/handover-journal.sh` moves unfinished jobs from a stopped instance to the

@@ -53,10 +53,8 @@ export function mergeMetrics(replies: Reply[]): string {
   return [...families.values()].flat().join("\n") + "\n";
 }
 
-interface Review { id: string; repo: string; pr: number; status: string; startedAt: string; canRetry: boolean; instance: string; restored?: boolean }
-
-const runningElsewhere = (reviews: Review[], { id, repo, pr }: Review): boolean => reviews.some((other) => other.id !== id &&
-  other.repo.toLowerCase() === repo.toLowerCase() && other.pr === pr && (other.status === "running" || other.status === "cancelling"));
+/** `reviewing`: the head a review that holds its pull request's turn reviews; absent from a server older than that. */
+export interface Review { id: string; repo: string; pr: number; headSha: string; reviewing?: string | null; status: string; startedAt: string; canRetry: boolean; instance: string; restored?: boolean }
 
 /** The App server instances that serve an instance API in `dir` (src/app/instance-api.ts), seen as one. */
 export class Instances implements Activity {
@@ -74,25 +72,28 @@ export class Instances implements Activity {
     }
   }
 
-  /** Each reachable instance's answer; a stale socket or a stopped instance is skipped. */
-  private async each(method: string, path: string): Promise<Reply[]> {
+  /** Each reachable instance's answer; a stale socket or a stopped instance is skipped, and with `strict` any other
+   * failure throws. */
+  private async each(method: string, path: string, strict = false): Promise<Reply[]> {
     const replies = await Promise.all((await this.sockets()).map((name) =>
-      call(join(this.dir, name), method, path).then((body) => ({ instance: name.slice(0, -".sock".length), body }), () => undefined)));
+      call(join(this.dir, name), method, path).then((body) => ({ instance: name.slice(0, -".sock".length), body }), (error: unknown) => {
+        if (strict && !gone(error)) throw error;
+        return undefined;
+      })));
     return replies.filter((reply) => reply !== undefined);
   }
 
-  async list(): Promise<Review[]> {
+  /** Every instance's reviews; `strict` throws when a live instance does not answer, instead of leaving it out. */
+  async list(strict = false): Promise<Review[]> {
     const byId = new Map<string, Review>();
     // every instance reads the others' history: a review shows once, from the instance that still holds it live
-    for (const { instance, body } of await this.each("GET", "/api/activity")) {
+    for (const { instance, body } of await this.each("GET", "/api/activity", strict)) {
       for (const review of JSON.parse(body) as Review[]) {
         const known = byId.get(review.id);
         if (!known || (known.restored && !review.restored)) byId.set(review.id, { ...review, instance: review.instance ?? instance });
       }
     }
     const reviews = [...byId.values()];
-    // each instance knows only its own reviews: a pull request under review on another one is not retried
-    for (const review of reviews) if (review.canRetry && runningElsewhere(reviews, review)) review.canRetry = false;
     return reviews.sort((a, b) => b.startedAt.localeCompare(a.startedAt));
   }
 
@@ -151,12 +152,12 @@ export class Instances implements Activity {
 
   cancel(id: string): Promise<ControlResult> { return this.control(id, "cancel"); }
   async retry(id: string): Promise<ControlResult> {
-    const reviews = await this.list();
-    const review = reviews.find((item) => item.id === id);
+    const review = (await this.list()).find((item) => item.id === id);
     if (!review) return this.control(id, "retry");
     const key = `${review.repo.toLowerCase()}#${review.pr}`;
-    if (this.retrying.has(key) || runningElsewhere(reviews, review)) return "conflict";
-    // held until the owner answers: by then the retried review runs, so a later listing sees it
+    // a retry of a pull request under review, on any instance, waits for it (docs/app.md)
+    if (this.retrying.has(key)) return "conflict";
+    // held until the owner answers: by then it lists the retried request, running or waiting for its turn
     this.retrying.add(key);
     try {
       return await this.control(id, "retry");
