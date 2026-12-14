@@ -17,7 +17,7 @@ import {
   onePool,
   poolSchema,
   ROUTED_PHASES,
-  renamed,
+  unknownAgent,
   stepDefault,
   type Account,
   type ModelRoute,
@@ -45,8 +45,7 @@ const duration = z.string().refine((value) => (parseDuration(value) ?? 0) > 0, "
 const effort = z.enum(EFFORT_LEVELS);
 const agent = z.enum(ROUTED_PHASES as [string, ...string[]]);
 /** A key that is no agent fails with its name, and a removed lens with the lens that took over its job. */
-const unknownAgent = { error: (issue: { code?: string; input?: unknown }) =>
-  issue.code === "invalid_key" ? `unknown agent ${String(issue.input)}${renamed(String(issue.input)) ? ` (${renamed(String(issue.input))})` : ""}` : undefined };
+const agentKey = { error: (issue: { code?: string; input?: unknown }) => (issue.code === "invalid_key" ? unknownAgent(String(issue.input)) : undefined) };
 const name = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]*$/, "letters, digits, '.', '_' and '-'");
 const usd = z.number().min(0).max(1e4);
 const prices = { input: usd, cacheRead: usd, cacheWrite: usd, output: usd };
@@ -87,12 +86,12 @@ const configSchema = z.object({
     /** The most model sessions in flight on one account, across every review on the host. */
     accountConcurrency: z.number().int().positive().optional(),
     web: onOff.optional(),
-    webAgents: z.partialRecord(agent, onOff, unknownAgent).optional(),
+    webAgents: z.partialRecord(agent, onOff, agentKey).optional(),
     /**
      * Per-phase (and per-lens) routes, each a pool: `{ strategy, routes: [members] }`. A phase without one runs on
      * the default harness, model and effort, as a one-member pool.
      */
-    routes: z.partialRecord(agent, poolSchema, unknownAgent).optional(),
+    routes: z.partialRecord(agent, poolSchema, agentKey).optional(),
     cache: z.boolean().optional(),
   }).strict().optional(),
   dashboard: z.object({
