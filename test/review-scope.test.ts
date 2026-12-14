@@ -3,7 +3,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { majorChangeScope, prChange, reviewScope, scopeLifecycle, unchangedSinceReview } from "../src/review-scope.js";
+import { changeFromDiff, lastReview, majorChangeScope, prChange, reviewScope, scopeLifecycle, unchangedSinceReview } from "../src/review-scope.js";
 import { findingSnapshot } from "../src/review-cache.js";
 
 // #135: a reviewed pull request is re-reviewed only on what its own change gained since the last reviewed head.
@@ -314,5 +314,80 @@ describe("scopeLifecycle", () => {
     }
     // a thread opened elsewhere that has moved onto the finding's old line is another finding's thread
     expect(scopeLifecycle(scope, [], [outside, inside], [{ path: "b.ts", line: 7, originalLine: 5 }]).carried).toEqual([outside, inside]);
+  });
+});
+
+describe("lastReview: which earlier review narrows this one", () => {
+  const onPr = (head: string) => async () => ({ head, review_id: 9, source: "marker" as const });
+
+  it("a cache miss falls back to the bot's last review on the pull request, which scopes incrementally", async () => {
+    const base = git("rev-parse", "HEAD");
+    git("switch", "-q", "-c", "pr");
+    const old = await commit({ "a.ts": lines(40, { 3: "changed" }) }, "pr");
+    const head = await commit({ "b.ts": lines(40, { 5: "changed" }) }, "push");
+    const basis = await lastReview({ full: false, cached: null, fromPullRequest: onPr(old) });
+    expect(basis).toMatchObject({ last: { head: old }, source: "pull-request", review_id: 9 });
+    const scope = await reviewScope(repo, base, head, await prChange(repo, base, head), basis.last, noFetch);
+    expect(scope).toMatchObject({ mode: "incremental", from: old, files: ["b.ts"] });
+  });
+
+  it("a rebase onto a new base narrows to the PR's own change: nothing, or only the file it edited", async () => {
+    git("switch", "-q", "-c", "pr");
+    const old = await commit({ "a.ts": lines(40, { 3: "changed" }) }, "pr");
+    git("switch", "-q", "main");
+    const base = await commit({ "c.ts": lines(40, { 30: "upstream" }) }, "upstream");
+    git("switch", "-q", "pr");
+    git("rebase", "-q", "main");
+    const rebased = git("rev-parse", "HEAD");
+    expect(() => git("merge-base", "--is-ancestor", old, rebased)).toThrow();
+    const { last } = await lastReview({ full: false, cached: null, fromPullRequest: onPr(old) });
+    const same = await reviewScope(repo, base, rebased, await prChange(repo, base, rebased), last, noFetch);
+    expect(same).toMatchObject({ mode: "incremental", from: old, files: [] });
+    expect(unchangedSinceReview(same)).toBe(true);
+    const edited = await commit({ "b.ts": lines(40, { 9: "edited" }) }, "edit");
+    expect(await reviewScope(repo, base, edited, await prChange(repo, base, edited), last, noFetch)).toMatchObject({ mode: "incremental", files: ["b.ts"] });
+  });
+
+  it("a cache hit wins, a full review asks for none, and nothing on record is none", async () => {
+    const cached = { head: "c".repeat(40), findings: [] };
+    let asked = 0;
+    const counted = async () => { asked++; return null; };
+    expect(await lastReview({ full: false, cached, fromPullRequest: counted })).toMatchObject({ last: cached, source: "cache" });
+    expect(await lastReview({ full: true, cached, fromPullRequest: counted })).toMatchObject({ last: null, source: "full-review-requested" });
+    expect(asked).toBe(0);
+    expect(await lastReview({ full: false, cached: null, fromPullRequest: counted })).toMatchObject({ last: null, source: "none" });
+    const failed = await lastReview({ full: false, cached: null, fromPullRequest: async () => { throw new Error("Bad Gateway"); } });
+    expect(failed).toMatchObject({ last: null, source: "none" });
+    expect(failed.reason).toContain("Bad Gateway");
+  });
+
+  it("an old head git cannot fetch (force-pushed away) is read from the hosting's diff, else the review is full", async () => {
+    const base = git("rev-parse", "HEAD");
+    git("switch", "-q", "-c", "pr");
+    const old = await commit({ "a.ts": lines(40, { 3: "changed" }), "b.ts": lines(40, { 5: "changed" }) }, "pr");
+    // GitHub's compare diff: plain `git diff`, short blob ids and hunk line numbers that prChange drops
+    const hosted = `${git("diff", `${base}...${old}`)}\n`;
+    const expected = await prChange(repo, base, old);
+    expect(changeFromDiff(hosted)).toEqual(expected);
+    git("reset", "-q", "--hard", base);
+    const head = await commit({ "a.ts": lines(40, { 3: "changed" }), "b.ts": lines(40, { 5: "changed again" }) }, "force-pushed");
+    git("reflog", "expire", "--expire=now", "--all");
+    git("gc", "-q", "--prune=now");
+    const change = await prChange(repo, base, head);
+    const recovered = await reviewScope(repo, base, head, change, { head: old }, noFetch, async (sha) => sha === old ? changeFromDiff(hosted) : null);
+    expect(recovered).toMatchObject({ mode: "incremental", from: old, files: ["b.ts"] });
+    expect(await reviewScope(repo, base, head, change, { head: old }, noFetch, async () => null)).toMatchObject({ mode: "full" });
+    expect(await reviewScope(repo, base, head, change, { head: old }, noFetch, async () => { throw new Error("406"); })).toMatchObject({ mode: "full" });
+  });
+});
+
+describe("changeFromDiff", () => {
+  it("names a renamed file by its new path, and gives up on a quoted one", async () => {
+    const base = git("rev-parse", "HEAD");
+    git("mv", "a.ts", "renamed.ts");
+    const head = await commit({ "renamed.ts": lines(40, { 2: "edited" }) }, "rename");
+    const hosted = `${git("diff", "-M", `${base}...${head}`)}\n`;
+    expect(changeFromDiff(hosted)).toEqual(await prChange(repo, base, head));
+    expect(changeFromDiff('diff --git "a/sp ace\\t.ts" "b/sp ace\\t.ts"\n--- x\n')).toBeNull();
   });
 });

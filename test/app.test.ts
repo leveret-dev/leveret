@@ -305,9 +305,18 @@ describe("rendering", () => {
       "- **Lenses:** `correctness-hostile-inputs` (2 concerns), `test-honesty` (clean)",
       "",
       "</details>",
+      "",
+      `<!-- leveret:reviewed-head=${"2".repeat(40)} -->`,
     ].join("\n"));
     // internal telemetry stays in the private artifact
     expect(md).not.toContain("Discovery");
+  });
+
+  it("says a requested full re-review is one, and marks a partial review as no head to narrow to", () => {
+    const md = renderWalkthrough({ ...layoutOutput, not_checked: { lenses: ["test-honesty"], findings: 0, leads: 0, threads: 0, by: "a provider limit" } }, { ...scope, requested: true });
+    expect(md).toContain("Reviewed `1111111..2222222` (full re-review, as requested · 2 files).");
+    expect(md.endsWith("<!-- leveret:partial-review -->")).toBe(true);
+    expect(md).not.toContain("leveret:reviewed-head");
   });
 
   it("says so when nothing is actionable, and keeps the other blocks", () => {
@@ -598,6 +607,21 @@ describe("manual review command (#171)", () => {
       expect(route(comment(body))).toBeNull();
     }
     expect(route({ ...comment("@leveret-ai review"), action: "edited" })).toBeNull();
+  });
+
+  it("routes `@<app> full review` as a full review command, from the same writers", async () => {
+    const { reviewForCommand } = await import("../src/app/github.js");
+    const { isManualReview, reviewSkip } = await import("../src/app/webhook.js");
+    expect(route(comment("@leveret-ai review"))).not.toHaveProperty("full");
+    expect(route(comment(" @Leveret-AI  Full   review "))).toMatchObject({ kind: "review-command", mention: "Leveret-AI", full: true });
+    for (const body of ["@leveret-ai fullreview", "@leveret-ai full", "@leveret-ai full review now", "full review", "@leveret-ai review full"]) {
+      expect(route(comment(body))).toBeNull();
+    }
+    const job = await reviewForCommand(route(comment("@leveret-ai full review")) as never, fakeAccess("write").access);
+    expect(job).toMatchObject({ kind: "review", action: "full-review-command", event: "issue_comment", commentId: 55, requestedBy: "maintainer", installationId: 42 });
+    expect(isManualReview(job!.action)).toBe(true);
+    expect(reviewSkip({ enabled: true, auto: false }, job!.action, "t")).toBeNull();
+    expect(await reviewForCommand(route(comment("@leveret-ai full review")) as never, fakeAccess("read").access)).toBeNull();
   });
 
   it("a write-access mention of this App reviews the current head of an open or merged pull request", async () => {

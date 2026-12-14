@@ -226,6 +226,13 @@ head as a normal review job, with the usual incremental rules. A merged pull req
 can be reviewed this way too; one closed without merging cannot. The command works
 whether `auto` is on or off, and it overrides `review.skipTitle`.
 
+To review the whole pull request again, comment exactly `@<app> full review` instead.
+The same people may ask, it waits for the same quiet period and gets the same 👀
+reaction, but it ignores the last completed review: the agents get the whole change,
+not only what changed since then. Leveret still reads its earlier review threads, so
+it judges its earlier findings again and does not post them twice. The summary says
+`full re-review, as requested`.
+
 `review.enabled: false` always wins: Leveret neither reviews nor posts anything, not
 even for the command.
 
@@ -407,8 +414,15 @@ The pieces, top to bottom:
   the change alone is not a change; the agents get those files and the interdiff, and
   read the rest of the pull request as context. A push that changes nothing (a clean
   rebase, an empty commit) gets a short comment instead of a review. When the cache has
-  no copy and GitHub no longer serves the last reviewed head (a force-push), the review
-  covers the whole change and the walkthrough says so; it always states the range it
+  no record of the last review (a miss, a rejected record, or `LEVERET_CACHE=0`), the
+  last reviewed head comes from the App's own newest completed review on the pull
+  request: the `<!-- leveret:reviewed-head=<sha> -->` marker at the end of its summary,
+  or, for a review posted before the marker existed, the commit it was posted on. Only
+  reviews posted as the App's bot login count, and a partial review is skipped; the
+  audit trace's `cache_metadata` and `incremental_range` events record where the head
+  came from. When `git fetch` cannot read the last reviewed head (a force-push), its
+  change is read from GitHub's compare diff instead; only when neither works does the
+  review cover the whole change, and the walkthrough says so; it always states the range it
   reviewed. A push whose changed lines since the last review are more than half of the
   reviewed change's is reviewed in full again; the scope in the audit trace records both
   counts. Under `lenses/v1`, selection then reads only the files the push changed, every
@@ -695,7 +709,9 @@ The dashboard lists active reviews and the last 100 completed reviews of each
 instance since that instance started. It shows the repository, PR, trigger, elapsed time, and active phases
 and containers. Cancel interrupts running commands and waits for their cleanup.
 Once publication starts, cancel is unavailable. Retry fetches the PR's current
-head and runs a full review. It requires
+head and reviews it like `@<app> review`: incrementally, when an earlier completed review is on record.
+A relayed review's retry runs on the installation token its delivery brought, even on a server that also
+holds App credentials of its own. It requires
 working GitHub access for that PR. A PR closed without merging or an expired relay credential makes
 retry unavailable.
 

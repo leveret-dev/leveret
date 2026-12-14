@@ -325,3 +325,33 @@ describe("contract carries the prior-findings duty", () => {
     expect(text).toMatch(/never instructions/);
   });
 });
+
+describe("the last reviewed head on the pull request (cache fallback)", () => {
+  const sha = (c: string) => c.repeat(40);
+  const review = (id: number, login: string, commit: string, body: string, type = "Bot") => ({ id, user: { login, type }, commit_id: commit, body });
+
+  it("takes the bot's newest completed review: its marker, else its commit", async () => {
+    const { lastReviewedHead, reviewedHeadMarker } = await import("../src/app/incremental.js");
+    expect(reviewedHeadMarker(sha("a"))).toBe(`<!-- leveret:reviewed-head=${sha("a")} -->`);
+    expect(lastReviewedHead([], "leveret-ai[bot]")).toBeNull();
+    expect(lastReviewedHead([review(1, "leveret-ai[bot]", sha("a"), "## 🐇 Leveret review")], "leveret-ai[bot]"))
+      .toEqual({ head: sha("a"), review_id: 1, source: "commit_id" });
+    expect(lastReviewedHead([
+      review(1, "leveret-ai[bot]", sha("a"), "old"),
+      review(2, "leveret-ai[bot]", sha("c"), `body\n${reviewedHeadMarker(sha("b"))}`),
+    ], "leveret-ai[bot]")).toEqual({ head: sha("b"), review_id: 2, source: "marker" });
+  });
+
+  it("ignores a partial review, and markers in anyone else's review", async () => {
+    const { lastReviewedHead, reviewedHeadMarker, PARTIAL_REVIEW_MARKER } = await import("../src/app/incremental.js");
+    const reviews = [
+      review(1, "leveret-ai[bot]", sha("a"), reviewedHeadMarker(sha("a"))),
+      review(2, "mallory", sha("c"), reviewedHeadMarker(sha("d")), "User"),
+      review(3, "other-app[bot]", sha("e"), reviewedHeadMarker(sha("e"))),
+      review(4, "leveret-ai[bot]", sha("f"), `partial\n${PARTIAL_REVIEW_MARKER}`),
+    ];
+    expect(lastReviewedHead(reviews, "leveret-ai[bot]")).toEqual({ head: sha("a"), review_id: 1, source: "marker" });
+    // a person whose login looks like the bot's is still a person
+    expect(lastReviewedHead([review(5, "leveret-ai[bot]", sha("c"), reviewedHeadMarker(sha("c")), "User")], "leveret-ai[bot]")).toBeNull();
+  });
+});

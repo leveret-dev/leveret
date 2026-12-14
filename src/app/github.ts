@@ -1,7 +1,7 @@
 import { App, Octokit } from "octokit";
 import type { InlineComment } from "./render.js";
-import { bare } from "./incremental.js";
-import { isManualReview, REVIEW_COMMAND_ACTION, REVIEW_RETRY_ACTION, reviewJobFor, type Job } from "./webhook.js";
+import { bare, type PullReview } from "./incremental.js";
+import { FULL_REVIEW_ACTION, isManualReview, REVIEW_COMMAND_ACTION, REVIEW_RETRY_ACTION, reviewJobFor, type Job } from "./webhook.js";
 
 // Thin GitHub App client: everything interesting happens in render/webhook/runner;
 // this file only moves bytes to the API.
@@ -154,6 +154,21 @@ interface ThreadNodes {
   }[] } } } };
 }
 
+/** GitHub's diff of `base...head`: it still serves a head a force-push left unreachable, which `git fetch` refuses. */
+export async function compareDiff(access: GitHubAccess, repo: string, base: string, head: string): Promise<string> {
+  const octokit = await access.octokit();
+  const [owner, name] = repo.split("/") as [string, string];
+  const { data } = await octokit.rest.repos.compareCommitsWithBasehead({ owner, repo: name, basehead: `${base}...${head}`, mediaType: { format: "diff" } });
+  return data as unknown as string;
+}
+
+/** Every review on the pull request, oldest first. */
+export async function fetchReviews(access: GitHubAccess, repo: string, pr: number): Promise<PullReview[]> {
+  const octokit = await access.octokit();
+  const [owner, name] = repo.split("/") as [string, string];
+  return octokit.paginate(octokit.rest.pulls.listReviews, { owner, repo: name, pull_number: pr, per_page: 100 });
+}
+
 /** The bot's review threads on a PR, for incremental re-review, holding only the comments of bots and of people with
  * write access: anyone else's reply never reaches a prompt or decides a thread's state. */
 export async function fetchReviewThreads(
@@ -242,7 +257,7 @@ export async function fileAtCommit(access: GitHubAccess, repo: string, ref: stri
 /** An open PR is reviewed, and a merged one only when a person asks; one closed unmerged never is. */
 const reviewable = (pr: { state: string; merged: boolean }, asked: boolean): boolean => pr.state === "open" || (asked && pr.merged);
 
-/** Turn a `@<app> review` comment into a review of the PR's current head, or null.
+/** Turn a `@<app> review` or `@<app> full review` comment into a review of the PR's current head, or null.
  * It must mention this App, and its author must hold write, maintain or admin on
  * the repository (GitHub reports maintain as `write`). The review job reacts to
  * the comment once the repository's settings let it run. */
@@ -256,7 +271,7 @@ export async function reviewForCommand(
   const [owner, name] = job.repo.split("/") as [string, string];
   const { data: pr } = await octokit.rest.pulls.get({ owner, repo: name, pull_number: job.pr });
   if (!reviewable(pr, true)) return null;
-  return { ...reviewJobFor(pr, REVIEW_COMMAND_ACTION, "issue_comment", job.deliveryId, job.installationId), commentId: job.commentId, requestedBy: job.author };
+  return { ...reviewJobFor(pr, job.full ? FULL_REVIEW_ACTION : REVIEW_COMMAND_ACTION, "issue_comment", job.deliveryId, job.installationId), commentId: job.commentId, requestedBy: job.author };
 }
 
 /** An authenticated instance operator retries the current head of the same PR; with `as`, the same request moves

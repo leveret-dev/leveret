@@ -1,4 +1,4 @@
-import { LENSES_SENTENCE, lensMarker, renderResolutions } from "./incremental.js";
+import { LENSES_SENTENCE, lensMarker, PARTIAL_REVIEW_MARKER, renderResolutions, reviewedHeadMarker } from "./incremental.js";
 import type { PostWalkLeadAccounting } from "../runner/post-walk-leads.js";
 import type { GateRow } from "../runner/lenses.js";
 import { suggestionBlock, type Suggestion } from "../runner/suggest.js";
@@ -131,6 +131,7 @@ const details = (summary: string, body: string[]) => ["<details>", `<summary>${s
 function scopeLine(scope: ReviewScope): string {
   const range = `\`${scope.from.slice(0, 7)}..${scope.head.slice(0, 7)}\``;
   if (scope.mode === "incremental") return `Reviewed ${range} (incremental · ${plural(scope.files.length, "file")} changed since last review).`;
+  if (scope.requested) return `Reviewed ${range} (full re-review, as requested · ${plural(scope.files.length, "file")}).`;
   if (majorChange(scope.lines)) {
     return `Reviewed ${range} (full re-review — over half of the PR changed since the last review).`;
   }
@@ -231,6 +232,8 @@ export function renderWalkthrough(
     `Review details — ${checked > 0 ? `${plural(checked, "file")} checked · ` : ""}${plural(filtered.length, "item")} filtered`,
     body,
   ));
+  // what a later review narrows to when the host's cache has no record of this one
+  if (scope) s.push(v.not_checked ? PARTIAL_REVIEW_MARKER : reviewedHeadMarker(scope.head));
   return s.join("\n").trimEnd();
 }
 

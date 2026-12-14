@@ -191,6 +191,28 @@ export function resolvedThreads(open: PriorFinding[], resolvedBefore: PriorFindi
   return [...open.filter((thread) => resolvedNow.has(thread.threadId)), ...resolvedBefore].filter((thread) => !stillOpen.has(at(thread)));
 }
 
+/** The marker a completed review's summary ends with: the head it reviewed, for a later review the cache cannot narrow. */
+export const reviewedHeadMarker = (head: string): string => `<!-- leveret:reviewed-head=${head} -->`;
+/** A partial review's summary carries this instead: it is no review a later one may narrow to. */
+export const PARTIAL_REVIEW_MARKER = "<!-- leveret:partial-review -->";
+const REVIEWED_HEAD = /<!-- leveret:reviewed-head=([0-9a-f]{40}) -->/;
+
+export interface PullReview { id: number; user?: { login?: string; type?: string } | null; commit_id?: string | null; body?: string | null }
+
+/** The head this App's newest completed review on the pull request reviewed: its marker, or the commit an earlier
+ * version's review was posted on. Only the App itself posts as its bot login, so no one else's review counts. */
+export function lastReviewedHead(reviews: PullReview[], botLogin: string): { head: string; review_id: number; source: "marker" | "commit_id" } | null {
+  for (const review of [...reviews].reverse()) {
+    if (review.user?.type !== "Bot" || review.user.login !== botLogin) continue;
+    const body = review.body ?? "";
+    if (body.includes(PARTIAL_REVIEW_MARKER)) continue;
+    const marked = REVIEWED_HEAD.exec(body)?.[1];
+    if (marked) return { head: marked, review_id: review.id, source: "marker" };
+    if (review.commit_id && /^[0-9a-f]{40}$/.test(review.commit_id)) return { head: review.commit_id, review_id: review.id, source: "commit_id" };
+  }
+  return null;
+}
+
 /** The marker an inline finding ends with: the lenses that own it, out of sight. */
 export const lensMarker = (lenses: string[]): string => `<!-- leveret:lenses=${lenses.join(",")} -->`;
 
