@@ -80,15 +80,16 @@ function normalizeSection(section: string): string {
  */
 // shortcut: a quoted (escaped) path gives up the whole diff; parse git's C-quoting if such paths turn up in practice
 export function changeFromDiff(patch: string): PrChange | null {
-  const change: PrChange = {};
+  const change: [string, string][] = [];
   for (const section of diffSections(patch)) {
     const renamed = /^rename to (.+)$/m.exec(section)?.[1];
-    const header = section.slice("diff --git a/".length, section.indexOf("\n"));
-    const name = renamed ?? header.slice(0, (header.length - 3) / 2);
-    if (name.startsWith("\"") || (!renamed && header !== `${name} b/${name}`)) return null;
-    change[name] = normalizeSection(section);
+    // both sides name the same path unless renamed; a quoted path matches neither
+    const name = renamed ?? /^diff --git a\/(.+) b\/\1\n/.exec(section)?.[1];
+    if (!name || name.startsWith("\"")) return null;
+    change.push([name, normalizeSection(section)]);
   }
-  return change;
+  // as prChange builds it: an assignment would drop a file named `__proto__`
+  return Object.fromEntries(change);
 }
 
 async function commitReadable(repo: string, sha: string): Promise<boolean> {

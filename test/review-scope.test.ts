@@ -323,11 +323,13 @@ describe("lastReview: which earlier review narrows this one", () => {
   it("a cache miss falls back to the bot's last review on the pull request, which scopes incrementally", async () => {
     const base = git("rev-parse", "HEAD");
     git("switch", "-q", "-c", "pr");
-    const old = await commit({ "a.ts": lines(40, { 3: "changed" }) }, "pr");
+    const old = await commit({ "a.ts": lines(40, { 3: "changed", 10: "changed", 20: "changed", 30: "changed" }) }, "pr");
     const head = await commit({ "b.ts": lines(40, { 5: "changed" }) }, "push");
     const basis = await lastReview({ full: false, cached: null, fromPullRequest: onPr(old) });
     expect(basis).toMatchObject({ last: { head: old }, source: "pull-request", review_id: 9 });
-    const scope = await reviewScope(repo, base, head, await prChange(repo, base, head), basis.last, noFetch);
+    // as the server scopes it: a push of under half the reviewed change stays incremental
+    const change = await prChange(repo, base, head);
+    const scope = majorChangeScope(await reviewScope(repo, base, head, change, basis.last, noFetch), change, base);
     expect(scope).toMatchObject({ mode: "incremental", from: old, files: ["b.ts"] });
   });
 
@@ -389,5 +391,6 @@ describe("changeFromDiff", () => {
     const hosted = `${git("diff", "-M", `${base}...${head}`)}\n`;
     expect(changeFromDiff(hosted)).toEqual(await prChange(repo, base, head));
     expect(changeFromDiff('diff --git "a/sp ace\\t.ts" "b/sp ace\\t.ts"\n--- x\n')).toBeNull();
+    expect(Object.keys(changeFromDiff("diff --git a/__proto__ b/__proto__\nnew file mode 100644\n")!)).toEqual(["__proto__"]);
   });
 });
