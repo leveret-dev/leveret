@@ -363,6 +363,11 @@ describe("lastReview: which earlier review narrows this one", () => {
     expect(failed.reason).toContain("Bad Gateway");
   });
 
+  it("gives up a hosted diff with a binary file, whose short blob ids cannot be compared with prChange's full ones", () => {
+    const hosted = "diff --git a/assets/logo.png b/assets/logo.png\nindex 7e48a87d..dced6955 100644\nBinary files a/assets/logo.png and b/assets/logo.png differ\n";
+    expect(changeFromDiff(hosted)).toBeNull();
+  });
+
   it("an old head git cannot fetch (force-pushed away) is read from the hosting's diff, else the review is full", async () => {
     const base = git("rev-parse", "HEAD");
     git("switch", "-q", "-c", "pr");

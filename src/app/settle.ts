@@ -8,6 +8,8 @@ import { setTimeout as delay } from "node:timers/promises";
  */
 export interface SettleTicket { readonly key: string; readonly asked: boolean; readonly full: boolean; superseded: boolean }
 
+const rank = (ticket: SettleTicket): number => ticket.full ? 2 : ticket.asked ? 1 : 0;
+
 export class Settler {
   // shortcut: one small entry per pull request seen, kept until the process restarts (every deploy restarts it)
   private readonly lastEvent = new Map<string, number>();
@@ -29,7 +31,6 @@ export class Settler {
     const waiting = this.waiting.get(key) ?? new Set();
     this.waiting.set(key, waiting);
     const request = { key, asked, full, superseded: false };
-    const rank = (ticket: SettleTicket): number => ticket.full ? 2 : ticket.asked ? 1 : 0;
     for (const other of waiting) {
       if (rank(request) >= rank(other)) other.superseded = true;
       else request.superseded = true;
@@ -55,6 +56,15 @@ export class Settler {
         await this.sleep(left, signal);
       }
       return !request.superseded;
+    } catch (error) {
+      // cancelled while ahead: the newest of the best-ranked requests still waiting takes its turn
+      if (!request.superseded) {
+        const rest = [...this.waiting.get(request.key) ?? []].filter((other) => other !== request);
+        const best = Math.max(...rest.map(rank));
+        const next = rest.findLast((other) => rank(other) === best);
+        if (next) next.superseded = false;
+      }
+      throw error;
     } finally {
       this.leave(request);
     }

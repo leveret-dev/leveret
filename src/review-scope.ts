@@ -86,6 +86,8 @@ export function changeFromDiff(patch: string): PrChange | null {
     // both sides name the same path unless renamed; a quoted path matches neither
     const name = renamed ?? /^diff --git a\/(.+) b\/\1\n/.exec(section)?.[1];
     if (!name || name.startsWith("\"")) return null;
+    // the hosting abbreviates blob ids, a binary file's only sign of change, so they never match prChange's full ones
+    if (/^Binary files /m.test(section)) return null;
     change.push([name, normalizeSection(section)]);
   }
   // as prChange builds it: an assignment would drop a file named `__proto__`

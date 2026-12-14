@@ -6,7 +6,10 @@ import { reviewJobFor } from "../src/app/webhook.js";
 function clock() {
   let now = 0;
   const waiting: { until: number; resolve: () => void }[] = [];
-  const sleep = (ms: number) => new Promise<void>((resolve) => waiting.push({ until: now + ms, resolve }));
+  const sleep = (ms: number, signal?: AbortSignal) => new Promise<void>((resolve, reject) => {
+    waiting.push({ until: now + ms, resolve });
+    signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
+  });
   const advance = async (ms: number) => {
     now += ms;
     for (const entry of waiting.filter((w) => w.until <= now)) {
@@ -74,6 +77,18 @@ describe("settling before a review", () => {
     void settler.wait(older, 100).then((go) => results.push(`older:${go}`));
     await advance(100);
     expect(results.sort()).toEqual(["newer:true", "older:false"]);
+  });
+
+  it("hands the turn back to the newest waiting request when the request that superseded it is cancelled", async () => {
+    const { settler, advance } = clock();
+    const results: string[] = [];
+    const controller = new AbortController();
+    void settler.wait(settler.enter("o/r#1", true, true), 100, controller.signal).catch(() => results.push("full:cancelled"));
+    void settler.wait(settler.enter("o/r#1", false), 100).then((go) => results.push(`push:${go}`));
+    void settler.wait(settler.enter("o/r#1", true), 100).then((go) => results.push(`command:${go}`));
+    controller.abort();
+    await advance(100);
+    expect(results.sort()).toEqual(["command:true", "full:cancelled", "push:false"]);
   });
 
   it("stops waiting when the review is cancelled", async () => {
