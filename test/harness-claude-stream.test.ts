@@ -78,11 +78,16 @@ const gone = async (pid: number) => {
   return !isAlive(pid);
 };
 const limited = `turn = (text, n) => {
+  if (text.endsWith("ignoring SIGTERM")) process.on("SIGTERM", () => {});
   out({ type: "system", subtype: "init", session_id: session });
   call("m" + n, 10 * n, n);
   if (text === "limit") {
     out({ type: "rate_limit_event", rate_limit_info: { status: "rejected", rateLimitType: "five_hour" } });
     result({ subtype: "error_during_execution", is_error: true, api_error_status: 429, errors: ["rate limited"] });
+  } else if (text === "bare limit") {
+    out({ type: "result", subtype: "error_during_execution", is_error: true, api_error_status: 429, session_id: session });
+  } else if (text === "limit, ignoring SIGTERM") {
+    result({ subtype: "error_during_execution", is_error: true, api_error_status: 429 });
   } else if (text === "crash") process.exit(3);
   else result();
 };`;
@@ -128,6 +133,34 @@ describe("ClaudeStreamHarness", () => {
     expect(records[0]!.messages.map(({ message }) => message.content)).toEqual(["limit", "go on"]);
     await second.close();
     expect(await gone(pid)).toBe(true);
+  });
+
+  it("counts a turn by its calls after a result that gave no totals, never from the totals before it", async () => {
+    const fake = fakeClaude(limited);
+    const harness = new ClaudeStreamHarness(fake.command);
+    for (const [prompt, expected] of [["limit", { input: 10, output: 1 }], ["bare limit", { input: 20, output: 2 }], ["go on", { input: 30, output: 3 }]] as const) {
+      const session = await opened(harness, prompt === "limit" ? open : { ...open, resume: "s-1" });
+      expect(await terminal(session, prompt)).toMatchObject({ session: "s-1", usage: expected });
+      await session.close();
+    }
+    expect(fake.records()).toHaveLength(1);
+  });
+
+  it("does not keep the process of a rate-limited turn that was aborted", async () => {
+    const fake = fakeClaude(limited);
+    const harness = new ClaudeStreamHarness(fake.command);
+    const abort = new AbortController();
+    const first = await opened(harness);
+    let last: HarnessEvent | undefined;
+    for await (const event of first.runTurn("limit, ignoring SIGTERM", abort.signal)) {
+      if (event.type === "message") abort.abort();
+      last = event;
+    }
+    expect(last).toMatchObject({ rateLimited: "short" });
+    await first.close();
+    expect(await terminal(await opened(harness, { ...open, resume: "s-1" }), "go on")).toMatchObject({ status: "completed" });
+    expect(fake.records()).toHaveLength(2);
+    process.kill(fake.records()[0]!.pid, "SIGKILL");
   });
 
   it("resumes the saved session in a new process once the one that ran it has crashed, counting that turn by its calls", async () => {

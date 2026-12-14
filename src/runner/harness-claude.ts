@@ -189,6 +189,9 @@ function since(result: ResultMessage, base: ClaudeTotals): ResultMessage {
   return { ...result, modelUsage: Object.fromEntries(entries) };
 }
 
+/** How a Claude Code process ended. */
+export interface ClaudeExit { code: number | null; signal: NodeJS.Signals | null; error?: Error }
+
 /** One turn read from Claude Code's stream-json output, by either driver: the events each line stands for, and how the turn ended. */
 export class ClaudeTurn {
   private readonly toolNames = new Map<string, string>();
@@ -241,8 +244,8 @@ export class ClaudeTurn {
       if (typeof utilization === "number" && utilization >= 0 && utilization <= 1) {
         seen.quota = { start: seen.quota && utilization >= seen.quota.end ? seen.quota.start : utilization, end: utilization };
       }
-      if (message.rate_limit_info?.status === "rejected") {
-        const kind = message.rate_limit_info.rateLimitType;
+      if (info?.status === "rejected") {
+        const kind = info.rateLimitType;
         this.rejected ??= `Claude API rate limit rejected${kind ? ` (${kind})` : ""}`;
       }
     } else if (message.type === "system" && message.subtype === "init") {
@@ -256,12 +259,13 @@ export class ClaudeTurn {
   }
 
   /**
-   * The turn's terminal event. `stopped`: the turn was aborted; `stderr`: the process's stderr tail; `failure`: how the
-   * process ended, when it failed. `base`: the totals the result's `modelUsage` counts from, undefined when they are not
+   * The turn's terminal event. `stopped`: the turn was aborted; `stderr`: the process's stderr tail; `exit`: how the
+   * process ended, once it has. `base`: the totals the result's `modelUsage` counts from, undefined when they are not
    * known (a resumed session's first result counts the whole session, which would count the earlier runs again): then
    * the calls seen count the turn, which undercounts it slightly.
    */
-  terminal(stopped: boolean, stderr: string, failure: string | undefined, base: ClaudeTotals | undefined): Terminal {
+  terminal(stopped: boolean, stderr: string, exit: ClaudeExit | undefined, base: ClaudeTotals | undefined): Terminal {
+    const failure = exit?.error?.message ?? (exit && exit.code !== 0 ? exitMessage("claude", exit.code, exit.signal) : undefined);
     const { result, rejected, seen } = this;
     const session = this.session ?? result?.session_id;
     // No result arrives on abort or crash, so usage falls back to the API calls seen so far.
@@ -288,7 +292,7 @@ export class ClaudeHarness implements Harness {
         const child = launcher.spawn(command, claudeArgs(options), { cwd: options.cwd, env: claudeEnv(options) });
         let stderr = "";
         child.stderr.setEncoding("utf8").on("data", (data: string) => { stderr = appendTail(stderr, data); });
-        const exited = new Promise<{ code: number | null; signal: NodeJS.Signals | null; error?: Error }>((resolve) => {
+        const exited = new Promise<ClaudeExit>((resolve) => {
           child.once("error", (error) => resolve({ code: null, signal: null, error }));
           child.once("close", (code, sig) => resolve({ code, signal: sig }));
         });
@@ -318,8 +322,7 @@ export class ClaudeHarness implements Harness {
           signal.removeEventListener("abort", kill);
           running.delete(kill);
         }
-        const failure = exit.error?.message ?? (exit.code !== 0 ? exitMessage("claude", exit.code, exit.signal) : undefined);
-        yield turn.terminal(stopped, stderr, failure, options.resume ? undefined : {});
+        yield turn.terminal(stopped, stderr, exit, options.resume ? undefined : {});
       },
       async close() {
         for (const kill of running) kill();

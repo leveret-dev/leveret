@@ -1,7 +1,7 @@
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import { createInterface } from "node:readline";
-import { claudeArgs, claudeEnv, type ClaudeTotals, ClaudeTurn } from "./harness-claude.js";
-import { appendTail, exitMessage, graceKill, localLauncher, type Harness, type HarnessEvent, type HarnessOpenOptions, type HarnessSession, type ProcessLauncher } from "./harness.js";
+import { claudeArgs, claudeEnv, type ClaudeExit, type ClaudeTotals, ClaudeTurn } from "./harness-claude.js";
+import { appendTail, graceKill, localLauncher, type Harness, type HarnessEvent, type HarnessOpenOptions, type HarnessSession, type ProcessLauncher } from "./harness.js";
 
 /** `claude -p`'s arguments (`claudeArgs`), reading the session's messages as stream-json on stdin. */
 export const streamArgs = (o: HarnessOpenOptions): string[] => [...claudeArgs(o), "--input-format", "stream-json"];
@@ -17,7 +17,7 @@ interface Proc {
   key: string;
   lines: AsyncIterator<string>;
   stderr: string;
-  exit?: { code: number | null; signal: NodeJS.Signals | null; error?: Error };
+  exit?: ClaudeExit;
   /** Resolves when the process has ended. */
   ended: Promise<void>;
   /** The session it runs, once known. */
@@ -116,14 +116,14 @@ export class ClaudeStreamHarness implements Harness {
         }
 
         turn.session ??= current.session;
-        session = current.session = turn.session ?? turn.result?.session_id ?? session;
+        session = current.session = turn.session ?? turn.result?.session_id;
         const base = current.totals;
-        if (turn.result?.modelUsage) current.totals = turn.result.modelUsage;
-        const exit = current.exit;
-        const failure = exit?.error?.message ?? (exit && exit.code !== 0 ? exitMessage("claude", exit.code, exit.signal) : undefined);
-        const ended = turn.terminal(stopped, current.stderr, failure, base);
-        followed = Boolean(ended.rateLimited);
-        yield ended;
+        // a result without totals leaves the next turn's unknown: its calls count it
+        if (turn.result) current.totals = turn.result.modelUsage;
+        const event = turn.terminal(stopped, current.stderr, current.exit, base);
+        // an aborted turn's process is on its way out: the follow-up starts another
+        followed = Boolean(event.rateLimited) && !stopped;
+        yield event;
       },
       async close() {
         if (stopTurn) {
@@ -135,7 +135,11 @@ export class ClaudeStreamHarness implements Harness {
         const id = kept.session;
         // the runner follows up a limit in the same session: its process waits for that
         if (id && followed && alive(kept)) {
-          waiting.get(id)?.proc.kill();
+          const old = waiting.get(id);
+          if (old) {
+            clearTimeout(old.timer);
+            old.proc.kill();
+          }
           const timer = setTimeout(() => {
             if (waiting.get(id)?.proc === kept) waiting.delete(id);
             kept.kill();
