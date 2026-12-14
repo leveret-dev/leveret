@@ -162,7 +162,7 @@ describe("rendering", () => {
   const layoutOutput: VerifyOutput = {
     ...verifyOutput,
     report: [
-      ...verifyOutput.report.map((r) => (r.id === "R1" ? { ...r, evidence: "e1\n\nReach: default. Lenses: security, local-logic." }
+      ...verifyOutput.report.map((r) => (r.id === "R1" ? { ...r, evidence: "e1\n\nReach: default. Lenses: security, failure-paths." }
         : r.id === "R3" ? { ...r, suggested_fix: "Apply the same guard." } : r)),
       { id: "R4", file: "a.ts", line: 12, title: "unused local", tier: "nit", severity: "info", scope: "in-diff", evidence: "`tmp` is never read.", suggested_fix: "Remove it." },
     ],
@@ -178,7 +178,7 @@ describe("rendering", () => {
     const fallback = renderWalkthrough(layoutOutput, scanResult, scope, false);
     expect(fallback).toContain("### Actionable findings (2)\n\n- 🔴 **Critical** — `a.ts:3`: big thing\n\n  e1\n");
     expect(fallback).toContain("- 🟡 **Minor** — `b.ts:5`: minor thing");
-    expect(fallback).toContain("**Suggested fix:** do X\n\n  <details>\n  <summary>Found by 2 lenses</summary>\n\n  - `security`\n  - `local-logic`\n\n  </details>\n");
+    expect(fallback).toContain("**Suggested fix:** do X\n\n  <details>\n  <summary>Found by 2 lenses</summary>\n\n  - `security`\n  - `failure-paths`\n\n  </details>\n");
   });
 
   it("posts the summary that lists the findings when GitHub rejects the inline comments", async () => {
@@ -395,7 +395,7 @@ describe("rendering", () => {
   it("inline comments cover only actionable in-diff findings, labelled, with the owning lenses as a collapsed list", () => {
     const inline = renderInline(layoutOutput);
     expect(inline).toEqual([
-      { path: "a.ts", line: 3, body: "🔴 **Critical** — big thing\n\ne1\n\n**Suggested fix:** do X\n\n<details>\n<summary>Found by 2 lenses</summary>\n\n- `security`\n- `local-logic`\n\n</details>\n\n<!-- leveret:lenses=security,local-logic -->" },
+      { path: "a.ts", line: 3, body: "🔴 **Critical** — big thing\n\ne1\n\n**Suggested fix:** do X\n\n<details>\n<summary>Found by 2 lenses</summary>\n\n- `security`\n- `failure-paths`\n\n</details>\n\n<!-- leveret:lenses=security,failure-paths -->" },
       { path: "b.ts", line: 5, body: "🟡 **Minor** — minor thing\n\ne2" },
     ]);
   });

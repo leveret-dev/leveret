@@ -38,8 +38,8 @@ const gateOf = (...entries: Array<[Probed, GateRow["impact"] | "unreachable" | "
 }] as const));
 
 describe("the lens set", () => {
-  it("ships the fifteen v6 lenses, architecture and static-analysis as one file each, apart from the stage files", () => {
-    expect(LENS_NAMES).toEqual(["architecture", "claims-vs-code", "cleanup", "concurrency", "external-contracts", "failure-paths", "internal-interactions", "local-logic", "project-rules", "resources", "security", "sibling-parity", "state-consistency", "static-analysis", "test-honesty", "test-soundness", "ui-behaviour"]);
+  it("ships thirteen lenses, static-analysis among them, as one file each, apart from the stage files", () => {
+    expect(LENS_NAMES).toEqual(["architecture", "claims-vs-code", "concurrency", "contracts", "failure-paths", "project-rules", "resources", "security", "state-consistency", "static-analysis", "test-honesty", "test-soundness", "ui-behaviour"]);
     expect(LENS_SET.common).toContain("Focused review: rules shared by every lens");
   });
 
@@ -214,16 +214,16 @@ describe("probe and combine", () => {
     const ids = (groups: Probed[][]) => groups.map((group) => group.map((item) => item.id));
     const a = probed("security", "C1", { verdict: "confirmed" }, { title: "Off by one", scenario: "items [1, 2]" });
     // the same claim under a title in other spacing and case: one problem, joined without asking
-    const b = probed("local-logic", "C1", { verdict: "confirmed" }, { title: "off  by ONE", scenario: "items [1, 2]" });
-    const c = probed("cleanup", "C1", { verdict: "cleanup" }, { title: "Dead branch" });
+    const b = probed("failure-paths", "C1", { verdict: "confirmed" }, { title: "off  by ONE", scenario: "items [1, 2]" });
+    const c = probed("project-rules", "C1", { verdict: "cleanup" }, { title: "Dead branch" });
     const elsewhere = probed("security", "C2", { verdict: "confirmed" }, { line: 9, title: "Leak" });
-    expect(ids(combine([a, b, c, elsewhere]))).toEqual([["security/C1", "local-logic/C1"], ["cleanup/C1"], ["security/C2"]]);
+    expect(ids(combine([a, b, c, elsewhere]))).toEqual([["security/C1", "failure-paths/C1"], ["project-rules/C1"], ["security/C2"]]);
     // a cause and its symptom at another line join on the check's group, which takes the whole exact cluster along
-    expect(ids(combine([a, b, c, elsewhere], [["security/C2", "security/C1"]]))).toEqual([["security/C1", "local-logic/C1", "security/C2"], ["cleanup/C1"]]);
+    expect(ids(combine([a, b, c, elsewhere], [["security/C2", "security/C1"]]))).toEqual([["security/C1", "failure-paths/C1", "security/C2"], ["project-rules/C1"]]);
     // two groups sharing a member are one group
-    expect(ids(combine([a, c, elsewhere], [["security/C1", "cleanup/C1"], ["cleanup/C1", "security/C2"]]))).toEqual([["security/C1", "cleanup/C1", "security/C2"]]);
+    expect(ids(combine([a, c, elsewhere], [["security/C1", "project-rules/C1"], ["project-rules/C1", "security/C2"]]))).toEqual([["security/C1", "project-rules/C1", "security/C2"]]);
     // an unknown ID joins nothing
-    expect(ids(combine([a, c], [["security/C1", "no/C9"]]))).toEqual([["security/C1"], ["cleanup/C1"]]);
+    expect(ids(combine([a, c], [["security/C1", "no/C9"]]))).toEqual([["security/C1"], ["project-rules/C1"]]);
     // claims differing only in case can be different problems (`input="A"` vs `input="a"`): code does not join them
     const upper = probed("resources", "C2", { verdict: "confirmed" }, { title: "Off by one", scenario: "Items [1, 2]" });
     expect(combine([a, upper])).toHaveLength(2);
@@ -232,9 +232,9 @@ describe("probe and combine", () => {
     const right = probed("resources", "C4", { verdict: "confirmed" }, { title: "Off by one", scenario: "items" });
     expect(combine([left, right])).toHaveLength(2);
     // a cleanup heads no group a defect is in
-    const cleanup = probed("cleanup", "C3", { verdict: "cleanup" }, { title: "Off by one", scenario: "items [1, 2]" });
-    const defect = probed("local-logic", "C3", { verdict: "confirmed" }, { title: "Off by one", scenario: "items [1, 2]" });
-    expect(ids(combine(published([cleanup, defect])))).toEqual([["local-logic/C3", "cleanup/C3"]]);
+    const cleanup = probed("project-rules", "C3", { verdict: "cleanup" }, { title: "Off by one", scenario: "items [1, 2]" });
+    const defect = probed("failure-paths", "C3", { verdict: "confirmed" }, { title: "Off by one", scenario: "items [1, 2]" });
+    expect(ids(combine(published([cleanup, defect])))).toEqual([["failure-paths/C3", "project-rules/C3"]]);
     // the parts of one split candidate are never joined by code: the probe told them apart
     const part = (id: string) => probed("security", id, { verdict: "confirmed", title: "Off by one" });
     expect(ids(combine([part("C7a"), part("C7b")]))).toEqual([["security/C7a"], ["security/C7b"]]);
@@ -245,35 +245,35 @@ describe("probe and combine", () => {
     const ids = (groups: Found[][]) => groups.map((group) => group.map((item) => item.id));
     const a = found("security", "C1", { title: "Off by one", scenario: "items [1, 2]" });
     // the same claim under a title in other spacing and case: one unit, joined without asking
-    const b = found("local-logic", "C1", { title: "off  by ONE", scenario: "items [1, 2]" });
+    const b = found("failure-paths", "C1", { title: "off  by ONE", scenario: "items [1, 2]" });
     const c = found("concurrency", "C1", { line: 9 });
-    const d = found("cleanup", "C1", { line: 40 });
+    const d = found("project-rules", "C1", { line: 40 });
     const units = identical([a, b, c, d]);
-    expect(ids(units)).toEqual([["security/C1", "local-logic/C1"], ["concurrency/C1"], ["cleanup/C1"]]);
+    expect(ids(units)).toEqual([["security/C1", "failure-paths/C1"], ["concurrency/C1"], ["project-rules/C1"]]);
     // claims differing only in case can be different problems (`input="A"` vs `input="a"`): code does not join them
     expect(identical([a, found("resources", "C2", { title: "Off by one", scenario: "Items [1, 2]" })])).toHaveLength(2);
     // a later batch sees the groups so far by their representative only, then the new findings, never evidence
     const text = causeText([units[0]!], [units[1]!, units[2]!]);
     expect(text).toBe(`## Groups so far\n\n${JSON.stringify([{ group: "G1", location: "src/a.ts:3", title: "Off by one", claim: "items [1, 2]" }], null, 1)}\n\n## New findings\n\n${JSON.stringify([
       { finding: 1, location: "src/a.ts:9", title: "title concurrency/C1", claim: "scenario concurrency/C1" },
-      { finding: 2, location: "src/a.ts:40", title: "title cleanup/C1", claim: "scenario cleanup/C1" },
+      { finding: 2, location: "src/a.ts:40", title: "title project-rules/C1", claim: "scenario project-rules/C1" },
     ], null, 1)}`);
     expect(text).not.toContain("\"r\"");
     // finding 1 joins G1, finding 2 is a cause of its own
     const answer = parseCauses({ groups: [{ group: "G1", findings: [1] }] }, 2, 1);
-    expect(ids(placeCauses([units[0]!], [units[1]!, units[2]!], answer))).toEqual([["security/C1", "local-logic/C1", "concurrency/C1"], ["cleanup/C1"]]);
+    expect(ids(placeCauses([units[0]!], [units[1]!, units[2]!], answer))).toEqual([["security/C1", "failure-paths/C1", "concurrency/C1"], ["project-rules/C1"]]);
     // two new findings can form a group of their own
-    expect(ids(placeCauses([], [units[1]!, units[2]!], parseCauses({ groups: [{ findings: [1, 2] }] }, 2, 0)))).toEqual([["concurrency/C1", "cleanup/C1"]]);
+    expect(ids(placeCauses([], [units[1]!, units[2]!], parseCauses({ groups: [{ findings: [1, 2] }] }, 2, 0)))).toEqual([["concurrency/C1", "project-rules/C1"]]);
     expect(() => parseCauses({ groups: [{ findings: [1] }, { group: "G1", findings: [1] }] }, 2, 1)).toThrow("finding 1 placed twice");
     expect(() => parseCauses({ groups: [{ findings: [3] }] }, 2, 1)).toThrow("no finding 3");
     expect(() => parseCauses({ groups: [{ group: "G2", findings: [1] }] }, 2, 1)).toThrow("no group G2");
     expect(() => parseCauses({ groups: [{ group: "G1", findings: [1] }, { group: "G1", findings: [2] }] }, 2, 1)).toThrow("G1 named twice");
     // a group is led by the location most of its members report, not by whichever was placed first
-    const doc = found("cleanup", "C9", { file: "docs/api.md", line: 8 });
-    expect(leadOf([doc, a, b, c]).map((item) => item.id)).toEqual(["security/C1", "cleanup/C9", "local-logic/C1", "concurrency/C1"]);
-    expect(leadOf([c, doc]).map((item) => item.id)).toEqual(["concurrency/C1", "cleanup/C9"]);
+    const doc = found("project-rules", "C9", { file: "docs/api.md", line: 8 });
+    expect(leadOf([doc, a, b, c]).map((item) => item.id)).toEqual(["security/C1", "project-rules/C9", "failure-paths/C1", "concurrency/C1"]);
+    expect(leadOf([c, doc]).map((item) => item.id)).toEqual(["concurrency/C1", "project-rules/C9"]);
     // when the session fails, code joins by default only a finding on the same line as a group's representative
-    expect(ids(nearbyCauses([units[0]!], [units[1]!, units[2]!], 6))).toEqual([["security/C1", "local-logic/C1", "concurrency/C1"], ["cleanup/C1"]]);
+    expect(ids(nearbyCauses([units[0]!], [units[1]!, units[2]!], 6))).toEqual([["security/C1", "failure-paths/C1", "concurrency/C1"], ["project-rules/C1"]]);
     const run = [1, 1, 4, 7].map((line, index) => [found("security", `R${index}`, { line })]);
     expect(ids(nearbyCauses([], run))).toEqual([["security/R0", "security/R1"], ["security/R2"], ["security/R3"]]);
     // ...measured from the representative, so findings a few lines apart in a run never chain into one cause
@@ -283,7 +283,7 @@ describe("probe and combine", () => {
   it("checks one representative per cause, with the other members' evidence beside it, and gives every member its verdict", () => {
     const found = (lens: string, id: string, fields: Partial<Candidate> = {}): Found => ({ id: `${lens}/${id}`, lens, candidate: candidate(id, fields) });
     const group = [found("concurrency", "C4", { title: "Race" }), found("architecture", "C2", { line: 9, scenario: "two retries", reasoning: "no lock" })];
-    const alone = [found("cleanup", "C1", { line: 40 })];
+    const alone = [found("project-rules", "C1", { line: 40 })];
     const { candidates, text } = truthSlice([group, alone]);
     expect(candidates.map((item) => [item.id, item.title])).toEqual([["C1", "Race"], ["C2", "t"]]);
     expect(JSON.parse(text)[0].also).toEqual([{ location: "src/a.ts:9", title: "t", scenario: "two retries", reasoning: "no lock" }]);
@@ -292,7 +292,7 @@ describe("probe and combine", () => {
     expect(rows.map((item) => [item.id, item.row.id, item.row.verdict, item.row.evidence, `${item.file}:${item.line}`])).toEqual([
       ["concurrency/C4", "C4", "confirmed", "traced", "src/a.ts:3"],
       ["architecture/C2", "C2", "confirmed", "traced", "src/a.ts:9"],
-      ["cleanup/C1", "C1", "refuted", "used", "src/a.ts:40"],
+      ["project-rules/C1", "C1", "refuted", "used", "src/a.ts:40"],
     ]);
     expect(same).toEqual([["concurrency/C4", "architecture/C2"]]);
     // a split representative: the first part keeps the group, the second stands alone
@@ -313,11 +313,11 @@ describe("probe and combine", () => {
 
   it("gives the gate every group of its slice once, with each member's claim and truth evidence", () => {
     const a = probed("security", "C1", { verdict: "confirmed" });
-    const b = probed("cleanup", "C1", { verdict: "cleanup" }, { line: 9 });
+    const b = probed("project-rules", "C1", { verdict: "cleanup" }, { line: 9 });
     const text = JSON.parse(gateText([[a, b]], ["G4"]));
     expect(text).toEqual([{ group: "G4", findings: [
       { location: "src/a.ts:3", title: "title security/C1", reach: "default", scenario: "scenario security/C1", consequence: "consequence security/C1", reasoning: "r", truth: "evidence security/C1" },
-      { location: "src/a.ts:9", title: "title cleanup/C1", cleanup: true, reach: "default", scenario: "scenario cleanup/C1", consequence: "consequence cleanup/C1", reasoning: "r", truth: "evidence cleanup/C1" },
+      { location: "src/a.ts:9", title: "title project-rules/C1", cleanup: true, reach: "default", scenario: "scenario project-rules/C1", consequence: "consequence project-rules/C1", reasoning: "r", truth: "evidence project-rules/C1" },
     ] }]);
     expect(JSON.stringify(text)).not.toContain("security\"");
     const row = (group: string, verdict = "unreachable") => ({ group, verdict, evidence: "e", ...(verdict === "unreachable" ? { ground: "use", outcome: "loud" } : { introduced: "change", kind: "defect", origin: "o", setup: "default" }), ...(verdict === "demonstrated" ? { fault: "none" } : {}) });
@@ -391,17 +391,17 @@ describe("probe and combine", () => {
 
     it("never withholds or moves a finding nobody could check, whatever its twin says", () => {
       const twin = probed("security", "C1", { verdict: "disclosed", decision });
-      const blocked = probed("local-logic", "C1", { verdict: "confirmed" });
+      const blocked = probed("failure-paths", "C1", { verdict: "confirmed" });
       blocked.row = { ...blocked.row, verdict: "unchecked" };
-      const same = [["security/C1", "local-logic/C1"]];
+      const same = [["security/C1", "failure-paths/C1"]];
       const { disclosed, fresh } = sortGroups([twin, blocked], same);
       expect(disclosed).toEqual([]);
       // no session found it true, so the gate does not judge it as if one had
       expect(fresh.map(isUnchecked)).toEqual([true]);
       const { report } = lensFindings([twin, blocked], new Map([["src/a.ts", [[1, 9]] as const]]), ["src/a.ts"], undefined, undefined, same, new Map([[fresh[0]![0]!.id, { verdict: "unchecked", evidence: "blocked" }]]));
-      expect(report).toMatchObject([{ id: "local-logic/C1", unchecked: true }]);
+      expect(report).toMatchObject([{ id: "failure-paths/C1", unchecked: true }]);
       expect(report[0]).not.toHaveProperty("fault");
-      expect(sortGroups([twin, blocked, probed("cleanup", "C1", { verdict: "disclosed", posted_thread: "T1" })], [[...same[0]!, "cleanup/C1"]]).disclosed).toHaveLength(1);
+      expect(sortGroups([twin, blocked, probed("project-rules", "C1", { verdict: "disclosed", posted_thread: "T1" })], [[...same[0]!, "project-rules/C1"]]).disclosed).toHaveLength(1);
     });
 
     it("takes a finding as posted only in a thread that is open", () => {
@@ -426,29 +426,29 @@ describe("probe and combine", () => {
     it("withholds its cause whole, but not a twin found true apart from it, which only an open thread withholds", () => {
       const hunks = new Map([["src/a.ts", [[1, 9]] as const]]);
       const same = { title: "one title", scenario: "one claim" };
-      const covered = probed("cleanup", "C1", { verdict: "disclosed", decision }, same);
+      const covered = probed("project-rules", "C1", { verdict: "disclosed", decision }, same);
       const copy = probed("resources", "C1", { verdict: "disclosed", decision }, same);
       expect(sortGroups([covered, copy]).disclosed).toHaveLength(1);
-      const twin = probed("local-logic", "C1", { verdict: "confirmed" }, same);
+      const twin = probed("failure-paths", "C1", { verdict: "confirmed" }, same);
       const [item] = lensFindings([covered, twin], hunks, ["src/a.ts"], undefined, undefined, [], gateOf([twin, "High"])).report;
-      expect(item).toMatchObject({ id: "local-logic/C1" });
+      expect(item).toMatchObject({ id: "failure-paths/C1" });
       expect(item!.evidence).toContain("Earlier decision (#4, comment by owner, row 2)");
       const posted = probed("security", "C1", { verdict: "disclosed", posted_thread: "T1" }, same);
       const found = lensFindings([covered, twin, posted], hunks, ["src/a.ts"]);
       expect(found.report).toEqual([]);
-      expect(found.verdicts.find((verdict) => verdict.id === "local-logic/C1")!.reason).toBe("the same problem as security/C1, which an existing thread already covers");
+      expect(found.verdicts.find((verdict) => verdict.id === "failure-paths/C1")!.reason).toBe("the same problem as security/C1, which an existing thread already covers");
     });
 
     it("says why the group is published when one member's decision holds and another's does not", () => {
       const same = { title: "one title", scenario: "one claim" };
       const secret = probed("security", "C1", { verdict: "confirmed", decision: { ...decision, stakes: "security" } }, same);
-      const failed = probed("local-logic", "C1", { verdict: "confirmed", decision: { ...decision, where: "#5", holds: false } }, same);
+      const failed = probed("failure-paths", "C1", { verdict: "confirmed", decision: { ...decision, where: "#5", holds: false } }, same);
       const { report } = lensFindings([secret, failed], new Map([["src/a.ts", [[1, 9]] as const]]), ["src/a.ts"], undefined, undefined, [], gateOf([secret, "High"]));
       expect(report[0]!.evidence).toContain("Earlier decision (#5): Rejected: only root writes there\n\nThis does not hold at this commit");
     });
 
     it("reaches every member of the cause it was checked for", () => {
-      const found = ["cleanup", "resources"].map((lens): Found => ({ id: `${lens}/C1`, lens, candidate: candidate("C1") }));
+      const found = ["project-rules", "resources"].map((lens): Found => ({ id: `${lens}/C1`, lens, candidate: candidate("C1") }));
       const { probed: rows, same } = truthRows([found], [{ id: "C1", verdict: "disclosed", evidence: "e", decision, line: 8 }]);
       expect(rows.map((item) => [item.row.decision, item.line])).toEqual([[decision, 8], [decision, 3]]);
       expect(rows[1]!.row).not.toHaveProperty("line");
@@ -482,8 +482,8 @@ describe("probe and combine", () => {
   it("publishes only what every stage passes, at the gate's impact, and counts what each stage withheld", () => {
     // src/a.ts changed lines 2 to 4; src/b.ts changed, but not at line 3
     const hunks = new Map([["src/a.ts", [[2, 4]] as const], ["src/b.ts", [[10, 12]] as const]]);
-    const elsewhere = probed("local-logic", "C1", { verdict: "confirmed" }, { file: "src/elsewhere.ts" });
-    const cleanup = probed("cleanup", "C1", { verdict: "cleanup" });
+    const elsewhere = probed("failure-paths", "C1", { verdict: "confirmed" }, { file: "src/elsewhere.ts" });
+    const cleanup = probed("project-rules", "C1", { verdict: "cleanup" });
     const split = probed("security", "C1a", { verdict: "confirmed", title: "part a" });
     const unsettled = probed("security", "C1b", { verdict: "unsettled" });
     const refuted = probed("security", "C1c", { verdict: "refuted" });
@@ -495,25 +495,25 @@ describe("probe and combine", () => {
     expect(found.report.map((item) => [item.id, item.tier, item.severity, item.scope])).toEqual([
       ["security/C1a", "major", "error", "in-diff"],
       // a Low consequence goes to the summary list
-      ["local-logic/C1", "nit", "info", "out-of-diff"],
+      ["failure-paths/C1", "nit", "info", "out-of-diff"],
       // a cleanup is a nit whatever impact the gate gave it
-      ["cleanup/C1", "nit", "info", "in-diff"],
+      ["project-rules/C1", "nit", "info", "in-diff"],
       // an undemonstrated consequence is not withheld: it goes last, to the summary
       ["security/C3", "nit", "info", "out-of-diff"],
     ]);
-    expect(found.report[1]).toMatchObject({ correlation: "scenario local-logic/C1" });
+    expect(found.report[1]).toMatchObject({ correlation: "scenario failure-paths/C1" });
     // C1a is a part of a split C1: it does not carry the whole candidate's scenario, which may hold the refuted part
     expect(found.report[0]!.evidence).toBe("evidence security/C1a\n\nConsequence: shown security/C1a\n\nReach: default. Lenses: security.");
-    expect(found.report[1]!.evidence).toContain("Scenario: scenario local-logic/C1");
+    expect(found.report[1]!.evidence).toContain("Scenario: scenario failure-paths/C1");
     expect(found.report[3]!.evidence).toContain("Consequence not demonstrated: shown security/C3");
     // the gate's demonstrated consequence replaces the lens's claimed one
-    expect(found.report[1]!.evidence).not.toContain("consequence local-logic/C1");
+    expect(found.report[1]!.evidence).not.toContain("consequence failure-paths/C1");
     expect(found.verdicts).toEqual([
-      { id: "local-logic/C1", grade: "actionable" },
+      { id: "failure-paths/C1", grade: "actionable" },
       { id: "security/C1a", grade: "actionable" },
       { id: "security/C2", grade: "priced-noise", reason: "not reachable: shown security/C2" },
       { id: "security/C3", grade: "actionable" },
-      { id: "cleanup/C1", grade: "actionable" },
+      { id: "project-rules/C1", grade: "actionable" },
       { id: "security/C1b", grade: "priced-noise", reason: "unsettled: evidence security/C1b" },
       { id: "security/C1c", grade: "false-positive", reason: "refuted: evidence security/C1c" },
     ]);
@@ -533,7 +533,7 @@ describe("probe and combine", () => {
     const doc = probed("security", "C6", { verdict: "confirmed" }, { reach: "default", file: "docs/app.md", line: 5 });
     expect(lensFindings([doc, latent], hunks, ["src/a.ts", "docs/app.md"], undefined, undefined, [], gateOf([doc, "Medium"], [latent, "Medium"])).report.map((item) => item.id)).toEqual(["security/C4", "security/C6"]);
     // a file holding only another member of a published cause has findings too
-    const there = probed("local-logic", "C7", { verdict: "confirmed" }, { file: "src/b.ts", line: 2 });
+    const there = probed("failure-paths", "C7", { verdict: "confirmed" }, { file: "src/b.ts", line: 2 });
     const head = probed("security", "C7", { verdict: "confirmed" });
     expect(lensFindings([head, there], hunks, ["src/a.ts", "src/b.ts"], undefined, undefined, [[head.id, there.id]], gateOf([head, "Medium"])).files)
       .toEqual([{ file: "src/a.ts", verdict: "findings" }, { file: "src/b.ts", verdict: "findings" }]);
@@ -541,7 +541,7 @@ describe("probe and combine", () => {
     const open = probed("security", "C8", { verdict: "unsettled" }, { file: "src/b.ts", line: 2 });
     expect(lensFindings([open], hunks, ["src/b.ts"]).priced).toEqual(new Set(["src/b.ts"]));
     // every group the gate is owed must have its row
-    expect(() => lensFindings([elsewhere], hunks, ["src/a.ts"])).toThrow("no gate verdict for local-logic/C1");
+    expect(() => lensFindings([elsewhere], hunks, ["src/a.ts"])).toThrow("no gate verdict for failure-paths/C1");
     // a file a lens says it did not examine is not called fine either
     expect(lensFindings([refuted], hunks, ["src/a.ts", "src/b.ts"], undefined, new Map([["src/b.ts", ["security"]]])).files)
       .toEqual([{ file: "src/a.ts", verdict: "considered-fine" }, { file: "src/b.ts", verdict: "not-examined", note: "not examined by the security lens" }]);
@@ -573,16 +573,16 @@ describe("probe and combine", () => {
   it("publishes a group of one problem once, under its first finding, with every location and source's lens", () => {
     const hunks = new Map([["src/a.ts", [[1, 9]] as const]]);
     const cause = probed("security", "C1", { verdict: "confirmed" }, { title: "Off by one" });
-    const symptom = probed("local-logic", "C1", { verdict: "confirmed" }, { title: "Loop stops one short", line: 7 });
-    const cleanup = probed("cleanup", "C1", { verdict: "cleanup" }, { title: "Dead branch", line: 8 });
+    const symptom = probed("failure-paths", "C1", { verdict: "confirmed" }, { title: "Loop stops one short", line: 7 });
+    const cleanup = probed("project-rules", "C1", { verdict: "cleanup" }, { title: "Dead branch", line: 8 });
     const found = lensFindings([cleanup, symptom, cause], hunks, ["src/a.ts"], undefined, undefined, [[cause.id, symptom.id, cleanup.id]], gateOf([symptom, "High"]));
     expect(found.report).toHaveLength(1);
-    expect(found.report[0]).toMatchObject({ id: "local-logic/C1", tier: "major", lenses: ["local-logic", "security", "cleanup"] });
+    expect(found.report[0]).toMatchObject({ id: "failure-paths/C1", tier: "major", lenses: ["failure-paths", "security", "project-rules"] });
     expect(found.report[0]!.evidence).toContain("Also at: `src/a.ts:3`, `src/a.ts:8`.");
     expect(found.verdicts).toEqual([
-      { id: "local-logic/C1", grade: "actionable" },
-      { id: "security/C1", grade: "dropped", reason: "the same problem as local-logic/C1, published there" },
-      { id: "cleanup/C1", grade: "dropped", reason: "the same problem as local-logic/C1, published there" },
+      { id: "failure-paths/C1", grade: "actionable" },
+      { id: "security/C1", grade: "dropped", reason: "the same problem as failure-paths/C1, published there" },
+      { id: "project-rules/C1", grade: "dropped", reason: "the same problem as failure-paths/C1, published there" },
     ]);
     expect(found.withheld).toMatchObject({ joined: 2 });
     // a group the gate withholds takes every member with it
@@ -594,7 +594,7 @@ describe("probe and combine", () => {
   it("lets one source's previous-finding mark speak for its whole group", () => {
     const hunks = new Map([["src/a.ts", [[1, 9]] as const]]);
     const same = { title: "Off by one", scenario: "items [1, 2]" };
-    const fresh = probed("local-logic", "C1", { verdict: "confirmed" }, same);
+    const fresh = probed("failure-paths", "C1", { verdict: "confirmed" }, same);
     // another lens's probe saw the open thread: the group is a repeat, not posted again, and the gate never sees it
     const repeat = probed("security", "C1", { verdict: "confirmed", same_as: "P1" }, same);
     const repeated = lensFindings([fresh, repeat], hunks, ["src/a.ts"]);
@@ -604,10 +604,10 @@ describe("probe and combine", () => {
     const disclosedTwin = probed("security", "C1", { verdict: "disclosed", posted_thread: "T1" }, same);
     const withheld = lensFindings([fresh, disclosedTwin], hunks, ["src/a.ts"]);
     expect(withheld.report).toEqual([]);
-    expect(withheld.verdicts.find((verdict) => verdict.id === "local-logic/C1")).toEqual({ id: "local-logic/C1", grade: "priced-noise", reason: "the same problem as security/C1, which an existing thread already covers" });
+    expect(withheld.verdicts.find((verdict) => verdict.id === "failure-paths/C1")).toEqual({ id: "failure-paths/C1", grade: "priced-noise", reason: "the same problem as security/C1, which an existing thread already covers" });
     // and one that reopens a fixed finding reopens the group, whichever source heads it
     const reopened = probed("security", "C1", { verdict: "confirmed", same_as: "P2", reopened: true }, same);
-    expect(lensFindings([fresh, reopened], hunks, ["src/a.ts"], undefined, undefined, [], gateOf([fresh, "Low"])).report).toMatchObject([{ id: "local-logic/C1", title: "Reopened: Off by one" }]);
+    expect(lensFindings([fresh, reopened], hunks, ["src/a.ts"], undefined, undefined, [], gateOf([fresh, "Low"])).report).toMatchObject([{ id: "failure-paths/C1", title: "Reopened: Off by one" }]);
     // a refuted repeat is a false positive like any other refuted row
     expect(lensFindings([probed("security", "C1", { verdict: "refuted", same_as: "P1" })], hunks, ["src/a.ts"]).verdicts).toEqual([{ id: "security/C1", grade: "false-positive", reason: "refuted: evidence security/C1" }]);
   });
@@ -670,7 +670,7 @@ describe("lens selection with the host's facts", () => {
     for (const stage of ["grouping", "truth", "gate"]) expect(written.stages[stage]?.state).toBe("skipped");
     const step = (id: string) => written.steps.find((item) => item.id === id);
     expect(step("lens-claims-vs-code")).toMatchObject({ stage: "lenses", state: "done", counts: { out: 0 } });
-    expect(step("lens-cleanup")).toMatchObject({ stage: "lenses", state: "skipped", note: "docs only" });
+    expect(step("lens-architecture")).toMatchObject({ stage: "lenses", state: "skipped", note: "docs only" });
     expect(step("lens-static-analysis")).toMatchObject({ state: "skipped", note: "the engines made no reports" });
     expect(step("select")).toMatchObject({ stage: "select", state: "done" });
     // what selection chose and why, and who decided: the host's rules or the session
@@ -678,7 +678,7 @@ describe("lens selection with the host's facts", () => {
     expect(lenses.title).toBe("Lenses");
     expect(lenses.items.find((item) => item.name === "claims-vs-code")).toMatchObject({ state: "chosen", note: expect.stringMatching(/^host rule: /) });
     expect(lenses.items.find((item) => item.name === "static-analysis")).toEqual({ name: "static-analysis", state: "skipped", note: "host rule: the engines made no reports" });
-    expect(lenses.items.find((item) => item.name === "cleanup")).toEqual({ name: "cleanup", state: "skipped", note: "selection session: docs only" });
+    expect(lenses.items.find((item) => item.name === "architecture")).toEqual({ name: "architecture", state: "skipped", note: "selection session: docs only" });
     // a lens selection left out runs by the host's default, not the session's choice
     expect(lenses.items.find((item) => item.name === "ui-behaviour")).toEqual({ name: "ui-behaviour", state: "chosen", note: "host default: not mentioned by selection" });
   });
@@ -717,7 +717,7 @@ describe("lens selection with the host's facts", () => {
     const failed = await select(facts(["claims-vs-code", "project-rules"]), { engineReports: 0, selection: "fail" });
     expect(failed.logged.status).toBe("failed");
     expect(failed.ran).toEqual(LENS_NAMES.filter((lens) => lens !== "static-analysis"));
-    expect(failed.logged.decisions.find((decision) => decision.lens === "cleanup")).toEqual({ lens: "cleanup", run: true, reason: "selection failed: every undecided lens runs" });
+    expect(failed.logged.decisions.find((decision) => decision.lens === "architecture")).toEqual({ lens: "architecture", run: true, reason: "selection failed: every undecided lens runs" });
   });
 
   it("gives the engines' output to the static-analysis lens's session alone", async () => {
@@ -803,7 +803,7 @@ describe("lens summary", () => {
       web: () => ({ web: "on", source: "default" }),
       run: async (phase, _agent, extra) => {
         if (phase === "select") throw new Error("not in this test");
-        if (phase.startsWith("lens-")) return { candidates: phase === "lens-security" ? candidates : phase === "lens-cleanup" ? [candidate("C1", { file: "src/app.js", line: 7 })] : [], report: "r" };
+        if (phase.startsWith("lens-")) return { candidates: phase === "lens-security" ? candidates : phase === "lens-architecture" ? [candidate("C1", { file: "src/app.js", line: 7 })] : [], report: "r" };
         phases.push(phase);
         if (phase === "merge") return extra.submission!.parse({ groups: [] });
         ran(phase, phase === "probe-C21-C22" ? "b" : "a");
@@ -851,7 +851,7 @@ describe("lens summary", () => {
       run: async (phase, _agent, extra) => {
         if (phase === "select") throw new Error("not in this test");
         if (phase === "lens-security" || phase === "lens-concurrency") return { candidates: [candidate("C1", { title: phase, line: 3 })], report: "r" };
-        if (phase === "lens-cleanup") return { candidates: [candidate("C1", { title: phase, file: "docs/a.md", line: 1 })], report: "r" };
+        if (phase === "lens-architecture") return { candidates: [candidate("C1", { title: phase, file: "docs/a.md", line: 1 })], report: "r" };
         if (phase.startsWith("lens-")) return { candidates: [], report: "r" };
         // the stale description sorts first; the two reports of the code make it one cause
         if (phase === "merge") return extra.submission!.parse({ groups: [{ findings: [1, 2, 3] }] });
@@ -875,7 +875,7 @@ describe("lens summary", () => {
       run: async (phase, _agent, extra) => {
         if (phase === "select") throw new Error("not in this test");
         if (phase === "lens-security" || phase === "lens-concurrency") return { candidates: [candidate("C1", { title: phase, line: 3 })], report: "r" };
-        if (phase === "lens-cleanup") return { candidates: [candidate("C1", { title: phase, line: 30 })], report: "r" };
+        if (phase === "lens-architecture") return { candidates: [candidate("C1", { title: phase, line: 30 })], report: "r" };
         if (phase.startsWith("lens-")) return { candidates: [], report: "r" };
         if (phase === "merge") throw new Error("check crashed");
         if (phase.startsWith("gate-")) return extra.submission!.parse({ rows: gateIds(phase).map((group) => ({ group, verdict: "demonstrated", impact: "High", evidence: "e", introduced: "change", kind: "defect", origin: "o", setup: "default", fault: "none" })) });
@@ -887,10 +887,10 @@ describe("lens summary", () => {
       prior: "",
     });
     // the two findings on line 3 are one cause; line 30 is another
-    expect(result.findings.report.map((item) => item.id)).toEqual(["concurrency/C1", "cleanup/C1"]);
+    expect(result.findings.report.map((item) => item.id)).toEqual(["concurrency/C1", "architecture/C1"]);
     expect(result.coverage.find((row) => row.lens === "merge")!.outcome).toMatch(/^2 causes among 3 findings in 1 sessions, \d+s; codex\/a at high effort; 0 tokens; failed for 3 findings, grouped by location; withheld 1 as copies of a cause$/);
     expect(result.coverage.find((row) => row.lens === "gate")!.outcome).toMatch(/^2 causes in 1 sessions, \d+s; codex\/a at high effort; web on; 0 tokens; withheld 0 not reachable; 0 without a demonstrated consequence, in the summary$/);
-    expect(result.gate).toEqual([{ findings: ["concurrency/C1", "security/C1"], verdict: "demonstrated", impact: "High", evidence: "e", introduced: "change", kind: "defect", origin: "o", setup: "default", fault: "none" }, { findings: ["cleanup/C1"], verdict: "demonstrated", impact: "High", evidence: "e", introduced: "change", kind: "defect", origin: "o", setup: "default", fault: "none" }]);
+    expect(result.gate).toEqual([{ findings: ["concurrency/C1", "security/C1"], verdict: "demonstrated", impact: "High", evidence: "e", introduced: "change", kind: "defect", origin: "o", setup: "default", fault: "none" }, { findings: ["architecture/C1"], verdict: "demonstrated", impact: "High", evidence: "e", introduced: "change", kind: "defect", origin: "o", setup: "default", fault: "none" }]);
   });
 });
 
@@ -905,7 +905,7 @@ describe("fix suggestions (#206)", () => {
     run: (phase, _agent, extra) => (progress ? progress.phase.bind(progress) : (_: string, work: () => Promise<unknown>) => work())(phase, async () => {
       if (phase === "select") throw new Error("not in this test");
       if (phase === "lens-security") return { candidates: [candidate("C1", { file, line: 3 })], report: "r" };
-      if (phase === "lens-cleanup") return { candidates: [candidate("C1", { file, line: 30 })], report: "r" };
+      if (phase === "lens-architecture") return { candidates: [candidate("C1", { file, line: 30 })], report: "r" };
       // a second cause on line 3
       if (phase === "lens-concurrency" && shared) return { candidates: [candidate("C1", { file, line: 3, title: "another cause" })], report: "r" };
       if (phase.startsWith("lens-")) return { candidates: [], report: "r" };
@@ -933,7 +933,7 @@ describe("fix suggestions (#206)", () => {
       return parse({ rows: [
         { id: "security/C1", start_line: 3, end_line: 3, replacement: "const v3 = 4;" },
         // a range that does not end at the finding's line is not posted
-        { id: "cleanup/C1", start_line: 29, end_line: 29, replacement: "const v29 = 0;" },
+        { id: "architecture/C1", start_line: 29, end_line: 29, replacement: "const v29 = 0;" },
       ] });
     }, async (path) => path === "src/a.ts" ? head : undefined);
     expect(prompts).toHaveLength(1);
@@ -947,18 +947,18 @@ describe("fix suggestions (#206)", () => {
     const progress = operatorProgress(path);
     await review((_prompt, parse) => parse({ rows: [
       { id: "security/C1", start_line: 3, end_line: 3, replacement: "const v3 = 4;" },
-      { id: "cleanup/C1", start_line: 29, end_line: 29, replacement: "const v29 = 0;" },
+      { id: "architecture/C1", start_line: 29, end_line: 29, replacement: "const v29 = 0;" },
     ] }), async () => head, false, "src/a.ts", progress);
     progress.close();
     const written = JSON.parse(readFileSync(path, "utf8")) as { stages: Record<string, object>; steps: Array<{ id: string; stage: string; label: string }> };
     expect(STAGE_PLANS.lenses!.at(-1)).toBe("suggest");
     expect(written.stages.suggest).toMatchObject({ state: "done", counts: { in: 2, out: 1 }, note: "1 range outside the finding's lines" });
     expect(written.steps.find((step) => step.id === "suggest-1")).toMatchObject({ stage: "suggest", label: "fixes 1" });
-    expect(written.stages.suggest).toMatchObject({ details: [{ title: "Fixes", items: [{ name: "security/C1", state: "kept" }, { name: "cleanup/C1", state: "skipped", note: "range outside the finding's lines" }] }] });
+    expect(written.stages.suggest).toMatchObject({ details: [{ title: "Fixes", items: [{ name: "security/C1", state: "kept" }, { name: "architecture/C1", state: "skipped", note: "range outside the finding's lines" }] }] });
     // each filter stage says what it did to which finding
-    expect(written.stages.grouping).toMatchObject({ details: [{ title: "Causes", items: [{ name: "G1 security/C1", counts: { in: 1 } }, { name: "G2 cleanup/C1", counts: { in: 1 } }] }] });
-    expect(written.stages.truth).toMatchObject({ details: [{ title: "Verdicts", items: [{ name: "confirmed", counts: { out: 2 } }] }, { title: "Findings", items: [{ name: "security/C1", state: "kept", note: "confirmed: src/a.ts:3" }, { name: "cleanup/C1", state: "kept" }] }] });
-    expect(written.stages.gate).toMatchObject({ details: [{ title: "Verdicts", items: [{ name: "G1 security/C1", state: "kept", note: "demonstrated · High · introduced by the change · defect" }, { name: "G2 cleanup/C1" }] }] });
+    expect(written.stages.grouping).toMatchObject({ details: [{ title: "Causes", items: [{ name: "G1 security/C1", counts: { in: 1 } }, { name: "G2 architecture/C1", counts: { in: 1 } }] }] });
+    expect(written.stages.truth).toMatchObject({ details: [{ title: "Verdicts", items: [{ name: "confirmed", counts: { out: 2 } }] }, { title: "Findings", items: [{ name: "security/C1", state: "kept", note: "confirmed: src/a.ts:3" }, { name: "architecture/C1", state: "kept" }] }] });
+    expect(written.stages.gate).toMatchObject({ details: [{ title: "Verdicts", items: [{ name: "G1 security/C1", state: "kept", note: "demonstrated · High · introduced by the change · defect" }, { name: "G2 architecture/C1" }] }] });
   });
 
   it("counts a cause without a demonstrated consequence as published, in the summary, and only an unreachable one as withheld", async () => {
@@ -975,7 +975,7 @@ describe("fix suggestions (#206)", () => {
     expect(written.stages.gate).toMatchObject({
       counts: { in: 2, out: 2 },
       note: "0 withheld as not reachable, 1 without a demonstrated consequence (in the summary)",
-      details: [{ title: "Verdicts", items: [{ name: "G1 security/C1", state: "kept" }, { name: "G2 cleanup/C1", state: "kept", note: "undemonstrated: in the summary · introduced by the change · defect" }] }],
+      details: [{ title: "Verdicts", items: [{ name: "G1 security/C1", state: "kept" }, { name: "G2 architecture/C1", state: "kept", note: "undemonstrated: in the summary · introduced by the change · defect" }] }],
     });
   });
 
@@ -1016,7 +1016,7 @@ describe("fix suggestions (#206)", () => {
     try {
       const result = await review((_prompt, parse) => parse({ rows: [
         { id: "security/C1", start_line: 3, end_line: 3, replacement: "v3 = 4" },
-        { id: "cleanup/C1", none: "n" },
+        { id: "architecture/C1", none: "n" },
       ] }), async () => "x = 1\n".repeat(40), false, "a.py");
       expect(result.suggestions).toEqual({});
       expect(result.coverage.find((row) => row.lens === "suggest")!.outcome).toMatch(/; check failed: 1; no fix: 1$/);
@@ -1034,20 +1034,22 @@ describe("fix suggestions (#206)", () => {
       return parse({ rows: ids.map((id) => ({ id, none: "n" })) });
     }, async () => head, true);
     expect(result.findings.report.filter((item) => item.line === 3)).toHaveLength(2);
-    expect(asked).toEqual(["cleanup/C1"]);
+    expect(asked).toEqual(["architecture/C1"]);
   });
 });
 
 describe("re-review of a later push", () => {
   const previous: PreviousFinding[] = [
-    { id: "P1", threadId: "T1", state: "open", path: "src/a.ts", line: 3, originalLine: 3, finding: "**[major]** off by one", lenses: ["local-logic"], replies: [{ author: "author", body: "will fix" }] },
-    { id: "P2", threadId: "T2", state: "fixed", path: "src/a.ts", line: 9, originalLine: 9, finding: "**[nit]** dead code", lenses: ["cleanup"], replies: [] },
+    { id: "P1", threadId: "T1", state: "open", path: "src/a.ts", line: 3, originalLine: 3, finding: "**[major]** off by one", lenses: ["failure-paths"], replies: [{ author: "author", body: "will fix" }] },
+    { id: "P2", threadId: "T2", state: "fixed", path: "src/a.ts", line: 9, originalLine: 9, finding: "**[nit]** dead code", lenses: ["architecture"], replies: [] },
     { id: "P3", threadId: "T3", state: "rejected", path: "src/b.ts", line: 4, originalLine: 4, finding: "**[major]** injection", lenses: ["security"], replies: [{ author: "author", body: "the input is trusted" }, { author: "second", body: "a reply the decisions lack" }] },
   ];
 
   it("reads the host's list, numbering it and keeping only known lenses", () => {
     const { id: _id, ...host } = previous[0]!;
-    expect(parsePrevious([{ ...host, lenses: ["local-logic", "no-such-lens"] }], LENS_NAMES)).toEqual([previous[0]]);
+    expect(parsePrevious([{ ...host, lenses: ["failure-paths", "no-such-lens"] }], LENS_NAMES)).toEqual([previous[0]]);
+    // a lens folded into another hands its findings to the lens that took over its job
+    expect(parsePrevious([{ ...host, lenses: ["local-logic", "failure-paths", "cleanup", "sibling-parity"] }], LENS_NAMES)[0]!.lenses).toEqual(["failure-paths", "project-rules", "architecture"]);
     expect(() => parsePrevious([{ ...host, state: "gone" }], LENS_NAMES)).toThrow();
   });
 
@@ -1100,7 +1102,7 @@ describe("re-review of a later push", () => {
       run: async (phase, _agent, extra) => {
         prompts.set(phase, extra.prompt);
         if (phase === "select") return extra.submission!.parse({ lenses: LENS_NAMES.map((lens) => ({ lens, decision: "skip", reason: "not touched" })) });
-        if (phase === "lens-local-logic") {
+        if (phase === "lens-failure-paths") {
           return extra.submission!.parse({ candidates: [candidate("C1"), candidate("C2", { line: 4 })], report: "r", previous: [{ id: "P1", verdict: "not fixed", evidence: "still <=" }] });
         }
         if (phase.startsWith("lens-")) return extra.submission!.parse({ candidates: [], report: "r" });
@@ -1121,11 +1123,11 @@ describe("re-review of a later push", () => {
       ...(carried ? { decisions: { description_by_writer: true, unanswered: 0, not_read: [], sources: [{ number: 7, kind: "pull request", this_pull_request: true, comments: [], left_out: 0, threads: [{ threadId: "T3", path: "src/b.ts", line: 4, replies: [{ author: "author", at: "", body: "the input is trusted" }] }] }] } } : {}),
     });
     // the open finding's lens runs; the fixed and rejected ones' do not
-    expect(result.runs.map((run) => run.lens)).toEqual(["claims-vs-code", "local-logic", "project-rules"]);
-    expect(result.selection.decisions.find((decision) => decision.lens === "local-logic")).toMatchObject({ run: true });
-    expect(prompts.get("lens-local-logic")).toContain(LENS_SET.previous);
-    expect(prompts.get("lens-local-logic")).toContain('"id": "P1"');
-    expect(prompts.get("lens-local-logic")).not.toContain('"id": "P3"');
+    expect(result.runs.map((run) => run.lens)).toEqual(["claims-vs-code", "failure-paths", "project-rules"]);
+    expect(result.selection.decisions.find((decision) => decision.lens === "failure-paths")).toMatchObject({ run: true });
+    expect(prompts.get("lens-failure-paths")).toContain(LENS_SET.previous);
+    expect(prompts.get("lens-failure-paths")).toContain('"id": "P1"');
+    expect(prompts.get("lens-failure-paths")).not.toContain('"id": "P3"');
     expect(prompts.get("lens-claims-vs-code")).not.toContain(LENS_SET.previous);
     expect(prompts.get("probe-C1-C2")).toContain('"id": "P3"');
     // the probe gets the replies: an author's earlier rejection constrains the cause it rejected
@@ -1138,7 +1140,7 @@ describe("re-review of a later push", () => {
     // the record keeps no thread text
     expect(result.previous).toEqual({
       findings: previous.map(({ id, threadId, state, lenses }) => ({ id, threadId, state, lenses })),
-      verdicts: [{ lens: "local-logic", threadId: "T1", state: "open", id: "P1", verdict: "not fixed", evidence: "still <=" }],
+      verdicts: [{ lens: "failure-paths", threadId: "T1", state: "open", id: "P1", verdict: "not fixed", evidence: "still <=" }],
     });
   });
 });

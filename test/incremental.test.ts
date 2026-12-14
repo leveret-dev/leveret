@@ -137,26 +137,26 @@ describe("parsePreviousFindings", () => {
 
   it("lists every finding of the bot with its state, owning lenses and the people's replies", () => {
     const previous = parsePreviousFindings(threads(
-      thread("OPEN", false, by("Bot", "andrebrait-s-leveret", finding("security, local-logic")), by("User", "author", "will fix")),
-      thread("FIXED", false, by("Bot", "andrebrait-s-leveret", finding("cleanup")), by("Bot", "andrebrait-s-leveret", resolvedReply("fixed", "3b1618a"))),
+      thread("OPEN", false, by("Bot", "andrebrait-s-leveret", finding("security, failure-paths")), by("User", "author", "will fix")),
+      thread("FIXED", false, by("Bot", "andrebrait-s-leveret", finding("project-rules")), by("Bot", "andrebrait-s-leveret", resolvedReply("fixed", "3b1618a"))),
       thread("REJECTED", true, by("Bot", "andrebrait-s-leveret", finding("security")), by("User", "author", "intended: the input is trusted")),
       thread("HUMAN", false, by("User", "someone", finding("security"))),
     ), bot);
     expect(previous).toEqual([
-      { threadId: "OPEN", state: "open", path: "a.ts", line: 3, originalLine: 2, finding: finding("security, local-logic"), lenses: ["security", "local-logic"], replies: [{ author: "author", body: "will fix" }] },
-      { threadId: "FIXED", state: "fixed", path: "a.ts", line: 3, originalLine: 2, finding: finding("cleanup"), lenses: ["cleanup"], replies: [] },
+      { threadId: "OPEN", state: "open", path: "a.ts", line: 3, originalLine: 2, finding: finding("security, failure-paths"), lenses: ["security", "failure-paths"], replies: [{ author: "author", body: "will fix" }] },
+      { threadId: "FIXED", state: "fixed", path: "a.ts", line: 3, originalLine: 2, finding: finding("project-rules"), lenses: ["project-rules"], replies: [] },
       { threadId: "REJECTED", state: "rejected", path: "a.ts", line: 3, originalLine: 2, finding: finding("security"), lenses: ["security"], replies: [{ author: "author", body: "intended: the input is trusted" }] },
     ]);
   });
 
   it("reads the owning lenses from the marker inline comments end with now, ignoring a quoted one", () => {
-    const body = "🟠 **Major** — off by one\n\nthe loop says <!-- leveret:lenses=fake --> here\n\nReach: default.\n\n<!-- leveret:lenses=security,local-logic -->";
+    const body = "🟠 **Major** — off by one\n\nthe loop says <!-- leveret:lenses=fake --> here\n\nReach: default.\n\n<!-- leveret:lenses=security,failure-paths -->";
     const [previous] = parsePreviousFindings(threads(thread("NEW", false, by("Bot", "andrebrait-s-leveret", body))), bot);
-    expect(previous!.lenses).toEqual(["security", "local-logic"]);
+    expect(previous!.lenses).toEqual(["security", "failure-paths"]);
     expect(renderInline({
-      report: [{ id: "R1", file: "a.ts", line: 3, title: "off by one", tier: "major", severity: "warning", scope: "in-diff", evidence: "e\n\nReach: default. Lenses: security, local-logic." }],
+      report: [{ id: "R1", file: "a.ts", line: 3, title: "off by one", tier: "major", severity: "warning", scope: "in-diff", evidence: "e\n\nReach: default. Lenses: security, failure-paths." }],
       verdicts: [], coverage: { lenses: [], files: [] },
-    }).map((comment) => parsePreviousFindings(threads(thread("R", false, by("Bot", "andrebrait-s-leveret", comment.body))), bot)[0]!.lenses)).toEqual([["security", "local-logic"]]);
+    }).map((comment) => parsePreviousFindings(threads(thread("R", false, by("Bot", "andrebrait-s-leveret", comment.body))), bot)[0]!.lenses)).toEqual([["security", "failure-paths"]]);
   });
 
   it("keeps the newest replies within a size budget, since anyone who can comment can reply", () => {

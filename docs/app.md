@@ -297,8 +297,8 @@ The pieces, top to bottom:
   discovery phase (five lenses and cross-file blast radius). The opt-in
   `specialized/v1` mode runs exactly three packaged discovery legs. The opt-in
   `lenses/v1` mode runs the review lenses of the lens research (one file each under
-  `agents/lenses/`: the fifteen lenses of the research, `architecture` and
-  `static-analysis`). `static-analysis` is the only lens whose session gets the
+  `agents/lenses/`: twelve lenses, most of them from the research, some merged to
+  save sessions, and `static-analysis`). `static-analysis` is the only lens whose session gets the
   engines' output (`leveret_scan`): it takes their reports as its inventory and files
   what holds up in the code; no other lens, nor selection, merge or probe,
   sees it. A selection session (`select` pool) first chooses
@@ -939,7 +939,7 @@ has the full isolation model.
 Web access is set per agent. An agent is one harness launch, named as the model
 routing file names its route: `correctness`, `test-honesty` and
 `contract-operability` (the discovery legs), `verifier`, `select`, `merge` and `probe`, and each lens of `lenses/v1`
-(named after its file in `agents/lenses/`, such as `external-contracts`; the lens
+(named after its file in `agents/lenses/`, such as `contracts`; the lens
 `test-honesty` shares the leg's name and setting). Merge and probe take the
 verifier's setting unless one is set for them here. In `.leveret.yml`, `verifier: off` also turns
 merge and probe off unless the file names them; the operator cannot turn them back on. Single discovery runs its

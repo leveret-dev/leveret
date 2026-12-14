@@ -3,14 +3,14 @@ import { checkSuggestion, parseSuggest, suggestionBlock, suggestText, syntaxOf, 
 import { renderInline, type ReportItem, type VerifyOutput } from "../src/app/render.js";
 
 const file = ["export function total(items: number[]): number {", "  let sum = 0;", "  for (let i = 0; i < items.length - 1; i++) sum += items[i]!;", "  return sum;", "}", ""].join("\n");
-const target: SuggestTarget = { id: "local-logic/C1", file: "src/a.ts", line: 3, title: "The loop skips the last item", evidence: "e" };
+const target: SuggestTarget = { id: "failure-paths/C1", file: "src/a.ts", line: 3, title: "The loop skips the last item", evidence: "e" };
 const hunks = new Map([["src/a.ts", [[2, 4]] as const]]);
 const fix = { id: target.id, start_line: 3, end_line: 3, replacement: "  for (let i = 0; i < items.length; i++) sum += items[i]!;" };
 
 describe("fix suggestions (#206)", () => {
   it("gives a session each finding with the numbered head lines of its hunk up to its own line, thirty at most", () => {
     expect(JSON.parse(suggestText([target], hunks, new Map([["src/a.ts", file]])))).toEqual([{
-      id: "local-logic/C1", location: "src/a.ts:3", title: "The loop skips the last item", evidence: "e",
+      id: "failure-paths/C1", location: "src/a.ts:3", title: "The loop skips the last item", evidence: "e",
       replaceable_lines: "2:   let sum = 0;\n3:   for (let i = 0; i < items.length - 1; i++) sum += items[i]!;",
     }]);
     const long = `${"x;\n".repeat(100)}`;
