@@ -2,7 +2,7 @@ import { chmodSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
-import { type HarnessEvent, type HarnessOpenOptions, type HarnessSession } from "../src/runner/harness.js";
+import { localLauncher, type HarnessEvent, type HarnessOpenOptions, type HarnessSession, type ProcessLauncher } from "../src/runner/harness.js";
 import { claudeArgs, claudeEnv } from "../src/runner/harness-claude.js";
 import { ClaudeStreamHarness } from "../src/runner/harness-claude-stream.js";
 
@@ -39,19 +39,31 @@ save();
 const out = (event) => process.stdout.write(JSON.stringify(event) + "\\n");
 const resumed = process.argv.find((arg) => arg.startsWith("--resume="))?.slice(9);
 const session = resumed ?? "s-1";
-const totals = { opus: { inputTokens: resumed ? 1000 : 0, outputTokens: resumed ? 100 : 0, cacheReadInputTokens: 0, cacheCreationInputTokens: 0 } };
+const totals = {
+  opus: { inputTokens: resumed ? 1000 : 0, outputTokens: resumed ? 100 : 0, cacheReadInputTokens: 0, cacheCreationInputTokens: 0, thinkingTokens: 0 },
+  // a model the session's internal calls used once, before any turn: its counts never move
+  haiku: { inputTokens: 5, outputTokens: 1, cacheReadInputTokens: 0, cacheCreationInputTokens: 0 },
+};
 const call = (id, input, output) => {
   totals.opus.inputTokens += input;
   totals.opus.outputTokens += output;
+  totals.opus.thinkingTokens += 1;
   out({ type: "assistant", message: { id, model: "opus", content: [{ type: "text", text: "on it" }], usage: { input_tokens: input, output_tokens: output } } });
 };
 const result = (more = {}) => out({ type: "result", subtype: "success", is_error: false, result: "ok", session_id: session, usage: {}, modelUsage: JSON.parse(JSON.stringify(totals)), ...more });
-let turn = (text, n) => { out({ type: "system", subtype: "init", session_id: session }); call("m" + n, 10 * n, n); result(); };
+let message;
+/** The turn's init, then, as --replay-user-messages has it, the echo of the message that started it. */
+const init = () => {
+  out({ type: "system", subtype: "init", session_id: session });
+  if (process.argv.includes("--replay-user-messages")) out({ type: "user", message: message.message, session_id: session, parent_tool_use_id: null, uuid: message.uuid, isReplay: true });
+};
+let turn = (text, n) => { init(); call("m" + n, 10 * n, n); result(); };
 ${body}
 let n = 0;
 for await (const line of createInterface({ input: process.stdin })) {
   const m = JSON.parse(line);
   rec.messages.push(m);
+  message = m;
   save();
   turn(m.message.content, ++n);
 }
@@ -79,9 +91,16 @@ const gone = async (pid: number) => {
 };
 const limited = `turn = (text, n) => {
   if (text.endsWith("ignoring SIGTERM")) process.on("SIGTERM", () => {});
-  out({ type: "system", subtype: "init", session_id: session });
+  init();
   call("m" + n, 10 * n, n);
-  if (text === "limit") {
+  if (text === "limit" || text === "limit, then more") {
+    process.stderr.write("HTTP/1.1 429 Too Many Requests\\n");
+    if (text === "limit, then more") setTimeout(() => {
+      // what the process writes after the turn's result, before any follow-up: an earlier turn's late output
+      out({ type: "system", subtype: "init", session_id: session });
+      out({ type: "rate_limit_event", rate_limit_info: { status: "rejected", rateLimitType: "seven_day" } });
+      out({ type: "result", subtype: "error_during_execution", is_error: true, api_error_status: 429, session_id: session });
+    }, 20);
     out({ type: "rate_limit_event", rate_limit_info: { status: "rejected", rateLimitType: "five_hour" } });
     result({ subtype: "error_during_execution", is_error: true, api_error_status: 429, errors: ["rate limited"] });
   } else if (text === "bare limit") {
@@ -106,13 +125,17 @@ describe("ClaudeStreamHarness", () => {
     const events = await collect(session.runTurn("review this", never));
     expect(events).toEqual([
       { type: "message", text: "on it" },
-      { type: "terminal", status: "completed", session: "s-1", usage: { input: 10, cachedInput: 0, cacheWrite: 0, output: 1, models: [{ model: "opus", input: 10, cachedInput: 0, cacheWrite: 0, output: 1, peakContext: 10 }], compactions: [] } },
+      { type: "terminal", status: "completed", session: "s-1", usage: {
+        input: 15, cachedInput: 0, cacheWrite: 0, output: 2, reasoning: 1,
+        models: [{ model: "opus", input: 10, cachedInput: 0, cacheWrite: 0, output: 1, reasoning: 1, peakContext: 10 }, { model: "haiku", input: 5, cachedInput: 0, cacheWrite: 0, output: 1 }],
+        compactions: [],
+      } },
     ]);
     const [rec] = fake.records();
-    expect(rec!.argv).toEqual([...claudeArgs(open), "--input-format", "stream-json"]);
+    expect(rec!.argv).toEqual([...claudeArgs(open), "--input-format", "stream-json", "--replay-user-messages"]);
     expect(rec!.env).toEqual(claudeEnv(open));
     expect(rec!.cwd).toBe(dir);
-    expect(rec!.messages).toEqual([{ type: "user", message: { role: "user", content: "review this" } }]);
+    expect(rec!.messages).toEqual([{ type: "user", uuid: expect.any(String), message: { role: "user", content: "review this" } }]);
     await session.close();
     expect(await gone(rec!.pid)).toBe(true);
   });
@@ -121,13 +144,14 @@ describe("ClaudeStreamHarness", () => {
     const fake = fakeClaude(limited);
     const harness = new ClaudeStreamHarness(fake.command);
     const first = await opened(harness);
-    expect(await terminal(first, "limit")).toMatchObject({ status: "failed", rateLimited: "long", session: "s-1", usage: { input: 10, output: 1 } });
+    expect(await terminal(first, "limit")).toMatchObject({ status: "failed", rateLimited: "long", session: "s-1", usage: { input: 15, output: 2 } });
     await first.close();
     const pid = fake.records()[0]!.pid;
     expect(isAlive(pid)).toBe(true);
     const second = await opened(harness, { ...open, resume: "s-1" });
     // modelUsage counts the process's both turns: the follow-up is its difference
-    expect(await terminal(second, "go on")).toMatchObject({ status: "completed", session: "s-1", usage: { input: 20, output: 2 } });
+    // a model whose counts did not move drops out, and thinking counts only the turn's own
+    expect(await terminal(second, "go on")).toMatchObject({ status: "completed", session: "s-1", usage: { input: 20, output: 2, reasoning: 1, models: [{ model: "opus", input: 20, output: 2, reasoning: 1 }] } });
     const records = fake.records();
     expect(records).toHaveLength(1);
     expect(records[0]!.messages.map(({ message }) => message.content)).toEqual(["limit", "go on"]);
@@ -135,10 +159,31 @@ describe("ClaudeStreamHarness", () => {
     expect(await gone(pid)).toBe(true);
   });
 
+  it("reads a follow-up from its own message on, not from what the process wrote after the turn before it", async () => {
+    const fake = fakeClaude(limited);
+    const harness = new ClaudeStreamHarness(fake.command);
+    const first = await opened(harness);
+    expect(await terminal(first, "limit, then more")).toMatchObject({ rateLimited: "long" });
+    await first.close();
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(await terminal(await opened(harness, { ...open, resume: "s-1" }), "go on")).toMatchObject({ status: "completed", session: "s-1", usage: { input: 20, output: 2 } });
+    expect(fake.records()).toHaveLength(1);
+  });
+
+  it("leaves the echo of the prompt out of the operator's copy of the output", async () => {
+    let omit: ((line: string) => boolean) | undefined;
+    const launcher: ProcessLauncher = { spawn: (command, args, options) => { omit = options.omit; return localLauncher.spawn(command, args, options); } };
+    await terminal(await opened(new ClaudeStreamHarness(fakeClaude().command, 5_000, launcher)));
+    expect(omit?.(JSON.stringify({ type: "user", message: { role: "user", content: "the prompt" }, uuid: "u", isReplay: true }))).toBe(true);
+    expect(omit?.(JSON.stringify({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "t", content: "x" }] } }))).toBe(false);
+    expect(omit?.(JSON.stringify({ type: "system", subtype: "init", session_id: "s-1" }))).toBe(false);
+    expect(omit?.("not json")).toBe(false);
+  });
+
   it("counts a turn by its calls after a result that gave no totals, never from the totals before it", async () => {
     const fake = fakeClaude(limited);
     const harness = new ClaudeStreamHarness(fake.command);
-    for (const [prompt, expected] of [["limit", { input: 10, output: 1 }], ["bare limit", { input: 20, output: 2 }], ["go on", { input: 30, output: 3 }]] as const) {
+    for (const [prompt, expected] of [["limit", { input: 15, output: 2 }], ["bare limit", { input: 20, output: 2 }], ["go on", { input: 30, output: 3 }]] as const) {
       const session = await opened(harness, prompt === "limit" ? open : { ...open, resume: "s-1" });
       expect(await terminal(session, prompt)).toMatchObject({ session: "s-1", usage: expected });
       await session.close();
@@ -169,7 +214,10 @@ describe("ClaudeStreamHarness", () => {
     const first = await opened(harness);
     expect(await terminal(first, "limit")).toMatchObject({ rateLimited: "long" });
     await first.close();
-    expect(await terminal(await opened(harness, { ...open, resume: "s-1" }), "crash")).toMatchObject({ status: "failed", error: expect.stringContaining("code 3"), session: "s-1" });
+    const crashed = await terminal(await opened(harness, { ...open, resume: "s-1" }), "crash");
+    expect(crashed).toMatchObject({ status: "failed", error: expect.stringContaining("code 3"), session: "s-1" });
+    // the limit the turn before it wrote on stderr is not this crash's cause
+    expect(crashed).not.toHaveProperty("rateLimited");
     const third = await opened(harness, { ...open, resume: "s-1" });
     // the resumed process's modelUsage holds the session's earlier runs: the calls count the turn
     expect(await terminal(third, "go on")).toMatchObject({ status: "completed", session: "s-1", usage: { input: 10, output: 1 } });
@@ -211,7 +259,7 @@ describe("ClaudeStreamHarness", () => {
   });
 
   it("ends the process of a session that failed for another reason", async () => {
-    const fake = fakeClaude(`turn = () => { out({ type: "system", subtype: "init", session_id: session }); result({ subtype: "error_max_turns", is_error: true }); };`);
+    const fake = fakeClaude(`turn = () => { init(); result({ subtype: "error_max_turns", is_error: true }); };`);
     const session = await opened(new ClaudeStreamHarness(fake.command));
     expect(await terminal(session)).toMatchObject({ status: "failed", error: "error_max_turns" });
     await session.close();
@@ -219,7 +267,7 @@ describe("ClaudeStreamHarness", () => {
   });
 
   it("kills an aborted turn's process and reports it interrupted with the usage seen so far, also when the turn never began", async () => {
-    const fake = fakeClaude(`turn = (text, n) => { out({ type: "system", subtype: "init", session_id: session }); call("m" + n, 10, 1); process.on("SIGTERM", () => {}); };`);
+    const fake = fakeClaude(`turn = (text, n) => { init(); call("m" + n, 10, 1); process.on("SIGTERM", () => {}); };`);
     const abort = new AbortController();
     const session = await opened(new ClaudeStreamHarness(fake.command, 50));
     let last: HarnessEvent | undefined;
@@ -235,7 +283,7 @@ describe("ClaudeStreamHarness", () => {
   });
 
   it("kills the process when the session closes during a turn, and when the consumer stops iterating early", async () => {
-    const fake = fakeClaude(`turn = (text, n) => { call("m" + n, 10, 1); };`);
+    const fake = fakeClaude(`turn = (text, n) => { init(); call("m" + n, 10, 1); };`);
     const session = await opened(new ClaudeStreamHarness(fake.command));
     const events = session.runTurn("x", never)[Symbol.asyncIterator]();
     expect((await events.next()).value).toMatchObject({ type: "message" });
@@ -243,7 +291,7 @@ describe("ClaudeStreamHarness", () => {
     expect(await gone(fake.records()[0]!.pid)).toBe(true);
     expect((await events.next()).value).toMatchObject({ type: "terminal", status: "interrupted" });
 
-    const early = fakeClaude(`turn = (text, n) => { call("m" + n, 10, 1); };`);
+    const early = fakeClaude(`turn = (text, n) => { init(); call("m" + n, 10, 1); };`);
     for await (const event of (await opened(new ClaudeStreamHarness(early.command))).runTurn("x", never)) if (event.type === "message") break;
     expect(await gone(early.records()[0]!.pid)).toBe(true);
   });
