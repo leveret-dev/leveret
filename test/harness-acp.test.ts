@@ -583,6 +583,48 @@ handlers["session/cancel"] = () => reply(pending, { stopReason: "cancelled" });`
     expect(isAlive(pid)).toBe(false);
   });
 
+  it("keeps no process it already stopped: a limit that ran into the deadline is closed twice", async () => {
+    const fake = fakeAgent(`process.on("SIGTERM", () => setTimeout(() => process.exit(0), 300));
+handlers["session/resume"] = (m) => reply(m.id, {});
+let pending;
+handlers["session/prompt"] = (m) => { if (m.params.prompt[0].text === "go on") return reply(m.id, { stopReason: "end_turn" }); pending = m.id; send({ method: "_x.ai/session_notification", params: { sessionId: "s-1", update: { sessionUpdate: "retry_state", type: "retrying", is_rate_limited: true } } }); };
+handlers["session/cancel"] = () => reply(pending, { stopReason: "cancelled" });`);
+    // the turn ends on Grok's answer to the cancel, while the process takes its time to exit
+    const harness = new GrokAcpHarness(fake.command, 2_000);
+    const first = await harness.open(grokOpen);
+    const events: HarnessEvent[] = [];
+    const consumed = (async () => { for await (const event of first.runTurn("x", never)) events.push(event); })();
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    await first.close(); // the deadline, while the turn runs
+    await consumed;
+    expect(events.at(-1)).toMatchObject({ status: "failed", rateLimited: "short" });
+    await first.close(); // the attempt's own close, before the process has gone
+    const pid = fake.record().pid;
+    const resumed = await harness.open({ ...grokOpen, resume: "s-1" });
+    expect((await collect(resumed.runTurn("go on", never))).at(-1)).toMatchObject({ status: "completed", session: "s-1" });
+    await resumed.close();
+    expect(fake.record().pid).not.toBe(pid);
+  });
+
+  it("forgets a retried limit once Grok reports another retry state", async () => {
+    const fake = fakeAgent(`handlers["session/prompt"] = (m) => {
+      const state = (update) => send({ method: "_x.ai/session_notification", params: { sessionId: "s-1", update: { sessionUpdate: "retry_state", ...update } } });
+      state({ type: "retrying", is_rate_limited: true });
+      state({ type: "retrying", is_rate_limited: false });
+      send({ id: m.id, error: { code: -32603, message: "Internal error", data: "the tool executor crashed" } });
+    };`);
+    const [ended] = await turn(new GrokAcpHarness(fake.command));
+    expect(ended).toMatchObject({ status: "failed" });
+    expect(ended).not.toHaveProperty("rateLimited");
+  });
+
+  it("keeps no process for a turn that failed without a limit", async () => {
+    const fake = fakeAgent(`handlers["session/prompt"] = (m) => send({ id: m.id, error: { code: -32603, message: "Internal error", data: "the tool executor crashed" } });`);
+    await turn(new GrokAcpHarness(fake.command, 100));
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(isAlive(fake.record().pid)).toBe(false);
+  });
+
   it("ends a kept process that no follow-up claims after the wait", async () => {
     const fake = fakeAgent(`handlers["session/prompt"] = (m) => send({ id: m.id, error: { code: -32003, message: "Rate limited" } });`);
     const session = await new GrokAcpHarness(fake.command, 100, undefined, 200).open(grokOpen);

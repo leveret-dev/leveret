@@ -213,6 +213,8 @@ interface Agent {
   key: string;
   stderr: string;
   exit?: Error;
+  /** Set by `kill`: the process is going, though it may not have exited yet. */
+  killed?: boolean;
   /** The session's id, once `session/new` or `session/resume` has answered. */
   session: Promise<string>;
   /** The running turn's notifications. */
@@ -286,7 +288,7 @@ export class AcpHarness implements Harness {
       if (params.sessionId !== current.sessionId) return;
       const update = record(params.update);
       if (method === "_x.ai/session_notification") {
-        if (update.sessionUpdate === "retry_state" && update.type === "retrying" && update.is_rate_limited === true) current.retrying = "short";
+        if (update.sessionUpdate === "retry_state") current.retrying = update.type === "retrying" && update.is_rate_limited === true ? "short" : undefined;
         return;
       }
       if (method !== "session/update") return;
@@ -334,7 +336,7 @@ export class AcpHarness implements Harness {
     const start = (): Agent => {
       const child = launcher.spawn(command, args, { cwd: options.cwd, env, omit: echoesPrompt });
       const terminate = graceKill(child, killGraceMs);
-      const proc: Agent = { key, stderr: "", kill: () => { child.stdin.end(); terminate(); }, rpc: undefined!, session: undefined! };
+      const proc: Agent = { key, stderr: "", kill: () => { proc.killed = true; child.stdin.end(); terminate(); }, rpc: undefined!, session: undefined! };
       child.stderr.setEncoding("utf8").on("data", (data: string) => { proc.stderr = appendTail(proc.stderr, data); });
       const connection = new Rpc(
         child,
@@ -403,13 +405,13 @@ export class AcpHarness implements Harness {
       signal.addEventListener("abort", stop, { once: true });
       stopping.add(stop);
       // A process that ended serves no further turn; a new one resumes the session where the agent can.
-      const fresh = !agent || (flavor.resumes && agent.exit !== undefined);
+      const fresh = !agent || (flavor.resumes && (agent.exit !== undefined || agent.killed === true));
       try {
         // A turn cancelled before the agent started never starts it: the agent might never answer initialize.
         if (cancelled && fresh) throw new Error("cancelled before the agent started");
         if (fresh) agent = start();
         // an earlier turn's stderr says nothing about how this one ends
-        else if (!agent!.exit) agent!.stderr = "";
+        else if (!agent!.exit && !agent!.killed) agent!.stderr = "";
         const proc = agent!;
         current.sessionId = await proc.session;
         if (cancelled) throw new Error("cancelled before the prompt");
@@ -479,7 +481,8 @@ export class AcpHarness implements Harness {
         if (!proc) return;
         const kept = sessionId;
         // the runner follows up a limit in the same session: its process waits for that
-        if (!running && flavor.resumes && followed && kept && !proc.exit) {
+        // a process already stopped (the deadline's close, a session that did not open) is not kept
+        if (!running && flavor.resumes && followed && kept && !proc.exit && !proc.killed) {
           waiting.get(kept)?.agent.kill();
           const timer = setTimeout(() => {
             if (waiting.get(kept)?.agent === proc) waiting.delete(kept);
