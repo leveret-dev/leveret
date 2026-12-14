@@ -228,6 +228,20 @@ describe("transcript", () => {
     ]);
   });
 
+  it("reads Grok's ACP messages (LEVERET_GROK_DRIVER=acp) as it reads Antigravity's", () => {
+    const update = (value: object) => ({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "s", update: value } });
+    const out = transcript("grok", lines(
+      update({ sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "Think." } }),
+      update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Hello." } }),
+      { jsonrpc: "2.0", id: 3, error: { code: -32003, message: "Rate limited", data: "API error (status 429 Too Many Requests)" } },
+    ));
+    expect(out.entries).toEqual([
+      { kind: "thinking", text: "Think." },
+      { kind: "assistant", text: "Hello." },
+      { kind: "status", text: "error: Rate limited", error: true },
+    ]);
+  });
+
   it("keeps any other output as plain text, JSON included", () => {
     const out = transcript(undefined, ["proxy: denied example.com:443", '{"type":"assistant"}', "  "]);
     expect(out).toEqual({ format: "text", entries: [{ kind: "text", text: "proxy: denied example.com:443" }, { kind: "text", text: '{"type":"assistant"}' }] });

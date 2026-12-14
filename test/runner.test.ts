@@ -36,6 +36,7 @@ import { CodexHarness } from "../src/runner/harness-codex.js";
 import { ClaudeHarness } from "../src/runner/harness-claude.js";
 import { ClaudeStreamHarness } from "../src/runner/harness-claude-stream.js";
 import { CodexAppServerHarness } from "../src/runner/harness-codex-app-server.js";
+import { GrokAcpHarness, GrokHarness } from "../src/runner/harness-grok.js";
 import { buildLeveretTools } from "../src/runner/tools.js";
 import { createPullRequestWorkItem, writeWorkItem } from "../src/work-item.js";
 
@@ -94,6 +95,12 @@ describe("runner configuration and tools", () => {
     expect(createHarness("claude", localLauncher, { LEVERET_CLAUDE_DRIVER: "stream" })).toBeInstanceOf(ClaudeStreamHarness);
   });
 
+  it("drives Grok through grok -p unless LEVERET_GROK_DRIVER picks acp", () => {
+    expect(createHarness("grok", localLauncher, {})).toBeInstanceOf(GrokHarness);
+    expect(createHarness("grok", localLauncher, { LEVERET_GROK_DRIVER: "print" })).toBeInstanceOf(GrokHarness);
+    expect(createHarness("grok", localLauncher, { LEVERET_GROK_DRIVER: "acp" })).toBeInstanceOf(GrokAcpHarness);
+  });
+
   it("defaults to Codex on its own default model in a container, and takes the route from flags", () => {
     expect(runtimeConfig({}, {})).toMatchObject({
       harness: "codex",
@@ -111,6 +118,7 @@ describe("runner configuration and tools", () => {
     expect(() => runtimeConfig({}, { LEVERET_GROK_TELEMETRY: "maybe" })).toThrow(/LEVERET_GROK_TELEMETRY must be/);
     expect(() => runtimeConfig({}, { LEVERET_CODEX_DRIVER: "rpc" })).toThrow(/LEVERET_CODEX_DRIVER must be exec or app-server, not rpc/);
     expect(() => runtimeConfig({}, { LEVERET_CLAUDE_DRIVER: "sdk" })).toThrow(/LEVERET_CLAUDE_DRIVER must be print or stream, not sdk/);
+    expect(() => runtimeConfig({}, { LEVERET_GROK_DRIVER: "stdio" })).toThrow(/LEVERET_GROK_DRIVER must be print or acp, not stdio/);
     expect(runtimeConfig({}, {}).model).toBeUndefined();
     expect(runtimeConfig(cliParams(["--harness", "claude", "--effort=low", "--max-time", "20m", "--container-runtime", "podman"]), {}))
       .toMatchObject({ harness: "claude", effort: "low", deadlineMs: 20 * 60_000, containerRuntime: "podman" });
