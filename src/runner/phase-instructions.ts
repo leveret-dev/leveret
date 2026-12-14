@@ -26,7 +26,7 @@ Tool routing (Leveret's tools take paths relative to the checkout root, without 
 - leveret_diff: bounded exact-base/head change evidence for explicit manifest paths; never request an unscoped whole diff.
 - leveret_context: churn and recency for prioritization only.
 - lsp_*: definitions, implementations, semantic references, symbols, and diagnostics.
-- leveret_read, leveret_grep, leveret_find, and leveret_ls: contained discovery with evidence IDs; do not recreate available LSP results file by file. Your own read and search tools may browse project/ as well.
+- leveret_read (a line range), leveret_read_head and leveret_read_tail (the first or last n lines), leveret_grep, leveret_find, and leveret_ls: contained discovery with evidence IDs; do not recreate available LSP results file by file. Your own read and search tools may browse project/ as well.
 
 Choose the surface whose semantics match the question. Use only active tools. Account honestly for omissions and unavailable capabilities. Stop when the phase contract's evidence and accounting obligations are complete.
 

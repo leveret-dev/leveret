@@ -126,7 +126,7 @@ export async function executeWithEvidence(
  * Read-only tools whose result depends only on their arguments and the pinned checkout (#181). LSP lookups are not
  * among them: a language server still indexing answers with partial references, which a cache would keep.
  */
-const CACHED_TOOLS = new Set(["leveret_read", "leveret_grep", "leveret_find", "leveret_ls"]);
+const CACHED_TOOLS = new Set(["leveret_read", "leveret_read_head", "leveret_read_tail", "leveret_grep", "leveret_find", "leveret_ls"]);
 
 /**
  * Serves a repeated call of a cached tool from the review's first result. A bundle serves one review, and the key
@@ -195,6 +195,23 @@ export async function buildLeveretTools(options: LeveretToolsOptions): Promise<L
         return text(body.slice(0, 100_000), { path: relative(repo, path), line_start: start, line_end: end });
       },
     }),
+    ...(["head", "tail"] as const).map((end) => tool({
+      name: `leveret_read_${end}`,
+      description: `The ${end === "head" ? "first" : "last"} n lines (default 10) of a UTF-8 text file contained by the reviewed checkout, like \`${end} -n\`, numbered as leveret_read numbers them.`,
+      inputSchema: Type.Object({ path: Type.String(), n: Type.Optional(Type.Integer({ minimum: 1 })) }),
+      async execute(params: { path: string; n?: number }) {
+        const path = await jailedPath(repo, params.path);
+        const raw = await readFile(path);
+        if (raw.includes(0)) throw new Error(`binary files are not readable through leveret_read_${end}`);
+        // a final newline ends the last line, as for head and tail, rather than starting an empty one
+        const lines = raw.toString("utf8").replace(/\n$/, "").split("\n");
+        const n = params.n ?? 10;
+        const start = end === "head" ? 1 : Math.max(1, lines.length - n + 1);
+        const last = end === "head" ? Math.min(n, lines.length) : lines.length;
+        const body = lines.slice(start - 1, last).map((line, index) => `${start + index}: ${line}`).join("\n");
+        return text(body.slice(0, 100_000), { path: relative(repo, path), line_start: start, line_end: last, total_lines: lines.length });
+      },
+    })),
     tool({
       name: "leveret_grep",
       description: "Regex-search files inside the reviewed checkout with ripgrep. Symlink escapes are rejected and symlinks are not followed.",

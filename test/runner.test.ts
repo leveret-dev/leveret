@@ -227,6 +227,26 @@ describe("runner configuration and tools", () => {
     }
   });
 
+  it("reads a file's first or last lines like head -n and tail -n, 10 by default, inside the checkout", async () => {
+    const repo = mkdtempSync(join(tmpdir(), "leveret-head-tail-"));
+    writeFileSync(join(repo, "n.txt"), Array.from({ length: 25 }, (_, i) => `l${i + 1}`).join("\n") + "\n");
+    writeFileSync(join(repo, "short.txt"), "a\nb");
+    const bundle = await buildEvidenceTools(toolOptions(repo));
+    const tool = (name: string) => bundle.tools.find((item) => item.name === name)!;
+    const body = async (name: string, params: object) => (await tool(name).execute("e", params)).content[1];
+    try {
+      expect(await body("leveret_read_head", { path: "n.txt" })).toMatchObject({ text: Array.from({ length: 10 }, (_, i) => `${i + 1}: l${i + 1}`).join("\n") });
+      expect(await body("leveret_read_head", { path: "n.txt", n: 2 })).toMatchObject({ text: "1: l1\n2: l2" });
+      expect(await body("leveret_read_tail", { path: "n.txt" })).toMatchObject({ text: Array.from({ length: 10 }, (_, i) => `${i + 16}: l${i + 16}`).join("\n") });
+      expect(await body("leveret_read_tail", { path: "n.txt", n: 3 })).toMatchObject({ text: "23: l23\n24: l24\n25: l25" });
+      expect(await body("leveret_read_tail", { path: "short.txt", n: 5 })).toMatchObject({ text: "1: a\n2: b" });
+      await expect(tool("leveret_read_tail").execute("e", { path: "/etc/hosts" })).rejects.toThrow(/relative/);
+    } finally {
+      await bundle.close();
+      rmSync(repo, { recursive: true, force: true });
+    }
+  });
+
   it("serves a repeated read-only call from the review's first result, each call under its own evidence id", async () => {
     const repo = mkdtempSync(join(tmpdir(), "leveret-tool-cache-"));
     writeFileSync(join(repo, "a.txt"), "first\n");
