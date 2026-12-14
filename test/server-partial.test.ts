@@ -24,6 +24,11 @@ vi.mock("node:http", async (original) => ({
   ...await original<typeof import("node:http")>(),
   createServer: (handle: RequestListener) => ({ listen: () => ready.resolve(handle) }),
 }));
+// the instance API listens on a real socket; node:http is stubbed above
+vi.mock("../src/app/instance-api.js", async (original) => ({
+  ...await original<typeof import("../src/app/instance-api.js")>(),
+  listenForInstance: async () => "socket",
+}));
 vi.mock("../src/app/github.js", async (original) => ({
   ...await original<typeof import("../src/app/github.js")>(),
   makeApp: vi.fn(),
