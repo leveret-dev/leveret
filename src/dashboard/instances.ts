@@ -55,9 +55,6 @@ export function mergeMetrics(replies: Reply[]): string {
 
 interface Review { id: string; repo: string; pr: number; status: string; startedAt: string; canRetry: boolean; instance: string; restored?: boolean }
 
-const runningElsewhere = (reviews: Review[], { id, repo, pr }: Review): boolean => reviews.some((other) => other.id !== id &&
-  other.repo.toLowerCase() === repo.toLowerCase() && other.pr === pr && (other.status === "running" || other.status === "cancelling"));
-
 /** The App server instances that serve an instance API in `dir` (src/app/instance-api.ts), seen as one. */
 export class Instances implements Activity {
   /** Pull requests with a retry in flight: the instances check only their own reviews, so the dashboard serializes. */
@@ -91,8 +88,6 @@ export class Instances implements Activity {
       }
     }
     const reviews = [...byId.values()];
-    // each instance knows only its own reviews: a pull request under review on another one is not retried
-    for (const review of reviews) if (review.canRetry && runningElsewhere(reviews, review)) review.canRetry = false;
     return reviews.sort((a, b) => b.startedAt.localeCompare(a.startedAt));
   }
 
@@ -155,7 +150,8 @@ export class Instances implements Activity {
     const review = reviews.find((item) => item.id === id);
     if (!review) return this.control(id, "retry");
     const key = `${review.repo.toLowerCase()}#${review.pr}`;
-    if (this.retrying.has(key) || runningElsewhere(reviews, review)) return "conflict";
+    // a retry of a pull request under review, on any instance, waits for it (docs/app.md)
+    if (this.retrying.has(key)) return "conflict";
     // held until the owner answers: by then the retried review runs, so a later listing sees it
     this.retrying.add(key);
     try {

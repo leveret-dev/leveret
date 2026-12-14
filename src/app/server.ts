@@ -14,6 +14,7 @@ import { projectFacts, type ProjectFacts } from "../project-facts.js";
 import { appAccess, canWrite, compareDiff, fetchReviews, fetchReviewThreads, fileAtCommit, makeApp, reactToComment, reviewForCommand, reviewForRetry, postComment, postReview, replyInThread, tokenAccess, updateComment, type GitHubAccess } from "./github.js";
 import { ReviewActivity, type ActiveReview, type ReviewOutcome } from "./activity.js";
 import { Settler, type SettleTicket } from "./settle.js";
+import { PullRequestReviews } from "./pr-reviews.js";
 import { OperatorLearnings } from "./learnings.js";
 import { listenForInstance } from "./instance-api.js";
 import { describeContainers } from "./review-details.js";
@@ -34,11 +35,11 @@ import {
   saveCredentials,
   type AppCredentials,
 } from "./manifest.js";
-import { ackMessage, autoOffMessage, doneMessage, failMessage, renderInline, renderWalkthrough, skipMessage, unchangedMessage, type VerifyOutput } from "./render.js";
+import { ackMessage, autoOffMessage, doneMessage, failMessage, pausedMessage, QUEUED_MESSAGE, renderInline, renderWalkthrough, skipMessage, unchangedMessage, type VerifyOutput } from "./render.js";
 import { markPostWalkLeadPublication } from "../runner/post-walk-leads.js";
 import { formatLine, makeLogger } from "./log.js";
 import { materializeTrustedReviewState, versionedMemory, type TrustedMemoryOverlay, type TrustedReviewState } from "../trusted-state.js";
-import { FULL_REVIEW_ACTION, isManualReview, preBodyReject, readCappedBody, reviewSkip, routeEvent, verifySignature, type Job } from "./webhook.js";
+import { FULL_REVIEW_ACTION, isManualReview, REVIEW_COMMAND_ACTION, preBodyReject, readCappedBody, reviewSkip, routeEvent, verifySignature, type Job } from "./webhook.js";
 import { relayChallengeAllowed, relayConfigFromEnv, verifyRelayDelivery } from "./relay.js";
 import { missingHostCommands, mustRun, run, runStreaming, safeChildEnvironment } from "../exec.js";
 import { writeWorkItem } from "../work-item.js";
@@ -78,6 +79,8 @@ const runnerWeb = (env: Env) => ({ web: env.LEVERET_WEB ?? "on", agents: env.LEV
 const DATA_DIR = process.env.LEVERET_DATA ?? join(homedir(), ".leveret-app");
 const CONFIG_PATH = process.env.LEVERET_CONFIG ?? join(DATA_DIR, "config.yml");
 const operatorLearnings = new OperatorLearnings(join(DATA_DIR, "operator-learnings"));
+// shared with a blue/green peer: one review of a pull request at a time, over both instances
+const pullRequests = new PullRequestReviews(join(DATA_DIR, "pull-requests"));
 
 // The live configuration: main() loads it before serving; every review and every SIGHUP reloads it.
 // what main() bound once: a change to these takes a restart
@@ -832,6 +835,7 @@ async function dispatch(job: Job, access?: GitHubAccess): Promise<void> {
   // a review command counts once it is one: a mention of another App or a reader's request is no activity
   if (job.kind === "review") settler.note(prKey(job));
   if (job.kind === "learn-feed") return learnFeedJob(job, access);
+  if (job.kind === "pull-request-closed") return pullRequests.clear(job);
   if (job.kind === "review") return trackReview(job, access);
   if (!access) return;
   const review = await reviewForCommand(job, access).catch((error: unknown) => {
@@ -878,7 +882,6 @@ async function trackReview(job: Extract<Job, { kind: "review" }>, access?: GitHu
   const active = operatorActivity.start(job, access ? async () => {
     const retry = await reviewForRetry(job, access);
     if (!retry) return false;
-    if (operatorActivity.hasRunning(retry)) throw new Error("a review for this pull request is already running");
     if (!enqueue) throw new Error("the server is still starting");
     await enqueue(retry, access);
     return true;
@@ -886,6 +889,7 @@ async function trackReview(job: Extract<Job, { kind: "review" }>, access?: GitHu
   // registered on arrival: the reads below finish in any order, and arrival decides which request goes ahead
   const ticket = job.event === "operator" ? undefined : settler.enter(prKey(job), isManualReview(job.action), job.action === FULL_REVIEW_ACTION);
   let outcome: ReviewOutcome = "failed";
+  let reviewed = job;
   try {
     // a review the settings turn down is skipped at once: the quiet period only debounces reviews that run. The
     // server's own switch is a local read, so it decides first (in reviewJob) and the repository's file is not fetched
@@ -905,17 +909,81 @@ async function trackReview(job: Extract<Job, { kind: "review" }>, access?: GitHu
       await reactToComment(access, job.repo, job.commentId).catch((error: unknown) =>
         process.stderr.write(`${formatLine("warn", "review command reaction failed", { component: "app", repo: job.repo, pr: job.pr }, { err: error })}\n`));
     }
+    const early = await heldBack(job, access);
+    if (early) {
+      outcome = "skipped";
+      active.skipBecause(early);
+      return;
+    }
     const settled = await settle(job, access, active.signal, ticket);
     if (typeof settled === "string") {
       outcome = "skipped";
       active.skipBecause(settled);
       return;
     }
-    outcome = await reviewJob(settled, access, active);
+    reviewed = settled;
+    // a request that settled while another review started is held back the same way
+    let release: (() => Promise<void>) | undefined;
+    while (!release) {
+      const held = await heldBack(settled, access);
+      if (held) {
+        outcome = "skipped";
+        active.skipBecause(held);
+        return;
+      }
+      release = await pullRequests.claim(settled);
+    }
+    try {
+      // a request someone made lifts the pause, and stands for the request queued behind an earlier review
+      if (isManualReview(settled.action)) await Promise.all([pullRequests.resume(settled), pullRequests.take(settled)]);
+      outcome = await reviewJob(settled, access, active);
+    } finally {
+      await release();
+    }
   } finally {
     // a no-op once the ticket's wait has ended; else it never waited its turn out, and hands it on
     if (ticket) settler.leave(ticket, true);
     active.finish(active.signal.aborted ? "cancelled" : outcome);
+    // after any request, not only a review: one skipped as paused after a restart still starts what queued behind it
+    await pickUp(reviewed, outcome, access);
+  }
+}
+
+/** Why a request does not run now, or null when it may: an automatic one is skipped while its pull request is paused,
+ * and pauses it when another review of it is running; a manual one waits for that review in the pull request's queue.
+ * Each posts its notice once. */
+async function heldBack(job: Extract<Job, { kind: "review" }>, access: GitHubAccess | undefined): Promise<string | null> {
+  const asked = isManualReview(job.action);
+  if (!asked && await pullRequests.paused(job)) return "follow-up reviews of this pull request are paused";
+  if (!await pullRequests.running(job)) return null;
+  let notice: string | false | undefined;
+  if (asked) {
+    notice = await pullRequests.queue(job, job.action === FULL_REVIEW_ACTION) && QUEUED_MESSAGE;
+    // the review ended meanwhile, past its pick-up: this request goes ahead itself
+    if (!await pullRequests.running(job) && await pullRequests.take(job)) return null;
+  } else {
+    notice = await pullRequests.pause(job) && access && pausedMessage(`@${bare(await access.botLogin())}`);
+  }
+  if (notice && access) {
+    await postComment(access, job.repo, job.pr, notice).catch((error: unknown) =>
+      process.stderr.write(`${formatLine("warn", "notice publication failed", { component: "app", repo: job.repo, pr: job.pr }, { err: error })}\n`));
+  }
+  return asked ? "queued behind the running review of this pull request" : "another review of this pull request is running: follow-up reviews are paused";
+}
+
+/** Once no review of the pull request runs, starts the request queued behind the one that ended, on the pull
+ * request's newest head: incremental from that review, so a head it left unchanged is not reviewed again; a queued
+ * full review is one unless that review succeeded on this same head. */
+async function pickUp(finished: Extract<Job, { kind: "review" }>, outcome: ReviewOutcome, access: GitHubAccess | undefined): Promise<void> {
+  try {
+    const queued = access && enqueue && !await pullRequests.running(finished) ? await pullRequests.take(finished) : undefined;
+    if (!queued) return;
+    const current = await reviewForRetry(finished, access!, { action: REVIEW_COMMAND_ACTION, event: "operator" });
+    if (!current) return;
+    const full = queued.full && !(outcome === "succeeded" && current.headSha === finished.headSha);
+    await enqueue!(full ? await reviewForRetry(finished, access!, { action: FULL_REVIEW_ACTION, event: "operator" }) ?? current : current, access!);
+  } catch (error) {
+    process.stderr.write(`${formatLine("error", "the queued review could not start", { component: "app", repo: finished.repo, pr: finished.pr }, { err: error })}\n`);
   }
 }
 

@@ -95,6 +95,14 @@ export type Job =
       installationId?: number;
     }
   | {
+      /** a pull request closed or merged: its pause and queued request go */
+      kind: "pull-request-closed";
+      repo: string;
+      pr: number;
+      deliveryId?: string;
+      installationId?: number;
+    }
+  | {
       kind: "learn-feed";
       repo: string;
       pr: number;
@@ -117,8 +125,9 @@ export const REVIEW_RETRY_ACTION = "operator-retry";
 export const isManualReview = (action: string): boolean =>
   action === REVIEW_COMMAND_ACTION || action === FULL_REVIEW_ACTION || action === REVIEW_RETRY_ACTION;
 
-/** The whole comment must be the command: a mention, then `review` or `full review`, nothing else. */
-export const REVIEW_COMMAND = /^@([A-Za-z0-9-]+)\s+(full\s+)?review$/i;
+/** The whole comment must be the command: a mention, then `review`, `full review` or `resume` (which lifts a pause
+ * like `review` does, and reviews like it), nothing else. */
+export const REVIEW_COMMAND = /^@([A-Za-z0-9-]+)\s+(?:(full\s+)?review|resume)$/i;
 
 export interface PullRequest {
   number: number;
@@ -186,6 +195,10 @@ export function routeEvent(event: string, payload: PullPayload, deliveryId?: str
     const pr = payload.pull_request;
     if (!pr) return null;
     return reviewJobFor(pr, payload.action, "pull_request", deliveryId, payload.installation?.id);
+  }
+  if (event === "pull_request" && payload.action === "closed" && payload.pull_request) {
+    const { number, base } = payload.pull_request;
+    return { kind: "pull-request-closed", repo: base.repo.full_name, pr: number, ...(deliveryId ? { deliveryId } : {}), ...(payload.installation ? { installationId: payload.installation.id } : {}) };
   }
   if (event === "issue_comment" && payload.action === "created") {
     const c = payload.comment;

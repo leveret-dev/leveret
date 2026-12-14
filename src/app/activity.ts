@@ -247,11 +247,8 @@ export class ReviewActivity {
   }
 
   private prBusy(review: ReviewIdentity): boolean {
-    return this.retrying.has(prKey(review)) || this.hasRunning(review);
-  }
-
-  hasRunning(review: ReviewIdentity): boolean {
-    return [...this.records.values()].some((record) => !record.result && prKey(record.review) === prKey(review));
+    // a retry of a pull request under review waits for that review (docs/app.md)
+    return this.retrying.has(prKey(review));
   }
 
   /** The runner's progress, and every container it names joins the review's. */
