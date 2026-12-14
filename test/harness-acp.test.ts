@@ -8,6 +8,7 @@ import { afterAll, describe, expect, it } from "vitest";
 import { localLauncher, type HarnessEvent, type HarnessOpenOptions, type ProcessLauncher } from "../src/runner/harness.js";
 import { permissionOutcome, Rpc } from "../src/runner/harness-acp.js";
 import { AntigravityHarness, antigravityFlavor } from "../src/runner/harness-antigravity.js";
+import { GrokAcpHarness, grokArgs, grokEnv } from "../src/runner/harness-grok.js";
 
 const dir = mkdtempSync(join(tmpdir(), "leveret-acp-test-"));
 process.env.LEVERET_TEST_SENTINEL = "leak";
@@ -189,14 +190,14 @@ handlers["session/set_config_option"] = (m) => reply(m.id, { configOptions: m.pa
     expect(events.at(-1)).toMatchObject({ status: "failed", error: "Error 400." });
   });
 
-  it("reports each message and thought chunk as activity", async () => {
+  it("reports each message and thought chunk as activity, and the thought as thinking once the model goes on", async () => {
     const chunk = (kind: string) => `notify({ sessionUpdate: "${kind}", content: { type: "text", text: "a" } });`;
     const fake = fakeAgent(`handlers["session/prompt"] = (m) => { ${chunk("agent_thought_chunk")} ${chunk("agent_message_chunk")} ${chunk("agent_message_chunk")} reply(m.id, { stopReason: "end_turn" }); };`);
     const session = await new AntigravityHarness(fake.command).open(open);
     const types: string[] = [];
     for await (const event of session.runTurn("x", never)) types.push(event.type);
     await session.close();
-    expect(types).toEqual(["activity", "activity", "activity", "message", "terminal"]);
+    expect(types).toEqual(["activity", "thinking", "activity", "activity", "message", "terminal"]);
   });
 
   it("marks quota-exhausted model errors and stderr 429 crashes as rateLimited", async () => {
@@ -459,5 +460,154 @@ handlers["session/cancel"] = () => reply(pending, { stopReason: "cancelled" });`
 
     const missing = await turn(new AntigravityHarness(join(dir, "no-such-agy")));
     expect(missing).toEqual([expect.objectContaining({ type: "terminal", status: "failed", error: expect.stringContaining("ENOENT") })]);
+  });
+});
+
+describe("GrokAcpHarness", () => {
+  const grokOpen: HarnessOpenOptions = { ...open, env: { PATH: "/usr/bin:/bin", XAI_API_KEY: "k" } };
+  const chunk = (kind: string, text: string) => `notify({ sessionUpdate: "${kind}", content: { type: "text", text: ${JSON.stringify(text)} } });`;
+  // A prompt response as Grok Build 2.0.21 sends it: `_meta.usage.inputTokens` counts the cached tokens too.
+  const usage = `{ stopReason: "end_turn", _meta: { modelId: "grok-4.7", usage: { inputTokens: 1000, outputTokens: 50, cachedReadTokens: 600, cacheCreationTokens: 100, reasoningTokens: 20 } } }`;
+  const turn = async (harness: GrokAcpHarness, options = grokOpen, prompt = "x", signal = never) => {
+    const session = await harness.open(options);
+    try {
+      return await collect(session.runTurn(prompt, signal));
+    } finally {
+      await session.close();
+    }
+  };
+
+  it("starts grok agent stdio with the print driver's permission flags, takes Leveret's MCP server from its config and reads Grok's usage", async () => {
+    const fake = fakeAgent(`handlers["session/prompt"] = (m) => { ${chunk("agent_thought_chunk", "Let me ")} ${chunk("agent_thought_chunk", "look.")} ${chunk("agent_message_chunk", "Done.")} reply(m.id, ${usage}); };`);
+    expect(await turn(new GrokAcpHarness(fake.command))).toEqual([
+      { type: "thinking", text: "Let me look." },
+      { type: "message", text: "Done." },
+      { type: "terminal", status: "completed", session: "s-1", usage: { input: 300, cachedInput: 600, cacheWrite: 100, output: 50, reasoning: 20, reportedModel: "grok-4.7" } },
+    ]);
+    const rec = fake.record();
+    const print = grokArgs(grokOpen);
+    // the print driver's flags, the same deny rules before `agent`, and the route after it
+    expect(rec.argv).toEqual([
+      ...print.slice(0, print.indexOf("--always-approve")), ...print.slice(print.indexOf("--always-approve") + 1, print.indexOf("-m")),
+      "agent", "--always-approve", "-m", "m-1", "--reasoning-effort", "high", "stdio",
+    ]);
+    expect(rec.env).toMatchObject({ ...grokEnv(grokOpen), LEVERET_MCP_TOKEN: TOKEN });
+    expect(rec.env).not.toHaveProperty("LEVERET_TEST_SENTINEL");
+    // No authenticate: it would start a sign-in. Grok finds its login, or session/new says it has none.
+    expect(methods(rec)).toEqual(["initialize", "session/new", "session/prompt"]);
+    expect(sent(rec, "session/new")).toEqual([{ cwd: dir, mcpServers: [] }]);
+  });
+
+  it("names a tool by the MCP tool use_tool calls, else by its kind", async () => {
+    const fake = fakeAgent(`handlers["session/prompt"] = (m) => {
+      notify({ sessionUpdate: "tool_call", toolCallId: "1", title: "use_tool", rawInput: { tool_name: "leveret__leveret_submit_phase", tool_input: {} } });
+      notify({ sessionUpdate: "tool_call_update", toolCallId: "1", kind: "other", status: "completed" });
+      notify({ sessionUpdate: "tool_call", toolCallId: "2", title: "read_file", rawInput: { target_file: "a" }, _meta: { "x.ai/tool": { name: "read_file", kind: "read" } } });
+      notify({ sessionUpdate: "tool_call_update", toolCallId: "2", kind: "read", status: "failed" });
+      reply(m.id, { stopReason: "end_turn" });
+    };`);
+    expect((await turn(new GrokAcpHarness(fake.command))).filter((event) => event.type === "tool")).toEqual([
+      { type: "tool", name: "leveret.leveret_submit_phase", status: "started" },
+      { type: "tool", name: "leveret.leveret_submit_phase", status: "completed" },
+      { type: "tool", name: "read", status: "started" },
+      { type: "tool", name: "read", status: "failed" },
+    ]);
+  });
+
+  it("reads limits from Grok's error code and HTTP status, not from the message", async () => {
+    const failing = (error: string) => fakeAgent(`handlers["session/prompt"] = (m) => send({ id: m.id, error: ${error} });`);
+    const limited = await turn(new GrokAcpHarness(failing(`{ code: -32003, message: "Rate limited", data: "API error (status 429 Too Many Requests): rate_limit_exceeded" }`).command));
+    expect(limited).toEqual([{ type: "terminal", status: "failed", session: "s-1", rateLimited: "short", usage: UNREPORTED,
+      error: "session/prompt: Rate limited: API error (status 429 Too Many Requests): rate_limit_exceeded" }]);
+    const overloaded = await turn(new GrokAcpHarness(failing(`{ code: -32603, message: "Internal error", data: { message: "API error (status 529)", http_status: 529 } }`).command));
+    expect(overloaded.at(-1)).toMatchObject({ status: "failed", rateLimited: "capacity", error: "session/prompt: Internal error: API error (status 529)" });
+    const server = await turn(new GrokAcpHarness(failing(`{ code: -32603, message: "Internal error", data: { message: "rate limit middleware failed", http_status: 500 } }`).command));
+    expect(server.at(-1)).toMatchObject({ status: "failed" });
+    expect(server.at(-1)).not.toHaveProperty("rateLimited");
+  });
+
+  it("keeps a rate limit Grok was retrying through the end of an interrupted turn, until the model goes on", async () => {
+    const retrying = `send({ method: "_x.ai/session_notification", params: { sessionId: "s-1", update: { sessionUpdate: "retry_state", type: "retrying", attempt: 1, is_rate_limited: true } } });`;
+    const fake = fakeAgent(`let pending;
+handlers["session/prompt"] = (m) => { pending = m.id; ${retrying} if (m.params.prompt[0].text === "goes on") ${chunk("agent_thought_chunk", "ok")} };
+handlers["session/cancel"] = () => reply(pending, { stopReason: "cancelled" });`);
+    const stopped = async (prompt: string) => {
+      const session = await new GrokAcpHarness(fake.command).open(grokOpen);
+      try {
+        return (await collect(session.runTurn(prompt, AbortSignal.timeout(300)))).at(-1);
+      } finally {
+        await session.close();
+      }
+    };
+    expect(await stopped("stuck")).toMatchObject({ status: "failed", rateLimited: "short", session: "s-1" });
+    expect(await stopped("goes on")).toEqual({ type: "terminal", status: "interrupted", session: "s-1", usage: UNREPORTED });
+  });
+
+  it("keeps a limited session's process for its follow-up, and ends every other session's process with it", async () => {
+    const fake = fakeAgent(`handlers["session/prompt"] = (m) => m.params.prompt[0].text === "limit"
+      ? send({ id: m.id, error: { code: -32003, message: "Rate limited", data: "429" } })
+      : reply(m.id, { stopReason: "end_turn" });`);
+    const harness = new GrokAcpHarness(fake.command, 100);
+    const first = await harness.open(grokOpen);
+    expect((await collect(first.runTurn("limit", never))).at(-1)).toMatchObject({ rateLimited: "short", session: "s-1" });
+    await first.close();
+    const pid = fake.record().pid;
+    expect(isAlive(pid)).toBe(true);
+    // the follow-up runs as the next prompt of the same session, in the same process
+    const resumed = await harness.open({ ...grokOpen, resume: "s-1" });
+    expect((await collect(resumed.runTurn("go on", never))).at(-1)).toMatchObject({ status: "completed", session: "s-1" });
+    await resumed.close();
+    expect(methods(fake.record())).toEqual(["initialize", "session/new", "session/prompt", "session/prompt"]);
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(isAlive(pid)).toBe(false);
+  });
+
+  it("ends a kept process that no follow-up claims after the wait", async () => {
+    const fake = fakeAgent(`handlers["session/prompt"] = (m) => send({ id: m.id, error: { code: -32003, message: "Rate limited" } });`);
+    const session = await new GrokAcpHarness(fake.command, 100, undefined, 200).open(grokOpen);
+    await collect(session.runTurn("x", never));
+    await session.close();
+    const pid = fake.record().pid;
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    expect(isAlive(pid)).toBe(false);
+  });
+
+  it("resumes the saved session in a new process when the old one has ended", async () => {
+    const fake = fakeAgent(`handlers["session/resume"] = (m) => reply(m.id, {});
+handlers["session/prompt"] = (m) => m.params.prompt[0].text === "crash" ? process.exit(1) : reply(m.id, { stopReason: "end_turn" });`);
+    // opened to resume a session whose process is gone (a new runner, or a process that ended)
+    expect((await turn(new GrokAcpHarness(fake.command), { ...grokOpen, resume: "s-9" })).at(-1)).toMatchObject({ status: "completed", session: "s-9" });
+    expect(sent(fake.record(), "session/resume")).toEqual([{ sessionId: "s-9", cwd: dir, mcpServers: [] }]);
+    // a process that dies between turns: the next turn resumes the session in a new one
+    const session = await new GrokAcpHarness(fake.command).open(grokOpen);
+    try {
+      expect((await collect(session.runTurn("crash", never))).at(-1)).toMatchObject({ status: "failed", session: "s-1" });
+      expect((await collect(session.runTurn("again", never))).at(-1)).toMatchObject({ status: "completed", session: "s-1" });
+      expect(sent(fake.record(), "session/resume")).toEqual([{ sessionId: "s-1", cwd: dir, mcpServers: [] }]);
+    } finally {
+      await session.close();
+    }
+  });
+
+  it("sends the reminder as the session's next prompt when a completed turn did not submit, and adds up both turns' usage", async () => {
+    const flag = join(dir, "grok-acp.submitted");
+    const fake = fakeAgent(`handlers["session/prompt"] = (m) => reply(m.id, ${usage});`);
+    const events = await turn(new GrokAcpHarness(fake.command), { ...grokOpen, reminder: { flag, prompt: "call the submission tool" } });
+    expect(sent(fake.record(), "session/prompt").map((p) => (p.prompt as Array<{ text: string }>)[0].text)).toEqual(["x", "call the submission tool"]);
+    expect(methods(fake.record()).filter((m) => m === "initialize")).toHaveLength(1);
+    expect(events.at(-1)).toEqual({ type: "terminal", status: "completed", session: "s-1", usage: { input: 600, cachedInput: 1200, cacheWrite: 200, output: 100, reasoning: 40, reportedModel: "grok-4.7" } });
+    writeFileSync(flag, "");
+    await turn(new GrokAcpHarness(fake.command), { ...grokOpen, reminder: { flag, prompt: "call the submission tool" } });
+    expect(sent(fake.record(), "session/prompt")).toHaveLength(1);
+  });
+
+  it("leaves a replayed prompt out of the operator's copy of the output", async () => {
+    let omit: ((line: string) => boolean) | undefined;
+    const fake = fakeAgent("");
+    const launcher: ProcessLauncher = { spawn: (command, args, options) => { omit = options.omit; return localLauncher.spawn(command, args, options); } };
+    await turn(new GrokAcpHarness(fake.command, 5_000, launcher));
+    const line = (update: Record<string, unknown>) => JSON.stringify({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "s-1", update } });
+    expect(omit?.(line({ sessionUpdate: "user_message_chunk", content: { type: "text", text: "the secret prompt" } }))).toBe(true);
+    expect(omit?.(line({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Done." } }))).toBe(false);
   });
 });
