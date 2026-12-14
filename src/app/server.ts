@@ -1318,11 +1318,10 @@ export async function main(): Promise<void> {
   // finished reviews, every instance's, outlive a restart or a handover
   await operatorActivity.remember(new ReviewHistory(join(DATA_DIR, "review-history"), String(port), () => configuration.current.historyDays)).catch((error: unknown) =>
     process.stderr.write(`${formatLine("error", "review history unavailable; the dashboard shows this instance's reviews only", { component: "app" }, { err: error })}\n`));
-  // the dashboard's way in, not the reviews': one that cannot listen (a path past 107 bytes) leaves them running
-  await listenForInstance(DATA_DIR, port, operatorActivity).then(
-    (socket) => process.stdout.write(`${formatLine("info", "instance API listening", { component: "app", socket })}\n`),
-    (error: unknown) => process.stderr.write(`${formatLine("error", "instance API failed; the dashboard cannot reach this server", { component: "app" }, { err: error })}\n`),
-  );
+  // the dashboard's way in, and the one a blue/green peer sees this server's reviews by: a server its peer cannot see
+  // could review a pull request the peer reviews too, so one that cannot listen (a path past 107 bytes) does not start
+  const socket = await listenForInstance(DATA_DIR, port, operatorActivity);
+  process.stdout.write(`${formatLine("info", "instance API listening", { component: "app", socket })}\n`);
   await resumeJournal();
   if (stopping) return;
   server.listen(port, () => {

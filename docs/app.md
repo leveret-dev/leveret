@@ -720,7 +720,8 @@ Each App server serves its reviews on a unix socket, `$LEVERET_DATA/instances/<p
 (mode 0600; access to the file is the credential). The dashboard reads every socket there, so
 it shows the reviews of all instances, and sends cancel and retry to the instance that runs the
 review. A socket whose server is gone is skipped. The socket path must stay under 108 bytes;
-with a longer `$LEVERET_DATA`, the server logs an error and runs reviews without the dashboard.
+with a longer `$LEVERET_DATA`, the server logs an error and does not start, since a blue/green
+peer sees its running reviews only through that socket.
 The dashboard must run as the user that owns `$LEVERET_DATA`.
 
 ```ini
