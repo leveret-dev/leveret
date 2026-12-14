@@ -203,5 +203,5 @@ it("pauses follow-up reviews of a pull request in active development, and queues
   const [repository] = await readdir(prs);
   expect(await readdir(join(prs, repository!, "pr-7"))).toEqual(["paused"]);
   deliver("pull_request", { action: "closed", pull_request: pr() });
-  await vi.waitFor(async () => { if ((await readdir(prs)).length) throw new Error("not cleared"); }, { timeout: 30_000, interval: 20 });
+  await vi.waitFor(async () => { if ((await readdir(join(prs, repository!, "pr-7"))).length) throw new Error("not cleared"); }, { timeout: 30_000, interval: 20 });
 }, 60_000);

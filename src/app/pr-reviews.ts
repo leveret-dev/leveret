@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
-import { link, mkdir, readFile, rename, rm, rmdir, writeFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { link, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import { processEntry } from "../runner/pools.js";
 
 type PullRequest = { repo: string; pr: number };
@@ -112,7 +112,8 @@ export class PullRequestReviews {
         if (code(error) !== "EEXIST") throw error;
       }
       if (!full) return false;
-      // a full review among the queued requests wins; one taken meanwhile is queued anew
+      // a full review among the queued requests wins; one taken meanwhile is queued anew (shortcut: a take that reads
+      // the file between this open and its write runs the request incremental; a window of microseconds)
       try {
         await writeFile(path, "full", { flag: "r+" });
         return false;
@@ -139,10 +140,9 @@ export class PullRequestReviews {
     }
   }
 
-  /** Forgets the pause and the queued request of a pull request that closed, and its directory once nothing runs. */
+  /** Forgets the pause and the queued request of a pull request that closed. Its empty directory stays, as the
+   * review cache's does: removing it would race a write that just created it. */
   async clear(pr: PullRequest): Promise<void> {
     await Promise.all(["paused", "queued"].map((name) => rm(join(this.dir(pr), name), { force: true })));
-    // its repository's directory too, once that holds no other pull request
-    for (const dir of [this.dir(pr), dirname(this.dir(pr))]) await rmdir(dir).catch(() => {});
   }
 }

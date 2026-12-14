@@ -39,7 +39,8 @@ it("acknowledges an automatic webhook without starting review setup when host au
     vi.restoreAllMocks();
     vi.unstubAllEnvs();
     for (const listener of process.listeners("SIGHUP")) if (!signals.has(listener)) process.off("SIGHUP", listener);
-    await rm(dir, { recursive: true, force: true });
+    // the last review still records its history as the test ends
+    await rm(dir, { recursive: true, force: true, maxRetries: 10 });
   });
   const config = join(dir, "config.yml");
   const key = join(dir, "key.pem");
