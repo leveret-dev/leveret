@@ -153,7 +153,7 @@ evidence is four findings, `claims-vs-code` covers the text inside the change, a
 obligations 3 to 5 as what to remove, which does not fit a missing sentence. Clauses for the last good copy and for
 retry starvation were also dropped: `state-consistency` 3 and `concurrency` 5 already name them.
 
-Prompt sizes: `architecture` 3031 to 3238 bytes, `contracts` 3158 to 3413, `failure-paths` 2242 to 2516,
+Prompt sizes: `architecture` 3031 to 3231 bytes, `contracts` 3158 to 3418, `failure-paths` 2242 to 2578,
 `project-rules` unchanged at 2987.
 
 ## Limits
