@@ -1155,6 +1155,8 @@ export async function main(): Promise<void> {
   // the repositories and the interval are read again at each poll; the account and publication take a restart
   const live = () => configuration.current.local ?? local!;
   let creds = local ? null : await loadCredentials(DATA_DIR, process.env);
+  // an App set up in this data directory takes no webhooks here: say so, rather than leave its pull requests unreviewed
+  if (local && await loadCredentials(DATA_DIR, process.env)) process.stdout.write(`${formatLine("warn", "local mode ignores the GitHub App set up in this data directory: its webhooks are refused", { component: "app", data: DATA_DIR })}\n`);
   const relayConfig = local ? null : relayConfigFromEnv(process.env);
   const port = bound.port;
   instance = String(port);
