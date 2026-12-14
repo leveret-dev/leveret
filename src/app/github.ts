@@ -174,8 +174,9 @@ export async function fetchReviewThreads(
   access: GitHubAccess,
   repo: string,
   pr: number,
+  signal?: AbortSignal,
 ): Promise<unknown> {
-  const threads = await queryReviewThreads(access, repo, pr) as ThreadNodes;
+  const threads = await queryReviewThreads(access, repo, pr, signal) as ThreadNodes;
   const nodes = threads.data?.repository?.pullRequest?.reviewThreads?.nodes ?? [];
   const people = new Set([
     ...nodes.flatMap((t) => [...(t.replies?.nodes ?? []), ...(t.latest?.nodes ?? [])])
@@ -196,22 +197,24 @@ export async function fetchReviewThreads(
 }
 
 /** Every review thread of the pull request, a page of 100 at a time. */
-async function queryReviewThreads(access: GitHubAccess, repo: string, pr: number): Promise<unknown> {
+async function queryReviewThreads(access: GitHubAccess, repo: string, pr: number, signal?: AbortSignal): Promise<unknown> {
   const octokit = await access.octokit();
   const [owner, name] = repo.split("/") as [string, string];
   const nodes: unknown[] = [];
   const seen = new Set<string>();
   let after: string | null = null;
   do {
+    signal?.throwIfAborted();
     const page: ThreadPage = await queryThreadPage(octokit, owner, name, pr, after);
     const threads = page.repository?.pullRequest?.reviewThreads;
     // an answer that cannot be all the threads fails the read, which the summary then states
-    if (!threads?.nodes) throw new Error("GitHub returned no review threads for the pull request");
+    if (!threads?.nodes || typeof threads.pageInfo?.hasNextPage !== "boolean") throw new Error("GitHub returned no review threads for the pull request");
     nodes.push(...threads.nodes);
     after = threads.pageInfo?.hasNextPage ? threads.pageInfo.endCursor ?? "" : null;
     if (after !== null && (!after || seen.has(after))) throw new Error("GitHub's review threads did not page through");
     if (after) seen.add(after);
   } while (after);
+  signal?.throwIfAborted();
   return { data: { repository: { pullRequest: { reviewThreads: { nodes } } } } };
 }
 

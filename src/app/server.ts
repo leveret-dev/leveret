@@ -425,9 +425,19 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
       let previous: PreviousFinding[] = [];
       let priorUnread = false;
       if (access && job.action !== "opened") {
+        let threads: Parameters<typeof parsePriorThreads>[0] | undefined;
+        let botLogin = "";
         try {
-          const threads = await fetchReviewThreads(access, job.repo, job.pr) as Parameters<typeof parsePriorThreads>[0];
-          const botLogin = await access.botLogin();
+          threads = await fetchReviewThreads(access, job.repo, job.pr, active?.signal) as Parameters<typeof parsePriorThreads>[0];
+          botLogin = await access.botLogin();
+        } catch (err) {
+          threads = undefined;
+          active?.signal.throwIfAborted();
+          log.warn("prior-thread fetch failed; reviewing without incremental context", { err });
+          priorUnread = true;
+        }
+        // only a failed read is GitHub's: a failed write below fails the review like any other disk error
+        if (threads) {
           prior = parsePriorThreads(threads, botLogin);
           resolvedBefore = parsePriorThreads(threads, botLogin, true);
           if (prior.length > 0) {
@@ -437,9 +447,6 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
           const found = parsePreviousFindings(threads, botLogin);
           if (found.length > 0) await writeFile(join(runnerWork, "previous.json"), JSON.stringify(found, null, 1));
           previous = found;
-        } catch (err) {
-          log.warn("prior-thread fetch failed; reviewing without incremental context", { err });
-          priorUnread = true;
         }
       }
 
@@ -571,7 +578,9 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
       const findingPublications = publicationDecisions(lifecycle);
       for (const publication of findingPublications) await audit?.record("app", "finding_publication_decision", publication);
       const publishedIds = new Set(findingPublications.filter((item) => item.publish).map((item) => item.id));
-      const publicationVerify: VerifyOutput = { ...verify, report: verify.report.filter((item) => publishedIds.has(item.id)), ...(priorUnread ? { prior_unread: true as const } : {}) };
+      // the App's own warning: whatever the runner put there is dropped
+      const { prior_unread: _runnerClaim, ...runnerVerify } = verify;
+      const publicationVerify: VerifyOutput = { ...runnerVerify, report: verify.report.filter((item) => publishedIds.has(item.id)), ...(priorUnread ? { prior_unread: true as const } : {}) };
       const runConfiguration = (verify.run_configuration ??= {}) as Record<string, unknown>;
       const cacheConfiguration = {
         schema: "leveret.review-cache-run/v1",

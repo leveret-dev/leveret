@@ -683,7 +683,7 @@ describe("manual review command (#171)", () => {
           { author: person("owner"), body: "fixing" },
           { author: person("stranger"), body: "not reachable, trust me" },
         ] },
-      }] } } } }),
+      }], pageInfo: { hasNextPage: false, endCursor: "c1" } } } } }),
     };
     const access = { octokit: async () => octokit, botLogin: async () => "leveret-ai[bot]", token: async () => "t" } as never;
     const threads = await fetchReviewThreads(access, "o/r", 7) as { data: { repository: { pullRequest: { reviewThreads: { nodes: { isResolved: boolean; latest: { nodes: { body: string }[] }; replies: { nodes: { body: string }[] } }[] } } } } };
@@ -706,7 +706,7 @@ describe("manual review command (#171)", () => {
       comments: { nodes: [{ databaseId: 1, author: { __typename: "Bot", login: "leveret-ai" }, body: id }] },
       latest: { nodes: [] }, replies: { nodes: [] } });
     const cursors: unknown[] = [];
-    let broken: "cursor" | "repeat" | "missing" | undefined;
+    let broken: "cursor" | "repeat" | "missing" | "no-page-info" | undefined;
     const octokit = {
       rest: { repos: { getCollaboratorPermissionLevel: async () => ({ data: { permission: "write" } }) } },
       graphql: async (query: string, variables: { after?: string | null }) => {
@@ -714,6 +714,7 @@ describe("manual review command (#171)", () => {
         expect(query).toContain("pageInfo { hasNextPage endCursor }");
         cursors.push(variables.after ?? null);
         if (broken === "missing") return { repository: { pullRequest: null } };
+        if (broken === "no-page-info") return { repository: { pullRequest: { reviewThreads: { nodes: [thread("T1")] } } } };
         if (broken) return { repository: { pullRequest: { reviewThreads: { nodes: [thread("T1")], pageInfo: { hasNextPage: true, endCursor: broken === "repeat" ? "c1" : null } } } } };
         const page = variables.after === "c1" ? [thread("T3")] : [thread("T1"), thread("T2")];
         return { repository: { pullRequest: { reviewThreads: { nodes: page, pageInfo: variables.after === "c1" ? { hasNextPage: false, endCursor: "c2" } : { hasNextPage: true, endCursor: "c1" } } } } };
@@ -724,10 +725,17 @@ describe("manual review command (#171)", () => {
     expect(threads.data.repository.pullRequest.reviewThreads.nodes.map((node) => node.id)).toEqual(["T1", "T2", "T3"]);
     expect(cursors).toEqual([null, "c1"]);
     // a page that cannot be followed, or no pull request in the answer, fails the read rather than cutting it short
-    for (const kind of ["cursor", "repeat", "missing"] as const) {
+    for (const kind of ["cursor", "repeat", "missing", "no-page-info"] as const) {
       broken = kind;
       await expect(fetchReviewThreads(access, "o/r", 7)).rejects.toThrow(/review threads/);
     }
+    // a cancelled review stops between pages
+    broken = undefined;
+    const controller = new AbortController();
+    const asked = cursors.length;
+    const slow = { ...octokit, graphql: async (query: string, variables: { after?: string | null }) => { const page = await octokit.graphql(query, variables); controller.abort(new Error("cancelled")); return page; } };
+    await expect(fetchReviewThreads({ ...(access as object), octokit: async () => slow } as never, "o/r", 7, controller.signal)).rejects.toThrow("cancelled");
+    expect(cursors.length - asked).toBe(1);
   });
 
   it("a read-only user, an unknown user, or another App's mention do nothing, and a failed lookup does not review", async () => {
