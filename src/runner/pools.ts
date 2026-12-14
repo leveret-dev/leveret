@@ -284,11 +284,8 @@ export class PoolSelector {
       return open.reduce((best, item) => load(item) < load(best) ? item : best).index;
     }
     if (pool.strategy === "reset-aware") {
-      // a member with no quota known goes first, in order, so that its quota is learned
-      const score = ({ member }: { member: PoolMember }) => {
-        const quota = data.quotas[memberKey(member)];
-        return quota ? expiring(quota, this.now()) : Infinity;
-      };
+      // a member with no quota known counts as a fresh week: used when nothing more urgent is, and so learned
+      const score = ({ member }: { member: PoolMember }) => expiring(data.quotas[memberKey(member)] ?? { used: 0, resetsAt: this.now() + 7 * DAY_MS }, this.now());
       return open.reduce((best, item) => score(item) > score(best) ? item : best).index;
     }
     const key = poolKey(pool);

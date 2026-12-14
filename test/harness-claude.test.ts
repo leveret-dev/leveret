@@ -263,6 +263,10 @@ ${emit(
     const events = await collect((await new ClaudeHarness(fakeClaude(emit(quota(0.8, 1_900_000_000), quota(0.1), success)).command).open(open)).runTurn("x", new AbortController().signal));
     expect(events.at(-1)).toMatchObject({ usage: { weeklyQuota: { start: 0.1, end: 0.1 } } });
     expect((events.at(-1) as { usage: object }).usage).not.toHaveProperty("weeklyResetsAt");
+    // nor does it take the reset of the window reported flat beside it, which is another one's
+    const flat = { type: "rate_limit_event", rate_limit_info: { status: "allowed", rateLimitType: "five_hour", resetsAt: 1_900_000_000, unifiedWindows: { seven_day: { utilization: 0.3 } } } };
+    const other = await collect((await new ClaudeHarness(fakeClaude(emit(flat, success)).command).open(open)).runTurn("x", new AbortController().signal));
+    expect((other.at(-1) as { usage: object }).usage).not.toHaveProperty("weeklyResetsAt");
   });
 
   it("reads a weekly share and its reset reported flat beside their window type", async () => {

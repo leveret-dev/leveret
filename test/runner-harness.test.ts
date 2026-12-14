@@ -1070,7 +1070,7 @@ for (let i = 0; i < 200; i++) selector.take({ strategy: "round-robin", routes: [
       expect(readPoolState(state).limited).toEqual({});
     });
 
-    it("spends first, under reset-aware, the quota that resets soonest, after learning any account's it does not know", () => {
+    it("spends first, under reset-aware, the quota that resets soonest, counting an account it does not know as a fresh week", () => {
       const state = poolState();
       let now = Date.now();
       const day = 24 * 3_600_000;
@@ -1093,10 +1093,28 @@ for (let i = 0; i < 200; i++) selector.take({ strategy: "round-robin", routes: [
       first.quota(pool.routes[1]!, 0.5, now + day);
       expect(take()).toBe(0);
       expect(readPoolState(state).quotas).toEqual({ [JSON.stringify(["claude", "a"])]: { used: 0.2, resetsAt: now + 6 * day }, [JSON.stringify(["claude", "b"])]: { used: 0.99, resetsAt: now + day } });
-      // once its window resets, the second account's quota is unknown again, so it goes first
+      // once its window resets, the second account's quota is unknown again: a fresh week, which loses less than the first
       now += day;
-      expect(take()).toBe(1);
+      expect(take()).toBe(0);
       expect(Object.keys(readPoolState(state).quotas)).toEqual([JSON.stringify(["claude", "a"])]);
+      // an account that never reports a quota does not keep one about to lose its quota from going first
+      const never: RoutePool = { strategy: "reset-aware", routes: [one("c").routes[0]!, pool.routes[0]!] };
+      second.quota(pool.routes[0]!, 0, now + 60_000);
+      expect(taken(second.take(never)).index).toBe(1);
+    });
+
+    it("forgets, without a state file, a reset-aware reading once its window resets", () => {
+      let now = Date.now();
+      const day = 24 * 3_600_000;
+      const selector = new PoolSelector(undefined, () => now);
+      const pool: RoutePool = { ...two, strategy: "reset-aware" };
+      selector.quota(pool.routes[0]!, 0.9, now + day);
+      selector.quota(pool.routes[1]!, 0.1, now + 3 * day);
+      const take = () => { const { index, end } = taken(selector.take(pool)); end(); return index; };
+      expect(take()).toBe(1);
+      // the first account's reading has expired: a fresh week, not one about to reset
+      now += 2 * day;
+      expect(take()).toBe(1);
     });
 
     it("tells full from out: a pool whose members are all tried has none, however full", () => {

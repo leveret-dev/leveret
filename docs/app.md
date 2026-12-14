@@ -633,8 +633,8 @@ accounts:                        # where each secret lives, never the secret its
   time until that share resets, so an account with half its quota left that resets tomorrow goes
   before one with 80% left that resets in six days. Each session's last report of its account's
   weekly quota and reset time (Claude Code reports both; other harnesses do not yet) goes to the
-  host's state; a member whose account has no report, or whose window has reset since, goes first,
-  in order, so its quota is learned. A usage or rate limit takes that member's account (its harness and
+  host's state; a member whose account has no report, or whose window has reset since, counts as
+  a fresh, unused week, so it is used, and its quota learned, whenever no account has more to lose. A usage or rate limit takes that member's account (its harness and
   account, or the host's login for its harness) out for 15 minutes, for every member and phase
   on it, and the session moves on. A model without capacity is out alone, at every effort: the
   other models on its account stay in. `failover` returns to an earlier member once its time is
@@ -1092,7 +1092,7 @@ API keys pass through to the harness from the server's environment:
 `CLAUDE_CODE_OAUTH_TOKEN_2` and `CLAUDE_CODE_OAUTH_TOKEN_3` (each from `claude setup-token`):
 they make a `reset-aware` pool for every phase on a single Claude route without an account:
 each session runs on the account whose unused weekly quota resets soonest (an account
-not yet seen goes first, in order); when a phase hits a usage or rate limit, the review
+not yet seen counts as a fresh, unused week); when a phase hits a usage or rate limit, the review
 moves that phase to the next account, and later sessions skip the limited one until its
 15 minutes are up, across reviews. `ANTHROPIC_API_KEY` disables the pool. The
 configuration file's routes and accounts express the same, for any harness.
