@@ -423,6 +423,7 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
       // threads resolved before this review: the verifier does not see them, but they close their cached findings
       let resolvedBefore: PriorFinding[] = [];
       let previous: PreviousFinding[] = [];
+      let priorUnread = false;
       if (access && job.action !== "opened") {
         try {
           const threads = await fetchReviewThreads(access, job.repo, job.pr) as Parameters<typeof parsePriorThreads>[0];
@@ -438,6 +439,7 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
           previous = found;
         } catch (err) {
           log.warn("prior-thread fetch failed; reviewing without incremental context", { err });
+          priorUnread = true;
         }
       }
 
@@ -569,7 +571,7 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
       const findingPublications = publicationDecisions(lifecycle);
       for (const publication of findingPublications) await audit?.record("app", "finding_publication_decision", publication);
       const publishedIds = new Set(findingPublications.filter((item) => item.publish).map((item) => item.id));
-      const publicationVerify: VerifyOutput = { ...verify, report: verify.report.filter((item) => publishedIds.has(item.id)) };
+      const publicationVerify: VerifyOutput = { ...verify, report: verify.report.filter((item) => publishedIds.has(item.id)), ...(priorUnread ? { prior_unread: true as const } : {}) };
       const runConfiguration = (verify.run_configuration ??= {}) as Record<string, unknown>;
       const cacheConfiguration = {
         schema: "leveret.review-cache-run/v1",

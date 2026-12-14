@@ -447,6 +447,9 @@ The pieces, top to bottom:
   keeps open with the reason, but only when a person commented after the bot last did.
   Once two people have replied, it answers only a comment that mentions the App.
   Threads stay open; one whose latest comment is the verification counts as resolved.
+  Every review thread of the pull request is read, a page of 100 at a time. When they
+  cannot be read, the review goes on without them and its summary says so, since a
+  finding posted before may then appear again.
 - **Decisions.** For the truth probe and the gate, the App also reads what people with write
   access wrote on the pull request and on the pull requests and issues its description names
   in the same repository (at most ten): conversation comments, review texts, replies in

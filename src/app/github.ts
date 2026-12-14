@@ -195,14 +195,30 @@ export async function fetchReviewThreads(
   return threads;
 }
 
+/** Every review thread of the pull request, a page of 100 at a time. */
 async function queryReviewThreads(access: GitHubAccess, repo: string, pr: number): Promise<unknown> {
   const octokit = await access.octokit();
   const [owner, name] = repo.split("/") as [string, string];
-  return octokit.graphql(
-    `query($owner: String!, $name: String!, $pr: Int!) {
+  const nodes: unknown[] = [];
+  for (let after: string | null = null; ;) {
+    const page = await queryThreadPage(octokit, owner, name, pr, after);
+    const threads = page.repository?.pullRequest?.reviewThreads;
+    nodes.push(...threads?.nodes ?? []);
+    if (!threads?.pageInfo?.hasNextPage || !threads.pageInfo.endCursor) break;
+    after = threads.pageInfo.endCursor;
+  }
+  return { data: { repository: { pullRequest: { reviewThreads: { nodes } } } } };
+}
+
+type ThreadPage = { repository?: { pullRequest?: { reviewThreads?: { nodes?: unknown[]; pageInfo?: { hasNextPage?: boolean; endCursor?: string | null } } } } };
+
+function queryThreadPage(octokit: Octokit, owner: string, name: string, pr: number, after: string | null): Promise<ThreadPage> {
+  return octokit.graphql<ThreadPage>(
+    `query($owner: String!, $name: String!, $pr: Int!, $after: String) {
       repository(owner: $owner, name: $name) {
         pullRequest(number: $pr) {
-          reviewThreads(first: 100) {
+          reviewThreads(first: 100, after: $after) {
+            pageInfo { hasNextPage endCursor }
             nodes {
               id
               isResolved
@@ -218,8 +234,8 @@ async function queryReviewThreads(access: GitHubAccess, repo: string, pr: number
         }
       }
     }`,
-    { owner, name, pr },
-  ).then((data) => ({ data }));
+    { owner, name, pr, after },
+  );
 }
 
 export async function replyInThread(

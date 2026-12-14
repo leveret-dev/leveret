@@ -46,6 +46,8 @@ export interface VerifyOutput {
   };
   /** What the provider kept from being checked, and `by` what of it (its cybersecurity filter, its limits); unset when it blocked nothing that matters. */
   not_checked?: { lenses: string[]; files?: string[]; findings: number; leads: number; threads: number; by: string };
+  /** Set by the App, not the runner: the pull request's earlier review threads could not be read. */
+  prior_unread?: true;
   run_configuration?: {
     capabilities?: {
       lsp?: boolean;
@@ -167,6 +169,7 @@ export function renderWalkthrough(
   const s: string[] = ["## 🐇 Leveret review", ""];
   if (scope) s.push(scopeLine(scope), "");
   if (v.not_checked) s.push(notCheckedLine(v.not_checked), "");
+  if (v.prior_unread) s.push("⚠️ **Earlier findings not read:** GitHub did not return this pull request's earlier review threads, so this review could not match its findings against them: a finding posted before may appear again, and fixed ones are not answered.", "");
 
   // inline comments carry the in-diff findings; the summary lists them only when GitHub rejected those comments
   if (!inlinePosted && actionable.length > 0) {

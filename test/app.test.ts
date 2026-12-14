@@ -466,6 +466,12 @@ describe("acknowledgement messages", () => {
     expect(doneMessage(output)).toBe("🐇 **Review incomplete** — no actionable findings in what was checked (1 unchecked finding in the summary).");
   });
 
+  it("says when the earlier findings could not be read, so a repeated finding is explained", () => {
+    const md = renderWalkthrough({ ...verifyOutput, prior_unread: true });
+    expect(md).toContain("⚠️ **Earlier findings not read:** GitHub did not return this pull request's earlier review threads");
+    expect(renderWalkthrough(verifyOutput)).not.toContain("Earlier findings not read");
+  });
+
   it("names the files a lens did not examine as not checked, without a blocker when nothing was blocked", () => {
     const output: VerifyOutput = { ...verifyOutput, report: [], not_checked: { lenses: [], files: ["a.ts", "b.ts"], findings: 0, leads: 0, threads: 0, by: "the AI provider's " } };
     const md = renderWalkthrough(output, { schema: "leveret.review-scope/v1", mode: "incremental", from: "1".repeat(40), head: "2".repeat(40), files: ["a.ts", "b.ts"], interdiff: "x" });
@@ -690,6 +696,26 @@ describe("manual review command (#171)", () => {
     permissions.maintainer = "";
     octokit.rest.repos.getCollaboratorPermissionLevel = async () => { throw Object.assign(new Error("rate limited"), { status: 403 }); };
     await expect(fetchReviewThreads(access, "o/r", 7)).rejects.toThrow("rate limited");
+  });
+
+  it("reads every page of the review threads, not only the first 100", async () => {
+    const { fetchReviewThreads } = await import("../src/app/github.js");
+    const thread = (id: string) => ({ id, isResolved: false, path: "a.ts", line: 1, originalLine: 1,
+      comments: { nodes: [{ databaseId: 1, author: { __typename: "Bot", login: "leveret-ai" }, body: id }] },
+      latest: { nodes: [] }, replies: { nodes: [] } });
+    const cursors: unknown[] = [];
+    const octokit = {
+      rest: { repos: { getCollaboratorPermissionLevel: async () => ({ data: { permission: "write" } }) } },
+      graphql: async (_query: string, variables: { after?: string | null }) => {
+        cursors.push(variables.after ?? null);
+        const page = variables.after === "c1" ? [thread("T3")] : [thread("T1"), thread("T2")];
+        return { repository: { pullRequest: { reviewThreads: { nodes: page, pageInfo: variables.after === "c1" ? { hasNextPage: false, endCursor: "c2" } : { hasNextPage: true, endCursor: "c1" } } } } };
+      },
+    };
+    const access = { octokit: async () => octokit, botLogin: async () => "leveret-ai[bot]", token: async () => "t" } as never;
+    const threads = await fetchReviewThreads(access, "o/r", 7) as { data: { repository: { pullRequest: { reviewThreads: { nodes: { id: string }[] } } } } };
+    expect(threads.data.repository.pullRequest.reviewThreads.nodes.map((node) => node.id)).toEqual(["T1", "T2", "T3"]);
+    expect(cursors).toEqual([null, "c1"]);
   });
 
   it("a read-only user, an unknown user, or another App's mention do nothing, and a failed lookup does not review", async () => {

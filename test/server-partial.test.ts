@@ -29,7 +29,7 @@ vi.mock("../src/app/github.js", async (original) => ({
   makeApp: vi.fn(),
   postComment: vi.fn().mockResolvedValue(1),
   updateComment: vi.fn().mockResolvedValue(undefined),
-  fetchReviewThreads: async () => threads,
+  fetchReviewThreads: vi.fn(async () => threads),
   postReview,
   appAccess: () => ({
     botLogin: async () => "leveret-ai[bot]",
@@ -115,4 +115,19 @@ console.log(JSON.stringify({ report: [], verdicts: [], coverage: { lenses: [], f
   ]);
   expect(postReview).toHaveBeenCalledTimes(2);
   await vi.waitFor(() => expect(completed(), lines.slice(-8).join("")).toHaveLength(1), { timeout: 10_000, interval: 50 });
+
+  // a failed read of the earlier threads is said in the summary, not only in the log
+  const { fetchReviewThreads } = await import("../src/app/github.js");
+  vi.mocked(fetchReviewThreads).mockRejectedValueOnce(new Error("GraphQL down"));
+  git("switch", "-q", "change");
+  await writeFile(join(repo, "app.js"), "three\n");
+  git("commit", "-qam", "next");
+  pr.head.sha = git("rev-parse", "HEAD");
+  git("update-ref", "refs/pull/7/head", pr.head.sha);
+  git("switch", "-q", "main");
+  await review();
+  expect(postReview).toHaveBeenCalledTimes(3);
+  const walkthrough = postReview.mock.calls.at(-1)![4] as (inline: boolean) => string;
+  expect(walkthrough(true)).toContain("Earlier findings not read");
+  expect((postReview.mock.calls[1]![4] as (inline: boolean) => string)(true)).not.toContain("Earlier findings not read");
 }, 60_000);
