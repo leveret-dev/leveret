@@ -1659,10 +1659,13 @@ export async function runLenses(options: LensOptions): Promise<LensResult> {
   const assigned = options.reviewedFiles ?? options.changedFiles;
   // a lens told to skip something that does not list what it skipped vouches for no file
   const skipped = new Set(runs.filter((run) => run.filter_resumed).map((run) => run.lens));
-  const unseen = [...[...reports].map(([lens, report]) => [lens, report.not_checked ?? (skipped.has(lens) ? assigned : [])] as const), ...notRun.map((lens) => [lens, assigned] as const)];
+  const ran = [...reports].map(([lens, report]) => [lens, report.not_checked ?? (skipped.has(lens) ? assigned : [])] as const);
+  const unseen = [...ran, ...notRun.map((lens) => [lens, assigned] as const)];
   for (const [lens, files] of unseen) for (const file of files) unexamined.set(file, [...unexamined.get(file) ?? [], lens]);
-  // a lens that ran and left a reviewed file unexamined (a blocked lens is already not run)
-  const unread = [...new Set(unseen.filter(([lens]) => reports.has(lens)).flatMap(([, files]) => files))].filter((file) => assigned.includes(file)).sort();
+  // the review is partial for a reviewed file no lens that ran examined, or one the filter kept a lens from: a lens
+  // that leaves a file outside its concern (security and a test file) does not (a blocked lens is already not run)
+  const unread = assigned.filter((file) => (ran.length > 0 && ran.every(([, files]) => files.includes(file)))
+    || ran.some(([lens, files]) => skipped.has(lens) && files.includes(file))).sort();
   // Stage 1, code identity, then stage 2, grouping by cause (#194): one session per batch sees the groups formed so far,
   // one representative each, and the new findings, never all pairs. Where a session fails, code joins a finding to a
   // group whose representative sits on the same line of its file.

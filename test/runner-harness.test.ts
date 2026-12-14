@@ -2290,12 +2290,13 @@ describe("runReview with a scripted harness", () => {
     const sha = (path: string) => createHash("sha256").update(readFileSync(path)).digest("hex");
     const lensPrompts: string[] = [];
     const stepPrompts: string[] = [];
+    let unexaminedBy = /^# Your lens: security$/m;
     const harness = scripted(async (turn) => {
       let value: unknown;
       if (!/^# Your lens: /m.test(turn.prompt)) stepPrompts.push(turn.prompt);
       if (turn.prompt.includes("# Selection: choose the lenses that run")) value = { lenses: LENS_NAMES.map((lens) => ({ lens, decision: "skip", reason: "nothing to find" })) };
-      // one lens ran out of time for the only changed file
-      else { lensPrompts.push(turn.prompt); value = { candidates: [], report: "nothing found", ...(/^# Your lens: security$/m.test(turn.prompt) ? { not_checked: ["src/app.js", "src/elsewhere.js", "../etc/passwd"] } : {}) }; }
+      // one lens, then every lens, did not examine the only changed file
+      else { lensPrompts.push(turn.prompt); value = { candidates: [], report: "nothing found", ...(unexaminedBy.test(turn.prompt) ? { not_checked: ["src/app.js", "src/elsewhere.js", "../etc/passwd"] } : {}) }; }
       const reply = await turn.call("leveret_submit_phase", value);
       if (reply.isError) throw new Error(reply.text);
     });
@@ -2316,7 +2317,12 @@ describe("runReview with a scripted harness", () => {
     };
     let coverage: unknown[] = [];
     let notChecked: unknown;
-    const [a, b] = [await run("gpt-a"), await run("gpt-b")];
+    const a = await run("gpt-a");
+    // a file another lens examined is published as not examined by that lens, not as fine, and leaves the review complete
+    expect(coverage).toContainEqual({ file: "src/app.js", verdict: "not-examined", note: "not examined by the security lens" });
+    expect(notChecked).toBeUndefined();
+    unexaminedBy = /^# Your lens: /m;
+    const b = await run("gpt-b");
     // the host's taught convention reaches every lens session, as it reaches the review and verify contracts
     expect(lensPrompts.length).toBeGreaterThan(0);
     for (const prompt of [...lensPrompts, ...stepPrompts]) expect(prompt).toContain("an unchecked loop bound in src/app.js is intended");
@@ -2326,10 +2332,8 @@ describe("runReview with a scripted harness", () => {
     // the same routing file, but the unrouted lenses ran on another default model: a pinned experiment must see it
     expect(a.model_routing.sha256).toBe(b.model_routing.sha256);
     expect(a.identities.prompt_sha256).not.toBe(b.identities.prompt_sha256);
-    // a file a lens did not examine is published as not examined, not as fine
-    expect(coverage).toContainEqual({ file: "src/app.js", verdict: "not-examined", note: "not examined by the security lens" });
-    // ...and makes the review partial, so its head is not recorded as complete and the file is reviewed again; a path
-    // the lens was not given does not count
+    // a file no lens examined makes the review partial, so its head is not recorded as complete and the file is
+    // reviewed again; a path the lenses were not given does not count
     expect(notChecked).toEqual({ lenses: [], files: ["src/app.js"], findings: 0, leads: 0, threads: 0, by: "a lens" });
   });
 
