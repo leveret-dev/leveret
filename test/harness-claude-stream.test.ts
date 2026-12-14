@@ -48,6 +48,8 @@ const call = (id, input, output) => {
   totals.opus.inputTokens += input;
   totals.opus.outputTokens += output;
   totals.opus.thinkingTokens += 1;
+  // a cache read no streamed call reports (an internal call's): only the totals hold it
+  totals.opus.cacheReadInputTokens += 7;
   out({ type: "assistant", message: { id, model: "opus", content: [{ type: "text", text: "on it" }], usage: { input_tokens: input, output_tokens: output } } });
 };
 const result = (more = {}) => out({ type: "result", subtype: "success", is_error: false, result: "ok", session_id: session, usage: {}, modelUsage: JSON.parse(JSON.stringify(totals)), ...more });
@@ -103,6 +105,8 @@ const limited = `turn = (text, n) => {
     }, 20);
     out({ type: "rate_limit_event", rate_limit_info: { status: "rejected", rateLimitType: "five_hour" } });
     result({ subtype: "error_during_execution", is_error: true, api_error_status: 429, errors: ["rate limited"] });
+  } else if (text === "empty limit") {
+    out({ type: "result", subtype: "error_during_execution", is_error: true, api_error_status: 429, session_id: session, modelUsage: {} });
   } else if (text === "bare limit") {
     out({ type: "result", subtype: "error_during_execution", is_error: true, api_error_status: 429, session_id: session });
   } else if (text === "limit, ignoring SIGTERM") {
@@ -126,8 +130,8 @@ describe("ClaudeStreamHarness", () => {
     expect(events).toEqual([
       { type: "message", text: "on it" },
       { type: "terminal", status: "completed", session: "s-1", usage: {
-        input: 15, cachedInput: 0, cacheWrite: 0, output: 2, reasoning: 1,
-        models: [{ model: "opus", input: 10, cachedInput: 0, cacheWrite: 0, output: 1, reasoning: 1, peakContext: 10 }, { model: "haiku", input: 5, cachedInput: 0, cacheWrite: 0, output: 1 }],
+        input: 15, cachedInput: 7, cacheWrite: 0, output: 2, reasoning: 1,
+        models: [{ model: "opus", input: 10, cachedInput: 7, cacheWrite: 0, output: 1, reasoning: 1, peakContext: 10 }, { model: "haiku", input: 5, cachedInput: 0, cacheWrite: 0, output: 1 }],
         compactions: [],
       } },
     ]);
@@ -151,7 +155,7 @@ describe("ClaudeStreamHarness", () => {
     const second = await opened(harness, { ...open, resume: "s-1" });
     // modelUsage counts the process's both turns: the follow-up is its difference
     // a model whose counts did not move drops out, and thinking counts only the turn's own
-    expect(await terminal(second, "go on")).toMatchObject({ status: "completed", session: "s-1", usage: { input: 20, output: 2, reasoning: 1, models: [{ model: "opus", input: 20, output: 2, reasoning: 1 }] } });
+    expect(await terminal(second, "go on")).toMatchObject({ status: "completed", session: "s-1", usage: { input: 20, cachedInput: 7, output: 2, reasoning: 1, models: [{ model: "opus", input: 20, cachedInput: 7, output: 2, reasoning: 1 }] } });
     const records = fake.records();
     expect(records).toHaveLength(1);
     expect(records[0]!.messages.map(({ message }) => message.content)).toEqual(["limit", "go on"]);
@@ -180,10 +184,10 @@ describe("ClaudeStreamHarness", () => {
     expect(omit?.("not json")).toBe(false);
   });
 
-  it("counts a turn by its calls after a result that gave no totals, never from the totals before it", async () => {
+  it("counts a turn by its calls after a result that gave no totals or empty ones, never from the totals before it", async () => {
     const fake = fakeClaude(limited);
     const harness = new ClaudeStreamHarness(fake.command);
-    for (const [prompt, expected] of [["limit", { input: 15, output: 2 }], ["bare limit", { input: 20, output: 2 }], ["go on", { input: 30, output: 3 }]] as const) {
+    for (const [prompt, expected] of [["limit", { input: 15, output: 2 }], ["bare limit", { input: 20, output: 2 }], ["empty limit", { input: 30, output: 3 }], ["go on", { input: 40, output: 4 }]] as const) {
       const session = await opened(harness, prompt === "limit" ? open : { ...open, resume: "s-1" });
       expect(await terminal(session, prompt)).toMatchObject({ session: "s-1", usage: expected });
       await session.close();
@@ -252,9 +256,11 @@ describe("ClaudeStreamHarness", () => {
 
   it("ends a waiting process that no follow-up takes up", async () => {
     const fake = fakeClaude(limited);
-    const session = await opened(new ClaudeStreamHarness(fake.command, 5_000, undefined, 50));
+    const session = await opened(new ClaudeStreamHarness(fake.command, 5_000, undefined, 300));
     await terminal(session, "limit");
     await session.close();
+    // it waits first
+    expect(isAlive(fake.records()[0]!.pid)).toBe(true);
     expect(await gone(fake.records()[0]!.pid)).toBe(true);
   });
 

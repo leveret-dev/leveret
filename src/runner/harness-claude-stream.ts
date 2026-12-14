@@ -146,8 +146,8 @@ export class ClaudeStreamHarness implements Harness {
         turn.session ??= current.session;
         session = current.session = turn.session ?? turn.result?.session_id;
         const base = current.totals;
-        // a result without totals leaves the next turn's unknown: its calls count it
-        if (turn.result) current.totals = turn.result.modelUsage;
+        // a result without totals, or with none per model, leaves the next turn's unknown: its calls count it
+        if (turn.result) current.totals = Object.keys(turn.result.modelUsage ?? {}).length ? turn.result.modelUsage : undefined;
         const event = turn.terminal(stopped, current.stderr, current.exit, base);
         // an aborted turn's process is on its way out: the follow-up starts another
         followed = Boolean(event.rateLimited) && !stopped;
