@@ -328,7 +328,8 @@ export function failMessage(err: unknown, runId?: string, mention?: string, full
     "```",
     "",
     mention
-      ? `Comment \`${mention} ${full ? "full review" : "review"}\` or push a new commit to retry.`
+      // a push may find follow-up reviews paused (docs/app.md): the command always runs
+      ? `Comment \`${mention} ${full ? "full review" : "review"}\` to retry.`
       : "Push a new commit or reopen this pull request to retry.",
     "",
     `<sub>Run ID: \`${runId ?? "unknown"}\`</sub>`,

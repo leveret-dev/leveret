@@ -246,29 +246,31 @@ even for the command.
 Leveret never runs two reviews of the same pull request, on one instance or across a
 blue/green pair. A review counts as running from the moment it has waited out its quiet
 period (below) until it has published; requests that are still waiting are merged by the
-quiet period as before. A request that arrives, or finishes waiting, while a review of its
-pull request runs does not start:
+quiet period as before. Each instance keeps its running reviews in memory and asks its peer,
+through the peer's instance socket (`$LEVERET_DATA/instances/<port>.sock`), whether it reviews
+the pull request. A request that arrives, or finishes waiting, while a review of its pull
+request runs does not start:
 
 - **An automatic one** (a push, a reopened or ready-for-review pull request) means the pull
   request is in active development. Leveret pauses its follow-up reviews and posts one
   comment saying so, which names `@<app> resume` and `@<app> review`. While paused, automatic
   requests are skipped without a comment; the dashboard lists each as skipped, with the
-  reason. The running review still finishes and publishes.
+  reason. The running review still finishes and publishes. A redelivery of the head under
+  review does not pause.
 - **A manual one** (`@<app> review`, `@<app> full review`, `@<app> resume`, or a dashboard
-  retry) is queued, and the pull request gets one comment: "A review is already underway. A
+  retry) waits, and the pull request gets one comment: "A review is already underway. A
   new review is queued and will be picked up when the current one finishes, if any changes
-  are detected." Requests queued behind the same review make one, a `full review` among them
-  winning. When the running review ends, the queued one starts at once (from a draining
-  instance, once the handover moves it to the live one) on the pull request's
-  newest head, incrementally from that review: a head it left unchanged gets the usual
-  "nothing new" comment, not a second review. A queued `full review` stays full unless the
-  review it waited for succeeded on that same head.
+  are detected." Requests made while one waits join it, a `full review` among them
+  winning; the dashboard lists them as skipped. When the running review ends, the waiting
+  one reads the pull request again and reviews its newest head, incrementally from that
+  review: a head it left unchanged gets the usual "nothing new" comment, not a second
+  review. A `full review` stays full unless the review it waited for succeeded on that same
+  head. The waiting request stays in the journal, so a restart runs it again; a relayed one
+  waits on the token its delivery brought, so after that token's hour it ends as skipped.
 
-Any manual review lifts the pause when it starts. The pause, the queued request and the
-mark of the running review live in `$LEVERET_DATA/pull-requests/<sha256 of the
-repository>/pr-<number>/`, so a restart or a handover keeps them; a running review's mark
-names its process, and a process that is gone holds nothing. Closing or merging the pull
-request removes its pause and queued request.
+Any manual review lifts the pause when it starts. The pause is a file,
+`$LEVERET_DATA/paused/<sha256 of the repository>-<number>`, so a restart or a handover keeps
+it. Closing or merging the pull request removes it.
 
 The command needs the `issue_comment` webhook event, which GitHub only offers to an
 App with the **Issues** permission; the 👀 reaction needs it at **Read & write**. An
@@ -1230,8 +1232,7 @@ code under a running review. Both share `$LEVERET_DATA`:
   server already runs.
 - Each audit run has a directory of its own, named by its run id.
 - `learn-feed.jsonl` takes one appended line per write.
-- `pull-requests/` holds each pull request's running mark, pause and queued request, created
-  exclusively or renamed into place, so both instances see one review of a pull request at a time.
+- `paused/` holds one empty file per paused pull request, created exclusively.
 - `pool-state.json` is already shared by every runner process, under a lock file.
 - Each instance keeps its own journal, `jobs/<port>/`, so neither reads or deletes the other's
   entries. `scripts/handover-journal.sh` moves unfinished jobs from a stopped instance to the

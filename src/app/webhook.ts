@@ -95,7 +95,7 @@ export type Job =
       installationId?: number;
     }
   | {
-      /** a pull request closed or merged: its pause and queued request go */
+      /** a pull request closed or merged: its pause goes */
       kind: "pull-request-closed";
       repo: string;
       pr: number;

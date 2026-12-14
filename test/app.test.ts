@@ -86,7 +86,7 @@ describe("event routing", () => {
     expect(job.workItem.fields.body.presented_bytes).toBeLessThan(job.workItem.fields.body.original_bytes);
   });
 
-  it("a closed PR only forgets its pause and queued request; a labeled one is ignored", () => {
+  it("a closed PR only forgets its pause; a labeled one is ignored", () => {
     expect(routeEvent("pull_request", { action: "closed", pull_request: pr, installation: { id: 42 } }, "d-1")).toEqual({ kind: "pull-request-closed", repo: pr.base.repo.full_name, pr: pr.number, deliveryId: "d-1", installationId: 42 });
     expect(routeEvent("pull_request", { action: "labeled", pull_request: pr })).toBeNull();
   });
@@ -469,10 +469,10 @@ describe("acknowledgement messages", () => {
   it("the failure edit says what broke instead of vanishing", async () => {
     const { failMessage } = await import("../src/app/render.js");
     expect(failMessage(new Error("runner exploded"), "run-1", "@leveret-acme")).toBe(
-      "🐇 **Review failed**\n\n```text\nError: runner exploded\n```\n\nComment `@leveret-acme review` or push a new commit to retry.\n\n<sub>Run ID: `run-1`</sub>",
+      "🐇 **Review failed**\n\n```text\nError: runner exploded\n```\n\nComment `@leveret-acme review` to retry.\n\n<sub>Run ID: `run-1`</sub>",
     );
     // a failed full review is retried as one
-    expect(failMessage(new Error("x"), "run-1", "@leveret-acme", true)).toContain("Comment `@leveret-acme full review` or push");
+    expect(failMessage(new Error("x"), "run-1", "@leveret-acme", true)).toContain("Comment `@leveret-acme full review` to retry");
     // without the App's login, and with an error that would close the fence
     const msg = failMessage(new Error("bad ``` fence"));
     expect(msg).toContain("```text\nError: bad `` fence\n```");

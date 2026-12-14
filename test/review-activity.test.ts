@@ -19,7 +19,7 @@ describe("operator review activity", () => {
     const activity = new ReviewActivity();
     const run = activity.start(pr);
     expect(await activity.list()).toEqual([{
-      id: run.id, ...pr, status: "running", startedAt: expect.any(String), elapsedMs: expect.any(Number),
+      id: run.id, ...pr, status: "running", reviewing: null, startedAt: expect.any(String), elapsedMs: expect.any(Number),
       phases: [], containers: [], canCancel: true, canRetry: false,
     }]);
     expect(activity.cancel(run.id)).toBe("accepted");

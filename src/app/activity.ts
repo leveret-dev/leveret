@@ -23,6 +23,8 @@ export interface ActiveReview {
   trackProgress(path: string): void;
   trackContainer(name: string): () => void;
   beginPublication(): void;
+  /** The head it reviews, once it holds its pull request's turn: a blue/green peer reads it to run no review beside it. */
+  review(head: string | null): void;
   /** Why the review is skipped: the reason a later `finish("skipped")` records. */
   skipBecause(reason: string): void;
   /** Reports a stage the App runs itself: preparing the checkout, the analysis, posting. */
@@ -101,6 +103,7 @@ interface ReviewRecord {
   /** Every container the review started, removed ones included, for its details view. */
   seen: Map<string, ContainerLifetime>;
   publishing: boolean;
+  reviewing: string | null;
   /** The stages the App runs itself, and their steps. */
   appStages: Partial<Record<Stage, StageReport>>;
   /** The runner's last progress, kept by `settle` once its folder is about to go. */
@@ -163,7 +166,7 @@ export class ReviewActivity {
       if (this.records.has(row.id)) continue;
       this.records.set(row.id, {
         id: row.id, review: row.review, startedAt: row.startedAt, start: 0, abort: new AbortController(), retry: undefined,
-        containers: new Set(), seen: new Map(), publishing: false, appStages: {},
+        containers: new Set(), seen: new Map(), publishing: false, reviewing: null, appStages: {},
         result: { outcome: outcomes.includes(row.outcome as ReviewOutcome) ? row.outcome as ReviewOutcome : "failed", elapsedMs: row.elapsedMs, finishedAt: row.finishedAt, ...(row.reason ? { reason: row.reason } : {}) },
         restored: row.instance,
       });
@@ -187,7 +190,7 @@ export class ReviewActivity {
     const abort = new AbortController();
     const record: ReviewRecord = {
       id, review: { repo, pr, headSha, action }, startedAt: new Date().toISOString(), start: performance.now(),
-      abort, retry, containers: new Set(), seen: new Map(), publishing: false, appStages: {},
+      abort, retry, containers: new Set(), seen: new Map(), publishing: false, reviewing: null, appStages: {},
     };
     this.records.set(id, record);
     let skipReason: string | undefined;
@@ -205,6 +208,7 @@ export class ReviewActivity {
         };
       },
       beginPublication: () => { abort.signal.throwIfAborted(); record.publishing = true; },
+      review: (head) => { record.reviewing = head; },
       stage: (stage, report) => { record.appStages[stage] = stageReported(record.appStages[stage], report); },
       settle: async () => {
         if (!record.progressFile || record.final) return;
@@ -273,6 +277,7 @@ export class ReviewActivity {
       // another instance may have run it, and the dashboard shows it once
       ...(record.restored ? { instance: record.restored, restored: true } : {}),
       status: record.result?.outcome ?? (record.abort.signal.aborted ? "cancelling" : "running"),
+      reviewing: record.reviewing,
       ...(record.result?.reason ? { reason: record.result.reason } : {}),
       startedAt: record.startedAt,
       elapsedMs: Math.round(record.result?.elapsedMs ?? performance.now() - record.start),
