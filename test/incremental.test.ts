@@ -340,6 +340,11 @@ describe("the last reviewed head on the pull request (cache fallback)", () => {
       review(1, "leveret-ai[bot]", sha("a"), "old"),
       review(2, "leveret-ai[bot]", sha("c"), `## 🐇 Leveret review\n\nbody\n${reviewedHeadMarker(sha("b"))}`),
     ], "leveret-ai[bot]")).toEqual({ head: sha("b"), review_id: 2, source: "marker" });
+    // of two completed reviews, the newer (GitHub lists the oldest first)
+    expect(lastReviewedHead([
+      review(1, "leveret-ai[bot]", sha("a"), `## 🐇 Leveret review\n\n${reviewedHeadMarker(sha("a"))}`),
+      review(2, "leveret-ai[bot]", sha("b"), `## 🐇 Leveret review\n\n${reviewedHeadMarker(sha("b"))}`),
+    ], "leveret-ai[bot]")).toEqual({ head: sha("b"), review_id: 2, source: "marker" });
   });
 
   it("ignores a partial review, a marker anywhere but the summary's end, and anyone else's review", async () => {

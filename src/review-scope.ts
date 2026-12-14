@@ -78,12 +78,14 @@ function normalizeSection(section: string): string {
  * The pull request's change as `prChange` gives it, read from a unified diff the hosting made (GitHub's compare diff),
  * for an old head git can no longer fetch; null when a file's name cannot be read from its section.
  */
-// shortcut: a quoted (escaped) path gives up the whole diff; parse git's C-quoting if such paths turn up in practice
+// shortcut: a file whose own name is quoted (escaped) gives up the whole diff; parse git's C-quoting if such paths turn up
 export function changeFromDiff(patch: string): PrChange | null {
+  // an empty body is no diff of a reviewed change: Octokit gives one for a response body it failed to read
+  if (!patch) return null;
   const change: [string, string][] = [];
   for (const section of diffSections(patch)) {
     const renamed = /^rename to (.+)$/m.exec(section)?.[1];
-    // both sides name the same path unless renamed; a quoted path matches neither
+    // both sides name the same path unless renamed; a quoted path matches neither (a rename's quoted source is not read)
     const name = renamed ?? /^diff --git a\/(.+) b\/\1\n/.exec(section)?.[1];
     if (!name || name.startsWith("\"")) return null;
     // the hosting abbreviates blob ids, a binary file's only sign of change, so they never match prChange's full ones
@@ -210,17 +212,14 @@ export async function reviewScope(
   };
 }
 
-/** Where the earlier review this one narrows to came from. */
-export type LastReviewSource = "cache" | "pull-request" | "none" | "full-review-requested";
-
 /**
  * The earlier completed review this one narrows to: the cache's record; without one, the head of this App's last
  * completed review on the pull request (`reviewScope` compares the change at that head with the current one, so a
  * rebase narrows as well as a push); none when a person asked for a full review or nothing is on record.
  */
-export async function lastReview<T extends { head: string }>(
-  { full, cached, fromPullRequest }: { full: boolean; cached: T | null; fromPullRequest: () => Promise<{ head: string; review_id: number; source: string } | null> },
-): Promise<{ last: T | { head: string } | null; source: LastReviewSource; reason: string; review_id?: number }> {
+export async function lastReview(
+  { full, cached, fromPullRequest }: { full: boolean; cached: { head: string; change?: PrChange } | null; fromPullRequest: () => Promise<{ head: string; review_id: number; source: string } | null> },
+): Promise<{ last: { head: string; change?: PrChange } | null; source: "cache" | "pull-request" | "none" | "full-review-requested"; reason: string; review_id?: number }> {
   if (full) return { last: null, source: "full-review-requested", reason: "a full re-review was requested" };
   if (cached) return { last: cached, source: "cache", reason: "the cache's last completed review" };
   let found: Awaited<ReturnType<typeof fromPullRequest>>;

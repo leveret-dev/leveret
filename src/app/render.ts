@@ -317,7 +317,7 @@ export function doneMessage(v: VerifyOutput): string {
 }
 
 /** `mention` is the App's `@login`, when known, for the retry command. */
-export function failMessage(err: unknown, runId?: string, mention?: string): string {
+export function failMessage(err: unknown, runId?: string, mention?: string, full = false): string {
   // a run of three backticks in the error would close the fence early
   const error = String(err).slice(0, 300).replace(/`{3,}/g, "``");
   return [
@@ -328,7 +328,7 @@ export function failMessage(err: unknown, runId?: string, mention?: string): str
     "```",
     "",
     mention
-      ? `Comment \`${mention} review\` or push a new commit to retry.`
+      ? `Comment \`${mention} ${full ? "full review" : "review"}\` or push a new commit to retry.`
       : "Push a new commit or reopen this pull request to retry.",
     "",
     `<sub>Run ID: \`${runId ?? "unknown"}\`</sub>`,

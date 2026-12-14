@@ -398,5 +398,7 @@ describe("changeFromDiff", () => {
     expect(changeFromDiff('diff --git "a/sp ace\\t.ts" "b/sp ace\\t.ts"\n--- x\n')).toBeNull();
     expect(changeFromDiff('diff --git a/x b/"y\\t"\nrename from x\nrename to "y\\t"\n')).toBeNull();
     expect(Object.keys(changeFromDiff("diff --git a/__proto__ b/__proto__\nnew file mode 100644\n")!)).toEqual(["__proto__"]);
+    // an empty body (Octokit's answer to a body it failed to read) is no reviewed change
+    expect(changeFromDiff("")).toBeNull();
   });
 });

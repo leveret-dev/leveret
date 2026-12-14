@@ -257,8 +257,6 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
       });
       const lastReviewRecord = { source: basis.source, head: basis.last?.head ?? null, reason: basis.reason, ...(basis.review_id ? { review_id: basis.review_id } : {}) };
       await audit?.record("repository", "cache_metadata", { ...cache.lastCompletedDecision, last_review: lastReviewRecord });
-      const boundary = await incrementalDependencyBoundary(work, basis.last?.head ?? null, job.headSha);
-      await audit?.record("repository", "incremental_range", { ...boundary, last_review_source: basis.source });
       // a scope that cannot be worked out costs a full review, never the review itself
       let change: PrChange | undefined;
       let scope: ReviewScope;
@@ -272,7 +270,11 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
         log.warn("review scope failed; reviewing the whole change", { err: error });
         scope = { schema: "leveret.review-scope/v1", mode: "full", from: base, head: job.headSha, files: Object.keys(change ?? {}).sort(), interdiff: "", reason: "the change since the last review could not be worked out" };
       }
-      if (basis.source === "full-review-requested") scope = { ...scope, reason: basis.reason, requested: true };
+      // with no review to narrow to, why: none on record, the reviews could not be read, or a full review was asked for
+      if (!basis.last) scope = { ...scope, reason: basis.reason, ...(basis.source === "full-review-requested" ? { requested: true as const } : {}) };
+      // after the scope: it fetches a last reviewed head the clone lacks, which the boundary then reads
+      const boundary = await incrementalDependencyBoundary(work, basis.last?.head ?? null, job.headSha);
+      await audit?.record("repository", "incremental_range", { ...boundary, last_review_source: basis.source });
       active?.signal.throwIfAborted();
       await audit?.record("repository", "review_scope", scope);
       if (unchangedSinceReview(scope)) {
@@ -720,7 +722,7 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
     if (access && (!cancelled || ackId !== undefined)) {
       // the retry command needs the App's login; without it the notice still says how to retry
       const body = cancelled ? "🐇 **Review cancelled by the instance operator.**" : failMessage(err, runId,
-        await access.botLogin().then((login) => `@${bare(login)}`, () => undefined));
+        await access.botLogin().then((login) => `@${bare(login)}`, () => undefined), job.action === FULL_REVIEW_ACTION);
       const notice = cancelled ? "cancellation notice" : "failure notice";
       try {
         if (ackId) await updateComment(access, job.repo, ackId, body);
@@ -829,9 +831,6 @@ async function dispatch(job: Job, access?: GitHubAccess): Promise<void> {
     return;
   }
   settler.note(prKey(job));
-  // seen at once, reviewed once the pull request settles
-  await reactToComment(access, job.repo, job.commentId).catch((error: unknown) =>
-    process.stderr.write(`${formatLine("warn", "review command reaction failed", { component: "app", repo: job.repo, pr: job.pr }, { err: error })}\n`));
   await trackReview(review, access);
 }
 
@@ -888,6 +887,11 @@ async function trackReview(job: Extract<Job, { kind: "review" }>, access?: GitHu
       await announceSkip(job, access, skip);
       return;
     }
+    // seen at once, reviewed once the pull request settles; a repository whose settings turn the review down hears nothing
+    if (access && job.event === "issue_comment" && job.commentId) {
+      await reactToComment(access, job.repo, job.commentId).catch((error: unknown) =>
+        process.stderr.write(`${formatLine("warn", "review command reaction failed", { component: "app", repo: job.repo, pr: job.pr }, { err: error })}\n`));
+    }
     const settled = await settle(job, access, active.signal, ticket);
     if (typeof settled === "string") {
       outcome = "skipped";
@@ -912,12 +916,13 @@ async function settle(job: Extract<Job, { kind: "review" }>, access: GitHubAcces
   if (!ticket || (!asked && !(await configuration.reload()).autoReview)) return job;
   const configured = Number(liveEnv().LEVERET_SETTLE_MS);
   const quietMs = Number.isFinite(configured) && configured >= 0 && liveEnv().LEVERET_SETTLE_MS !== undefined ? configured : 2 * 60_000;
-  if (!await settler.wait(ticket, quietMs, signal)) return "a newer request reviews this pull request";
+  if (!await settler.wait(ticket, quietMs, signal)) return "another request reviews this pull request";
   if (!access || quietMs === 0) return job;
   try {
     const current = await reviewForRetry(job, access, job);
     if (!current) return "the pull request is closed or no longer reachable";
-    if (current.headSha === job.headSha) return job;
+    // the same head, read again: a pull request retargeted meanwhile is reviewed against its new base
+    if (current.headSha === job.headSha) return current;
     // a newer push has its own automatic request (perhaps on another instance); a request someone asked for follows the head
     return asked ? current : "a newer push has its own review";
   } catch (error) {

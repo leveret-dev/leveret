@@ -11,16 +11,19 @@ import type { ReviewActivity } from "../src/app/activity.js";
 // What the server narrows a review to, end to end up to the recorded scope: a writer's command and an operator's
 // retry narrow to the App's last review on the pull request when the cache has none; `full review` does not.
 
-const { ready, activity, events, upstream, reviews } = vi.hoisted(() => ({
+const { ready, activity, events, upstream, reviews, compares, bases } = vi.hoisted(() => ({
   ready: Promise.withResolvers<RequestListener>(),
   activity: Promise.withResolvers<ReviewActivity>(),
   events: [] as { name: string; payload: Record<string, unknown> }[],
-  upstream: { dir: "", base: "", old: "", head: "" },
+  upstream: { dir: "", base: "", old: "", head: "", hosted: "", settings: "" },
   reviews: [] as unknown[],
+  compares: [] as unknown[],
+  // the base each PR read returns, in turn; the fixture's base once they run out
+  bases: [] as string[],
 }));
 
 const pr = () => ({ number: 7, state: "open", title: "t", head: { sha: upstream.head },
-  base: { ref: "main", sha: upstream.base, repo: { full_name: "o/r", clone_url: upstream.dir } } });
+  base: { ref: "main", sha: bases.shift() ?? upstream.base, repo: { full_name: "o/r", clone_url: upstream.dir } } });
 
 vi.mock("node:http", async (original) => ({
   ...await original<typeof import("node:http")>(),
@@ -54,7 +57,11 @@ vi.mock("../src/app/github.js", async (original) => ({
     token: async () => "t",
     octokit: async () => ({ rest: {
       repos: { getCollaboratorPermissionLevel: async () => ({ data: { permission: "write" } }),
-        getContent: async () => { throw Object.assign(new Error("Not Found"), { status: 404 }); } },
+        compareCommitsWithBasehead: async (request: unknown) => { compares.push(request); return { data: upstream.hosted }; },
+        getContent: async () => {
+          if (upstream.settings) return { data: upstream.settings };
+          throw Object.assign(new Error("Not Found"), { status: 404 });
+        } },
       pulls: { get: async () => ({ data: pr() }) },
     } }),
   }),
@@ -72,11 +79,11 @@ const commit = async (files: Record<string, string>): Promise<string> => {
 it("narrows a command and a retry to the App's last review on the pull request, and not a full review", async ({ onTestFinished }) => {
   const dir = await mkdtemp(join(tmpdir(), "leveret-server-scope-"));
   upstream.dir = join(dir, "upstream");
-  const signals = new Set(process.listeners("SIGHUP"));
+  const signals = new Set([...process.listeners("SIGHUP"), ...process.listeners("SIGTERM")]);
   onTestFinished(async () => {
     vi.restoreAllMocks();
     vi.unstubAllEnvs();
-    for (const listener of process.listeners("SIGHUP")) if (!signals.has(listener)) process.off("SIGHUP", listener);
+    for (const signal of ["SIGHUP", "SIGTERM"] as const) for (const listener of process.listeners(signal)) if (!signals.has(listener)) process.off(signal, listener);
     await rm(dir, { recursive: true, force: true });
   });
   execFileSync("git", ["init", "-q", "-b", "main", upstream.dir]);
@@ -109,7 +116,7 @@ it("narrows a command and a retry to the App's last review on the pull request, 
   const lastReviews = () => events.filter((event) => event.name === "cache_metadata").map((event) => (event.payload.last_review as { source: string }).source);
   const finished = (count: number) => vi.waitFor(async () => {
     const all = await served.list();
-    if (all.length < count || all.some((review) => !review.canRetry)) throw new Error("a review is still running");
+    if (all.length < count || all.some((review) => review.status === "running")) throw new Error("a review is still running");
     return all;
   }, { timeout: 30_000, interval: 50 });
   const command = async (body: string, count: number) => {
@@ -142,4 +149,30 @@ it("narrows a command and a retry to the App's last review on the pull request, 
   await finished(4);
   expect(scopes()[3]).toMatchObject({ mode: "full", requested: true });
   expect(lastReviews()).toEqual(["pull-request", "full-review-requested", "pull-request", "full-review-requested"]);
+
+  // a force-push left the last reviewed head unreachable: its change comes from GitHub's compare diff
+  const gone = "e".repeat(40);
+  upstream.hosted = execFileSync("git", ["diff", `${upstream.base}...${upstream.old}`], { cwd: upstream.dir, encoding: "utf8" });
+  reviews.push({ id: 4, user: { login: "leveret-ai[bot]", type: "Bot" }, commit_id: gone, body: `## 🐇 Leveret review\n\n<!-- leveret:reviewed-head=${gone} -->` });
+  await command("@leveret-ai review", 5);
+  expect(compares).toEqual([expect.objectContaining({ owner: "o", repo: "r", basehead: `${upstream.base}...${gone}`, mediaType: { format: "diff" } })]);
+  expect(scopes()[4]).toMatchObject({ mode: "incremental", from: gone, files: ["b.ts"] });
+  const ranges = events.filter((event) => event.name === "incremental_range").map((event) => event.payload.last_review_source);
+  expect(ranges).toEqual(["pull-request", "full-review-requested", "pull-request", "full-review-requested", "pull-request"]);
+
+  // the pull request is retargeted during the quiet period, its head unchanged: the review takes the new base
+  git("commit", "-q", "--allow-empty", "-m", "retarget");
+  const retargeted = git("rev-parse", "HEAD");
+  bases.push(upstream.base, retargeted);
+  vi.stubEnv("LEVERET_SETTLE_MS", "1");
+  await command("@leveret-ai full review", 6);
+  expect(scopes()[5]).toMatchObject({ mode: "full", from: retargeted, requested: true });
+
+  // each command so far got its 👀; one the repository's settings turn down gets none
+  const { reactToComment } = await import("../src/app/github.js");
+  expect(vi.mocked(reactToComment)).toHaveBeenCalledTimes(4);
+  upstream.settings = "review:\n  enabled: false\n";
+  const [skipped] = await command("@leveret-ai full review", 7);
+  expect(skipped).toMatchObject({ status: "skipped" });
+  expect(vi.mocked(reactToComment)).toHaveBeenCalledTimes(4);
 }, 60_000);

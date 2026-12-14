@@ -516,7 +516,7 @@ export class ReviewCache {
       return value;
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") this.lastCompletedDecision = { outcome: "miss", reason: "no last-completed metadata exists" };
-      else this.lastCompletedDecision = { outcome: "corrupt-recovered", reason: `last-completed metadata rejected; full recompute required: ${String(error)}` };
+      else this.lastCompletedDecision = { outcome: "corrupt-recovered", reason: `last-completed metadata rejected: ${String(error)}` };
       return null;
     }
   }

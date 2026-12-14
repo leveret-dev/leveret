@@ -471,6 +471,8 @@ describe("acknowledgement messages", () => {
     expect(failMessage(new Error("runner exploded"), "run-1", "@leveret-acme")).toBe(
       "🐇 **Review failed**\n\n```text\nError: runner exploded\n```\n\nComment `@leveret-acme review` or push a new commit to retry.\n\n<sub>Run ID: `run-1`</sub>",
     );
+    // a failed full review is retried as one
+    expect(failMessage(new Error("x"), "run-1", "@leveret-acme", true)).toContain("Comment `@leveret-acme full review` or push");
     // without the App's login, and with an error that would close the fence
     const msg = failMessage(new Error("bad ``` fence"));
     expect(msg).toContain("```text\nError: bad `` fence\n```");

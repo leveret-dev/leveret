@@ -53,11 +53,11 @@ vi.mock("../src/app/github.js", async (original) => {
 
 it("an operator retry of a relayed review runs on the relay's token although the server has App credentials", async ({ onTestFinished }) => {
   const dir = await mkdtemp(join(tmpdir(), "leveret-server-retry-"));
-  const signals = new Set(process.listeners("SIGHUP"));
+  const signals = new Set([...process.listeners("SIGHUP"), ...process.listeners("SIGTERM")]);
   onTestFinished(async () => {
     vi.restoreAllMocks();
     vi.unstubAllEnvs();
-    for (const listener of process.listeners("SIGHUP")) if (!signals.has(listener)) process.off("SIGHUP", listener);
+    for (const signal of ["SIGHUP", "SIGTERM"] as const) for (const listener of process.listeners(signal)) if (!signals.has(listener)) process.off(signal, listener);
     await rm(dir, { recursive: true, force: true });
   });
   const { publicKey, privateKey } = generateKeyPairSync("ed25519");

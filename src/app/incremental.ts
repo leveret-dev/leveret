@@ -198,7 +198,7 @@ export const PARTIAL_REVIEW_MARKER = "<!-- leveret:partial-review -->";
 // the summary's last line only: findings and notes above it quote the reviewed checkout
 const REVIEWED_HEAD = /\r?\n<!-- leveret:reviewed-head=([0-9a-f]{40}) -->$/;
 
-export interface PullReview { id: number; user?: { login?: string; type?: string } | null; commit_id?: string | null; body?: string | null }
+export interface PullReview { id: number; user?: { login?: string; type?: string } | null; commit_id?: string | null; body?: string | null; submitted_at?: string | null }
 
 /** The head this App's newest completed review on the pull request reviewed: its marker, or the commit an earlier
  * version's review was posted on. Only the App itself posts as its bot login, so no one else's review counts. */

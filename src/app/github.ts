@@ -94,8 +94,7 @@ export async function postReview(
       const retryAfter = Number(failure.response?.headers?.["retry-after"]);
       await pause(Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter * 1000 : 10_000);
       const login = await access.botLogin();
-      const reviews = await octokit.paginate(octokit.rest.pulls.listReviews, { owner, repo: name, pull_number: pr, per_page: 100 })
-        .catch(() => { throw inlineFailure; });
+      const reviews = await fetchReviews(access, repo, pr).catch(() => { throw inlineFailure; });
       // the same body from the last minute: an earlier or concurrent review of this head says something else or is older
       const body = walkthrough(true).trim();
       const created = reviews.find((r) => r.user?.login === login && r.commit_id === headSha

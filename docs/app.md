@@ -186,7 +186,9 @@ node dist/app/server.js
 The box answers `/.well-known/leveret?repo=…&iid=…` only for served repositories.
 For deliveries it verifies the proxy key, five-minute timestamp window, raw body,
 repository, installation, event, GitHub delivery ID, and sealed-configuration hash
-before using the bearer token. Tokens and webhook bodies are never persisted.
+before using the bearer token. Raw webhook bodies are never persisted; a job's token is
+kept only in its private journal entry (mode 0600) until the job ends, so a restart or
+handover can resume it (`$LEVERET_DATA/jobs/<port>/`, below).
 
 Keep the signing-key JSON host-owned. When the proxy announces a rotating key,
 install the new public key before its `kid` becomes current; retain old keys only
@@ -226,7 +228,8 @@ head as a normal review job, with the usual incremental rules. A merged pull req
 can be reviewed this way too; one closed without merging cannot. The command works
 whether `auto` is on or off, and it overrides `review.skipTitle`.
 
-To review the whole pull request again, comment exactly `@<app> full review` instead.
+To review the whole pull request again, comment `@<app> full review` instead (as with
+`review`, case and spacing do not matter).
 The same people may ask, it waits for the same quiet period and gets the same 👀
 reaction, but it ignores the last completed review: the agents get the whole change,
 not only what changed since then. Leveret still reads its earlier review threads, so
@@ -413,7 +416,8 @@ The pieces, top to bottom:
   change differs from it, compared without line numbers so that a rebase that leaves
   the change alone is not a change; the agents get those files and the interdiff, and
   read the rest of the pull request as context. A push that changes nothing (a clean
-  rebase, an empty commit) gets a short comment instead of a review. When the cache has
+  rebase that leaves the lines next to the pull request's edits alone, an empty commit)
+  gets a short comment instead of a review. When the cache has
   no record of the last review (a miss, a rejected record, or `LEVERET_CACHE=0`), the
   last reviewed head comes from the App's own newest completed review on the pull
   request: the `<!-- leveret:reviewed-head=<sha> -->` marker at the end of its summary,
@@ -705,8 +709,9 @@ handover moves it to the live one.
 It runs from its own checkout, `/opt/leveret-dashboard`: to update it, check out the new
 version there, run `npm ci && npm run build`, then `systemctl restart leveret-dashboard`.
 
-The dashboard lists active reviews and the last 100 completed reviews of each
-instance since that instance started. It shows the repository, PR, trigger, elapsed time, and active phases
+The dashboard lists active reviews and each instance's completed reviews: those kept
+in its review history (30 days by default), or without a history the last 100 since
+that instance started. It shows the repository, PR, trigger, elapsed time, and active phases
 and containers. Cancel interrupts running commands and waits for their cleanup.
 Once publication starts, cancel is unavailable. Retry fetches the PR's current
 head and reviews it like `@<app> review`: incrementally, when an earlier completed review is on record
@@ -1285,7 +1290,8 @@ The production App enables the host-owned versioned review cache by default at
 `$LEVERET_DATA/cache/review-v1`. Set `LEVERET_DATA` to a private directory outside
 every reviewed checkout; Leveret rejects roots that contain, or are contained by,
 the checkout and rejects symlink/path traversal. `LEVERET_CACHE=0` forces a
-deterministic cold run. Frozen replay uses the same cache by default, accepts
+cold run of the cache: no cached result or record is used, though the App's own
+completed reviews on the pull request still narrow a later review (see "Later pushes"). Frozen replay uses the same cache by default, accepts
 `--cache-root PATH`, and supports `--no-cache` for cold comparisons.
 
 Entries are partitioned by the canonical repository identity and pull request.
