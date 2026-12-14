@@ -30,6 +30,8 @@ describe("web policy", () => {
   it("rejects unknown agents and values, naming the valid ones", () => {
     expect(() => operatorWeb({ webAgents: ["review=off"] }, {})).toThrow(/--web-agent: unknown agent review \(correctness, test-honesty, contract-operability, verifier, select, merge, probe, architecture, claims-vs-code, .* or ui-behaviour\)/);
     expect(() => operatorWeb({}, { LEVERET_WEB_AGENTS: "no-such-lens=off" })).toThrow(/LEVERET_WEB_AGENTS: unknown agent no-such-lens/);
+    // a lens merged into another names its successor
+    expect(() => operatorWeb({}, { LEVERET_WEB_AGENTS: "external-contracts=off" })).toThrow("LEVERET_WEB_AGENTS: unknown agent external-contracts (merged into contracts)");
     // each lens is an agent of its own
     expect(operatorWeb({}, { LEVERET_WEB_AGENTS: "contracts=off" })["contracts"]).toEqual({ web: "off", source: "env" });
     expect(() => operatorWeb({ webAgents: ["verifier"] }, {})).toThrow(/--web-agent takes name=on\|off, not verifier/);

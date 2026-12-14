@@ -105,13 +105,16 @@ const previousSchema = z.object({
 }).strict();
 export type PreviousFinding = z.infer<typeof previousSchema> & { id: string };
 
-/** The host's previous findings, numbered, each owned only by the lenses of this set. */
-/** Lenses folded into another: a previous finding a removed lens raised belongs to the lens that took over its job. */
-const MERGED_INTO = new Map([
+/**
+ * Lenses folded into another: a previous finding a removed lens raised belongs to the lens that took over its job, and
+ * a setting that still names one fails with the new name.
+ */
+export const MERGED_INTO: ReadonlyMap<string, string> = new Map([
   ["cleanup", "project-rules"], ["internal-interactions", "contracts"], ["external-contracts", "contracts"],
   ["local-logic", "failure-paths"], ["sibling-parity", "architecture"],
 ]);
 
+/** The host's previous findings, numbered, each owned only by the lenses of this set. */
 export function parsePrevious(value: unknown, names: readonly string[]): PreviousFinding[] {
   return z.array(previousSchema).parse(value).map((item, index) => ({
     id: `P${index + 1}`, ...item,

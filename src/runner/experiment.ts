@@ -5,7 +5,7 @@ import { z } from "zod";
 import { pathIsInside } from "../path.js";
 import { HARNESS_IDS } from "./harness.js";
 import { EFFORT_LEVELS, HARNESS_LOGIN_VARS, SMALL_MODELS, type Effort } from "./harness-env.js";
-import { LENS_NAMES } from "./lenses.js";
+import { LENS_NAMES, MERGED_INTO } from "./lenses.js";
 
 export const DISCOVERY_SCHEDULERS = ["serial/v1", "bounded-concurrent/v1"] as const;
 export type DiscoverySchedulerId = typeof DISCOVERY_SCHEDULERS[number];
@@ -71,6 +71,8 @@ export const LENS_STEPS = ["select"] as const;
 /** The steps of lens discovery after the lenses: the probe, then the same/different check (`merge`); each runs on the verifier's route and web policy unless given its own. */
 export const VERIFIER_STEPS = ["merge", "probe"] as const;
 /** Every agent a route or a web policy can name: the legs, the verifier, the lens steps and each lens (a lens may share a leg's name). */
+/** For a removed lens, the message that names the lens that took over its job. */
+export const renamed = (name: string): string | undefined => MERGED_INTO.has(name) ? `merged into ${MERGED_INTO.get(name)}` : undefined;
 export const ROUTED_PHASES: readonly string[] = [...new Set([...LEG_PHASES, ...LENS_STEPS, ...VERIFIER_STEPS, ...LENS_NAMES])];
 export type RoutedPhase = string;
 const routingSchema = z.discriminatedUnion("mode", [
@@ -82,7 +84,7 @@ const routingSchema = z.discriminatedUnion("mode", [
     routes: z.object({ correctness: entrySchema, "test-honesty": entrySchema, "contract-operability": entrySchema, verifier: entrySchema })
       .catchall(entrySchema)
       .superRefine((routes, ctx) => {
-        for (const name of Object.keys(routes)) if (!ROUTED_PHASES.includes(name)) ctx.addIssue({ code: "custom", path: [name], message: `unknown agent ${name}` });
+        for (const name of Object.keys(routes)) if (!ROUTED_PHASES.includes(name)) ctx.addIssue({ code: "custom", path: [name], message: `unknown agent ${name}${renamed(name) ? ` (${renamed(name)})` : ""}` });
       }),
     ...accountsField,
   }).strict(),
