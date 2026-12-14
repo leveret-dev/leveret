@@ -1050,10 +1050,8 @@ async function automaticHeld(job: ReviewJob, access: GitHubAccess | undefined): 
 /** The waited-for request, on the pull request's newest head, incremental from the review it waited for: a full one
  * stays full unless that review succeeded on this same head. Null when the pull request closed or cannot be read. */
 async function waitedFor(job: ReviewJob, access: GitHubAccess, full: boolean, after: Finished): Promise<ReviewJob | null> {
-  const as = (action: string) => reviewForRetry(job, access, { ...job, action });
-  const current = await as(full ? FULL_REVIEW_ACTION : job.action);
-  if (!current || !full || after?.outcome !== "succeeded" || after.head !== current.headSha) return current;
-  return as(REVIEW_COMMAND_ACTION);
+  return reviewForRetry(job, access, { ...job, action: (head) => !full ? job.action
+    : after?.outcome === "succeeded" && after.head === head ? REVIEW_COMMAND_ACTION : FULL_REVIEW_ACTION });
 }
 
 /** Posts a notice; a failure loses the comment, never the request's decision. */

@@ -14,7 +14,7 @@ import { reviewJobFor } from "../src/app/webhook.js";
 // One review of a pull request at a time: a push during a review pauses follow-up reviews, and a writer's request
 // waits behind the review, then reviews the newest head.
 
-const { ready, activity, events, upstream, reviews, gates, comments } = vi.hoisted(() => ({
+const { ready, activity, events, upstream, reviews, gates, comments, reads } = vi.hoisted(() => ({
   ready: Promise.withResolvers<RequestListener>(),
   activity: Promise.withResolvers<ReviewActivity>(),
   events: [] as { name: string; payload: Record<string, unknown> }[],
@@ -23,6 +23,8 @@ const { ready, activity, events, upstream, reviews, gates, comments } = vi.hoist
   // each review that records its scope waits for the next gate, when one is set
   gates: [] as PromiseWithResolvers<void>[],
   comments: [] as string[],
+  // each read of the pull request, once its answer is taken, runs the next of these before it answers
+  reads: [] as (() => unknown)[],
 }));
 
 const pr = () => ({ number: 7, state: "open", title: "t", head: { sha: upstream.head },
@@ -70,7 +72,7 @@ vi.mock("../src/app/github.js", async (original) => ({
     octokit: async () => ({ rest: {
       repos: { getCollaboratorPermissionLevel: async () => ({ data: { permission: "write" } }),
         getContent: async () => { throw Object.assign(new Error("Not Found"), { status: 404 }); } },
-      pulls: { get: async () => ({ data: pr() }) },
+      pulls: { get: async () => { const data = pr(); await reads.shift()?.(); return { data }; } },
     } }),
   }),
 }));
@@ -262,6 +264,12 @@ it("pauses follow-up reviews of a pull request in active development, and queues
   command("@leveret-ai full review");
   await vi.waitFor(() => { if (comments.at(-1) !== QUEUED) throw new Error("not queued"); }, { timeout: 30_000, interval: 20 });
   reviews.push({ id: 4, user: { login: "leveret-ai[bot]", type: "Bot" }, commit_id: upstream.head, body: `## 🐇 Leveret review\n\n<!-- leveret:reviewed-head=${upstream.head} -->` });
+  // a push lands just after the pull request is read again: the review that read decides on is the one that runs
+  const read = upstream.head;
+  const pushed = await commit({ "a.ts": "a\nb\nc\nd\ne\npushed\n" });
+  upstream.head = read;
+  git("update-ref", "refs/pull/7/head", read);
+  reads.push(() => { upstream.head = pushed; git("update-ref", "refs/pull/7/head", pushed); });
   peerReviews[0] = { ...peerReviews[0], status: "succeeded" };
   const downgraded = await settled(16);
   expect(downgraded[0]).toMatchObject({ status: "skipped", reason: "no change since the last reviewed head" });
