@@ -45,7 +45,9 @@ export interface VerifyOutput {
     files: { file: string; verdict: string; note?: string }[];
   };
   /** What the provider kept from being checked, and `by` what of it (its cybersecurity filter, its limits); unset when it blocked nothing that matters. */
-  not_checked?: { lenses: string[]; findings: number; leads: number; threads: number; by: string };
+  not_checked?: { lenses: string[]; files?: string[]; findings: number; leads: number; threads: number; by: string };
+  /** Set by the App, not the runner: the pull request's earlier review threads could not be read. */
+  prior_unread?: true;
   run_configuration?: {
     capabilities?: {
       lsp?: boolean;
@@ -138,14 +140,17 @@ function scopeLine(scope: ReviewScope): string {
   return `Reviewed ${range} (full review · ${plural(scope.files.length, "file")}).`;
 }
 
-function notCheckedLine({ lenses, findings, leads, threads, by }: NonNullable<VerifyOutput["not_checked"]>): string {
-  const parts = [
+function notCheckedLine({ lenses, files = [], findings, leads, threads, by }: NonNullable<VerifyOutput["not_checked"]>): string {
+  const blocked = [
     ...(lenses.length ? [`${lenses.length} ${lenses.length === 1 ? "lens" : "lenses"} (${lenses.map((lens) => `\`${lens}\``).join(", ")})`] : []),
     ...(findings ? [plural(findings, "finding")] : []),
     ...(leads ? [plural(leads, "deterministic lead")] : []),
     ...(threads ? [plural(threads, "previous finding")] : []),
   ];
-  return `⚠️ **Not checked:** ${parts.join(", ")}. Blocked by ${by}.`;
+  // files no lens examined, or that the filter kept a resumed lens from: no session was blocked outright
+  const named = files.slice(0, 10).map((file) => `\`${file}\``).join(", ") + (files.length > 10 ? `, and ${files.length - 10} more` : "");
+  const parts = [...blocked, ...(files.length ? [`${plural(files.length, "file")} a lens did not examine (${named})`] : [])];
+  return `⚠️ **Not checked:** ${parts.join(", ")}.${blocked.length ? ` Blocked by ${by}.` : ""}`;
 }
 
 /** The review's summary comment: actionable findings in sight, everything else in collapsed blocks. */
@@ -165,6 +170,7 @@ export function renderWalkthrough(
   const s: string[] = ["## 🐇 Leveret review", ""];
   if (scope) s.push(scopeLine(scope), "");
   if (v.not_checked) s.push(notCheckedLine(v.not_checked), "");
+  if (v.prior_unread) s.push("⚠️ **Earlier findings not read:** GitHub did not return this pull request's earlier review threads, so this review could not match its findings against them: a finding posted before may appear again, and fixed ones are not answered.", "");
 
   // inline comments carry the in-diff findings; the summary lists them only when GitHub rejected those comments
   if (!inlinePosted && actionable.length > 0) {

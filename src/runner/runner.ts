@@ -1485,6 +1485,9 @@ export interface LensResult {
   coverage: Array<{ lens: string; outcome: string }>;
   /** The lenses the provider blocked. */
   notRun: string[];
+  /** The reviewed files no lens that ran examined, or that the filter kept a resumed lens from: the review is partial
+   * for them. */
+  unexamined: string[];
   /** What blocked sessions that a lens, or a finding's checks, depended on (`BlockedError.by`). */
   blockedBy: ReadonlySet<string>;
   runs: LensRun[];
@@ -1657,8 +1660,13 @@ export async function runLenses(options: LensOptions): Promise<LensResult> {
   const assigned = options.reviewedFiles ?? options.changedFiles;
   // a lens told to skip something that does not list what it skipped vouches for no file
   const skipped = new Set(runs.filter((run) => run.filter_resumed).map((run) => run.lens));
-  const unseen = [...[...reports].map(([lens, report]) => [lens, report.not_checked ?? (skipped.has(lens) ? assigned : [])] as const), ...notRun.map((lens) => [lens, assigned] as const)];
+  const ran = [...reports].map(([lens, report]) => [lens, report.not_checked ?? (skipped.has(lens) ? assigned : [])] as const);
+  const unseen = [...ran, ...notRun.map((lens) => [lens, assigned] as const)];
   for (const [lens, files] of unseen) for (const file of files) unexamined.set(file, [...unexamined.get(file) ?? [], lens]);
+  // the review is partial for a reviewed file no lens that ran examined, or one the filter kept a lens from: a lens
+  // that leaves a file outside its concern (security and a test file) does not (a blocked lens is already not run)
+  const unread = assigned.filter((file) => (ran.length > 0 && ran.every(([, files]) => files.includes(file)))
+    || ran.some(([lens, files]) => skipped.has(lens) && files.includes(file))).sort();
   // Stage 1, code identity, then stage 2, grouping by cause (#194): one session per batch sees the groups formed so far,
   // one representative each, and the new findings, never all pairs. Where a session fails, code joins a finding to a
   // group whose representative sits on the same line of its file.
@@ -1923,6 +1931,7 @@ export async function runLenses(options: LensOptions): Promise<LensResult> {
     suggestions,
     coverage,
     notRun,
+    unexamined: unread,
     blockedBy,
     runs,
     wall_duration_ms: Math.max(0, performance.now() - started),
@@ -2610,12 +2619,14 @@ export async function runReview(options: ReviewOptions): Promise<void> {
     const out = verify as Record<string, unknown>;
     const unchecked = {
       lenses: lenses?.notRun ?? [],
+      files: lenses?.unexamined ?? [],
       findings: lenses?.findings.report.filter((item) => item.unchecked).length ?? 0,
       leads: verifyBlocked ? leadExpectations.length : 0,
       threads: verifyBlocked ? priorThreadIds.length : 0,
-      by: blockers(causes),
+      // files no lens examined, with no session blocked outright
+      by: causes.size ? blockers(causes) : "a lens",
     };
-    if (unchecked.lenses.length || unchecked.findings || verifyBlocked) out.not_checked = unchecked;
+    if (unchecked.lenses.length || unchecked.files.length || unchecked.findings || verifyBlocked) out.not_checked = unchecked;
     out.run_configuration = {
       harness: verifierRoute.harness,
       harnesses: harnesses,

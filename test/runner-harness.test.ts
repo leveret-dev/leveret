@@ -2290,12 +2290,13 @@ describe("runReview with a scripted harness", () => {
     const sha = (path: string) => createHash("sha256").update(readFileSync(path)).digest("hex");
     const lensPrompts: string[] = [];
     const stepPrompts: string[] = [];
+    let unexaminedBy = /^# Your lens: security$/m;
     const harness = scripted(async (turn) => {
       let value: unknown;
       if (!/^# Your lens: /m.test(turn.prompt)) stepPrompts.push(turn.prompt);
       if (turn.prompt.includes("# Selection: choose the lenses that run")) value = { lenses: LENS_NAMES.map((lens) => ({ lens, decision: "skip", reason: "nothing to find" })) };
-      // one lens ran out of time for the only changed file
-      else { lensPrompts.push(turn.prompt); value = { candidates: [], report: "nothing found", ...(/^# Your lens: security$/m.test(turn.prompt) ? { not_checked: ["src/app.js"] } : {}) }; }
+      // one lens, then every lens, did not examine the only changed file
+      else { lensPrompts.push(turn.prompt); value = { candidates: [], report: "nothing found", ...(unexaminedBy.test(turn.prompt) ? { not_checked: ["src/app.js", "src/elsewhere.js", "../etc/passwd"] } : {}) }; }
       const reply = await turn.call("leveret_submit_phase", value);
       if (reply.isError) throw new Error(reply.text);
     });
@@ -2311,10 +2312,17 @@ describe("runReview with a scripted harness", () => {
       });
       const result = JSON.parse(output);
       coverage = result.coverage.files;
+      notChecked = result.not_checked;
       return result.run_configuration;
     };
     let coverage: unknown[] = [];
-    const [a, b] = [await run("gpt-a"), await run("gpt-b")];
+    let notChecked: unknown;
+    const a = await run("gpt-a");
+    // a file another lens examined is published as not examined by that lens, not as fine, and leaves the review complete
+    expect(coverage).toContainEqual({ file: "src/app.js", verdict: "not-examined", note: "not examined by the security lens" });
+    expect(notChecked).toBeUndefined();
+    unexaminedBy = /^# Your lens: /m;
+    const b = await run("gpt-b");
     // the host's taught convention reaches every lens session, as it reaches the review and verify contracts
     expect(lensPrompts.length).toBeGreaterThan(0);
     for (const prompt of [...lensPrompts, ...stepPrompts]) expect(prompt).toContain("an unchecked loop bound in src/app.js is intended");
@@ -2324,8 +2332,9 @@ describe("runReview with a scripted harness", () => {
     // the same routing file, but the unrouted lenses ran on another default model: a pinned experiment must see it
     expect(a.model_routing.sha256).toBe(b.model_routing.sha256);
     expect(a.identities.prompt_sha256).not.toBe(b.identities.prompt_sha256);
-    // a file a lens did not examine is published as not examined, not as fine
-    expect(coverage).toContainEqual({ file: "src/app.js", verdict: "not-examined", note: "not examined by the security lens" });
+    // a file no lens examined makes the review partial, so its head is not recorded as complete and the file is
+    // reviewed again; a path the lenses were not given does not count
+    expect(notChecked).toEqual({ lenses: [], files: ["src/app.js"], findings: 0, leads: 0, threads: 0, by: "a lens" });
   });
 
   it("skips merge and probe when no lens reports a candidate, and still has the verifier judge prior findings", async () => {
@@ -2434,7 +2443,7 @@ describe("runReview with a scripted harness", () => {
       expect(inline).toEqual(["security/C11"]);
       expect(unchecked.map((item: { id: string }) => item.id)).toEqual(Array.from({ length: 10 }, (_, index) => `security/C${index + 1}`));
       expect(unchecked[0].evidence).toContain("Unverified consequence: total 1 is wrong\n\nNot checked: the AI provider's cybersecurity filter blocked the reachability and consequence check.");
-      expect(result.not_checked).toEqual({ lenses: [], findings: 10, leads: 0, threads: 0, by: "the AI provider's cybersecurity filter" });
+      expect(result.not_checked).toEqual({ lenses: [], files: [], findings: 10, leads: 0, threads: 0, by: "the AI provider's cybersecurity filter" });
       expect(outcome("gate")).toMatch(/; withheld 0 not reachable; 0 without a demonstrated consequence, in the summary; 10 findings not checked \(see summary\): blocked by the AI provider's cybersecurity filter$/);
     });
 
@@ -2452,7 +2461,7 @@ describe("runReview with a scripted harness", () => {
       const { result, inline, outcome } = await review(/^# Your lens: concurrency$/m);
       expect(inline).toHaveLength(11);
       expect(outcome("concurrency")).toBe("not run: blocked by the AI provider's cybersecurity filter");
-      expect(result.not_checked).toEqual({ lenses: ["concurrency"], findings: 0, leads: 0, threads: 0, by: "the AI provider's cybersecurity filter" });
+      expect(result.not_checked).toEqual({ lenses: ["concurrency"], files: [], findings: 0, leads: 0, threads: 0, by: "the AI provider's cybersecurity filter" });
       expect(result.run_configuration.discovery.lenses.find((run: { lens: string }) => run.lens === "concurrency").status).toBe("blocked");
       const quiet = await review(/^# Your lens: security$/m);
       expect(quiet.result.coverage.files).toEqual([{ file: "src/app.js", verdict: "not-examined", note: "not examined by the security lens" }]);
@@ -2464,14 +2473,14 @@ describe("runReview with a scripted harness", () => {
       const { result, inline } = await review(/^## Previously posted findings on this PR/m, { LEVERET_PRIOR: priorFile });
       expect(inline).toHaveLength(11);
       expect(result.resolutions).toBeUndefined();
-      expect(result.not_checked).toEqual({ lenses: [], findings: 0, leads: 0, threads: 1, by: "the AI provider's cybersecurity filter" });
+      expect(result.not_checked).toEqual({ lenses: [], files: [], findings: 0, leads: 0, threads: 1, by: "the AI provider's cybersecurity filter" });
     });
 
     it("calls no file clean whose deterministic leads the blocked verifier left unchecked", async () => {
       // a preflight that does not list a command used after it: a post-walk lead
       const setup = "#!/bin/sh\nfor _tool in git jq curl; do\n  command -v \"${_tool}\" >/dev/null\ndone\npkill -9 qemu\n";
       const { result } = await review(/^## Bounded routed post-walk lead stream$/m, {}, { "setup.sh": setup });
-      expect(result.not_checked).toEqual({ lenses: [], findings: 0, leads: 1, threads: 0, by: "the AI provider's cybersecurity filter" });
+      expect(result.not_checked).toEqual({ lenses: [], files: [], findings: 0, leads: 1, threads: 0, by: "the AI provider's cybersecurity filter" });
       expect(result.coverage.files).toContainEqual({ file: "setup.sh", verdict: "not-examined", note: "its deterministic leads were not checked" });
       expect(result.verdicts.at(-1)).toMatchObject({ grade: "dropped", reason: "not checked: blocked by the AI provider's cybersecurity filter (setup.sh:5)" });
     });
@@ -2519,7 +2528,7 @@ describe("runReview with a scripted harness", () => {
         prompts = rest.prompts;
         expect(inline).toHaveLength(11);
         expect(outcome("concurrency")).toBe(`not run: blocked by ${limit}`);
-        expect(result.not_checked).toEqual({ lenses: ["concurrency"], findings: 0, leads: 0, threads: 0, by: limit });
+        expect(result.not_checked).toEqual({ lenses: ["concurrency"], files: [], findings: 0, leads: 0, threads: 0, by: limit });
         const gate = await review(/^## Your findings: G1 to G10$/m, {}, {}, LIMIT);
         expect(gate.inline).toEqual(["security/C11"]);
         expect(gate.unchecked[0].evidence).toContain(`Not checked: ${limit} blocked the reachability and consequence check.`);
@@ -2540,6 +2549,8 @@ describe("runReview with a scripted harness", () => {
       // its report lists no skipped file, so it vouches for none
       expect(result.coverage.files).toContainEqual(expect.objectContaining({ note: expect.stringMatching(/^not examined by the .*concurrency/) }));
       expect(JSON.stringify(result.coverage.files)).not.toContain("architecture");
+      // ...and the review is partial for what it was given, though other lenses read it
+      expect(result.not_checked.files).toEqual(["src/app.js"]);
     }, 60_000);
 
     it("does not tell a lens with a previous finding to judge to skip anything", async () => {
