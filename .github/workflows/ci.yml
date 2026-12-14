@@ -29,7 +29,6 @@ jobs:
       - run: sudo apt-get install -y -q ripgrep
       - run: npm ci
       - run: npm run build
-      # The scan-engine and Java-inspector tests skip here: they need the tools volume and the built inspector.
       - run: npm test
       - name: shellspec
         run: |

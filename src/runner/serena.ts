@@ -19,8 +19,6 @@ export interface SerenaManifest {
   /** Ids that were asked for and could not be staged or verified, with the reason. */
   unavailable?: Record<string, string>;
   serena_version?: string;
-  /** Scan engines that ran offline from the volume after the install, with their pinned versions. */
-  engines?: Record<string, string>;
 }
 
 export function parseSerenaManifest(text: string): SerenaManifest {

@@ -8,14 +8,11 @@ import { fileURLToPath } from "node:url";
 import { z } from "zod";
 import { auditConfig, createAuditRun, withAuditTrace } from "../src/audit.js";
 import { materializeChangeEvidence, openChangeEvidence, type ChangeEvidence, type ChangeManifest } from "../src/change-evidence.js";
-import { createEvidencePack, writeEvidencePack, type EvidencePack } from "../src/evidence-pack.js";
+import { createEvidencePack, EVIDENCE_PACK_SCHEMA, writeEvidencePack, type EvidencePack } from "../src/evidence-pack.js";
 import { createGuidanceResult, writeGuidanceResult, SEMANTIC_DATA_SHA256, SEMANTIC_RULE_SET_SHA256, type GuidanceResult } from "../src/semantic-checks.js";
 import { CAVEAT_CARD_SET_SHA256 } from "../src/caveat-cards.js";
-import { executableIdentity, runStreaming } from "../src/exec.js";
-import { scan } from "../src/scan.js";
+import { runStreaming } from "../src/exec.js";
 import { RUNNER_TIMEOUT_MS } from "../src/app/config.js";
-import type { ScanResult } from "../src/findings.js";
-import { ENGINES } from "../src/engines/registry.js";
 import { loadProfile } from "../src/profile.js";
 import { projectFacts, type ProjectFacts } from "../src/project-facts.js";
 import { materializeTrustedReviewState, type TrustedMemoryOverlay, type TrustedReviewState } from "../src/trusted-state.js";
@@ -24,7 +21,6 @@ import {
   ReviewCache,
   incrementalDependencyBoundary,
   projectFactsCacheSchema,
-  scanResultCacheSchema,
   stableJson,
   type LastCompleted,
 } from "../src/review-cache.js";
@@ -210,7 +206,6 @@ async function resolveCommit(repo: string, commit: string): Promise<boolean> {
 export interface RunnerContext { cwd: string; env: NodeJS.ProcessEnv }
 export interface RunnerExecution { code: number; stdout: string; stderr: string; signal?: string; timedOut?: boolean }
 export type ReplayRunner = (context: RunnerContext) => Promise<RunnerExecution>;
-export type ReplayScan = typeof scan;
 function commandRunner(command: string): ReplayRunner {
   const [file, ...args] = command.trim().split(/\s+/);
   if (!file) throw new Error("runner command is empty");
@@ -218,10 +213,10 @@ function commandRunner(command: string): ReplayRunner {
 }
 
 export type InvalidCode = "missing-commit" | "base-mismatch" | "head-mismatch" | "missing-context" | "failed-precondition" | "runner-failure" | "incomplete-result" | "capability-mismatch" | "configuration-mismatch" | "incomplete-audit" | "orchestration-failure";
-export interface InvalidReplay { schema: typeof REPLAY_RESULT_SCHEMA; plan: TrialPlan; status: "invalid"; phase: "preparation" | "precondition" | "scan" | "runner" | "audit"; reason: { code: InvalidCode; detail: string }; preconditions: PreconditionResult[]; audit_run_dir: string | null }
+export interface InvalidReplay { schema: typeof REPLAY_RESULT_SCHEMA; plan: TrialPlan; status: "invalid"; phase: "preparation" | "precondition" | "runner" | "audit"; reason: { code: InvalidCode; detail: string }; preconditions: PreconditionResult[]; audit_run_dir: string | null }
 export interface CompleteReplay { schema: typeof REPLAY_RESULT_SCHEMA; plan: TrialPlan; status: "complete"; preconditions: PreconditionResult[]; audit_run_dir: string }
 export type ReplayOutcome = InvalidReplay | CompleteReplay;
-export interface RunTrialOptions { repo: string; traceRoot?: string; cacheRoot?: string; cache?: boolean; profilePath?: string; runner?: ReplayRunner; runnerCommand?: string; scanFn?: ReplayScan; expectedCapabilities?: Record<string, unknown>; discoveryMode?: "single" | "specialized/v1" | "lenses/v1"; discoveryScheduler?: "serial/v1" | "bounded-concurrent/v1"; discoveryConcurrency?: number; routingPath?: string; routingSha256?: string; trustedMemoryPath?: string; trustedMemorySha256?: string }
+export interface RunTrialOptions { repo: string; traceRoot?: string; cacheRoot?: string; cache?: boolean; profilePath?: string; runner?: ReplayRunner; runnerCommand?: string; expectedCapabilities?: Record<string, unknown>; discoveryMode?: "single" | "specialized/v1" | "lenses/v1"; discoveryScheduler?: "serial/v1" | "bounded-concurrent/v1"; discoveryConcurrency?: number; routingPath?: string; routingSha256?: string; trustedMemoryPath?: string; trustedMemorySha256?: string }
 function resultRecord(value: unknown): Record<string, unknown> | null { return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : null; }
 function completeResult(value: unknown): value is Record<string, unknown> { const record = resultRecord(value); return !!record && Array.isArray(record.verdicts) && Array.isArray(record.report) && !!resultRecord(record.coverage) && !!resultRecord(record.run_configuration); }
 function capabilitiesMatch(result: Record<string, unknown>, expected: Record<string, unknown>): boolean { const configuration = resultRecord(result.run_configuration); const actual = resultRecord(configuration?.capabilities); return !!actual && Object.entries(expected).every(([key, value]) => JSON.stringify(actual[key]) === JSON.stringify(value)); }
@@ -351,35 +346,6 @@ export async function runTrial(plan: TrialPlan, rows: CorpusRow[], options: RunT
         const profile = await loadProfile(effectiveProfilePath);
         const profileSha256 = digest(stableJson(profile));
         const manifestSha256 = digest(stableJson(evidence.manifest));
-        const engineIdentity = JSON.parse(stableJson(await Promise.all(ENGINES.map(async (engine) => ({
-          id: engine.id,
-          bin: engine.bin,
-          executable: await executableIdentity(engine.bin, checkout),
-        })))));
-        const scanKey = cache!.key("scan-result", plan.base, plan.head, {
-          manifest_sha256: manifestSha256,
-          profile_sha256: profileSha256,
-          trusted_base: plan.base,
-          trusted_memory_sha256: trustedMemory?.sha256 ?? null,
-          engines: engineIdentity,
-          allow_custom_engines: false,
-        }, boundary);
-        const cachedScan = await cache!.get<unknown>(scanKey);
-        await audit!.record("repository", "cache_decision", cachedScan.decision);
-        const parsedScan = cachedScan.value === undefined ? undefined : scanResultCacheSchema.safeParse(cachedScan.value);
-        if (parsedScan && !parsedScan.success) await audit!.record("repository", "cache_decision", cache!.invalidate(scanKey, `cached scan result failed strict schema validation: ${parsedScan.error.message}`));
-        const cachedScanResult: ScanResult | undefined = parsedScan?.success ? parsedScan.data : undefined;
-        const scanResult = cachedScanResult ?? await (options.scanFn ?? scan)({
-          repo: checkout,
-          base: evidence.manifest.base,
-          manifest: evidence.manifest,
-          profilePath: effectiveProfilePath,
-          rulesRoot: trusted!.root,
-          memoryRepo: trusted!.root,
-          allowCustomEngines: false,
-        });
-        if (!cachedScanResult) cache!.stage(scanKey, scanResult);
-        await audit!.record("repository", "scan_completed", { base_sha: plan.base, head_sha: plan.head, scan: scanResult });
         const factsKey = cache!.key("project-facts", plan.base, plan.head, {
           manifest_sha256: manifestSha256,
           project_facts_version: 1,
@@ -396,11 +362,10 @@ export async function runTrial(plan: TrialPlan, rows: CorpusRow[], options: RunT
         if (!cachedProjectFacts) cache!.stage(factsKey, facts);
         const evidenceKey = cache!.key("evidence-pack", plan.base, plan.head, {
           manifest_sha256: manifestSha256,
-          scan_key: cache!.keyDigest(scanKey),
           project_key: cache!.keyDigest(factsKey),
           profile_sha256: profileSha256,
           trusted_base: plan.base,
-          engines: engineIdentity,
+          evidence_pack_schema: EVIDENCE_PACK_SCHEMA,
         }, boundary);
         const cachedPack = await cache!.get<EvidencePack>(evidenceKey);
         await audit!.record("repository", "cache_decision", cachedPack.decision);
@@ -409,10 +374,7 @@ export async function runTrial(plan: TrialPlan, rows: CorpusRow[], options: RunT
           manifest: evidence.manifest,
           profile,
           profilePath: effectiveProfilePath,
-          rulesRoot: trusted!.root,
           project: facts,
-          scan: scanResult,
-          engines: ENGINES,
         });
         if (!cachedPack.value) cache!.stage(evidenceKey, evidencePack);
         const evidencePackFile = await writeEvidencePack(checkout, join(runnerDir, "evidence-pack.v1.json"), evidencePack);
@@ -431,7 +393,7 @@ export async function runTrial(plan: TrialPlan, rows: CorpusRow[], options: RunT
         const guidanceFile = await writeGuidanceResult(checkout, join(runnerDir, "guidance-result.v1.json"), guidance);
         await audit!.record("repository", "evidence_pack", { pack: evidencePack, schema: evidencePack.schema, sha256: evidencePackFile.sha256, bytes: evidencePackFile.bytes });
         await audit!.record("repository", "guidance_result", { guidance: guidanceFile.guidance, schema: guidanceFile.guidance.schema, sha256: guidanceFile.sha256, bytes: guidanceFile.bytes, selected_card_ids: guidanceFile.guidance.selectedCards.map((card) => card.id), selected_rule_ids: guidanceFile.guidance.selectedCards.flatMap((card) => card.ruleId ? [card.ruleId] : []), emitted_rule_lead_ids: guidanceFile.guidance.ruleLeads.map((lead) => lead.id), selected_mutation_ids: [...new Set(guidanceFile.guidance.mutationLeads.map((lead) => lead.mutationId))].sort(), hashes: guidanceFile.guidance.provenance });
-        await audit!.writeCapabilities({ scanner: { engines: scanResult.engines }, evidence_pack: { schema: evidencePack.schema, sha256: evidencePackFile.sha256, bytes: evidencePackFile.bytes }, guidance: { schema: guidanceFile.guidance.schema, sha256: guidanceFile.sha256, bytes: guidanceFile.bytes }, node: process.version });
+        await audit!.writeCapabilities({ evidence_pack: { schema: evidencePack.schema, sha256: evidencePackFile.sha256, bytes: evidencePackFile.bytes }, guidance: { schema: guidanceFile.guidance.schema, sha256: guidanceFile.sha256, bytes: guidanceFile.bytes }, node: process.version });
         let workItemPath: string | undefined;
         if (plan.mode === "review-context") { workItemPath = join(runnerDir, "work-item.json"); await copyFile(plan.work_item_path!, workItemPath); await audit!.record("app", "work_item_materialized", { schema: "leveret.work-item/v1", sha256: plan.work_item_sha256, path_role: "outside-checkout runner input" }); }
         else await audit!.record("app", "work_item_omitted", { context_mode: "diff-only" });

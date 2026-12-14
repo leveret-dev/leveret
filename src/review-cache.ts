@@ -10,6 +10,7 @@ export const REVIEW_CACHE_VERSION = 1 as const;
 export const CACHE_ARTIFACTS = [
   "change-manifest",
   "project-facts",
+  // no longer produced; kept so cache records written before the engines' removal still parse
   "scan-result",
   "evidence-pack",
   "guidance-selection",
@@ -25,25 +26,6 @@ const commitSchema = z.string().regex(/^[a-f0-9]{40,64}$/);
 const jsonSchema: z.ZodType<JsonValue> = z.lazy(() => z.union([
   z.null(), z.boolean(), z.number().finite(), z.string(), z.array(jsonSchema), z.record(z.string(), jsonSchema),
 ]));
-const findingCacheSchema = z.object({
-  engine: z.string(), rule: z.string(), severity: z.enum(["error", "warning", "info"]),
-  file: z.string(), line: z.number().int().positive(), endLine: z.number().int().positive().optional(),
-  message: z.string(), snippet: z.string().optional(), provenance: z.enum(["introduced", "pre-existing"]).optional(),
-}).strict();
-const engineReportCacheSchema = z.object({
-  engine: z.string(),
-  status: z.enum(["findings", "clean", "filtered", "not-applicable", "missing", "error"]),
-  detail: z.string().optional(), found: z.number().int().nonnegative().optional(), kept: z.number().int().nonnegative().optional(),
-  selectedFiles: z.array(z.string()).optional(), durationMs: z.number().nonnegative().optional(),
-}).strict();
-export const scanResultCacheSchema = z.object({
-  findings: z.array(findingCacheSchema),
-  engines: z.array(engineReportCacheSchema),
-  suppressed: z.array(z.object({ rule: z.string(), count: z.number().int().nonnegative(), reason: z.string() }).strict()),
-  preExisting: z.number().int().nonnegative(),
-  baseErrors: z.array(engineReportCacheSchema),
-  reminders: z.array(findingCacheSchema),
-}).strict();
 export const projectFactsCacheSchema = z.object({
   trackedFiles: z.number().int().nonnegative(),
   languages: z.array(z.object({ language: z.string(), files: z.number().int().nonnegative() }).strict()),

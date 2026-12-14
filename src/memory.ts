@@ -1,7 +1,6 @@
 import { createHash } from "node:crypto";
-import { appendFile, mkdir, readFile, rename, writeFile } from "node:fs/promises";
-import { dirname, join, matchesGlob } from "node:path";
-import type { Finding } from "./findings.js";
+import { appendFile, mkdir, readFile, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
 
 // Repo-scope verdict store: .leveret/memory.jsonl in the reviewed repo, one entry
 // per graded finding class (DESIGN.md "Memory design"). Only drops are stored —
@@ -174,61 +173,4 @@ export async function rulingsText(repo: string): Promise<string> {
     }
   }
   return lines.join("\n");
-}
-
-function fpMatches(fp: string, f: Finding): boolean {
-  const [engine, rule, ...rest] = fp.split("/");
-  const glob = rest.join("/");
-  return (
-    engine === f.engine &&
-    (rule === f.rule || rule === "*") &&
-    (glob === f.file || matchesGlob(f.file, glob))
-  );
-}
-
-/** Drop findings covered by live memories; tally per fp; stamp lastApplied. */
-export async function applyMemory(
-  repo: string,
-  findings: Finding[],
-  codeRepo = repo,
-): Promise<{ kept: Finding[]; suppressed: { rule: string; count: number; reason: string }[] }> {
-  const entries = await memoryList({ repo });
-  if (entries.length === 0) return { kept: findings, suppressed: [] };
-  const kept: Finding[] = [];
-  const tally = new Map<string, { rule: string; count: number; reason: string }>();
-  const applied = new Set<MemoryEntry>();
-  for (const f of findings) {
-    let dropped = false;
-    for (const e of entries) {
-      // conventions are for the agents, not mechanical layer-2 suppression
-      if (e.kind === "convention" || !e.fp) continue;
-      if (!fpMatches(e.fp, f)) continue;
-      if (e.anchor) {
-        const text = await lineAt(codeRepo, f.file, f.line);
-        // Changed or vanished line: the pricing anchored to code that no longer
-        // exists — the memory is dead for this finding, fall through to layer 3.
-        if (text === null || hashLine(text) !== e.anchor) continue;
-      }
-      const t = tally.get(e.fp) ?? { rule: e.fp, count: 0, reason: e.reason ?? "" };
-      t.count += 1;
-      tally.set(e.fp, t);
-      applied.add(e);
-      dropped = true;
-      break;
-    }
-    if (!dropped) kept.push(f);
-  }
-  if (applied.size > 0) {
-    const today = new Date().toISOString().slice(0, 10);
-    const stamps = await readApplied(repo);
-    for (const e of applied) if (e.fp) stamps[e.fp] = today;
-    await ensureStore(repo);
-    // tmp + rename: a crash mid-write must not leave a torn file that the next
-    // reader silently resets to {} (ponytail: still last-writer-wins between
-    // concurrent scans; per-repo locking if that ever bites)
-    const tmp = `${appliedPath(repo)}.${process.pid}.${Math.random().toString(36).slice(2, 8)}`;
-    await writeFile(tmp, `${JSON.stringify(stamps, null, 1)}\n`);
-    await rename(tmp, appliedPath(repo));
-  }
-  return { kept, suppressed: [...tally.values()] };
 }

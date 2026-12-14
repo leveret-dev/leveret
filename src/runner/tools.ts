@@ -1,10 +1,8 @@
-import type { ContainerLimits, ContainerRuntime } from "./container.js";
 import { Type, type Static, type TSchema } from "typebox";
 import { createHash } from "node:crypto";
-import { isAbsolute, posix, relative, resolve } from "node:path";
+import { isAbsolute, relative, resolve } from "node:path";
 import { readFile, readdir, realpath } from "node:fs/promises";
 import type { ChangeEvidence } from "../change-evidence.js";
-import { astSearch } from "../astsearch.js";
 import { context } from "../context.js";
 import { run, safeChildEnvironment, type ExecResult } from "../exec.js";
 
@@ -14,11 +12,7 @@ const rgFailure = (cmd: string, result: ExecResult) =>
     ? "ripgrep (rg) is not installed on the Leveret host; use leveret_ls and leveret_read instead"
     : `${cmd} rc=${result.code}: ${result.stderr.slice(0, 500)}`;
 import { memoryList } from "../memory.js";
-import { scan } from "../scan.js";
-import { ENGINES } from "../engines/registry.js";
-import { PROJECT_COPY, runProjectCommand } from "../engines/sandbox.js";
 import type { SerenaBridge } from "./serena.js";
-import { InspectJavaError, type InspectJavaBridge } from "../inspect-java.js";
 import { z } from "zod";
 import { pathIsInside } from "../path.js";
 
@@ -29,22 +23,6 @@ function json(value: unknown, details: Record<string, unknown> = {}) {
 function text(value: string, details: Record<string, unknown> = {}) {
   return { content: [{ type: "text" as const, text: value }], details };
 }
-const PROBE_PRESENTATION_MAX_BYTES = 64 * 1024;
-const PROBE_AUDIT_MAX_BYTES = 64 * 1024 * 1024;
-
-function presentProbeOutput(value: string): { text: string; truncated: boolean } {
-  const bytes = Buffer.from(value);
-  return {
-    text: bytes.subarray(0, PROBE_PRESENTATION_MAX_BYTES).toString("utf8"),
-    truncated: bytes.length > PROBE_PRESENTATION_MAX_BYTES,
-  };
-}
-
-function presentReport({ path, content, bytes }: { path: string; content: string; bytes: number }) {
-  const shown = presentProbeOutput(content);
-  return { path, bytes, content: shown.text, truncated: shown.truncated || bytes > PROBE_PRESENTATION_MAX_BYTES };
-}
-
 async function jailedPath(root: string, requested = "."): Promise<string> {
   if (isAbsolute(requested)) throw new Error("tool paths must be relative to the reviewed checkout");
   const canonicalRoot = await realpath(root);
@@ -173,19 +151,9 @@ function memoized(tools: LeveretTool[], pin: { base: string; head: string }): Le
 
 export interface LeveretToolsOptions {
   repo: string;
-  /** Offers `leveret_probe`, which runs project commands in a container of their own (`runProjectCommand`). */
-  sandboxed: boolean;
   serena?: SerenaBridge;
-  inspectJava?: InspectJavaBridge;
-  profilePath: string;
-  rulesRoot: string;
   memoryRepo: string;
-  base: string;
   evidence: ChangeEvidence;
-  /** The runtime `leveret_scan`'s engines and `leveret_probe`'s commands run under. */
-  runtime?: ContainerRuntime;
-  /** The memory and CPUs of `leveret_probe`'s containers, as the harness containers get them. */
-  limits?: ContainerLimits;
 }
 
 export interface LeveretToolsBundle {
@@ -193,17 +161,6 @@ export interface LeveretToolsBundle {
   close(): Promise<void>;
   capabilities: {
     lsp: boolean;
-    probe: boolean;
-    java_references:
-      | { availability: "unavailable"; reason: string }
-      | {
-          availability: "available";
-          base: { analysis_id: string; revision: string; coverage: InspectJavaBridge["summaries"]["base"]["coverage"] };
-          head: { analysis_id: string; revision: string; coverage: InspectJavaBridge["summaries"]["head"]["coverage"] };
-          configuration_sha256: string;
-          distribution_sha256: string;
-          jdk_sha256: string;
-        };
     serena_indexed_languages?: string[];
     serena_seed_files?: Record<string, string>;
     serena_version?: string;
@@ -279,36 +236,6 @@ export async function buildLeveretTools(options: LeveretToolsOptions): Promise<L
       },
     }),
     tool({
-      name: "leveret_scan",
-      description: "Run Leveret's deterministic engines. Results are review leads, not verdicts.",
-      inputSchema: Type.Object({
-        base: Type.Optional(Type.String()),
-        files: Type.Optional(Type.Array(Type.String())),
-        engines: Type.Optional(Type.Array(Type.String())),
-      }),
-      async execute(params) {
-        const files = params.files
-          ? await Promise.all(params.files.map(async (file) => relative(repo, await jailedPath(repo, file))))
-          : undefined;
-        const engineIds = new Set(ENGINES.map((engine) => engine.id));
-        if (params.engines?.some((engine) => !engineIds.has(engine))) {
-          throw new Error("leveret_scan accepts built-in engines only");
-        }
-        return json(await scan({
-          repo,
-          base: options.base,
-          manifest: options.evidence.manifest,
-          files,
-          engines: params.engines,
-          profilePath: options.profilePath,
-          rulesRoot: options.rulesRoot,
-          memoryRepo: options.memoryRepo,
-          allowCustomEngines: false,
-          runtime: options.runtime,
-        }));
-      },
-    }),
-    tool({
       name: "leveret_diff",
       description: "Return the compact pinned change manifest, or bounded patches for explicit manifest paths. Patch responses are paginated and never exceed the byte budget.",
       inputSchema: Type.Union([
@@ -332,26 +259,11 @@ export async function buildLeveretTools(options: LeveretToolsOptions): Promise<L
     }),
     tool({
       name: "leveret_context",
-      description: "Return complexity, churn, and recency for prioritization; never treat it as a finding.",
+      description: "Return churn and recency for prioritization; never treat it as a finding.",
       inputSchema: Type.Object({ files: Type.Array(Type.String()) }),
       async execute(params) {
         const files = await Promise.all(params.files.map(async (file) => relative(repo, await jailedPath(repo, file))));
-        return json(await context({ repo, files, runtime: options.runtime }));
-      },
-    }),
-    tool({
-      name: "leveret_ast_search",
-      description: "Find syntax-shaped occurrences with ast-grep. This does not establish dependency relationships.",
-      inputSchema: Type.Object({
-        pattern: Type.String(),
-        lang: Type.String(),
-        paths: Type.Optional(Type.Array(Type.String())),
-      }),
-      async execute(params) {
-        const paths = params.paths
-          ? await Promise.all(params.paths.map(async (path) => relative(repo, await jailedPath(repo, path))))
-          : undefined;
-        return json(await astSearch({ repo, pattern: params.pattern, lang: params.lang, paths, runtime: options.runtime }));
+        return json(await context({ repo, files }));
       },
     }),
     tool({
@@ -364,127 +276,15 @@ export async function buildLeveretTools(options: LeveretToolsOptions): Promise<L
     }),
   ];
 
-  if (options.inspectJava) {
-    const bridge = options.inspectJava;
-    tools.push(tool({
-      name: "leveret_java_references",
-      description: "Query checked references to one exact Java method outside the pinned diff. Returns independent unresolved coverage and bounded continuation; a method-reference expression is not a call.",
-      inputSchema: Type.Object({
-        side: Type.Union([Type.Literal("base"), Type.Literal("head")]),
-        target: Type.Object({
-          path: Type.String(),
-          position: Type.Object({
-            line: Type.Integer({ minimum: 1 }),
-            column: Type.Integer({ minimum: 0 }),
-          }),
-        }),
-        byteBudget: Type.Optional(Type.Integer({ minimum: 1, maximum: 262144 })),
-        cursor: Type.Optional(Type.String()),
-      }),
-      async execute(params) {
-        const summary = bridge.summaries[params.side];
-        try {
-          const result = await bridge.references({
-            analysisId: summary.analysisId, configurationSha256: summary.configurationSha256,
-            manifest: options.evidence.manifest, side: params.side, target: params.target,
-            ...(params.byteBudget !== undefined ? { byteBudget: params.byteBudget } : {}),
-            ...(params.cursor !== undefined ? { cursor: params.cursor } : {}),
-          });
-          return json({ ok: true, result });
-        } catch (error) {
-          const failure = error instanceof InspectJavaError
-            ? { code: error.code, message: error.message, ...(error.requiredBytes !== undefined ? { requiredBytes: error.requiredBytes } : {}) }
-            : { code: "worker-failed", message: "Java reference query failed" };
-          return json({ ok: false, error: failure }, { nonzeroExit: true });
-        }
-      },
-    }));
-  }
-
   if (options.serena) tools.push(...options.serena.tools);
-
-  if (options.sandboxed) {
-    tools.push(tool({
-      name: "leveret_probe",
-      description: "Run one command of the reviewed project (its tests, a build, a script) in a separate container: a throwaway writable copy of the checkout, the toolchains on PATH, no network and no credentials; every call starts from a fresh copy. Not a shell: pass `sh` with `-c` for one. Exit, timeout, bounded stdout and stderr, and an optional report file the command wrote (such as a JUnit XML) are returned as structured evidence. Exit codes come from the container runtime: 126 or 127 for a command that cannot run, 128 plus the signal for a killed one (137: killed, such as out of memory).",
-      inputSchema: Type.Object({
-        command: Type.String(),
-        args: Type.Optional(Type.Array(Type.String())),
-        cwd: Type.Optional(Type.String()),
-        timeout_ms: Type.Optional(Type.Number({ minimum: 1, maximum: 600_000 })),
-        report: Type.Optional(Type.String()),
-      }),
-      async execute(params, ctx) {
-        const cwd = resolve(repo, params.cwd ?? ".");
-        if (!pathIsInside(repo, cwd)) throw new Error("probe cwd must stay inside the reviewed checkout");
-        let command = params.command;
-        if (command.includes("/") || command.includes("\\")) {
-          command = resolve(cwd, command);
-          if (!pathIsInside(repo, command)) throw new Error("probe command path must stay inside the reviewed checkout");
-          // The same place in the container's copy of the checkout.
-          command = posix.join(PROJECT_COPY, relative(repo, command));
-        }
-        const report = params.report === undefined ? undefined : resolve(repo, params.report);
-        if (report !== undefined && !pathIsInside(repo, report)) throw new Error("probe report must stay inside the reviewed checkout");
-        const startedAt = Date.now();
-        const { result, toolchains, copyErrors, report: written } = await runProjectCommand(repo, {
-          command,
-          args: params.args ?? [],
-          cwd: relative(repo, cwd),
-          timeoutMs: params.timeout_ms ?? 30_000,
-          maxBuffer: PROBE_AUDIT_MAX_BYTES,
-          ...(report !== undefined ? { report: relative(repo, report) } : {}),
-          reportMaxBytes: PROBE_PRESENTATION_MAX_BYTES,
-          ...(ctx.signal ? { signal: ctx.signal } : {}),
-          ...(options.limits ? { limits: options.limits } : {}),
-        }, options.runtime);
-        if (result.spawnError) throw new ToolExecutionError(`probe spawn failed: ${result.spawnError}`);
-        const timedOut = result.timedOut === true;
-        const stdout = presentProbeOutput(result.stdout);
-        const stderr = presentProbeOutput(result.stderr);
-        return json({
-          outcome: timedOut ? "timed-out" : result.signal ? "signaled" : "exited",
-          code: result.code,
-          signal: result.signal ?? null,
-          stdout: stdout.text,
-          stderr: stderr.text,
-          duration_ms: Date.now() - startedAt,
-          timed_out: timedOut,
-          truncated: {
-            stdout: stdout.truncated || result.stdoutTruncated === true,
-            stderr: stderr.truncated || result.stderrTruncated === true,
-          },
-          ...(copyErrors ? { copy_errors: copyErrors } : {}),
-          ...(toolchains ? {} : { toolchains: "unavailable: no leveret-tools volume, only node is on PATH" }),
-          ...(written ? { report: "error" in written ? written : presentReport(written) } : {}),
-        }, { timedOut, nonzeroExit: !timedOut && !result.signal && result.code !== 0 });
-      },
-    }));
-  }
 
   tools = memoized(tools, options.evidence.manifest);
   const toolSchemaSha256 = createHash("sha256").update(JSON.stringify(tools.map((tool) => ({ name: tool.name, description: tool.description, parameters: tool.inputSchema })))).digest("hex");
-  const sourceHash = createHash("sha256");
-  const extension = import.meta.url.endsWith(".ts") ? ".ts" : ".js";
-  for (const source of [new URL(import.meta.url), new URL(`../inspect-java${extension}`, import.meta.url), new URL(`../inspect-java-contract${extension}`, import.meta.url)]) {
-    sourceHash.update(await readFile(source));
-  }
-  const toolSourceSha256 = sourceHash.digest("hex");
+  const toolSourceSha256 = createHash("sha256").update(await readFile(new URL(import.meta.url))).digest("hex");
   return {
     tools,
     capabilities: {
       lsp: Boolean(options.serena?.tools.length),
-      probe: options.sandboxed,
-      java_references: options.inspectJava
-        ? {
-            availability: "available",
-            base: { analysis_id: options.inspectJava.summaries.base.analysisId, revision: options.inspectJava.summaries.base.revision, coverage: options.inspectJava.summaries.base.coverage },
-            head: { analysis_id: options.inspectJava.summaries.head.analysisId, revision: options.inspectJava.summaries.head.revision, coverage: options.inspectJava.summaries.head.coverage },
-            configuration_sha256: options.inspectJava.identity.configSha256,
-            distribution_sha256: options.inspectJava.identity.distributionSha256,
-            jdk_sha256: options.inspectJava.identity.jdkSha256,
-          } as const
-        : { availability: "unavailable", reason: "trusted Java configuration not supplied" } as const,
       ...(options.serena?.version ? { serena_version: options.serena.version } : {}),
       ...(options.serena?.indexing ? {
         serena_indexed_languages: options.serena.indexing.languages,
@@ -496,9 +296,6 @@ export async function buildLeveretTools(options: LeveretToolsOptions): Promise<L
       tool_source_sha256: toolSourceSha256,
       tool_inventory: tools.map((tool) => tool.name).sort(),
     },
-    close: async () => {
-      try { await options.serena?.close(); }
-      finally { await options.inspectJava?.close(); }
-    },
+    close: async () => { await options.serena?.close(); },
   };
 }

@@ -4,7 +4,6 @@ import { constants } from "node:fs";
 import { open, readdir } from "node:fs/promises";
 import { join } from "node:path";
 import { promisify } from "node:util";
-import type { EngineReport, ScanResult } from "../findings.js";
 import type { ContainerRuntime } from "../runner/container.js";
 import { grokToolFailed, grokToolName } from "../runner/harness-grok.js";
 import { SESSION_FILE, STAGES, type Counts, type Detail, type ModelTokens, type Route, type SessionRecord, type SessionUsage, type Stage, type StageReport, type Step, type StepState } from "../runner/operator-progress.js";
@@ -751,36 +750,4 @@ export async function describeContainers(runtime: ContainerRuntime | undefined, 
       ...(lines?.length ? { output: transcript(output?.harness, lines, output !== undefined) } : {}),
     };
   }));
-}
-
-/** Where an engine's status puts its step: it ran, failed, or did not run. */
-const ENGINE_STATE: Record<EngineReport["status"], Step["state"]> = { findings: "done", clean: "done", filtered: "done", "not-applicable": "skipped", missing: "skipped", error: "failed" };
-
-/**
- * The static analysis as the dashboard shows it: one step per engine (what it scanned, found and kept, how long it
- * took, why it did not run), and the stage's details: what the filters dropped, and the caveat cards the host's rules
- * chose. An engine's detail can quote its own error output, so the dashboard renders it as text.
- */
-export function analysisView(scan: ScanResult, cached: boolean, cards: readonly string[]): { steps: Array<Pick<Step, "id" | "stage" | "label" | "state" | "durationMs" | "counts" | "note">>; details: Detail[] } {
-  const files = (report: EngineReport): string => (report.selectedFiles?.length ? `${report.selectedFiles.length} file${report.selectedFiles.length === 1 ? "" : "s"} selected` : "");
-  const note = (report: EngineReport): string => [cached ? "cached" : "", report.status, files(report), report.detail ?? ""].filter(Boolean).join(" · ").slice(0, 300);
-  /** Findings in, as the engine reported them; out, those the filters kept. */
-  const counts = (report: EngineReport): Counts => ({ ...(report.found !== undefined ? { in: report.found } : {}), ...(report.kept !== undefined ? { out: report.kept } : {}) });
-  const steps = scan.engines.map((report) => ({
-    id: `engine-${report.engine}`, stage: "analysis" as const, label: report.engine, state: ENGINE_STATE[report.status],
-    ...(report.durationMs !== undefined ? { durationMs: report.durationMs } : {}), counts: counts(report), note: note(report),
-  }));
-  const filters = [
-    ...(scan.preExisting ? [{ name: "already at the base", counts: { out: scan.preExisting } }] : []),
-    ...scan.suppressed.map((item) => ({ name: `suppressed: ${item.rule}`, counts: { out: item.count }, note: item.reason })),
-    ...(scan.reminders.length ? [{ name: "reminders near the change", state: "kept" as const, counts: { out: scan.reminders.length } }] : []),
-    ...scan.baseErrors.map((report) => ({ name: `base pass: ${report.engine}`, state: "failed" as const, note: note(report) })),
-  ];
-  return {
-    steps,
-    details: [
-      ...(filters.length ? [{ title: "Filters", items: filters }] : []),
-      ...(cards.length ? [{ title: "Caveat cards chosen", items: cards.map((id) => ({ name: id, state: "chosen" as const })) }] : []),
-    ],
-  };
 }
