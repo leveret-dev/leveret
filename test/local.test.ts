@@ -214,3 +214,38 @@ describe("publishing from a person's account", async () => {
     expect(await pendingReview(access, repo, 7)).toBe(true);
   });
 });
+
+describe("startPolling", async () => {
+  const { mkdtemp, rm } = await import("node:fs/promises");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const { startPolling } = await import("../src/app/local.js");
+
+  it("reads the configuration again at each poll, so a repository added meanwhile is read", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "leveret-local-"));
+    const read: string[] = [];
+    let stop = () => {};
+    // two reads of the pull requests are two polls, whatever the configuration each one used
+    const polled = new Promise<void>((resolve) => {
+      const octokit = { paginate: async (_route: unknown, params: { repo: string }) => {
+        read.push(params.repo);
+        if (read.length === 2) { stop(); resolve(); }
+        return [];
+      }, rest: { pulls: { list: {} } } };
+      const configs = [{ repositories: [{ repo: "acme/api" }] }, { repositories: [{ repo: "acme/web" }] }];
+      let polls = 0;
+      stop = startPolling({
+        access: { octokit: async () => octokit as never, botLogin: async () => "me", token: async () => "t" },
+        config: async () => configs[Math.min(polls++, 1)]!,
+        intervalMs: () => 1,
+        statePath: join(dir, "state.json"),
+        accept: async () => {},
+        warn: (message, fields) => { throw new Error(`${message}: ${String(fields.err)}`); },
+      });
+    });
+    await polled;
+    // the second poll is still saving its state: retry until it is done
+    await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 20 });
+    expect(read).toEqual(["api", "web"]);
+  });
+});

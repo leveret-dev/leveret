@@ -1389,7 +1389,8 @@ export async function main(): Promise<void> {
   if (localGitHub) {
     stopPolling = startPolling({
       access: localGitHub,
-      config: live,
+      // nothing else reloads the file while the repositories are quiet
+      config: async () => (await configuration.reload()).local ?? local!,
       intervalMs: () => parseDuration(live().poll ?? "60s") ?? 60_000,
       statePath: join(DATA_DIR, "local", "state.json"),
       accept: (job) => queue.accept(job),

@@ -175,7 +175,8 @@ export async function pollRepository(access: GitHubAccess, config: LocalConfig, 
 /** Reads every configured repository each poll interval until stopped; `config` is read again at each poll. */
 export function startPolling(options: {
   access: GitHubAccess;
-  config: () => LocalConfig;
+  /** Read at the start of each poll: the file is re-read there, so an edit applies at the next poll. */
+  config: () => Promise<LocalConfig>;
   intervalMs: () => number;
   statePath: string;
   accept: (job: Job) => Promise<void>;
@@ -185,10 +186,11 @@ export function startPolling(options: {
   let timer: NodeJS.Timeout | undefined;
   const tick = async (): Promise<void> => {
     const state = await loadState(options.statePath);
-    for (const entry of options.config().repositories) {
+    const config = await options.config();
+    for (const entry of config.repositories) {
       if (stopped) return;
       try {
-        await pollRepository(options.access, options.config(), entry, state, options.accept);
+        await pollRepository(options.access, config, entry, state, options.accept);
         await saveState(options.statePath, state);
       } catch (error) {
         options.warn("local mode: reading a repository failed", { repo: entry.repo, err: error });
