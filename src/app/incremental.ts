@@ -52,9 +52,26 @@ interface ThreadsResponse {
  * so both sides are normalized before comparing. */
 export const bare = (login: string) => login.replace(/\[bot\]$/, "");
 interface Author { __typename?: string; login?: string }
-// GraphQL drops "[bot]" from a bot's login; __typename "Bot" carries it, so a User with the bare login never matches
-const isBot = (author: Author | null | undefined, botLogin: string): boolean =>
-  author?.__typename === "Bot" && bare(author.login ?? "") === bare(botLogin);
+interface Posted { author?: Author | null; body?: string }
+
+/** What leads every body Leveret posts from a person's account (local mode): that person's own comments lack it. */
+export const OWN_MARKER = "<!-- leveret:own -->";
+export const isMarked = (body: string | null | undefined): boolean => (body ?? "").startsWith(OWN_MARKER);
+/** A body without the marker, as Leveret wrote it. */
+export const unmark = (body: string): string => (isMarked(body) ? body.slice(OWN_MARKER.length).replace(/^\r?\n/, "") : body);
+/** An App's login ends in "[bot]"; any other is a person's account that local mode posts from. */
+const personLogin = (login: string): boolean => !login.endsWith("[bot]");
+// GraphQL drops "[bot]" from a bot's login; __typename "Bot" carries it, so a User with the bare login never matches.
+// On a person's account only the marker tells Leveret's comments from that person's.
+/** Posted by Leveret from the person's account `botLogin`: that login, and the marker. */
+const ownPost = (login: string | undefined, body: string | null | undefined, botLogin: string): boolean =>
+  login?.toLowerCase() === botLogin.toLowerCase() && isMarked(body);
+/** Posted by Leveret, as the App or from a person's account. */
+export const isBot = (comment: Posted | null | undefined, botLogin: string): boolean => personLogin(botLogin)
+  ? ownPost(comment?.author?.login, comment?.body, botLogin)
+  : comment?.author?.__typename === "Bot" && bare(comment.author.login ?? "") === bare(botLogin);
+/** A person's comment: no App's, and none Leveret posted from a person's account. */
+export const byPerson = (comment: Posted): boolean => comment.author?.__typename !== "Bot" && !isMarked(comment.body);
 
 const MAX_REPLY = 2000;
 // only writers' replies arrive (fetchReviewThreads); size budgets still bound what reaches the prompts, the newest kept
@@ -62,11 +79,11 @@ const MAX_THREAD_REPLIES = 8000;
 const MAX_REPLIES = 40000;
 
 /** The people's comments, every bot's left out, newest kept within the budget. */
-function humanReplies(comments: { author?: Author | null; body?: string }[], budget = MAX_THREAD_REPLIES): Reply[] {
+function humanReplies(comments: Posted[], budget = MAX_THREAD_REPLIES): Reply[] {
   const out: Reply[] = [];
   let size = 0;
   for (const comment of [...comments].reverse()) {
-    if (comment.author?.__typename === "Bot") continue;
+    if (!byPerson(comment)) continue;
     const body = (comment.body ?? "").slice(0, MAX_REPLY);
     size += body.length;
     if (size > budget) break;
@@ -79,20 +96,20 @@ function humanReplies(comments: { author?: Author | null; body?: string }[], bud
 export function parsePriorThreads(res: ThreadsResponse, botLogin: string, resolved = false): PriorFinding[] {
   const nodes = res.data?.repository?.pullRequest?.reviewThreads?.nodes ?? [];
   // a person spoke after the bot last did; other bots' comments answer nobody
-  const pending = (comments: { author?: Author | null; body?: string }[]) =>
-    comments.slice(comments.findLastIndex((comment) => isBot(comment.author, botLogin)) + 1);
+  const pending = (comments: Posted[]) =>
+    comments.slice(comments.findLastIndex((comment) => isBot(comment, botLogin)) + 1);
   const kept = [...nodes].flatMap((t) => {
     const first = t.comments?.nodes?.[0];
-    if (!first || !isBot(first.author, botLogin)) return [];
+    if (!first || !isBot(first, botLogin)) return [];
     const latest = t.latest?.nodes?.[0] ?? undefined;
-    const verified = latest !== undefined && isBot(latest.author, botLogin) && isVerification(latest.body ?? "");
+    const verified = latest !== undefined && isBot(latest, botLogin) && isVerification(unmark(latest.body ?? ""));
     if ((t.isResolved || verified) !== resolved) return [];
     const comments = (t.replies?.nodes ?? []).filter((comment) => comment !== null);
     return [{ t, first, comments, since: pending(comments) }];
   });
   // threads a person spoke in since the bot last did take the budget first, then the newest threads, so settled
   // discussions cannot starve a live one
-  const live = (entry: (typeof kept)[number]) => entry.since.some((comment) => comment.author?.__typename !== "Bot");
+  const live = (entry: (typeof kept)[number]) => entry.since.some(byPerson);
   const budgeted = new Map<(typeof kept)[number], Reply[]>();
   let left = MAX_REPLIES;
   for (const entry of [...kept.filter(live).reverse(), ...kept.filter((entry) => !live(entry)).reverse()]) {
@@ -105,7 +122,7 @@ export function parsePriorThreads(res: ThreadsResponse, botLogin: string, resolv
     const { t, first, comments, since } = entry;
     const replies = budgeted.get(entry)!;
     // two people talking to each other get no answer until one mentions the App (#141)
-    const people = new Set(comments.filter((comment) => comment.author?.__typename !== "Bot").map((comment) => comment.author?.login));
+    const people = new Set(comments.filter(byPerson).map((comment) => comment.author?.login));
     // a GitHub login holds only letters, digits and hyphens: nothing to escape
     const mention = new RegExp(`@${bare(botLogin)}(?![A-Za-z0-9-])`, "i");
     out.push({
@@ -113,11 +130,11 @@ export function parsePriorThreads(res: ThreadsResponse, botLogin: string, resolv
       path: t.path ?? "",
       line: t.line,
       originalLine: t.originalLine ?? null,
-      excerpt: (first.body ?? "").slice(0, 400),
+      excerpt: unmark(first.body ?? "").slice(0, 400),
       ...(first.databaseId ? { commentId: first.databaseId } : {}),
       ...(replies.length > 0 ? { replies } : {}),
       // the newest person's comment is kept whenever any is: without it the verifier did not see what it would answer
-      ...(replies.length > 0 && since.some((comment) => comment.author?.__typename !== "Bot" && (people.size < 2 || mention.test(comment.body ?? "")))
+      ...(replies.length > 0 && since.some((comment) => byPerson(comment) && (people.size < 2 || mention.test(comment.body ?? "")))
         ? { awaitingReply: true as const } : {}),
     });
   }
@@ -147,10 +164,10 @@ export function parsePreviousFindings(res: ThreadsResponse, botLogin: string): P
   const nodes = res.data?.repository?.pullRequest?.reviewThreads?.nodes ?? [];
   const kept = nodes.flatMap((t) => {
     const first = t.comments?.nodes?.[0];
-    if (!first || !isBot(first.author, botLogin)) return [];
+    if (!first || !isBot(first, botLogin)) return [];
     const latest = t.latest?.nodes?.[0] ?? undefined;
-    const verified = latest !== undefined && isBot(latest.author, botLogin) && isVerification(latest.body ?? "");
-    return [{ t, body: first.body ?? "", state: verified ? "fixed" as const : t.isResolved ? "rejected" as const : "open" as const }];
+    const verified = latest !== undefined && isBot(latest, botLogin) && isVerification(unmark(latest.body ?? ""));
+    return [{ t, body: unmark(first.body ?? ""), state: verified ? "fixed" as const : t.isResolved ? "rejected" as const : "open" as const }];
   });
   // every probe slice carries these replies: one budget for all threads, a rejection's reasons and open talk before a
   // fixed thread's, the newest first
@@ -198,14 +215,18 @@ export const PARTIAL_REVIEW_MARKER = "<!-- leveret:partial-review -->";
 // the summary's last line only: findings and notes above it quote the reviewed checkout
 const REVIEWED_HEAD = /\r?\n<!-- leveret:reviewed-head=([0-9a-f]{40}) -->$/;
 
-export interface PullReview { id: number; user?: { login?: string; type?: string } | null; commit_id?: string | null; body?: string | null; submitted_at?: string | null }
+export interface PullReview { id: number; user?: { login?: string; type?: string } | null; commit_id?: string | null; body?: string | null; submitted_at?: string | null; state?: string }
 
 /** The head this App's newest completed review on the pull request reviewed: its marker, or the commit an earlier
- * version's review was posted on. Only the App itself posts as its bot login, so no one else's review counts. */
+ * version's review was posted on. Only the App itself posts as its bot login, so no one else's review counts; on a
+ * person's account, only the reviews carrying `OWN_MARKER`. */
 export function lastReviewedHead(reviews: PullReview[], botLogin: string): { head: string; review_id: number; source: "marker" | "commit_id" } | null {
   for (const review of [...reviews].reverse()) {
-    if (review.user?.type !== "Bot" || review.user.login !== botLogin) continue;
-    const body = (review.body ?? "").trimEnd();
+    const own = personLogin(botLogin)
+      ? ownPost(review.user?.login, review.body, botLogin)
+      : review.user?.type === "Bot" && review.user.login === botLogin;
+    if (!own) continue;
+    const body = unmark(review.body ?? "").trimEnd();
     if (body.endsWith(PARTIAL_REVIEW_MARKER)) continue;
     const marked = REVIEWED_HEAD.exec(body)?.[1];
     if (marked) return { head: marked, review_id: review.id, source: "marker" };

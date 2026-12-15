@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { readFile, stat, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
 import { parse } from "yaml";
 import { z } from "zod";
 import { HARNESS_IDS } from "../runner/harness.js";
@@ -49,6 +49,25 @@ const agentKey = { error: (issue: { code?: string; input?: unknown }) => (issue.
 const name = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]*$/, "letters, digits, '.', '_' and '-'");
 const usd = z.number().min(0).max(1e4);
 const prices = { input: usd, cacheRead: usd, cacheWrite: usd, output: usd };
+const login = z.string().regex(/^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/, "a GitHub login");
+export const repository = z.string().regex(/^[A-Za-z0-9-]+\/[A-Za-z0-9._-]+$/, "owner/name");
+const absolute = z.string().refine(isAbsolute, "an absolute path");
+const localSchema = z.object({
+  /** Where the GitHub token lives: a variable or a 0600 file. Without either, `gh auth token`. Read at startup. */
+  token: z.union([z.object({ env: z.string().min(1) }).strict(), z.object({ file: absolute }).strict()]).optional(),
+  /** `comment` publishes the review as the App does; `draft` leaves it pending for the account to edit and submit. */
+  publish: z.enum(["comment", "draft"]).optional(),
+  /** How often each repository is read: 10s to a day (a timer longer than about 24 days fires at once). */
+  poll: duration.refine((value) => { const ms = parseDuration(value) ?? 0; return ms >= 10_000 && ms <= 24 * 3_600_000; }, "from 10s to 24h").optional(),
+  /** Who may ask for a review with `@<login> review`; the token's own account when unset. */
+  commandsFrom: z.array(login).optional(),
+  repositories: z.array(z.object({
+    repo: repository,
+    /** `auto` reviews every push to an open pull request; `requested` only a review requested from the account. */
+    trigger: z.enum(["auto", "requested"]).optional(),
+  }).strict()).min(1),
+}).strict();
+export type LocalConfig = z.infer<typeof localSchema>;
 const modelPrice = z.object({ ...prices, longContext: z.object({ above: z.number().int().positive(), ...prices }).strict().optional() }).strict();
 
 const configSchema = z.object({
@@ -109,6 +128,8 @@ const configSchema = z.object({
   prices: z.record(z.string().min(1).max(160), modelPrice).optional(),
   /** Where each account's secret lives: a variable name, a 0600 file or a login file, never the secret. */
   accounts: z.record(name, accountSchema).optional(),
+  /** Local mode: no App; the server reads these repositories as a GitHub account and reviews as it. Read at startup. */
+  local: localSchema.optional(),
 }).strict();
 
 export type ServerConfig = z.infer<typeof configSchema>;
@@ -129,9 +150,11 @@ export interface LoadedConfig {
   route: Partial<ModelRoute>;
   /** The routing file the runner gets when the file names routes (`leveret.model-routing/v3`), and its SHA-256. */
   routing: { body: string; sha256: string; routes: Record<RoutedPhase, RoutePool> } | null;
+  /** The `local` section: present, the server runs in local mode. */
+  local: LocalConfig | null;
 }
 
-const empty = (path: string): LoadedConfig => ({ path, sha256: null, autoReview: true, historyDays: HISTORY_DAYS, prices: DEFAULT_PRICES, env: {}, route: {}, routing: null });
+const empty = (path: string): LoadedConfig => ({ path, sha256: null, autoReview: true, historyDays: HISTORY_DAYS, prices: DEFAULT_PRICES, env: {}, route: {}, routing: null, local: null });
 
 /** Settings only the file makes: a variable that once made one refuses to start, naming the key that replaced it. */
 const REMOVED_VARIABLES: Record<string, string> = {
@@ -219,6 +242,9 @@ export async function loadServerConfig(path: string, processEnv: NodeJS.ProcessE
   const [accountIssue] = accountIssues(Object.values(named ?? {}) as RoutePool[], accounts);
   if (accountIssue) throw new Error(`${path}: review.routes: ${accountIssue}`);
   await checkAccounts(path, accounts, processEnv);
+  const token = config.local?.token;
+  if (token && "env" in token && !processEnv[token.env]) throw new Error(`${path}: local.token: ${token.env} is not set`);
+  if (token && "file" in token) await readSecretFile(token.file).catch((error: Error) => { throw new Error(`${path}: local.token: ${error.message}`); });
   const fallback = onePool(runtime);
   const steps: readonly string[] = [...LENS_STEPS, ...VERIFIER_STEPS];
   const pools: Partial<Record<RoutedPhase, RoutePool>> = Object.fromEntries(ROUTED_PHASES.filter((phase) => !steps.includes(phase))
@@ -251,7 +277,7 @@ export async function loadServerConfig(path: string, processEnv: NodeJS.ProcessE
   const webless = active.find((phase) => runtime.web[phase].web === "off" && pools[phase]?.routes.some((route) => route.harness === "antigravity"));
   if (webless) throw new Error(`${path}: ${webless} runs on antigravity, which cannot run without web access`);
   effortCap(effective.LEVERET_MAX_EFFORT);
-  return { path, sha256: createHash("sha256").update(body).digest("hex"), autoReview: config.review?.auto ?? true, historyDays: config.history?.days ?? HISTORY_DAYS, prices: { ...DEFAULT_PRICES, ...config.prices }, env, route, routing };
+  return { path, sha256: createHash("sha256").update(body).digest("hex"), autoReview: config.review?.auto ?? true, historyDays: config.history?.days ?? HISTORY_DAYS, prices: { ...DEFAULT_PRICES, ...config.prices }, env, route, routing, local: config.local ?? null };
 }
 
 /**

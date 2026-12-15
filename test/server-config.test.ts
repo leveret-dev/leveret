@@ -18,7 +18,7 @@ const load = async (yaml: string, env: NodeJS.ProcessEnv = {}) => { await writeF
 
 describe("loadServerConfig", () => {
   it("treats a missing file as no configuration", async () => {
-    expect(await loadServerConfig(path, {})).toEqual({ path, sha256: null, env: {}, route: {}, routing: null, autoReview: true, historyDays: 30, prices: DEFAULT_PRICES });
+    expect(await loadServerConfig(path, {})).toEqual({ path, sha256: null, env: {}, route: {}, routing: null, autoReview: true, historyDays: 30, prices: DEFAULT_PRICES, local: null });
     // without a file, the environment alone must still pass the checks a review makes
     await expect(loadServerConfig(path, { LEVERET_DISCOVERY_MODE: "lenses/v1", LEVERET_DISCOVERY_CONCURRENCY: "9" })).rejects.toThrow("removed for lenses/v1");
   });
@@ -395,5 +395,27 @@ describe("configReloader", () => {
   it("refuses to start on a file that does not load", async () => {
     await writeFile(path, "schema: leveret.server-config/v2\n");
     await expect(configReloader(path, {}, { loaded: () => {}, rejected: () => {} }).start()).rejects.toThrow(path);
+  });
+});
+
+describe("local mode settings", () => {
+  const schema = "schema: leveret.server-config/v1\n";
+  it("reads the repositories, triggers and publication, and checks where the token lives", async () => {
+    const loaded = await load(`${schema}local:\n  publish: draft\n  poll: 2m\n  token: { env: GH_PAT }\n  repositories:\n    - repo: acme/api\n    - { repo: acme/web, trigger: requested }\n`, { GH_PAT: "t" });
+    expect(loaded.local).toEqual({ publish: "draft", poll: "2m", token: { env: "GH_PAT" }, repositories: [{ repo: "acme/api" }, { repo: "acme/web", trigger: "requested" }] });
+    await expect(load(`${schema}local:\n  token: { env: GH_PAT }\n  repositories: [{ repo: acme/api }]\n`)).rejects.toThrow("local.token: GH_PAT is not set");
+    const token = join(dir, "token");
+    await writeFile(token, "t\n");
+    // explicit: writeFile's mode is masked by the umask
+    await chmod(token, 0o644);
+    await expect(load(`${schema}local:\n  token: { file: ${token} }\n  repositories: [{ repo: acme/api }]\n`)).rejects.toThrow("local.token: ");
+    await chmod(token, 0o600);
+    expect((await load(`${schema}local:\n  token: { file: ${token} }\n  repositories: [{ repo: acme/api }]\n`)).local?.token).toEqual({ file: token });
+    await expect(load(`${schema}local:\n  repositories: [{ repo: "acme" }]\n`)).rejects.toThrow("owner/name");
+    await expect(load(`${schema}local:\n  repositories: []\n`)).rejects.toThrow("local.repositories");
+    await expect(load(`${schema}local:\n  publish: silent\n  repositories: [{ repo: acme/api }]\n`)).rejects.toThrow("local.publish");
+    // a timer past 2^31 ms fires at once: a long interval would poll without pause
+    await expect(load(`${schema}local:\n  poll: 720h\n  repositories: [{ repo: acme/api }]\n`)).rejects.toThrow("from 10s to 24h");
+    await expect(load(`${schema}local:\n  poll: 5s\n  repositories: [{ repo: acme/api }]\n`)).rejects.toThrow("from 10s to 24h");
   });
 });

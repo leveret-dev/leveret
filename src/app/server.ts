@@ -12,7 +12,7 @@ import { createGuidanceResult, writeGuidanceResult, SEMANTIC_DATA_SHA256, SEMANT
 import { CAVEAT_CARD_SET_SHA256 } from "../caveat-cards.js";
 import { loadProfile, parseProfile } from "../profile.js";
 import { projectFacts, type ProjectFacts } from "../project-facts.js";
-import { appAccess, canWrite, compareDiff, fetchReviews, fetchReviewThreads, fileAtCommit, makeApp, reactToComment, reviewForCommand, reviewForRetry, postComment, postReview, replyInThread, tokenAccess, updateComment, type GitHubAccess } from "./github.js";
+import { appAccess, canWrite, pendingReview, compareDiff, fetchReviews, fetchReviewThreads, fileAtCommit, makeApp, reactToComment, reviewForCommand, reviewForRetry, postComment, postReview, replyInThread, tokenAccess, updateComment, type GitHubAccess } from "./github.js";
 import { ReviewActivity, type ActiveReview, type ReviewOutcome } from "./activity.js";
 import { Settler, type SettleTicket } from "./settle.js";
 import { PausedPullRequests } from "./pr-reviews.js";
@@ -43,11 +43,14 @@ import { formatLine, makeLogger } from "./log.js";
 import { materializeTrustedReviewState, versionedMemory, type TrustedMemoryOverlay, type TrustedReviewState } from "../trusted-state.js";
 import { FULL_REVIEW_ACTION, isManualReview, REVIEW_COMMAND_ACTION, preBodyReject, readCappedBody, reviewSkip, routeEvent, verifySignature, type Job } from "./webhook.js";
 import { relayChallengeAllowed, relayConfigFromEnv, verifyRelayDelivery } from "./relay.js";
+import { localAccess, requestedReview, startPolling } from "./local.js";
+import { handleLocalMcp, localHosts } from "./local-mcp.js";
 import { missingHostCommands, mustRun, run, runStreaming, safeChildEnvironment } from "../exec.js";
 import { writeWorkItem } from "../work-item.js";
 import { DEFAULT_HARNESS, harnessTelemetry } from "../runner/harness-env.js";
 import { HARNESS_IDS } from "../runner/harness.js";
 import { discoveryScheduler } from "../runner/experiment.js";
+import { parseDuration } from "../runner/runner.js";
 import { ownSignals, removeLeftoverContainers, removeOperatorContainers, resolveSandbox, shareWithContainer, type ContainerRuntime } from "../runner/container.js";
 import { acknowledge, jobQueue, shutdown } from "./journal.js";
 import { autoupdateSettings, scheduleUpdates } from "../runner/harness-install.js";
@@ -227,8 +230,8 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
         return;
       }
       // the friendly heads-up, EDITED to the outcome when the job ends — a PR should
-      // never show a silent bot or an eternal "working on it"
-      if (access) {
+      // never show a silent bot or an eternal "working on it"; a draft posts nothing but its pending review
+      if (access && !access.draft) {
         try {
           ackId = await postComment(access, job.repo, job.pr, ackMessage(job.headSha, `${route.harness}/${route.model}`));
           await audit?.record("app", "publication_completed", { action: "ack-comment", comment_id: ackId });
@@ -281,7 +284,7 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
         outcome = "skipped";
         active?.skipBecause("no change since the last reviewed head");
         log.info("review skipped: no change since the last reviewed head", { from: scope.from });
-        if (access) {
+        if (access && !access.draft) {
           const notice = { name: ackId ? "acknowledgement comment" : "unchanged comment", note: "no change since the last review" };
           try {
             if (ackId) await updateComment(access, job.repo, ackId, unchangedMessage(scope));
@@ -676,7 +679,8 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
           }
         }
         // act on the verifier's resolutions: a short reply, leaving the thread open (resolving needs contents: write, #140)
-        for (const reply of threadReplies(verify.resolutions ?? [], prior, job.headSha)) {
+        // a draft posts nothing but its pending review
+        for (const reply of access.draft ? [] : threadReplies(verify.resolutions ?? [], prior, job.headSha)) {
           try {
             if (!reply.commentId) throw new Error("the thread's first comment has no id to reply to");
             await replyInThread(access, job.repo, job.pr, reply.commentId, reply.body);
@@ -849,7 +853,7 @@ type Skip = NonNullable<ReturnType<typeof reviewSkip>>;
 
 /** The note a skipped review leaves on the pull request, when its settings ask for one. */
 async function announceSkip(job: Extract<Job, { kind: "review" }>, access: GitHubAccess | undefined, skip: Skip, audit?: AuditWriter): Promise<void> {
-  if (!access || skip.notice === "none") return;
+  if (!access || access.draft || skip.notice === "none") return;
   try {
     const mention = `@${bare(await access.botLogin())}`;
     const notice = skip.notice === "auto-off" ? autoOffMessage(mention) : skipMessage(skip.reason, mention);
@@ -997,6 +1001,10 @@ async function trackReview(job: Extract<Job, { kind: "review" }>, access?: GitHu
           release();
           continue;
         }
+        // checked as the turn is taken: the person may have submitted their draft while this request waited
+        if (access?.draft && await pendingReview(access, reviewed.repo, reviewed.pr)) {
+          return skipBecause(`@${await access.botLogin()} has a pending review on this pull request, and GitHub allows one: submit or delete it, then push or ask with @${await access.botLogin()} review or the review_pull_request tool`);
+        }
         // a request someone made lifts the pause
         if (manual) await paused.resume(reviewed);
         outcome = await reviewJob(reviewed, access, active);
@@ -1140,8 +1148,16 @@ export async function main(): Promise<void> {
   // reviews still run without them, degraded; each review records the gap too
   const missing = await missingHostCommands();
   if (missing.length > 0) process.stdout.write(`${formatLine("error", "host commands missing; install them", { component: "app", commands: missing })}\n`);
-  let creds = await loadCredentials(DATA_DIR, process.env);
-  const relayConfig = relayConfigFromEnv(process.env);
+  // local mode: one GitHub account's token, read at startup, stands in for the App and the relay
+  const local = configuration.current.local;
+  const localGitHub = local ? await localAccess(local, process.env) : undefined;
+  const localLogin = localGitHub ? await localGitHub.botLogin() : undefined;
+  // the repositories and the interval are read again at each poll; the account and publication take a restart
+  const live = () => configuration.current.local ?? local!;
+  let creds = local ? null : await loadCredentials(DATA_DIR, process.env);
+  // an App set up in this data directory takes no webhooks here: say so, rather than leave its pull requests unreviewed
+  if (local && await loadCredentials(DATA_DIR, process.env).catch(() => null)) process.stdout.write(`${formatLine("warn", "local mode ignores the GitHub App set up in this data directory: its webhooks are refused", { component: "app", data: DATA_DIR })}\n`);
+  const relayConfig = local ? null : relayConfigFromEnv(process.env);
   const port = bound.port;
   instance = String(port);
   // state token -> the org the setup page was opened for (undefined = personal
@@ -1151,6 +1167,7 @@ export async function main(): Promise<void> {
   const relayTokens = new WeakMap<GitHubAccess, string>();
   /** A relay delivery runs on the installation token it came with; a direct one on the App's own. */
   const accessFor = (job: Job, token?: string): GitHubAccess | undefined => {
+    if (localGitHub) return localGitHub;
     if (token) {
       const relayed = tokenAccess(token, process.env.LEVERET_RELAY_BOT_LOGIN ?? "leveret-ai[bot]");
       relayTokens.set(relayed, token);
@@ -1160,7 +1177,8 @@ export async function main(): Promise<void> {
     return undefined;
   };
   // each server keeps its own journal: blue/green peers share the data directory (docs/app.md)
-  const queue = jobQueue(join(DATA_DIR, "jobs", String(port)), ({ job, token }) => dispatch(job, accessFor(job, token)));
+  // local mode keeps its own: a job the App or a relay accepted must not resume as the person's account
+  const queue = jobQueue(join(DATA_DIR, "jobs", localGitHub ? `local-${port}` : String(port)), ({ job, token }) => dispatch(job, accessFor(job, token)));
   // a relayed review's retry runs on the token the original delivery brought: a server's own App credentials are
   // another App, not installed where the relay's is
   enqueue = async (job, access) => queue.accept(job, relayTokens.get(access));
@@ -1183,6 +1201,33 @@ export async function main(): Promise<void> {
 
   const server = createServer((req, res) => {
     const url = new URL(req.url ?? "/", "http://x");
+
+    // local mode takes no webhooks: its MCP endpoint for this machine's agents, and a status page
+    if (localGitHub) {
+      if (url.pathname === "/mcp") {
+        handleLocalMcp({
+          repositories: () => live().repositories.map((entry) => entry.repo),
+          review: async (repo, pr, full) => {
+            const job = await requestedReview(localGitHub, repo, pr, full);
+            await queue.accept(job);
+            return { headSha: job.headSha };
+          },
+          reviews: () => operatorActivity.list(),
+        }, port, req, res).catch((error: unknown) => {
+          process.stderr.write(`${formatLine("warn", "local MCP request failed", { component: "app" }, { err: error })}\n`);
+          if (!res.headersSent) res.writeHead(500).end();
+        });
+        return;
+      }
+      // what a DNS-rebinding page could read: this machine's names only, and only the status page
+      if (!localHosts(port).includes(req.headers.host ?? "") || url.pathname !== "/") {
+        res.writeHead(404).end();
+        return;
+      }
+      const watched = live().repositories.length;
+      html(res, req.method === "GET" ? 200 : 404, page("Leveret", `<p class="card">Running locally as @${localLogin}, reading ${watched} ${watched === 1 ? "repository" : "repositories"}. Agents on this machine reach its MCP server at <code>http://127.0.0.1:${port}/mcp</code>.</p>`));
+      return;
+    }
 
     if (req.method === "GET" && ASSETS[url.pathname]) {
       readFile(new URL(`../..${url.pathname}`, import.meta.url))
@@ -1321,9 +1366,11 @@ export async function main(): Promise<void> {
   // a stop lets running reviews finish, resumed ones included; deliveries still arrive and wait in the journal
   // for the next process. A second SIGTERM stops at once, removing this process's own containers on the way out.
   let stopping = false;
+  let stopPolling = (): void => {};
   process.on("SIGTERM", () => {
     if (stopping) process.exit(143);
     stopping = true;
+    stopPolling();
     process.stdout.write(`${formatLine("info", "draining: running jobs finish, new ones wait in the journal", { component: "app" })}\n`);
     void shutdown(queue, server).then(() => {
       process.stdout.write(`${formatLine("info", "drained; exiting", { component: "app" })}\n`);
@@ -1339,13 +1386,26 @@ export async function main(): Promise<void> {
   process.stdout.write(`${formatLine("info", "instance API listening", { component: "app", socket })}\n`);
   await resumeJournal();
   if (stopping) return;
-  server.listen(port, () => {
+  if (localGitHub) {
+    stopPolling = startPolling({
+      access: localGitHub,
+      // nothing else reloads the file while the repositories are quiet
+      config: async () => (await configuration.reload()).local ?? local!,
+      intervalMs: () => parseDuration(live().poll ?? "60s") ?? 60_000,
+      statePath: join(DATA_DIR, "local", "state.json"),
+      accept: (job) => queue.accept(job),
+      warn: (message, fields) => process.stderr.write(`${formatLine("warn", message, { component: "app" }, fields)}\n`),
+    });
+  }
+  // local mode answers this machine only: its MCP endpoint starts reviews on the account
+  server.listen(port, localGitHub ? "127.0.0.1" : undefined, () => {
     process.stdout.write(`${formatLine("info", "server listening", {
       component: "app",
       port,
-      configured: Boolean(creds || relayConfig),
+      configured: Boolean(creds || relayConfig || localGitHub),
       config: { path: CONFIG_PATH, sha256: configuration.current.sha256 },
-      mode: creds ? "github-app" : relayConfig ? "relay" : "setup",
+      mode: localGitHub ? "local" : creds ? "github-app" : relayConfig ? "relay" : "setup",
+      ...(localLogin ? { account: localLogin, publish: local?.publish ?? "comment" } : {}),
     })}\n`);
   });
 }

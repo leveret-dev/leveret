@@ -1,5 +1,6 @@
 import type { Discussion } from "../runner/discussion.js";
 import { canWrite, type GitHubAccess } from "./github.js";
+import { byPerson, isBot, unmark } from "./incremental.js";
 import { REVIEW_COMMAND } from "./webhook.js";
 
 /** Every truth and gate session carries the decisions: at most what the description itself may take (`work-item.ts`). */
@@ -129,9 +130,12 @@ export async function readDiscussion(
   const named = namedNumbers(description.body, repo).filter((number) => number !== pr);
   const numbers = [pr, ...named.slice(0, MAX_NAMED)];
   const read = await Promise.allSettled(numbers.map((number) => beforeLookups(readItem(access, repo, number))));
+  // local mode: Leveret's findings are the account's marked ones, never anyone else's marked text
+  const account = access.person ? await access.botLogin() : undefined;
   signal?.throwIfAborted();
 
-  const usable = (text: Text) => text.author?.__typename !== "Bot" && text.author?.login && text.body.trim() && !REVIEW_COMMAND.test(text.body.trim())
+  // what Leveret posted from a person's account (local mode) is no person's word either
+  const usable = (text: Text) => byPerson(text) && text.author?.login && text.body.trim() && !REVIEW_COMMAND.test(text.body.trim())
     && text.createdAt < before && (text.lastEditedAt ?? "") < before;
   const nodes = <T>(connection: { nodes: (T | null)[] } | undefined): T[] => (connection?.nodes ?? []).filter((node) => node !== null);
   const unread = (connection: Newest<unknown> | undefined) => (connection ? connection.totalCount - nodes(connection).length : 0);
@@ -176,7 +180,7 @@ export async function readDiscussion(
       threads: threads.flatMap(({ id, path, line, originalLine, opening, texts: said }) => {
         const replies = written(said);
         const finding = nodes(opening)[0];
-        return replies.length ? [{ threadId: id, path, line: line ?? originalLine, ...(finding?.author?.__typename === "Bot" ? { about: finding.body.slice(0, MAX_ABOUT) } : {}), replies }] : [];
+        return replies.length ? [{ threadId: id, path, line: line ?? originalLine, ...(finding && (finding.author?.__typename === "Bot" || (account && isBot(finding, account))) ? { about: unmark(finding.body).slice(0, MAX_ABOUT) } : {}), replies }] : [];
       }),
       left_out,
     };
