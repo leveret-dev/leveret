@@ -1108,6 +1108,14 @@ for (let i = 0; i < 200; i++) selector.take({ strategy: "round-robin", routes: [
       expect(readPoolState(state).quotas[JSON.stringify(["claude", "a"])]).toEqual({ used: 0.3, resetsAt: now + 2 * day });
     });
 
+    it("starts a reset-aware pool that knows no quota on its first member, however the clock moves meanwhile", () => {
+      let calls = 0;
+      const now = Date.now();
+      // a clock whose ticks shrink, as under load: each call to it is later, by less each time
+      const selector = new PoolSelector(poolState(), () => now + Math.round(1000 * Math.sqrt(calls++)));
+      expect(taken(selector.take({ ...two, strategy: "reset-aware" })).index).toBe(0);
+    });
+
     it("forgets, without a state file, a reset-aware reading once its window resets", () => {
       let now = Date.now();
       const day = 24 * 3_600_000;
