@@ -405,7 +405,9 @@ describe("local mode settings", () => {
     expect(loaded.local).toEqual({ publish: "draft", poll: "2m", token: { env: "GH_PAT" }, repositories: [{ repo: "acme/api" }, { repo: "acme/web", trigger: "requested" }] });
     await expect(load(`${schema}local:\n  token: { env: GH_PAT }\n  repositories: [{ repo: acme/api }]\n`)).rejects.toThrow("local.token: GH_PAT is not set");
     const token = join(dir, "token");
-    await writeFile(token, "t\n", { mode: 0o644 });
+    await writeFile(token, "t\n");
+    // explicit: writeFile's mode is masked by the umask
+    await chmod(token, 0o644);
     await expect(load(`${schema}local:\n  token: { file: ${token} }\n  repositories: [{ repo: acme/api }]\n`)).rejects.toThrow("local.token: ");
     await chmod(token, 0o600);
     expect((await load(`${schema}local:\n  token: { file: ${token} }\n  repositories: [{ repo: acme/api }]\n`)).local?.token).toEqual({ file: token });
