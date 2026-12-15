@@ -363,7 +363,9 @@ export class PoolSelector {
     const quota = { used, resetsAt };
     if (!validQuota(quota, this.now())) return;
     const key = memberKey(member);
-    this.memory.quotas[key] = mergeQuota(this.memory.quotas[key], quota);
+    // a reading kept since its window reset (without a usable state file) would win the merge as the earlier reset
+    const kept = this.memory.quotas[key];
+    this.memory.quotas[key] = mergeQuota(kept && validQuota(kept, this.now()) ? kept : undefined, quota);
     this.update(() => {});
   }
 

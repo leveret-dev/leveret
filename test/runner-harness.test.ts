@@ -1128,6 +1128,9 @@ for (let i = 0; i < 200; i++) selector.take({ strategy: "round-robin", routes: [
       // the first account's reading has expired: a fresh week, not one about to reset
       now += 2 * day;
       expect(take()).toBe(1);
+      // and its new week's reading is learned, not lost to the expired one
+      selector.quota(pool.routes[0]!, 0, now + 60_000);
+      expect(take()).toBe(0);
     });
 
     it("tells full from out: a pool whose members are all tried has none, however full", () => {
