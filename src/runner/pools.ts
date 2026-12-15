@@ -168,10 +168,10 @@ function validQuota(quota: unknown, now: number): quota is Quota {
 /**
  * Two readings of one credential's quota, in either order (sessions end, and so record, out of the order they read):
  * within one window (resets less than a day apart) the larger share; across windows (a reset moved earlier, or one
- * misread later) the one that resets first, which expires on its own if it was wrong.
+ * misread later) the one that resets first. Either way the earlier reset, which expires on its own if it was wrong.
  */
 const mergeQuota = (a: Quota | undefined, b: Quota): Quota =>
-  !a ? b : Math.abs(a.resetsAt - b.resetsAt) < DAY_MS ? { used: Math.max(a.used, b.used), resetsAt: Math.max(a.resetsAt, b.resetsAt) } : a.resetsAt < b.resetsAt ? a : b;
+  !a ? b : Math.abs(a.resetsAt - b.resetsAt) < DAY_MS ? { used: Math.max(a.used, b.used), resetsAt: Math.min(a.resetsAt, b.resetsAt) } : a.resetsAt < b.resetsAt ? a : b;
 
 /**
  * How fast `quota`'s unused share is lost if left unused: the share left per millisecond until its reset. The member
@@ -290,7 +290,7 @@ export class PoolSelector {
       // urgent is, and so learned; one constant, so that unknown members tie and the first goes
       const score = ({ member }: { member: PoolMember }) => {
         const quota = data.quotas[memberKey(member)];
-        return quota ? expiring(quota, now) : 1 / (7 * DAY_MS);
+        return quota && quota.resetsAt > now ? expiring(quota, now) : 1 / (7 * DAY_MS);
       };
       return open.reduce((best, item) => score(item) > score(best) ? item : best).index;
     }

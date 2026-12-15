@@ -272,6 +272,13 @@ ${emit(
     // a later reading of the same week without a reset keeps the week's
     const same = await collect((await new ClaudeHarness(fakeClaude(emit(quota(0.4, 1_900_000_000), quota(0.45), success)).command).open(open)).runTurn("x", new AbortController().signal));
     expect(same.at(-1)).toMatchObject({ usage: { weeklyQuota: { start: 0.4, end: 0.45 }, weeklyResetsAt: 1_900_000_000_000 } });
+    // the week's reset reported flat beside a nested share, or alone in a later event, counts
+    const tagged = { type: "rate_limit_event", rate_limit_info: { status: "allowed", rateLimitType: "seven_day", resetsAt: 1_900_000_000, unifiedWindows: { seven_day: { utilization: 0.3 } } } };
+    const resetOnly = { type: "rate_limit_event", rate_limit_info: { status: "allowed", unifiedWindows: { seven_day: { resetsAt: 1_900_000_000 } } } };
+    for (const events of [[tagged], [quota(0.3), resetOnly]]) {
+      const read = await collect((await new ClaudeHarness(fakeClaude(emit(...events, success)).command).open(open)).runTurn("x", new AbortController().signal));
+      expect(read.at(-1)).toMatchObject({ usage: { weeklyQuota: { end: 0.3 }, weeklyResetsAt: 1_900_000_000_000 } });
+    }
     // nor does it take the reset of the window reported flat beside it, which is another one's
     const flat = { type: "rate_limit_event", rate_limit_info: { status: "allowed", rateLimitType: "five_hour", resetsAt: 1_900_000_000, unifiedWindows: { seven_day: { utilization: 0.3 } } } };
     const other = await collect((await new ClaudeHarness(fakeClaude(emit(flat, success)).command).open(open)).runTurn("x", new AbortController().signal));

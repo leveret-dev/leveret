@@ -1379,11 +1379,12 @@ export async function runPhase(options: RunPhaseOptions): Promise<unknown> {
       clearTimeout(graceTimer);
       clearTimeout(silenceTimer);
       await drainTerminal();
+      const usage: Usage = terminal?.usage ?? { ...UNREPORTED_USAGE };
+      // before the closes, whose failure would lose it
+      if (usage.weeklyQuota && usage.weeklyResetsAt) pool.selector.quota(member, usage.weeklyQuota.end, usage.weeklyResetsAt);
       await session?.close().catch(() => {});
       await mcp.close();
-      const usage: Usage = terminal?.usage ?? { ...UNREPORTED_USAGE };
       const status = terminal?.status ?? "missing";
-      if (usage.weeklyQuota && usage.weeklyResetsAt) pool.selector.quota(member, usage.weeklyQuota.end, usage.weeklyResetsAt);
       options.usage.push({ phase: options.phase, attempt, harness: route.harness, model, effort: route.effort, effectiveEffort, status, ...served, ...usage });
       await options.audit?.record("provider", "response_metadata", {
         harness: route.harness,

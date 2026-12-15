@@ -1100,12 +1100,17 @@ for (let i = 0; i < 200; i++) selector.take({ strategy: "round-robin", routes: [
       // an account that never reports a quota does not keep one about to lose its quota from going first
       const never: RoutePool = { strategy: "reset-aware", routes: [one("c").routes[0]!, one("d").routes[0]!] };
       second.quota(never.routes[1]!, 0, now + 60_000);
-      expect(taken(second.take(never)).index).toBe(1);
+      const pick = taken(second.take(never));
+      expect(pick.index).toBe(1);
+      pick.end();
       // a reading of another window that resets first, such as a reset moved earlier, replaces the stored one,
       // and an older reading of the later window, recorded after it, does not bring that one back
       second.quota(pool.routes[0]!, 0.3, now + 2 * day);
       first.quota(pool.routes[0]!, 0.25, now + 5 * day);
       expect(readPoolState(state).quotas[JSON.stringify(["claude", "a"])]).toEqual({ used: 0.3, resetsAt: now + 2 * day });
+      // within one window too, the earlier reset stands, with the larger share
+      first.quota(pool.routes[0]!, 0.2, now + 1.5 * day);
+      expect(readPoolState(state).quotas[JSON.stringify(["claude", "a"])]).toEqual({ used: 0.3, resetsAt: now + 1.5 * day });
     });
 
     it("starts a reset-aware pool that knows no quota on its first member, however the clock moves meanwhile", () => {
