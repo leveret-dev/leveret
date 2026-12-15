@@ -185,7 +185,7 @@ ${emit(
   it("reports each model's context window and largest prompt, the compactions and the weekly quota's first and last share", async () => {
     const call = (id: string, model: string, input: number, read: number, write: number) =>
       ({ type: "assistant", message: { id, model, role: "assistant", content: [], usage: { input_tokens: input, cache_read_input_tokens: read, cache_creation_input_tokens: write, output_tokens: 1 } } });
-    const quota = (utilization: number) => ({ type: "rate_limit_event", rate_limit_info: { status: "allowed", unifiedWindows: { seven_day: { utilization, resetsAt: 1 } } } });
+    const quota = (utilization: number) => ({ type: "rate_limit_event", rate_limit_info: { status: "allowed", unifiedWindows: { seven_day: { utilization, resetsAt: 1_900_000_000 } } } });
     const fake = fakeClaude(emit(
       quota(0.72),
       call("m1", "claude-opus-5-5", 10, 1000, 200),
@@ -207,6 +207,7 @@ ${emit(
       ],
       compactions: [812345],
       weeklyQuota: { start: 0.72, end: 0.74 },
+      weeklyResetsAt: 1_900_000_000_000,
     } });
   });
 
@@ -257,10 +258,37 @@ ${emit(
     expect(events.at(-1)).toMatchObject({ type: "terminal", status: "failed", usage: { unreported: true } });
   });
 
-  it("reads a weekly share reported flat beside its window type", async () => {
-    const flat = { type: "rate_limit_event", rate_limit_info: { status: "allowed_warning", rateLimitType: "seven_day", utilization: 0.92 } };
+  it("reads a weekly share past the cap as the whole quota", async () => {
+    const over = { type: "rate_limit_event", rate_limit_info: { status: "rejected", rateLimitType: "seven_day", unifiedWindows: { seven_day: { utilization: 1.2, resetsAt: 1_900_000_000 } } } };
+    const events = await collect((await new ClaudeHarness(fakeClaude(emit(over, success)).command).open(open)).runTurn("x", new AbortController().signal));
+    expect(events.at(-1)).toMatchObject({ usage: { weeklyQuota: { start: 1, end: 1 }, weeklyResetsAt: 1_900_000_000_000 } });
+  });
+
+  it("drops an earlier reading's reset when a new week's share comes without one", async () => {
+    const quota = (utilization: number, resetsAt?: number) => ({ type: "rate_limit_event", rate_limit_info: { status: "allowed", unifiedWindows: { seven_day: { utilization, ...(resetsAt ? { resetsAt } : {}) } } } });
+    const events = await collect((await new ClaudeHarness(fakeClaude(emit(quota(0.8, 1_900_000_000), quota(0.1), success)).command).open(open)).runTurn("x", new AbortController().signal));
+    expect(events.at(-1)).toMatchObject({ usage: { weeklyQuota: { start: 0.1, end: 0.1 } } });
+    expect((events.at(-1) as { usage: object }).usage).not.toHaveProperty("weeklyResetsAt");
+    // a later reading of the same week without a reset keeps the week's
+    const same = await collect((await new ClaudeHarness(fakeClaude(emit(quota(0.4, 1_900_000_000), quota(0.45), success)).command).open(open)).runTurn("x", new AbortController().signal));
+    expect(same.at(-1)).toMatchObject({ usage: { weeklyQuota: { start: 0.4, end: 0.45 }, weeklyResetsAt: 1_900_000_000_000 } });
+    // the week's reset reported flat beside a nested share, or alone in a later event, counts
+    const tagged = { type: "rate_limit_event", rate_limit_info: { status: "allowed", rateLimitType: "seven_day", resetsAt: 1_900_000_000, unifiedWindows: { seven_day: { utilization: 0.3 } } } };
+    const resetOnly = { type: "rate_limit_event", rate_limit_info: { status: "allowed", unifiedWindows: { seven_day: { resetsAt: 1_900_000_000 } } } };
+    for (const events of [[tagged], [quota(0.3), resetOnly]]) {
+      const read = await collect((await new ClaudeHarness(fakeClaude(emit(...events, success)).command).open(open)).runTurn("x", new AbortController().signal));
+      expect(read.at(-1)).toMatchObject({ usage: { weeklyQuota: { end: 0.3 }, weeklyResetsAt: 1_900_000_000_000 } });
+    }
+    // nor does it take the reset of the window reported flat beside it, which is another one's
+    const flat = { type: "rate_limit_event", rate_limit_info: { status: "allowed", rateLimitType: "five_hour", resetsAt: 1_900_000_000, unifiedWindows: { seven_day: { utilization: 0.3 } } } };
+    const other = await collect((await new ClaudeHarness(fakeClaude(emit(flat, success)).command).open(open)).runTurn("x", new AbortController().signal));
+    expect((other.at(-1) as { usage: object }).usage).not.toHaveProperty("weeklyResetsAt");
+  });
+
+  it("reads a weekly share and its reset reported flat beside their window type", async () => {
+    const flat = { type: "rate_limit_event", rate_limit_info: { status: "allowed_warning", rateLimitType: "seven_day", utilization: 0.92, resetsAt: 1_900_000_000 } };
     const events = await collect((await new ClaudeHarness(fakeClaude(emit(flat, success)).command).open(open)).runTurn("x", new AbortController().signal));
-    expect(events.at(-1)).toMatchObject({ usage: { weeklyQuota: { start: 0.92, end: 0.92 } } });
+    expect(events.at(-1)).toMatchObject({ usage: { weeklyQuota: { start: 0.92, end: 0.92 }, weeklyResetsAt: 1_900_000_000_000 } });
   });
 
   it("reports an exit without a result as failed, with the stderr tail and the usage seen so far", async () => {

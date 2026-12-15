@@ -343,7 +343,7 @@ removed, with its loading of host skills, prompt templates and OMP extensions.
 
 `--harness claude|codex|grok|antigravity` picks the harness (Codex by default). Model
 routing (`leveret.model-routing/v3`) gives each discovery leg and the verifier a pool: a
-strategy (`failover`, `round-robin` or `load-balance`) and members, each a harness, model,
+strategy (`failover`, `round-robin`, `load-balance` or `reset-aware`) and members, each a harness, model,
 effort and optional account, so one review can mix harnesses. A v2 file, whose entries may
 be single routes, is refused with the v3 shape to rewrite it in. The caller chooses harness,
 model, effort and per-phase deadline; no raw harness passthrough exists. The effort is

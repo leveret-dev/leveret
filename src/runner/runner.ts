@@ -1379,9 +1379,11 @@ export async function runPhase(options: RunPhaseOptions): Promise<unknown> {
       clearTimeout(graceTimer);
       clearTimeout(silenceTimer);
       await drainTerminal();
+      const usage: Usage = terminal?.usage ?? { ...UNREPORTED_USAGE };
+      // before the closes, whose failure would lose it
+      if (usage.weeklyQuota && usage.weeklyResetsAt) pool.selector.quota(member, usage.weeklyQuota.end, usage.weeklyResetsAt);
       await session?.close().catch(() => {});
       await mcp.close();
-      const usage: Usage = terminal?.usage ?? { ...UNREPORTED_USAGE };
       const status = terminal?.status ?? "missing";
       options.usage.push({ phase: options.phase, attempt, harness: route.harness, model, effort: route.effort, effectiveEffort, status, ...served, ...usage });
       await options.audit?.record("provider", "response_metadata", {
@@ -2730,7 +2732,7 @@ export async function runReview(options: ReviewOptions): Promise<void> {
       tool_calls: metrics,
       harness_tools: harnessTools,
       // The run output keeps each attempt's counts; what else its harness reported goes to the operator dashboard only.
-      usage: { ...usageSummary(usage), attempts: usage.map(({ reportedModel, unreported, models, contextWindow, peakContext, compactions, weeklyQuota, ...attempt }) => attempt) },
+      usage: { ...usageSummary(usage), attempts: usage.map(({ reportedModel, unreported, models, contextWindow, peakContext, compactions, weeklyQuota, weeklyResetsAt, ...attempt }) => attempt) },
       cache: cacheRun,
       timings: {
         preparation_ms: preparationDurationMs,

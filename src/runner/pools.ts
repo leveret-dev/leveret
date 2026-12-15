@@ -39,14 +39,19 @@ export const poolKey = ({ strategy, routes }: RoutePool): string => JSON.stringi
 /**
  * The host's pool state (`LEVERET_POOL_STATE`, under `$LEVERET_DATA`), shared by every runner on the host: when a limit
  * last took each credential (`memberKey`) or model (`modelKey`) out, each round-robin pool's next turn, and the runner
- * processes (`processEntry`) with a session in flight on each member (one entry a session). Keyed by member and pool, so it survives a reload for the members
+ * processes (`processEntry`) with a session in flight on each member (one entry a session), and each credential's
+ * weekly quota (`reset-aware`). Keyed by member and pool, so it survives a reload for the members
  * that still exist.
  */
 export interface PoolData {
   limited: Record<string, number>;
   turns: Record<string, number>;
   inFlight: Record<string, string[]>;
+  /** Each credential's (`memberKey`) weekly quota as a session last reported it: the share used and when it resets (epoch ms). */
+  quotas: Record<string, Quota>;
 }
+
+interface Quota { used: number; resetsAt: number }
 
 /** Whether process `pid` still runs on this host (one owned by another user counts). */
 export const alive = (pid: number): boolean => {
@@ -145,8 +150,34 @@ function readPoolData(file: string, now: number): PoolData {
   const inFlight = Object.fromEntries(Object.entries(record(data.inFlight, Array.isArray))
     .filter(([key]) => { try { return (JSON.parse(key) as unknown[]).length === 4; } catch { return false; } })
     .map(([key, entries]) => [key, (entries as unknown[]).filter(running)]));
-  return { limited, turns, inFlight };
+  const quotas = record(data.quotas, (quota): quota is Quota => validQuota(quota, now));
+  return { limited, turns, inFlight, quotas };
 }
+
+const DAY_MS = 24 * 3_600_000;
+
+/**
+ * A quota reading worth keeping: a share from 0 to 1 of a window that has not reset yet (once it has, the reading says
+ * nothing of the new one) and resets within a week and a day (a later reset is a misread).
+ */
+function validQuota(quota: unknown, now: number): quota is Quota {
+  const { used, resetsAt } = (typeof quota === "object" && quota !== null ? quota : {}) as Partial<Quota>;
+  return typeof used === "number" && used >= 0 && used <= 1 && typeof resetsAt === "number" && resetsAt > now && resetsAt <= now + 8 * DAY_MS;
+}
+
+/**
+ * Two readings of one credential's quota, in either order (sessions end, and so record, out of the order they read):
+ * within one window (resets less than a day apart) the larger share; across windows (a reset moved earlier, or one
+ * misread later) the one that resets first. Either way the earlier reset, which expires on its own if it was wrong.
+ */
+const mergeQuota = (a: Quota | undefined, b: Quota): Quota =>
+  !a ? b : Math.abs(a.resetsAt - b.resetsAt) < DAY_MS ? { used: Math.max(a.used, b.used), resetsAt: Math.min(a.resetsAt, b.resetsAt) } : a.resetsAt < b.resetsAt ? a : b;
+
+/**
+ * How fast `quota`'s unused share is lost if left unused: the share left per millisecond until its reset. The member
+ * with the most to lose goes first, so an account that resets tomorrow is used before one that resets in six days.
+ */
+const expiring = ({ used, resetsAt }: Quota, now: number): number => (1 - used) / Math.max(resetsAt - now, 1);
 
 /** The members this process has sessions in flight on, one entry a session, per state file; emptied as it exits. */
 const openSessions = new Map<string, string[]>();
@@ -163,7 +194,7 @@ process.once("exit", () => {
  */
 export class PoolSelector {
   /** The limits this process recorded, and the turns it took since the file was last written. */
-  private readonly memory: Pick<PoolData, "limited" | "turns"> = { limited: {}, turns: {} };
+  private readonly memory: Pick<PoolData, "limited" | "turns" | "quotas"> = { limited: {}, turns: {}, quotas: {} };
   /** This process's sessions in flight: the truth for its entries in the state, whatever the file holds. */
   private readonly open: string[];
   private readonly failed = new Map<string, number>();
@@ -181,6 +212,7 @@ export class PoolSelector {
   private own(data: PoolData): PoolData {
     for (const [key, at] of Object.entries(this.memory.limited)) data.limited[key] = Math.max(at, data.limited[key] ?? -Infinity);
     Object.assign(data.turns, this.memory.turns);
+    for (const [key, quota] of Object.entries(this.memory.quotas)) if (validQuota(quota, this.now())) data.quotas[key] = mergeQuota(data.quotas[key], quota);
     for (const [key, entries] of Object.entries(data.inFlight)) data.inFlight[key] = entries.filter((entry) => entry !== SELF);
     for (const key of this.open) (data.inFlight[key] ??= []).push(SELF);
     return data;
@@ -205,13 +237,14 @@ export class PoolSelector {
           return result;
         });
         this.memory.turns = {};
+        this.memory.quotas = {};
         return result;
       } catch (error) {
         if (!this.warned) process.stderr.write(`leveret: pool state ${file} is unusable, so this review uses its own until it is usable again: ${(error as Error).message}\n`);
         this.warned = true;
       }
     }
-    const data = this.own({ limited: {}, turns: {}, inFlight: {} });
+    const data = this.own({ limited: {}, turns: {}, inFlight: {}, quotas: {} });
     const result = change(data);
     this.memory.turns = data.turns;
     return result;
@@ -251,6 +284,16 @@ export class PoolSelector {
       const load = ({ member }: { member: PoolMember }) => data.inFlight[memberId(member)]?.length ?? 0;
       return open.reduce((best, item) => load(item) < load(best) ? item : best).index;
     }
+    if (pool.strategy === "reset-aware") {
+      const now = this.now();
+      // a member with no quota known counts as a fresh week, all of it left for seven days: used when nothing more
+      // urgent is, and so learned; one constant, so that unknown members tie and the first goes
+      const score = ({ member }: { member: PoolMember }) => {
+        const quota = data.quotas[memberKey(member)];
+        return quota && quota.resetsAt > now ? expiring(quota, now) : 1 / (7 * DAY_MS);
+      };
+      return open.reduce((best, item) => score(item) > score(best) ? item : best).index;
+    }
     const key = poolKey(pool);
     const turn = (data.turns[key] ?? 0) % routes.length;
     // the first member open at or after the pool's turn, wrapping round
@@ -261,7 +304,7 @@ export class PoolSelector {
 
   /** The state as it stands, read without the lock: nothing is written. */
   private peek(): PoolData {
-    return this.own(this.file ? readPoolData(this.file, this.now()) : { limited: {}, turns: {}, inFlight: {} });
+    return this.own(this.file ? readPoolData(this.file, this.now()) : { limited: {}, turns: {}, inFlight: {}, quotas: {} });
   }
 
   /** Whether a phase that moved off the members in `tried` has a member left to move on to. */
@@ -315,6 +358,17 @@ export class PoolSelector {
     }
   }
 
+  /** Records the weekly quota a session on `member` last reported: `used`, a share from 0 to 1, and `resetsAt`, in epoch ms. */
+  quota(member: PoolMember, used: number, resetsAt: number): void {
+    const quota = { used, resetsAt };
+    if (!validQuota(quota, this.now())) return;
+    const key = memberKey(member);
+    // a reading kept since its window reset (without a usable state file) would win the merge as the earlier reset
+    const kept = this.memory.quotas[key];
+    this.memory.quotas[key] = mergeQuota(kept && validQuota(kept, this.now()) ? kept : undefined, quota);
+    this.update(() => {});
+  }
+
   /**
    * A limit stopped a session on `member` whose model last answered at `since`: the model is stalled from then, or from
    * a later progress on it, until progress ends the stall.
@@ -341,7 +395,8 @@ const legacyAccount = (variable: string) => `env:${variable}`;
 /**
  * Each phase's pool for this review, and the accounts its members name. A phase on a single Claude route without an
  * account runs, when more than one of `CLAUDE_CODE_OAUTH_TOKEN`, `_2` and `_3` is set (and no API key, which Claude
- * Code would prefer), on a failover pool of those tokens: #133's account failover.
+ * Code would prefer), on a `reset-aware` pool of those tokens (#133's account failover, now spending first the quota
+ * that resets soonest).
  */
 export function reviewPools(routing: Pick<LoadedRouting, "pools" | "accounts">, env: Record<string, string | undefined>): {
   pools: Partial<Record<RoutedPhase, RoutePool>>;
@@ -356,7 +411,7 @@ export function reviewPools(routing: Pick<LoadedRouting, "pools" | "accounts">, 
     const [only, ...more] = pool.routes;
     if (pool.strategy !== "failover" || more.length > 0 || only!.harness !== "claude" || only!.account !== undefined || legacy.length < 2) continue;
     for (const name of legacy) accounts[legacyAccount(name)] = { harness: "claude", variable: "CLAUDE_CODE_OAUTH_TOKEN", env: name };
-    pools[phase] = { strategy: "failover", routes: legacy.map((name) => ({ ...only!, account: legacyAccount(name) })) };
+    pools[phase] = { strategy: "reset-aware", routes: legacy.map((name) => ({ ...only!, account: legacyAccount(name) })) };
   }
   return { pools, accounts };
 }

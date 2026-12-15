@@ -568,7 +568,7 @@ review:
   webAgents: { correctness: off }
   routes:                        # each a pool; specialized/v1 or lenses/v1 (a lens, select, merge and probe are phases too); unlisted phases use the default route (merge and probe: the verifier's)
     verifier:
-      strategy: failover         # failover, round-robin or load-balance
+      strategy: failover         # failover, round-robin, load-balance or reset-aware
       routes:                    # at least one
         - { harness: claude, model: claude-opus-5-5, effort: high, account: claude-brait }
         - { harness: claude, model: claude-opus-5-5, effort: high, account: claude-work }
@@ -628,7 +628,13 @@ accounts:                        # where each secret lives, never the secret its
   harness, model and effort as a one-member pool. The strategy picks the member for each
   session (each phase attempt), skipping members that are out: `failover` takes the first;
   `round-robin` takes the next in turn; `load-balance` takes the member (harness, account, model
-  and effort) with the fewest sessions in flight on the host. A usage or rate limit takes that member's account (its harness and
+  and effort) with the fewest sessions in flight on the host; `reset-aware` takes the member whose
+  account would waste the most weekly quota if left idle: the share it has left divided by the
+  time until that share resets, so an account with half its quota left that resets tomorrow goes
+  before one with 80% left that resets in six days. Each session's last report of its account's
+  weekly quota and reset time (Claude Code reports both; other harnesses do not yet) goes to the
+  host's state; a member whose account has no report, or whose window has reset since, counts as
+  a fresh, unused week, so it is used, and its quota learned, whenever no account has more to lose. A usage or rate limit takes that member's account (its harness and
   account, or the host's login for its harness) out for 15 minutes, for every member and phase
   on it, and the session moves on. A model without capacity is out alone, at every effort: the
   other models on its account stay in. `failover` returns to an earlier member once its time is
@@ -640,7 +646,7 @@ accounts:                        # where each secret lives, never the secret its
   member's time is up, and never to one it moved off for another reason. With every member out, its
   first session tries the one limited longest ago; once it has moved off them all it waits for the
   last one a limit stopped, or fails when none was. Every review on the host shares the limit times, round-robin
-  turns and in-flight sessions through one file, `$LEVERET_DATA/pool-state.json`, updated under
+  turns, in-flight sessions and weekly quotas through one file, `$LEVERET_DATA/pool-state.json`, updated under
   a lock, so a round-robin pool keeps rotating from one review to the next and survives a
   reload or restart for the members that remain. A review's in-flight sessions leave the file
   when they end, when its runner exits, or once its runner process is gone (the file tells a process
@@ -1084,10 +1090,11 @@ API keys pass through to the harness from the server's environment:
 `OPENAI_API_KEY` (Codex), `XAI_API_KEY` (Grok Build), `GEMINI_API_KEY`
 (Antigravity). Up to two more Claude subscription accounts go in
 `CLAUDE_CODE_OAUTH_TOKEN_2` and `CLAUDE_CODE_OAUTH_TOKEN_3` (each from `claude setup-token`):
-they make a `failover` pool for every phase on a single Claude route without an account:
-the harness gets only the first; when a phase hits a usage or rate limit, the review
+they make a `reset-aware` pool for every phase on a single Claude route without an account:
+each session runs on the account whose unused weekly quota resets soonest (an account
+not yet seen counts as a fresh, unused week); when a phase hits a usage or rate limit, the review
 moves that phase to the next account, and later sessions skip the limited one until its
-15 minutes are up, across reviews. `ANTHROPIC_API_KEY` disables the failover. The
+15 minutes are up, across reviews. `ANTHROPIC_API_KEY` disables the pool. The
 configuration file's routes and accounts express the same, for any harness.
 Without any of the harness's variables, the runner gives the harness a
 private copy of the host's subscription login file in its per-run home:

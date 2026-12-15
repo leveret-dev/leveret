@@ -28,6 +28,8 @@ export interface Usage extends Counts {
   compactions?: number[];
   /** The share of the account's weekly quota used, from 0 to 1, as the turn first and last reported it. */
   weeklyQuota?: { start: number; end: number };
+  /** When the weekly quota's window resets, in epoch milliseconds, as the turn last reported it. */
+  weeklyResetsAt?: number;
 }
 
 export const ZERO_USAGE: Readonly<Usage> = { input: 0, cachedInput: 0, cacheWrite: 0, output: 0, reasoning: 0 };

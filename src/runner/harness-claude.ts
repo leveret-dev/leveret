@@ -93,7 +93,7 @@ function addUsage(a: Counts, b: Counts): Counts {
 }
 
 /** What the stream reported beside the counts: the largest prompt per model, the compactions and the weekly quota. */
-interface Seen { peaks: Map<string, number>; compactions: number[]; quota?: { start: number; end: number } }
+interface Seen { peaks: Map<string, number>; compactions: number[]; quota?: { start: number; end: number }; resetsAt?: number }
 
 const tokens = (counts: Counts): number => counts.input + counts.cachedInput + (counts.cacheWrite ?? 0) + counts.output;
 
@@ -124,7 +124,7 @@ function claudeResultUsage(result: ResultMessage, seen: Seen, observed: Usage): 
   return { ...models.reduce<Counts>(addUsage, { ...ZERO }), models, ...facts(seen) };
 }
 
-const facts = (seen: Seen) => ({ compactions: seen.compactions, ...(seen.quota ? { weeklyQuota: seen.quota } : {}) });
+const facts = (seen: Seen) => ({ compactions: seen.compactions, ...(seen.quota ? { weeklyQuota: seen.quota } : {}), ...(seen.quota && seen.resetsAt ? { weeklyResetsAt: seen.resetsAt } : {}) });
 
 /** With no result, the API calls seen so far, per model with each one's largest prompt. */
 function callsUsage(calls: Iterable<{ model?: string; counts: Counts }>, seen: Seen): Usage {
@@ -160,7 +160,7 @@ interface Block { type: string; id?: string; name?: string; text?: string; think
 type StreamMessage =
   | { type: "assistant"; message?: { id: string; model?: string; content?: Block[]; usage?: ApiUsage } }
   | { type: "user"; message?: { content?: string | Block[] } }
-  | { type: "rate_limit_event"; rate_limit_info?: { status?: string; rateLimitType?: string; resetsAt?: number; utilization?: number; unifiedWindows?: { seven_day?: { utilization?: number } } } }
+  | { type: "rate_limit_event"; rate_limit_info?: { status?: string; rateLimitType?: string; resetsAt?: number; utilization?: number; unifiedWindows?: { seven_day?: { utilization?: number; resetsAt?: number } } } }
   | ResultMessage
   | { type: "system"; subtype?: string; session_id?: string; compact_metadata?: { pre_tokens?: number } };
 
@@ -238,12 +238,22 @@ export class ClaudeTurn {
       }
     } else if (message.type === "rate_limit_event") {
       const info = message.rate_limit_info;
-      // older builds report the window's share flat, beside its type
-      const utilization = info?.unifiedWindows?.seven_day?.utilization ?? (info?.rateLimitType === "seven_day" ? info.utilization : undefined);
+      // older builds report the window's share and reset flat, beside its type; each may come without the other
+      const nested = info?.unifiedWindows?.seven_day;
+      const flat = info?.rateLimitType === "seven_day" ? info : undefined;
+      const share = typeof nested?.utilization === "number" ? nested.utilization : flat?.utilization;
+      // usage can run past the window's cap: a share above 1 is the whole quota
+      const utilization = typeof share === "number" ? Math.min(share, 1) : undefined;
+      let sameWeek = true;
       // A drop is a new quota week: the share counts from its first reading.
-      if (typeof utilization === "number" && utilization >= 0 && utilization <= 1) {
-        seen.quota = { start: seen.quota && utilization >= seen.quota.end ? seen.quota.start : utilization, end: utilization };
+      if (typeof utilization === "number" && utilization >= 0) {
+        sameWeek = seen.quota !== undefined && utilization >= seen.quota.end;
+        seen.quota = { start: sameWeek ? seen.quota!.start : utilization, end: utilization };
       }
+      // the week's reset, in epoch seconds; a reading may leave it out, and a new week's is not the old one's
+      const resetsAt = typeof nested?.resetsAt === "number" ? nested.resetsAt : flat?.resetsAt;
+      if (typeof resetsAt === "number" && Number.isFinite(resetsAt) && resetsAt > 0) seen.resetsAt = resetsAt * 1000;
+      else if (!sameWeek) seen.resetsAt = undefined;
       if (info?.status === "rejected") {
         const kind = info.rateLimitType;
         this.rejected ??= `Claude API rate limit rejected${kind ? ` (${kind})` : ""}`;
