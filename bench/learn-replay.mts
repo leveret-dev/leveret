@@ -11,8 +11,8 @@ import { loadServerConfig } from "../src/app/config.js";
 import { tokenAccess } from "../src/app/github.js";
 import { collectThreads, extractLearnings, toEntry, type CollectedThread } from "../src/app/learn-ingest.js";
 
-interface FeedLine { repo: string; pr: number; inReplyTo: number; receivedAt: string }
-interface Collected { repo: string; lines: number; threads: number; fixed: number; unanswered: number; gone: number; collected: (CollectedThread & { at: string })[] }
+interface FeedLine { repo: string; pr: number; receivedAt: string }
+interface Collected { repo: string; lines: number; fixed: number; collected: (CollectedThread & { at: string })[] }
 
 const [command, ...args] = process.argv.slice(2);
 const fileOf = (repo: string): string => repo.replace("/", "__");
@@ -25,19 +25,15 @@ if (command === "collect") {
   const access = tokenAccess(token);
   const lines = (await readFile(feed, "utf8")).split("\n").filter(Boolean).map((line) => JSON.parse(line) as FeedLine);
   for (const [repo, own] of Map.groupBy(lines, (line) => line.repo)) {
-    const total: Collected = { repo, lines: own.length, threads: 0, fixed: 0, unanswered: 0, gone: 0, collected: [] };
+    const total: Collected = { repo, lines: own.length, fixed: 0, collected: [] };
     for (const [pr, replies] of Map.groupBy(own, (line) => line.pr)) {
-      const ids = new Set(replies.map((line) => line.inReplyTo));
-      const { threads, fixed, unanswered } = await collectThreads(access, repo, pr, ids);
-      total.threads += ids.size;
+      const { threads, fixed } = await collectThreads(access, repo, pr);
       total.fixed += fixed;
-      total.unanswered += unanswered;
-      total.gone += ids.size - threads.length - fixed - unanswered;
-      total.collected.push(...threads.map((thread) => ({ ...thread, at: replies.findLast((line) => line.inReplyTo === thread.commentId)!.receivedAt })));
+      total.collected.push(...threads.map((thread) => ({ ...thread, at: replies.at(-1)!.receivedAt })));
     }
     total.collected.sort((a, b) => a.at.localeCompare(b.at));
     await writeFile(join(out, `${fileOf(repo)}.threads.json`), JSON.stringify(total));
-    console.log(`${repo}: ${total.lines} replies, ${total.threads} threads; ${total.fixed} only confirm a fix, ${total.unanswered} without a maintainer's reply, ${total.gone} gone; ${total.collected.length} for the agent`);
+    console.log(`${repo}: ${total.lines} replies; ${total.fixed} threads only confirm a fix, ${total.collected.length} for the agent`);
   }
 } else if (command === "extract") {
   const [out, configPath, dataDir, max = "Infinity"] = args as [string, string, string, string?];

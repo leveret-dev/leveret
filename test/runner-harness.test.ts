@@ -2042,6 +2042,8 @@ describe("runLearn", () => {
       expect(turn.options.web).toBe("off");
       expect(turn.prompt).toContain("Known rule.");
       const own = ids.filter((id) => turn.prompt.includes(`"id": "${id}"`));
+      // a later session knows what an earlier one learned
+      expect(turn.prompt.includes("- A rule.")).toBe(own.includes("T12"));
       if (own.includes("T12")) throw new Error("broken session");
       await turn.call("leveret_submit_phase", { rows: own.map((id) => ({ id, learning: id === "T1" ? { text: "A rule.", scope: [] } : null, reason: "r" })) });
     });
@@ -2055,6 +2057,8 @@ describe("runLearn", () => {
       container: fake.container,
       write: (text) => { output += text; },
     });
+    await expect(runLearn({ runtimeDir: scratch("leveret-learn-runtime-"), env: { PATH: process.env.PATH, LEVERET_LEARN_INPUT: input }, argv: ["--harness", "antigravity"], container: fake.container }))
+      .rejects.toThrow("without web access");
     const { results } = JSON.parse(output) as { results: Array<{ id: string; learning?: unknown; error?: string }> };
     expect(results.map((result) => result.id)).toEqual(ids);
     expect(results[0]).toMatchObject({ learning: { text: "A rule." } });

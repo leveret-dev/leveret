@@ -6,6 +6,7 @@ import { setTimeout } from "node:timers/promises";
 import { runStreaming } from "../exec.js";
 import type { LearnInput, LearnResult, LearnThread } from "../runner/learn.js";
 import type { Counts } from "../runner/harness.js";
+import { parseProfile } from "../profile.js";
 import { routingOverlay, RUNNER_TIMEOUT_MS, runnerArgv, type LoadedConfig } from "./config.js";
 import { fetchReviewThreads, fileAtCommit, type GitHubAccess } from "./github.js";
 import { byPerson, unmark } from "./incremental.js";
@@ -29,8 +30,6 @@ interface ThreadNode {
 
 /** A thread ready for the learn agent, with what its learning is recorded under. */
 export interface CollectedThread {
-  repo: string;
-  commentId: number;
   /** The thread's own URL: what its learning names as its source. */
   source: string;
   /** Who replied last: the learning's author. */
@@ -46,7 +45,7 @@ const cut = (value: string, limit: number): string => (value.length > limit ? `$
 /** A reply that says the finding was fixed, names the commit, and holds no word of a rule or an argument. */
 const FIXED = /^\W*(?:(?:confirmed|agreed|valid|correct|good catch|accepted)\b[^\n]{0,40}?\b)?(?:fixed|addressed|done|resolved)\b/i;
 const COMMIT = /\b[0-9a-f]{7,40}\b/;
-const ARGUES = /\b(?:always|never|must|should|rule|convention|project|we|fine|leave|accept\w*|trade-?offs?|reject\w*|declin\w*|intentional\w*|intended|by design|on purpose|deliberate\w*|not (?:changed|fixed|a (?:bug|defect|problem))|won['’]?t fix|partly|partially|second|the (?:rest|other))\b/i;
+const ARGUES = /\b(?:always|never|must|should|rule|convention|project|we|fine|leave|accept\w*|trade-?offs?|reject\w*|declin\w*|intentional\w*|intended|by design|on purpose|deliberate\w*|(?:though )?not (?:by|chang(?:ed|ing)|fix(?:ed|ing)|a (?:bug|defect|problem))|won['’]?t fix|partly|partially|second|the (?:rest|other))\b/i;
 export const onlyConfirms = (bodies: readonly string[]): boolean => bodies.every((body) => FIXED.test(body) && COMMIT.test(body) && !ARGUES.test(body));
 
 const CONTEXT_LINES = 40;
@@ -56,32 +55,31 @@ const around = (content: string, line: number): string => {
 };
 
 /**
- * The pull request's threads that `commentIds` open and a bot started, with the replies of people who may write to the
- * repository; `fixed` counts those whose replies only confirm a fix.
+ * The pull request's threads that a bot started and people who may write to the repository replied in, but those
+ * `judged` at their current replies; `fixed` counts those whose replies only confirm a fix.
  */
-export async function collectThreads(access: GitHubAccess, repo: string, pr: number, commentIds: ReadonlySet<number>): Promise<{ threads: CollectedThread[]; fixed: number; unanswered: number }> {
+export async function collectThreads(access: GitHubAccess, repo: string, pr: number, judged: (source: string, version: string) => Promise<boolean> = async () => false): Promise<{ threads: CollectedThread[]; fixed: number }> {
   const res = await fetchReviewThreads(access, repo, pr) as { data: { repository: { pullRequest: { reviewThreads: { nodes: ThreadNode[] } } } } };
   const threads: CollectedThread[] = [];
   let fixed = 0;
-  let unanswered = 0;
   for (const node of res.data.repository.pullRequest.reviewThreads.nodes) {
     const first = node.comments?.nodes?.[0];
-    if (!first?.databaseId || !commentIds.has(first.databaseId)) continue;
-    const comments = (node.replies?.nodes ?? []).filter((comment) => comment !== null);
-    const people = comments.filter(byPerson);
-    // a conversation a person opened is no finding; one nobody with write access answered teaches nothing
-    if (byPerson(first) || !people.length) { unanswered += 1; continue; }
+    // a conversation a person opened is no finding
+    if (!first?.databaseId || byPerson(first)) continue;
+    const people = (node.replies?.nodes ?? []).filter((comment) => comment !== null).filter(byPerson);
+    if (!people.length) continue;
     if (onlyConfirms(people.map((comment) => comment.body ?? ""))) { fixed += 1; continue; }
+    const source = `https://github.com/${repo}/pull/${pr}#discussion_r${first.databaseId}`;
+    const version = sha256(JSON.stringify(people.map((comment) => [comment.author?.login, comment.body])));
+    if (await judged(source, version)) continue;
     const line = node.originalLine ?? node.line ?? 1;
     const path = node.path ?? "";
     const commit = first.originalCommit?.oid;
     const content = commit && path ? await fileAtCommit(access, repo, commit, path).catch(() => undefined) : undefined;
     threads.push({
-      repo,
-      commentId: first.databaseId,
-      source: `https://github.com/${repo}/pull/${pr}#discussion_r${first.databaseId}`,
+      source,
       author: people.at(-1)!.author?.login ?? "ghost",
-      version: sha256(JSON.stringify(people.map((comment) => [comment.author?.login, comment.body]))),
+      version,
       thread: {
         id: `T${first.databaseId}`,
         location: `${path}:${line}`,
@@ -94,7 +92,7 @@ export async function collectThreads(access: GitHubAccess, repo: string, pr: num
       },
     });
   }
-  return { threads, fixed, unanswered };
+  return { threads, fixed };
 }
 
 /** Runs the learn agent on the threads, through the same runner, routes and account limits as a review. */
@@ -128,23 +126,25 @@ export const knownLearnings = (text: string, except: ReadonlySet<string>): strin
   } catch { return []; }
 });
 
-/** Learns from the threads of one pull request that got replies; returns what happened to them, for the log. */
+/**
+ * Learns from every thread of the pull request not judged at its current replies yet: those just replied to, and any a
+ * failed session left. Returns what happened to them, for the log; null when the repository turned Leveret off.
+ */
 export async function ingestReplies(options: {
-  access: GitHubAccess; repo: string; pr: number; commentIds: ReadonlySet<number>;
-  learnings: OperatorLearnings;
+  access: GitHubAccess; repo: string; pr: number; learnings: OperatorLearnings;
   extract(input: LearnInput): Promise<{ results: LearnResult[] }>;
-}): Promise<{ threads: number; fixed: number; judged: number; learned: number; failed: number }> {
-  const { access, repo, pr, commentIds, learnings } = options;
-  const { threads, fixed } = await collectThreads(access, repo, pr, commentIds);
-  const fresh: CollectedThread[] = [];
-  for (const thread of threads) if (!await learnings.judged(repo, thread.source, thread.version)) fresh.push(thread);
-  const counts = { threads: commentIds.size, fixed, judged: fresh.length, learned: 0, failed: 0 };
-  if (!fresh.length) return counts;
-  const known = knownLearnings((await learnings.read(repo)).text, new Set(fresh.map((thread) => thread.source)));
-  const { results } = await options.extract({ known, threads: fresh.map(({ thread }) => thread) });
-  for (const item of fresh) {
+}): Promise<{ fixed: number; judged: number; learned: number; failed: number } | null> {
+  const { access, repo, pr, learnings } = options;
+  // the default branch's own settings, as no pull request can change them
+  if (parseProfile(await fileAtCommit(access, repo, "HEAD", ".leveret.yml") ?? "").review.enabled === false) return null;
+  const { threads, fixed } = await collectThreads(access, repo, pr, (source, version) => learnings.judged(repo, source, version));
+  const counts = { fixed, judged: threads.length, learned: 0, failed: 0 };
+  if (!threads.length) return counts;
+  const known = knownLearnings((await learnings.read(repo)).text, new Set(threads.map((thread) => thread.source)));
+  const { results } = await options.extract({ known, threads: threads.map(({ thread }) => thread) });
+  for (const item of threads) {
     const result = results.find(({ id }) => id === item.thread.id);
-    // left unjudged: the thread's next reply tries again
+    // left unjudged: the pull request's next reply tries again
     if (!result || "error" in result) { counts.failed += 1; continue; }
     await learnings.learn(repo, item.source, item.version, result.learning && toEntry(result.learning, item.author, new Date().toISOString()));
     if (result.learning) counts.learned += 1;
@@ -153,26 +153,22 @@ export async function ingestReplies(options: {
 }
 
 /**
- * Gathers the comment ids given for one key within `windowMs` into one `run`, with the first caller's context. Every
- * caller waits for that run, so each reply's job stays in the journal until its thread is judged.
+ * Gathers the calls given for one key within `windowMs` into one `run`, with the first caller's context. Every caller
+ * waits for that run, so each reply's job stays in the journal until its thread is judged.
  */
-export function gathered<T>(windowMs: number, run: (context: T, ids: ReadonlySet<number>) => Promise<void>): (key: string, context: T, id: number) => Promise<void> {
-  const open = new Map<string, { ids: Set<number>; done: Promise<void> }>();
+export function gathered<T>(windowMs: number, run: (context: T) => Promise<void>): (key: string, context: T) => Promise<void> {
+  const open = new Map<string, Promise<void>>();
   // one run of a key at a time: an older one ending last would bring back what a later reply withdrew
   const last = new Map<string, Promise<void>>();
-  return (key, context, id) => {
+  return (key, context) => {
     const current = open.get(key);
-    if (current) {
-      current.ids.add(id);
-      return current.done;
-    }
-    const ids = new Set([id]);
+    if (current) return current;
     const done = Promise.allSettled([setTimeout(windowMs), last.get(key)]).then(() => {
       open.delete(key);
-      return run(context, ids);
+      return run(context);
     }).finally(() => { if (last.get(key) === done) last.delete(key); });
     last.set(key, done);
-    open.set(key, { ids, done });
+    open.set(key, done);
     return done;
   };
 }

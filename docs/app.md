@@ -502,8 +502,8 @@ The pieces, top to bottom:
   request settled on. An operator retry starts at once.
 - **Learning from replies.** When someone with write access replies on a review bot's
   finding, the App keeps the reply raw in `learn-feed.jsonl` in the data dir and, two
-  minutes after the first reply on that pull request, reads the threads replied to: the
-  finding, the code at the reviewed commit and every reply. Threads whose replies only
+  minutes after the first reply on that pull request, reads its threads with replies not
+  read yet, those of a session that failed included: the finding, the code at the reviewed commit and every reply. Threads whose replies only
   confirm a fix end there. For the others the runner's `learn` agent returns the standing
   rule the replies imply, or none, which is the usual result. A rule joins the
   repository's learnings with a link to its thread, and the next review reads it; edit or
@@ -511,7 +511,8 @@ The pieces, top to bottom:
   replaces the thread's earlier learning, an edited one included. The agent runs on
   `review.routes.learn`, or on the verifier's route, without a checkout, Leveret's review
   tools or web access (so never on Antigravity). `bench/learn-replay.mts` runs the same
-  steps over a learn feed without storing anything.
+  steps over a learn feed without storing anything. Nothing is read when the default
+  branch's `.leveret.yml` sets `review.enabled: false`.
 
 Credentials on disk (`~/.leveret-app`, mode 0600): App ID, private key, webhook
 secret — all owned by you, created by the setup flow, never leaving the machine.

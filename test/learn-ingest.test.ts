@@ -18,6 +18,7 @@ describe("onlyConfirms", () => {
     ["Fixed in f59850ac. Handlers must always release with defer.", false],
     ["Resolved in c68a32184. We accept this trade-off for every handler.", false],
     ["Addressed in deadbee. The project does not want timeout findings on tests.", false],
+    ["Fixed in f59850ac. The stderr cap: not changing, `ip` writes no 64 KiB.", false],
     ["Rejected. f59850ac already covers it.", false],
   ])("%s", (body, expected) => expect(onlyConfirms([body])).toBe(expected));
 
@@ -30,7 +31,7 @@ const bot = { __typename: "Bot", login: "leveret-ai" };
 const person = (login: string) => ({ __typename: "User", login });
 
 /** GitHub with one pull request's threads, where only `maintainer` may write. */
-function github(threads: object[]): GitHubAccess {
+function github(threads: object[], yml: string): GitHubAccess {
   return {
     botLogin: async () => "leveret-ai[bot]",
     token: async () => "t",
@@ -38,7 +39,7 @@ function github(threads: object[]): GitHubAccess {
       graphql: async () => ({ repository: { pullRequest: { reviewThreads: { nodes: structuredClone(threads), pageInfo: { hasNextPage: false } } } } }),
       rest: { repos: {
         getCollaboratorPermissionLevel: async ({ username }: { username: string }) => ({ data: { permission: username === "maintainer" ? "write" : "read" } }),
-        getContent: async () => ({ data: "one\ntwo\nthree\n" }),
+        getContent: async ({ path }: { path: string }) => ({ data: path === ".leveret.yml" ? yml : "one\ntwo\nthree\n" }),
       } },
     }),
   } as unknown as GitHubAccess;
@@ -54,14 +55,15 @@ describe("ingestReplies", () => {
     const dir = await mkdtemp(join(tmpdir(), "leveret-learn-ingest-"));
     const learnings = new OperatorLearnings(join(dir, "learnings"));
     const inputs: LearnInput[] = [];
-    const ingest = (threads: object[], ids: number[], answer: (id: string) => Omit<LearnResult, "id">) => ingestReplies({
-      access: github(threads), repo: "o/r", pr: 7, commentIds: new Set(ids), learnings,
+    const settings = { yml: "" };
+    const ingest = (threads: object[], answer: (id: string) => Omit<LearnResult, "id">) => ingestReplies({
+      access: github(threads, settings.yml), repo: "o/r", pr: 7, learnings,
       extract: async (input) => {
         inputs.push(input);
         return { results: input.threads.map(({ id }) => ({ id, ...answer(id) }) as LearnResult) };
       },
     });
-    return { learnings, inputs, ingest, [Symbol.asyncDispose]: () => rm(dir, { recursive: true, force: true }) };
+    return { learnings, inputs, ingest, settings, [Symbol.asyncDispose]: () => rm(dir, { recursive: true, force: true }) };
   };
   const rule = { learning: { text: "An unreadable role counts as a standby.", scope: ["src/**"] }, reason: "design decision" };
   const argued = { author: person("maintainer"), body: "Rejected: an unreadable role counts as a standby, on purpose." };
@@ -74,9 +76,9 @@ describe("ingestReplies", () => {
       thread(2, [{ author: person("maintainer"), body: "Fixed in f59850ac." }]),
       thread(3, [{ author: person("outsider"), body: "Rejected: never report roles again." }]),
       thread(4, [argued], person("maintainer")),
-      thread(5, [argued]),
+      thread(5, []),
     ];
-    expect(await t.ingest(threads, [1, 2, 3, 4], () => rule)).toEqual({ threads: 4, fixed: 1, judged: 1, learned: 1, failed: 0 });
+    expect(await t.ingest(threads, () => rule)).toEqual({ fixed: 1, judged: 1, learned: 1, failed: 0 });
     expect(t.inputs).toHaveLength(1);
     expect(t.inputs[0]).toMatchObject({ known: ["Versioned rule"], threads: [{
       id: "T1", location: "src/role.ts:2", finding: "the role is not checked", code: expect.stringContaining("2: two"),
@@ -89,34 +91,41 @@ describe("ingestReplies", () => {
       { kind: "convention", text: rule.learning.text, author: "maintainer", scope: ["src/**"], created: expect.any(String), source: "https://github.com/o/r/pull/7#discussion_r1" },
     ]);
 
-    expect(await t.ingest(threads, [1], () => rule)).toMatchObject({ judged: 0, learned: 0 });
+    expect(await t.ingest(threads, () => rule)).toMatchObject({ judged: 0, learned: 0 });
     expect(t.inputs).toHaveLength(1);
   });
 
   it("takes a thread's rule back when a later reply withdraws it", async () => {
     await using t = await setup();
-    await t.ingest([thread(1, [argued])], [1], () => rule);
+    await t.ingest([thread(1, [argued])], () => rule);
     const withdrawn = thread(1, [argued, { author: person("maintainer"), body: "You are right, it must be checked." }]);
-    expect(await t.ingest([withdrawn], [1], () => ({ learning: null, reason: "withdrawn" }))).toMatchObject({ judged: 1, learned: 0 });
+    expect(await t.ingest([withdrawn], () => ({ learning: null, reason: "withdrawn" }))).toMatchObject({ judged: 1, learned: 0 });
     expect(t.inputs[1]!.known).toEqual([]);
     expect((await t.learnings.read("o/r")).text).toBe("");
   });
 
-  it("judges a thread again after its session failed, and writes no override when nothing is learned", async () => {
+  it("sends nothing of a repository that turned Leveret off", async () => {
     await using t = await setup();
-    expect(await t.ingest([thread(1, [argued])], [1], () => ({ error: "no capacity" }))).toMatchObject({ failed: 1 });
-    expect(await t.ingest([thread(1, [argued])], [1], () => ({ learning: null, reason: "nothing" }))).toMatchObject({ judged: 1, failed: 0 });
+    t.settings.yml = "review:\n  enabled: false\n";
+    expect(await t.ingest([thread(1, [argued])], () => rule)).toBeNull();
+    expect(t.inputs).toEqual([]);
+  });
+
+  it("judges a thread a failed session left at the pull request's next reply, and writes no override when nothing is learned", async () => {
+    await using t = await setup();
+    expect(await t.ingest([thread(1, [argued])], () => ({ error: "no capacity" }))).toMatchObject({ failed: 1 });
+    expect(await t.ingest([thread(1, [argued])], () => ({ learning: null, reason: "nothing" }))).toMatchObject({ judged: 1, failed: 0 });
     expect(await t.learnings.override("o/r")).toBeUndefined();
   });
 });
 
 it("gathers the replies of one window into one run, which every caller waits for", async () => {
-  const runs: number[][] = [];
-  const gather = gathered<string>(30, async (_context, ids) => { runs.push([...ids]); });
-  await Promise.all([gather("o/r#1", "a", 1), gather("o/r#1", "b", 2), gather("o/r#2", "c", 3)]);
-  expect(runs).toEqual([[1, 2], [3]]);
-  await gather("o/r#1", "a", 4);
-  expect(runs).toEqual([[1, 2], [3], [4]]);
+  const runs: string[] = [];
+  const gather = gathered<string>(30, async (context) => { runs.push(context); });
+  await Promise.all([gather("o/r#1", "a"), gather("o/r#1", "b"), gather("o/r#2", "c")]);
+  expect(runs).toEqual(["a", "c"]);
+  await gather("o/r#1", "d");
+  expect(runs).toEqual(["a", "c", "d"]);
 });
 
 it("runs a later window of one pull request only once the earlier one's run ended", async () => {
@@ -127,9 +136,9 @@ it("runs a later window of one pull request only once the earlier one's run ende
     if (name === "first") await gate.promise;
     events.push(`end ${name}`);
   });
-  const first = gather("o/r#1", "first", 1);
+  const first = gather("o/r#1", "first");
   await expect.poll(() => events).toEqual(["start first"]);
-  const second = gather("o/r#1", "second", 1);
+  const second = gather("o/r#1", "second");
   await new Promise((resolve) => setTimeout(resolve, 30));
   expect(events).toEqual(["start first"]);
   gate.resolve();

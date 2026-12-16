@@ -810,14 +810,14 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
 }
 
 /** Learns from the threads of one pull request replied to in the same two minutes: a round of replies shares one session. */
-const ingest = gathered<{ repo: string; pr: number; access: GitHubAccess }>(2 * 60_000, async ({ repo, pr, access }, threads) => {
+const ingest = gathered<{ repo: string; pr: number; access: GitHubAccess }>(2 * 60_000, async ({ repo, pr, access }) => {
   const bound = { component: "app", repo, pr };
   try {
     const counts = await ingestReplies({
-      access, repo, pr, commentIds: threads, learnings: operatorLearnings,
+      access, repo, pr, learnings: operatorLearnings,
       extract: async (input) => extractLearnings(input, await configuration.reload(), process.env, DATA_DIR),
     });
-    process.stdout.write(`${formatLine(counts.failed ? "warn" : "info", "replies read for learnings", bound, counts)}\n`);
+    process.stdout.write(`${formatLine(counts?.failed ? "warn" : "info", "replies read for learnings", bound, counts ?? { skipped: "the repository turned Leveret off" })}\n`);
   } catch (error) {
     process.stderr.write(`${formatLine("warn", "learning from replies failed", bound, { err: error })}\n`);
   }
@@ -842,7 +842,7 @@ async function learnFeedJob(job: Extract<Job, { kind: "learn-feed" }>, access?: 
     `${JSON.stringify({ ...job, receivedAt: new Date().toISOString() })}\n`,
   );
   // a server without a runner has no model to read it with
-  if (access && liveEnv().LEVERET_RUNNER) await ingest(prKey(job), { repo: job.repo, pr: job.pr, access }, job.inReplyTo);
+  if (access && liveEnv().LEVERET_RUNNER) await ingest(prKey(job), { repo: job.repo, pr: job.pr, access });
 }
 
 /** One routed job's work; a review command becomes a review only when its author may ask. */
