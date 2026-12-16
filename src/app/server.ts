@@ -18,6 +18,7 @@ import { Settler, type SettleTicket } from "./settle.js";
 import { PausedPullRequests } from "./pr-reviews.js";
 import { Instances } from "../dashboard/instances.js";
 import { OperatorLearnings } from "./learnings.js";
+import { extractLearnings, gathered, ingestReplies, JudgedThreads } from "./learn-ingest.js";
 import { instanceSocketDir, listenForInstance } from "./instance-api.js";
 import { describeContainers } from "./review-details.js";
 import type { DetailItem } from "../runner/operator-progress.js";
@@ -84,6 +85,7 @@ const runnerWeb = (env: Env) => ({ web: env.LEVERET_WEB ?? "on", agents: env.LEV
 const DATA_DIR = process.env.LEVERET_DATA ?? join(homedir(), ".leveret-app");
 const CONFIG_PATH = process.env.LEVERET_CONFIG ?? join(DATA_DIR, "config.yml");
 const operatorLearnings = new OperatorLearnings(join(DATA_DIR, "operator-learnings"));
+const judgedThreads = new JudgedThreads(join(DATA_DIR, "learn-judged"));
 
 // The live configuration: main() loads it before serving; every review and every SIGHUP reloads it.
 // what main() bound once: a change to these takes a restart
@@ -807,8 +809,21 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
   return outcome;
 }
 
-/** Human replies on findings persist raw for the agent-side learn ingestion;
- * extraction of the ruling stays with the agent — this layer never interprets. */
+/** Learns from the threads of one pull request replied to in the same two minutes: a round of replies shares one session. */
+const ingest = gathered<{ repo: string; pr: number; access: GitHubAccess }>(2 * 60_000, async ({ repo, pr, access }, threads) => {
+  const bound = { component: "app", repo, pr };
+  try {
+    const counts = await ingestReplies({
+      access, repo, pr, commentIds: threads, learnings: operatorLearnings, judged: judgedThreads,
+      extract: async (input) => extractLearnings(input, await configuration.reload(), process.env, DATA_DIR),
+    });
+    process.stdout.write(`${formatLine("info", "replies read for learnings", bound, counts)}\n`);
+  } catch (error) {
+    process.stderr.write(`${formatLine("warn", "learning from replies failed", bound, { err: error })}\n`);
+  }
+});
+
+/** A writer's reply on a finding: kept raw in the feed, then read for what it teaches. */
 async function learnFeedJob(job: Extract<Job, { kind: "learn-feed" }>, access?: GitHubAccess): Promise<void> {
   // learnings come only from people with write access to the repository
   const writer = access ? await canWrite(access, job.repo, job.author).catch((error: unknown) => {
@@ -826,6 +841,8 @@ async function learnFeedJob(job: Extract<Job, { kind: "learn-feed" }>, access?: 
     join(DATA_DIR, "learn-feed.jsonl"),
     `${JSON.stringify({ ...job, receivedAt: new Date().toISOString() })}\n`,
   );
+  // a server without a runner has no model to read it with
+  if (access && liveEnv().LEVERET_RUNNER) await ingest(prKey(job), { repo: job.repo, pr: job.pr, access }, job.inReplyTo);
 }
 
 /** One routed job's work; a review command becomes a review only when its author may ask. */

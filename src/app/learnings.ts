@@ -9,7 +9,7 @@ export const validLearningRepo = (repo: string): boolean =>
 
 const date = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
 const learning = z.union([
-  z.strictObject({ kind: z.literal("convention"), text: z.string().trim().min(1), author: z.string().trim().min(1), scope: z.array(z.string().min(1)).optional(), created: date }),
+  z.strictObject({ kind: z.literal("convention"), text: z.string().trim().min(1), author: z.string().trim().min(1), scope: z.array(z.string().min(1)).optional(), source: z.url().optional(), created: date }),
   z.strictObject({ fp: z.string().regex(/^[^/]+\/[^/]+\/.+$/), grade: z.enum(["priced-noise", "false-positive"]), reason: z.string().trim().min(1),
     anchor: z.string().regex(/^[a-f0-9]{64}$/).optional(), author: z.string().optional(), created: date, lastApplied: date.optional() }),
 ]);
@@ -82,6 +82,23 @@ export class OperatorLearnings {
     const text: string | null = snapshot === undefined ? "" : JSON.parse(snapshot).text;
     if (text === null) throw new InvalidLearning("repository learnings exceed the size limit and must be edited in the repository");
     return { text, location: "repository", revision: sha256(`repository\0${text}`) };
+  }
+
+  /**
+   * Puts what a review thread taught in the repository's learnings, in place of what that thread taught before; null
+   * takes that back. It writes the operator's override, as `save` does, and nothing when nothing changes.
+   */
+  learn(repo: string, source: string, entry: Omit<Extract<z.infer<typeof learning>, { kind: "convention" }>, "source"> | null): Promise<void> {
+    return this.write(async () => {
+      const { text } = await this.read(repo);
+      const lines = text.split("\n").filter((line) => line.trim());
+      // the operator's file is validated as saved; the repository's own may hold lines this version does not know
+      const others = lines.filter((line) => { try { return (JSON.parse(line) as { source?: string }).source !== source; } catch { return true; } });
+      if (!entry && others.length === lines.length) return;
+      const next = [...others, ...(entry ? [JSON.stringify({ ...entry, source })] : [])].map((line) => `${line}\n`).join("");
+      validate(next);
+      await this.replace(this.path(repo, "operator"), next);
+    });
   }
 
   async save(repo: string, text: string, revision: string): Promise<string | undefined> {

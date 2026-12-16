@@ -256,7 +256,7 @@ function queryThreadPage(octokit: Octokit, owner: string, name: string, pr: numb
               path
               line
               originalLine
-              comments(first: 1) { nodes { databaseId author { __typename login } body } }
+              comments(first: 1) { nodes { databaseId author { __typename login } body diffHunk originalCommit { oid } } }
               latest: comments(last: 1) { nodes { author { __typename login } body } }
               replies: comments(last: 100) { nodes { author { __typename login } body } }
             }
