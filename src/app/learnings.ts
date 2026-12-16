@@ -10,7 +10,7 @@ export const validLearningRepo = (repo: string): boolean =>
 
 const date = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
 const learning = z.union([
-  z.strictObject({ kind: z.literal("convention"), text: z.string().trim().min(1), author: z.string().trim().min(1), area: z.enum(learningAreas).optional(), scope: z.array(z.string().min(1)).optional(), source: z.url().optional(), created: date }),
+  z.strictObject({ kind: z.literal("convention"), text: z.string().trim().min(1), summary: z.string().trim().min(1).optional(), author: z.string().trim().min(1), area: z.enum(learningAreas).optional(), scope: z.array(z.string().min(1)).optional(), source: z.url().optional(), created: date }),
   z.strictObject({ fp: z.string().regex(/^[^/]+\/[^/]+\/.+$/), grade: z.enum(["priced-noise", "false-positive"]), reason: z.string().trim().min(1),
     anchor: z.string().regex(/^[a-f0-9]{64}$/).optional(), author: z.string().optional(), created: date, lastApplied: date.optional() }),
 ]);

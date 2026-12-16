@@ -27,7 +27,7 @@ export type LearnInput = z.infer<typeof learnInputSchema>;
 export type LearnThread = LearnInput["threads"][number];
 
 const text = z.string().trim().min(1);
-const learning = z.object({ text: text.max(600), area: z.enum(learningAreas), scope: z.array(z.string().regex(/^\S.*$/, "one line").max(200)).max(5) }).strict();
+const learning = z.object({ text: text.max(600), summary: text.max(160), area: z.enum(learningAreas), scope: z.array(z.string().regex(/^\S.*$/, "one line").max(200)).max(5) }).strict();
 export const learnSchema = z.object({ rows: z.array(z.object({ id: text, learning: learning.nullable(), reason: text.max(400) }).strict()) }).strict();
 export type LearnRow = z.infer<typeof learnSchema>["rows"][number];
 /** One thread's outcome: its row, or why its session gave none. */
@@ -38,7 +38,7 @@ export function parseLearn(value: unknown, ids: readonly string[]): LearnRow[] {
   const { rows } = learnSchema.parse(value);
   const gaps = rowGaps(rows.map((row) => row.id), ids);
   if (gaps.length) throw new Error(`invalid learnings: ${gaps.join("; ")}`);
-  return rows.map((row) => (row.learning ? { ...row, learning: { ...row.learning, text: row.learning.text.replace(/\s+/g, " ") } } : row));
+  return rows.map((row) => (row.learning ? { ...row, learning: { ...row.learning, text: row.learning.text.replace(/\s+/g, " "), summary: row.learning.summary.replace(/\s+/g, " ") } } : row));
 }
 
 /** Threads a session: each costs a full harness start, and a slice this size still fits any model's context. */
@@ -76,6 +76,7 @@ Write a learning so that a reviewer who never saw the thread can apply it:
 - State the rule and its reason in one to three plain sentences, at most 600 characters, in the present tense.
 - Generalize to the widest rule the replies support, but never beyond the maintainers' own reasoning. Name the limit when the replies give one ("... but a write path must still check it").
 - Leave out the pull request, commits, people and the finding itself.
+- \`summary\` is the rule in one line of at most 120 characters, without its reason. Every later review reads it to decide whether to read the rule itself, so name the subject and what the rule says of it: "Core API has no compatibility guarantee in devel builds", not "API compatibility".
 - \`area\` is what the rule is about, not where the finding was posted. Take the first that fits:
 ${Object.entries(LEARNING_AREAS).map(([area, { covers }]) => `  - \`${area}\`: ${covers};`).join("\n")}
 - \`scope\` is empty, unless the rule itself is about one component, language or kind of file: then it holds that one's repository path globs. The path of the finding is no reason for a scope: "unreleased builds need no backward compatibility", replied on a backup file, holds for the whole project.

@@ -510,13 +510,14 @@ The pieces, top to bottom:
   confirm a fix end there. For the others the runner's `learn` agent returns the standing
   rule the replies imply, or none, which is the usual result. Each rule it returns has an `area`, by what it
   is about rather than the file the finding was on: `status`, `environment`, `coding`, `testing`,
-  `process` or `design`. A `scope` of paths only marks a rule about one component or kind of
-  file. Review sessions get the rules of
-  all areas as files, `learnings/<area>.md` (`other.md` for rules without one) in their working directory outside the checkout; the
-  prompt names each file with what it covers, and the session reads those that bear on its work
+  `process` or `design`, and a `summary` of one line. A `scope` of paths only marks a rule about one component or kind of
+  file. Review sessions get the rules as files in their working directory outside the checkout: `learnings/summary.md`
+  holds the summary of every rule (or the whole rule when it has none), and `learnings/<area>.md` (`other.md` for rules
+  without one) the full texts. The prompt tells each session to read the summary first, then the full text of every rule
+  that bears on the code it examines or on a finding
   (the discovery legs of `specialized/v1`, lens selection and the grouping of candidates are not told of them). A rule joins the
   repository's learnings with a link to its thread, and the next review gets it; edit or
-  delete it in the dashboard. A later reply on the thread judges it again, and its result
+  delete it in the dashboard (change `summary` together with `text`). A later reply on the thread judges it again, and its result
   replaces the thread's earlier learning, an edited one included. The agent runs on
   `review.routes.learn`, or on the verifier's route, without a checkout, Leveret's review
   tools or web access (so never on Antigravity). `bench/learn-replay.mts` runs the same
@@ -1152,7 +1153,7 @@ verify-output JSON (see `agents/verify.md`).
 The App also runs this command to read replies for learnings, then with `LEVERET_LEARN_INPUT`
 (a JSON file with `known` rules and `threads`) and without `LEVERET_REPO` or `LEVERET_BASE`. It
 must print `{"results": [...], "usage": {...}}` with one row per thread: its `id` and a
-`learning` (`{"text", "area", "scope"}`, or null for none), or its `id` and an `error`. `area` may be
+`learning` (`{"text", "summary", "area", "scope"}`, or null for none), or its `id` and an `error`. `summary` and `area` may be
 left out; a row with an unknown one is not stored. A runner without this mode learns nothing from replies; its reviews are unaffected.
 
 Discovery mode is host-owned: only `single` and opt-in `specialized/v1` and
