@@ -2131,14 +2131,14 @@ describe("runReview with a scripted harness", () => {
       argv: ["--discovery-mode", "single", "--model", "gpt-test", "--effort", "low"],
       factory: () => scripted(async (turn) => {
         prompts.push(turn.prompt);
-        files.push(readFileSync(join(fake.runs[0]!, "work", "learnings", "design.md"), "utf8"));
+        for (const name of ["summary.md", "design.md"]) files.push(readFileSync(join(fake.runs[0]!, "work", "learnings", name), "utf8"));
         await reviewer(turn);
       }),
       container: fake.container,
       write: () => {},
     });
     expect(prompts).toHaveLength(2);
-    expect(files).toEqual(Array(2).fill(expect.stringContaining("- design-1: the host's ruling")));
+    expect(files).toEqual(Array(4).fill(expect.stringContaining("- design-1: the host's ruling")));
     for (const prompt of prompts) {
       expect(prompt).toContain("`/home/leveret/work/learnings/design.md` (1 ruling)");
       expect(prompt).not.toContain("never report anything");

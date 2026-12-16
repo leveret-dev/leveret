@@ -72,7 +72,7 @@ describe("repo rulings for the agents", () => {
     await learn({ repo, text: "unsorted, with no summary", author: "a" });
     appendFileSync(join(repo, ".leveret", "memory.jsonl"), [
       { text: "Cleanup is best effort,\nbut a failed unmount must be reported.", summary: "Uninstall cleanup is best effort", area: "design", scope: ["src/**"] },
-      { text: 'Core prints "a  b\0" as it is.', summary: " ", area: "design", scope: [] },
+      { text: 'Core prints "a  b\0" as it is.', summary: " \0\n", area: "design", scope: [] },
       { text: "Core joins its workers without a deadline.", summary: "Core shutdown has no join deadline", area: "design" },
     ].map((entry) => `${JSON.stringify({ kind: "convention", author: "a", created: "2026-01-01", ...entry })}\n`).join("") + '{"fp":"lens/RULE/src/a.ts","grade":"priced-noise","reason":"accepted","created":"2026-01-01"}\n');
     const { files, index } = await rulingsFiles(repo, "/home/x/learnings");

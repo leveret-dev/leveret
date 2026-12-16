@@ -131,6 +131,9 @@ export async function learn(opts: {
   return entry;
 }
 
+/** A hand-edited entry's text on one line, so that `grep` prints all of a ruling by its number; a NUL would make the file binary to it. */
+const oneLine = (text: string): string => text.split(/[\r\n\0]+/).map((part) => part.trim()).filter(Boolean).join(" ");
+
 interface Ruling { full: string; /** its summary, or all of it when nobody wrote one */ short: string }
 
 /** The recorded rulings by area, areas without any left out: conventions verbatim plus fingerprint reasons. */
@@ -143,7 +146,7 @@ async function rulingsByArea(repo: string): Promise<Array<{ area: string; title:
       const scope = e.scope?.length ? ` [scope: ${[e.scope].flat().join(", ")}]` : "";
       (sorted.get(e.area!) ?? other).push({
         full: `${e.text}${scope} (taught by ${e.author ?? "unknown"}) [${e.created}]`,
-        short: `${(typeof e.summary === "string" && e.summary.trim()) || e.text}${scope}`,
+        short: `${(typeof e.summary === "string" && oneLine(e.summary)) || e.text}${scope}`,
       });
     } else if (e.fp && !e.anchor) {
       // an anchored entry judged one line of an engine finding; nothing can tell whether that line still stands
@@ -173,9 +176,8 @@ export async function rulingsText(repo: string): Promise<string> {
 export async function rulingsFiles(repo: string, dir: string): Promise<{ files: Record<string, string>; index: string }> {
   const areas = await rulingsByArea(repo);
   if (!areas.length) return { files: {}, index: NO_RULINGS };
-  // a ruling on one line, whatever a hand-edited entry holds, so that `grep` prints all of it by its number; a NUL would make the file binary to it
   const page = ({ area, title, rules }: (typeof areas)[number], part: keyof Ruling): string =>
-    `# ${title}\n\n${rules.map((rule, index) => `- ${area}-${index + 1}: ${rule[part].replace(/\s*[\r\n\0]+\s*/g, " ")}`).join("\n")}\n`;
+    `# ${title}\n\n${rules.map((rule, index) => `- ${area}-${index + 1}: ${oneLine(rule[part])}`).join("\n")}\n`;
   const files = {
     "summary.md": areas.map((area) => page(area, "short")).join("\n"),
     ...Object.fromEntries(areas.map((area) => [`${area.area}.md`, page(area, "full")])),
