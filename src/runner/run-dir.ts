@@ -10,6 +10,8 @@ import { TOOLCHAINS } from "./serena-catalog.js";
 
 /** The harness user's home inside the container: the per-run home, with the working directory `work/` beneath it. */
 export const CONTAINER_HOME = "/home/leveret";
+/** The repository's rulings, one file per area (`rulingsFiles`), as the harness sees them inside the container. */
+export const CONTAINER_LEARNINGS = `${CONTAINER_HOME}/work/learnings`;
 /** Where the directory holding the MCP socket appears inside the container. */
 export const CONTAINER_MCP_DIR = "/run/leveret";
 
@@ -33,7 +35,7 @@ export interface RunDir {
   harness: { cwd: string; home: string; socketPath: string };
   /** A turn prompt as this harness gets it: preceded by the standing instructions when no file in `work/` carries them. */
   turnPrompt(prompt: string): string;
-  /** Every instruction and settings file Leveret places for the harness, by its path in the container (`~` its home), with its text; a directory's path ends in `/`. */
+  /** Every instruction, settings and rulings file Leveret places for the harness, by its path in the container (`~` its home), with its text; a directory's path ends in `/`. */
   files: Array<{ path: string; text: string }>;
   remove(): Promise<void>;
 }
@@ -49,6 +51,8 @@ export interface PrepareRunOptions {
   web?: "on" | "off";
   /** The tools volume's toolchains the container has (`availableToolchains`), which the standing instructions name. */
   toolchains?: readonly string[];
+  /** The repository's rulings (`rulingsFiles`), by file name, read-only at `work/learnings/`. */
+  learnings?: Record<string, string>;
   /** The reviewed change, for Claude Code's `work/change/` (`changeRepo`). */
   change?: { base: string; head: string };
 }
@@ -137,6 +141,7 @@ async function directory(path: string, what: string): Promise<string> {
  * <run>/work/AGENTS.md       Leveret's standing instructions for Codex
  * <run>/work/project/        the checkout bind mount point
  * <run>/work/docs/<name>/    local documentation
+ * <run>/work/learnings/      the repository's rulings, one file per area
  * <run>/work/change/.git/    Claude Code only: the change as a branch (`changeRepo`)
  * <run>/mcp/mcp.sock         Leveret's MCP server (container: /run/leveret/mcp.sock)
  * ```
@@ -195,6 +200,11 @@ export async function prepareRun(options: PrepareRunOptions): Promise<RunDir> {
     await mkdir(join(home, "work"));
     await mkdir(join(work, "project"));
     if (options.harness === "claude" && options.change) await changeRepo(work, checkout, options.change);
+    for (const [name, text] of Object.entries(options.learnings ?? {})) {
+      await mkdir(join(work, "learnings"), { recursive: true });
+      await writeFile(join(work, "learnings", name), text);
+      files.push({ path: `~/work/learnings/${name}`, text });
+    }
     if (Object.keys(docs).length) {
       await mkdir(join(work, "docs"));
       for (const name of Object.keys(docs)) await mkdir(join(work, "docs", name));

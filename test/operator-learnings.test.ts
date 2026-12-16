@@ -46,6 +46,7 @@ it("rejects malformed entries before changing an override", async () => {
     const store = new OperatorLearnings(dir);
     const { revision } = await store.read("owner/repo");
     await expect(store.save("owner/repo", '{"kind":"convention"}\n', revision)).rejects.toThrow("invalid learning on line 1");
+    await expect(store.save("owner/repo", learning("x").replace("}", ',"area":"unwritten"}'), revision)).rejects.toThrow("invalid learning on line 1");
     expect(await store.override("owner/repo")).toBeUndefined();
   } finally {
     await rm(dir, { recursive: true, force: true });

@@ -4,7 +4,7 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { z } from "zod";
 import { context } from "./context.js";
 import { loadContract } from "./prompts.js";
-import { learn, memoryList, remember } from "./memory.js";
+import { learn, LEARNING_AREAS, learningAreas, memoryList, remember } from "./memory.js";
 
 const server = new McpServer({ name: "leveret", version: "0.1.0" });
 
@@ -68,8 +68,8 @@ server.registerTool(
     description:
       "Persist a human-taught convention to the repo's review memory: free-text " +
       "teaching sourced from feedback on a finding (a maintainer reply, an explicit " +
-      "instruction). Conventions are injected into the review/verify prompts, where " +
-      "they both suppress priced classes and RAISE findings that violate them; they " +
+      "instruction). The review and verify agents read conventions, which " +
+      "both suppress priced classes and RAISE findings that violate them; they " +
       "are never matched mechanically and never garbage-collected — a human retires " +
       "one by deleting its line. Always attribute: author is the human whose ruling " +
       "this is, not the agent relaying it.",
@@ -77,7 +77,8 @@ server.registerTool(
       repo: z.string().describe("absolute path to the reviewed repo"),
       text: z.string().describe("the ruling, in the human's words"),
       author: z.string().describe("the human who taught it (e.g. GitHub login)"),
-      scope: z.array(z.string()).optional().describe("path globs bounding the ruling"),
+      area: z.enum(learningAreas).optional().describe(`what the ruling is about: ${learningAreas.map((area) => `${area} (${LEARNING_AREAS[area].covers})`).join("; ")}`),
+      scope: z.array(z.string()).optional().describe("path globs bounding the ruling, only when it is about one component or kind of file"),
     },
   },
   async (args) => ({

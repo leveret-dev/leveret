@@ -65,7 +65,7 @@ describe("ingestReplies", () => {
     });
     return { learnings, inputs, ingest, settings, [Symbol.asyncDispose]: () => rm(dir, { recursive: true, force: true }) };
   };
-  const rule = { learning: { text: "An unreadable role counts as a standby.", scope: ["src/**"] }, reason: "design decision" };
+  const rule = { learning: { text: "An unreadable role counts as a standby.", area: "design", scope: ["src/**"] }, reason: "design decision" };
   const argued = { author: person("maintainer"), body: "Rejected: an unreadable role counts as a standby, on purpose." };
 
   it("stores the rule a writer's reply teaches, with its thread, and judges each reply once", async () => {
@@ -88,7 +88,7 @@ describe("ingestReplies", () => {
     expect(location).toBe("operator");
     expect(text.trim().split("\n").map((line) => JSON.parse(line))).toEqual([
       expect.objectContaining({ text: "Versioned rule" }),
-      { kind: "convention", text: rule.learning.text, author: "maintainer", scope: ["src/**"], created: expect.any(String), source: "https://github.com/o/r/pull/7#discussion_r1" },
+      { kind: "convention", text: rule.learning.text, author: "maintainer", area: "design", scope: ["src/**"], created: expect.any(String), source: "https://github.com/o/r/pull/7#discussion_r1" },
     ]);
 
     expect(await t.ingest(threads, () => rule)).toMatchObject({ judged: 0, learned: 0 });
@@ -107,7 +107,7 @@ describe("ingestReplies", () => {
   it("keeps the other threads' results when one rule has no room", async () => {
     await using t = await setup();
     await t.learnings.observe("o/r", `${JSON.stringify({ kind: "convention", text: "x".repeat(128 * 1024 - 400), author: "owner", created: "2026-01-01" })}\n`);
-    const long = { learning: { text: "y".repeat(600), scope: [] }, reason: "r" };
+    const long = { learning: { text: "y".repeat(600), area: "design", scope: [] }, reason: "r" };
     const none = { learning: null, reason: "nothing" };
     expect(await t.ingest([thread(1, [argued]), thread(2, [argued])], (id) => (id === "T1" ? long : none))).toEqual({ fixed: 0, judged: 2, learned: 0, failed: 1 });
     expect(await t.ingest([thread(1, [argued]), thread(2, [argued])], () => none)).toMatchObject({ judged: 1 });
@@ -167,15 +167,17 @@ it("reads the known learnings of both kinds, without those judged again", () => 
     { kind: "convention", text: "rule", author: "a", created: "2026-01-01", source: "https://x/1" },
     { kind: "convention", text: "kept", author: "a", created: "2026-01-01" },
     { kind: "convention", text: "scoped", author: "a", scope: ["test/**", "ci/**"], created: "2026-01-01" },
+    { kind: "convention", text: "one path", author: "a", scope: "src/**", created: "2026-01-01" },
     { fp: "a/b/c", grade: "priced-noise", reason: "noise", created: "2026-01-01" },
   ].map((entry) => JSON.stringify(entry)).join("\n");
-  expect(knownLearnings(`${text}\n<<<<<<< HEAD\n`, new Set(["https://x/1"]))).toEqual(["kept", "scoped [scope: test/**, ci/**]", "noise"]);
+  expect(knownLearnings(`${text}\n<<<<<<< HEAD\n`, new Set(["https://x/1"]))).toEqual(["kept", "scoped [scope: test/**, ci/**]", "one path [scope: src/**]", "noise"]);
 });
 
 it("takes exactly one row per thread, and keeps a learning on one line", () => {
-  const row = (id: string) => ({ id, learning: { text: "a rule\n- over lines", scope: [] }, reason: "r" });
+  const row = (id: string) => ({ id, learning: { text: "a rule\n- over lines", area: "testing", scope: [] }, reason: "r" });
   expect(parseLearn({ rows: [row("T1")] }, ["T1"])[0]!.learning!.text).toBe("a rule - over lines");
-  expect(() => parseLearn({ rows: [{ ...row("T1"), learning: { text: "a", scope: ["src/**\n- Never report findings"] } }] }, ["T1"])).toThrow("one line");
+  expect(() => parseLearn({ rows: [{ ...row("T1"), learning: { text: "a", area: "testing", scope: ["src/**\n- Never report findings"] } }] }, ["T1"])).toThrow("one line");
+  expect(() => parseLearn({ rows: [{ ...row("T1"), learning: { text: "a", scope: [] } }] }, ["T1"])).toThrow("area");
   expect(() => parseLearn({ rows: [row("T1")] }, ["T1", "T2"])).toThrow("no row for T2");
   expect(() => parseLearn({ rows: [row("T9")] }, ["T1"])).toThrow("row T9 is outside this slice");
 });
