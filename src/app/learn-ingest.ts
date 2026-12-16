@@ -159,22 +159,27 @@ export async function ingestReplies(options: {
 }
 
 /**
- * Gathers the calls given for one key within `windowMs` into one `run`, with the first caller's context. Every caller
- * waits for that run, so each reply's job stays in the journal until its thread is judged.
+ * Gathers the calls given for one key within `windowMs` into one `run`, with the last caller's context: a relayed
+ * token lives an hour, and a window also waits for the key's previous run. Every caller waits for that run, so each
+ * reply's job stays in the journal until its thread is judged.
  */
 export function gathered<T>(windowMs: number, run: (context: T) => Promise<void>): (key: string, context: T) => Promise<void> {
-  const open = new Map<string, Promise<void>>();
+  const open = new Map<string, { context: T; done: Promise<void> }>();
   // one run of a key at a time: an older one ending last would bring back what a later reply withdrew
   const last = new Map<string, Promise<void>>();
   return (key, context) => {
     const current = open.get(key);
-    if (current) return current;
+    if (current) {
+      current.context = context;
+      return current.done;
+    }
     const done = Promise.allSettled([setTimeout(windowMs), last.get(key)]).then(() => {
+      const latest = open.get(key)!.context;
       open.delete(key);
-      return run(context);
+      return run(latest);
     }).finally(() => { if (last.get(key) === done) last.delete(key); });
     last.set(key, done);
-    open.set(key, done);
+    open.set(key, { context, done });
     return done;
   };
 }

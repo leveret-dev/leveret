@@ -128,13 +128,13 @@ describe("ingestReplies", () => {
   });
 });
 
-it("gathers the replies of one window into one run, which every caller waits for", async () => {
+it("gathers the replies of one window into one run with the newest one's access, which every caller waits for", async () => {
   const runs: string[] = [];
   const gather = gathered<string>(30, async (context) => { runs.push(context); });
   await Promise.all([gather("o/r#1", "a"), gather("o/r#1", "b"), gather("o/r#2", "c")]);
-  expect(runs).toEqual(["a", "c"]);
+  expect(runs).toEqual(["b", "c"]);
   await gather("o/r#1", "d");
-  expect(runs).toEqual(["a", "c", "d"]);
+  expect(runs).toEqual(["b", "c", "d"]);
 });
 
 it("runs a later window of one pull request only once the earlier one's run ended", async () => {

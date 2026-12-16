@@ -37,6 +37,8 @@ if (command === "collect") {
   }
 } else if (command === "extract") {
   const [out, configPath, dataDir, max = "Infinity"] = args as [string, string, string, string?];
+  // slice(-0) and slice(-NaN) take every thread
+  if (!(Number(max) >= 1)) throw new Error("max-threads-per-repo must be at least 1");
   const config = await loadServerConfig(configPath, process.env);
   await Promise.all((await readdir(out)).filter((file) => file.endsWith(".threads.json")).map(async (name) => {
     const { repo, collected, ...counts } = JSON.parse(await readFile(join(out, name), "utf8")) as Collected;
