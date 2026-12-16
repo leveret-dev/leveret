@@ -53,7 +53,7 @@ it("turns a maintainer's reply into a learning reviews read, and ignores an outs
   await writeFile(join(dir, "runner.mjs"), `import { readFileSync, writeFileSync } from "node:fs";
 const input = readFileSync(process.env.LEVERET_LEARN_INPUT, "utf8");
 writeFileSync(${JSON.stringify(join(dir, "seen.json"))}, JSON.stringify({ input: JSON.parse(input), token: process.env.LEVERET_DASHBOARD_TOKEN ?? null }));
-const results = JSON.parse(input).threads.map(({ id }) => ({ id, reason: "r", learning: { text: "Tests rely on the suite's timeout.", area: "testing", scope: ["**/*.test.ts"] } }));
+const results = JSON.parse(input).threads.map(({ id }) => ({ id, reason: "r", learning: { text: "Tests rely on the suite's timeout.", summary: "in short", area: "testing", scope: ["**/*.test.ts"] } }));
 process.stdout.write(JSON.stringify({ results, usage: {} }));
 `);
   await writeFile(join(dir, "key.pem"), "fixture key");

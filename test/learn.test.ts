@@ -56,15 +56,34 @@ describe("repo rulings for the agents", () => {
     expect(text).not.toContain("**Coding standards**");
 
     const { files, index } = await rulingsFiles(repo, "/home/x/learnings");
-    expect(Object.keys(files)).toEqual(["status.md", "testing.md", "other.md"]);
+    expect(Object.keys(files)).toEqual(["summary.md", "status.md", "testing.md", "other.md"]);
     expect(files["testing.md"]).toContain("the suite timeout reports hangs");
-    expect(files["other.md"]).toMatch(/unsorted[^]*mistyped[^]*emptied \[scope: src\/\*\*\]/);
+    expect(files["other.md"]).toMatch(/- other-1: unsorted[^]*- other-2: mistyped[^]*- other-3: emptied \[scope: src\/\*\*\]/);
     expect(index).toContain("`/home/x/learnings/other.md` (3 rulings)");
     expect(index).not.toContain("the suite timeout");
     // the same counts, other text: the prompts must differ
     const store = join(repo, ".leveret", "memory.jsonl");
     writeFileSync(store, readFileSync(store, "utf8").replace("nothing is released yet", "version 1 is released"));
     expect((await rulingsFiles(repo, "/home/x/learnings")).index).not.toBe(index);
+  });
+
+  it("gives sessions each ruling's summary, under the number its full text has", async () => {
+    const repo = pyRepo();
+    await learn({ repo, text: "unsorted, with no summary", author: "a" });
+    appendFileSync(join(repo, ".leveret", "memory.jsonl"), [
+      { text: "Cleanup is best effort,\nbut a failed unmount must be reported.", summary: "Uninstall cleanup is best effort", area: "design", scope: ["src/**"] },
+      { text: 'Core prints "a  b\0" as it is.', summary: " \0\n", area: "design", scope: [] },
+      { text: "Core joins its workers without a deadline.", summary: "Core shutdown has no join deadline", area: "design" },
+    ].map((entry) => `${JSON.stringify({ kind: "convention", author: "a", created: "2026-01-01", ...entry })}\n`).join("") + '{"fp":"lens/RULE/src/a.ts","grade":"priced-noise","reason":"accepted","created":"2026-01-01"}\n');
+    const { files, index } = await rulingsFiles(repo, "/home/x/learnings");
+    expect(files["summary.md"]).toBe("# Design decisions\n\n- design-1: Uninstall cleanup is best effort [scope: src/**]\n- design-2: Core prints \"a  b \" as it is.\n- design-3: Core shutdown has no join deadline\n\n# Other rulings\n\n- other-1: unsorted, with no summary\n- other-2: [priced-noise] lens/RULE/src/a.ts: accepted (verifier, 2026-01-01)\n");
+    // one line, so a grep for the number prints the ruling's limits too
+    expect(files["design.md"]).toContain("\n- design-1: Cleanup is best effort, but a failed unmount must be reported. [scope: src/**] (taught by a) [2026-01-01]\n- design-2: Core prints \"a  b \" as it is. (taught by a) [2026-01-01]\n- design-3: Core joins");
+    expect(index).toContain("Read `summary.md` before your work");
+    expect(index).toContain("read its full text first");
+    expect(index).toContain("grep '^- design-1: ' /home/x/learnings/design.md");
+    // a served contract has no files to look a ruling up in
+    expect(await rulingsText(repo)).toContain("a failed unmount must be reported");
   });
 
   it("served contracts carry the repo's conventions and memory reasons", async () => {

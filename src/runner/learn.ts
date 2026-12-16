@@ -27,7 +27,7 @@ export type LearnInput = z.infer<typeof learnInputSchema>;
 export type LearnThread = LearnInput["threads"][number];
 
 const text = z.string().trim().min(1);
-const learning = z.object({ text: text.max(600), area: z.enum(learningAreas), scope: z.array(z.string().regex(/^\S.*$/, "one line").max(200)).max(5) }).strict();
+const learning = z.object({ text: text.max(600), summary: text.max(160), area: z.enum(learningAreas), scope: z.array(z.string().regex(/^\S.*$/, "one line").max(200)).max(5) }).strict();
 export const learnSchema = z.object({ rows: z.array(z.object({ id: text, learning: learning.nullable(), reason: text.max(400) }).strict()) }).strict();
 export type LearnRow = z.infer<typeof learnSchema>["rows"][number];
 /** One thread's outcome: its row, or why its session gave none. */
@@ -46,7 +46,7 @@ export const LEARN_SLICE = 10;
 
 export const LEARN_ROLE = `# Your phase: learn from maintainers' replies
 
-A reviewer posted findings on pull requests, and the repository's maintainers replied. For each thread, decide whether the replies state a **standing rule** that should guide later reviews of other code in this repository. Few do: about one thread in ten. Every learning is read by every later review, so one that decides nothing new costs more than it gives.
+A reviewer posted findings on pull requests, and the repository's maintainers replied. For each thread, decide whether the replies state a **standing rule** that should guide later reviews of other code in this repository. Few do: about one thread in ten. Every later review reads at least the summary of every learning, so one that decides nothing new costs more than it gives.
 
 The test: name a different finding, on different code, that a later reviewer could plausibly raise and that this rule would settle. If you can only think of the same finding again, or a close variant of it on the same mechanism, return no learning: the verdict stays with its thread.
 
@@ -76,6 +76,7 @@ Write a learning so that a reviewer who never saw the thread can apply it:
 - State the rule and its reason in one to three plain sentences, at most 600 characters, in the present tense.
 - Generalize to the widest rule the replies support, but never beyond the maintainers' own reasoning. Name the limit when the replies give one ("... but a write path must still check it").
 - Leave out the pull request, commits, people and the finding itself.
+- \`summary\` is the rule in one line of at most 120 characters, without its reason. Every later review reads it to decide whether to read the rule itself, so name the subject and what the rule says of it: "Core API has no compatibility guarantee in devel builds", not "API compatibility".
 - \`area\` is what the rule is about, not where the finding was posted. Take the first that fits:
 ${Object.entries(LEARNING_AREAS).map(([area, { covers }]) => `  - \`${area}\`: ${covers};`).join("\n")}
 - \`scope\` is empty, unless the rule itself is about one component, language or kind of file: then it holds that one's repository path globs. The path of the finding is no reason for a scope: "unreleased builds need no backward compatibility", replied on a backup file, holds for the whole project.

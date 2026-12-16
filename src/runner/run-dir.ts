@@ -10,7 +10,7 @@ import { TOOLCHAINS } from "./serena-catalog.js";
 
 /** The harness user's home inside the container: the per-run home, with the working directory `work/` beneath it. */
 export const CONTAINER_HOME = "/home/leveret";
-/** The repository's rulings, one file per area (`rulingsFiles`), as the harness sees them inside the container. */
+/** The repository's rulings, one file per area and their summary (`rulingsFiles`), as the harness sees them inside the container. */
 export const CONTAINER_LEARNINGS = `${CONTAINER_HOME}/work/learnings`;
 /** Where the directory holding the MCP socket appears inside the container. */
 export const CONTAINER_MCP_DIR = "/run/leveret";
@@ -141,7 +141,7 @@ async function directory(path: string, what: string): Promise<string> {
  * <run>/work/AGENTS.md       Leveret's standing instructions for Codex
  * <run>/work/project/        the checkout bind mount point
  * <run>/work/docs/<name>/    local documentation
- * <run>/work/learnings/      the repository's rulings, one file per area
+ * <run>/work/learnings/      the repository's rulings, one file per area, and their summary
  * <run>/work/change/.git/    Claude Code only: the change as a branch (`changeRepo`)
  * <run>/mcp/mcp.sock         Leveret's MCP server (container: /run/leveret/mcp.sock)
  * ```

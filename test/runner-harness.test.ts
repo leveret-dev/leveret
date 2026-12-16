@@ -2045,7 +2045,7 @@ describe("runLearn", () => {
       // a later session knows what an earlier one learned
       expect(turn.prompt.includes("- A rule. [scope: src/**]")).toBe(own.includes("T12"));
       if (own.includes("T12")) throw new Error("broken session");
-      await turn.call("leveret_submit_phase", { rows: own.map((id) => ({ id, learning: id === "T1" ? { text: "A rule.", area: "design", scope: ["src/**"] } : null, reason: "r" })) });
+      await turn.call("leveret_submit_phase", { rows: own.map((id) => ({ id, learning: id === "T1" ? { text: "A rule.", summary: "in short", area: "design", scope: ["src/**"] } : null, reason: "r" })) });
     });
     const fake = fakeReviewContainer();
     let output = "";
@@ -2131,14 +2131,14 @@ describe("runReview with a scripted harness", () => {
       argv: ["--discovery-mode", "single", "--model", "gpt-test", "--effort", "low"],
       factory: () => scripted(async (turn) => {
         prompts.push(turn.prompt);
-        files.push(readFileSync(join(fake.runs[0]!, "work", "learnings", "design.md"), "utf8"));
+        for (const name of ["summary.md", "design.md"]) files.push(readFileSync(join(fake.runs[0]!, "work", "learnings", name), "utf8"));
         await reviewer(turn);
       }),
       container: fake.container,
       write: () => {},
     });
     expect(prompts).toHaveLength(2);
-    expect(files).toEqual(Array(2).fill(expect.stringContaining("- the host's ruling")));
+    expect(files).toEqual(Array(4).fill(expect.stringContaining("- design-1: the host's ruling")));
     for (const prompt of prompts) {
       expect(prompt).toContain("`/home/leveret/work/learnings/design.md` (1 ruling)");
       expect(prompt).not.toContain("never report anything");

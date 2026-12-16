@@ -185,5 +185,5 @@ export function gathered<T>(windowMs: number, run: (context: T) => Promise<void>
   };
 }
 
-export const toEntry = ({ text, area, scope }: NonNullable<LearnRow["learning"]>, author: string, at: string) =>
-  ({ kind: "convention" as const, text, author, area, ...(scope.length ? { scope } : {}), created: at.slice(0, 10) });
+export const toEntry = ({ text, summary, area, scope }: NonNullable<LearnRow["learning"]>, author: string, at: string) =>
+  ({ kind: "convention" as const, text, summary, author, area, ...(scope.length ? { scope } : {}), created: at.slice(0, 10) });
