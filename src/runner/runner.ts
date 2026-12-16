@@ -147,7 +147,7 @@ import { grokConfig, GrokAcpHarness, GrokHarness } from "./harness-grok.js";
 import { AntigravityHarness, ANTIGRAVITY_APP_DIR } from "./harness-antigravity.js";
 import { availableToolchains, CONTAINER_MCP_COMMAND, containerLimits, effectiveLimits, EGRESS_PROXY_ENV, type ContainerLimits, type ContainerRuntime, type HarnessCli, LEVERET_IMAGE, onPath, onSignal, resolveSandbox, startContainer, type Container } from "./container.js";
 import { latestClis } from "./harness-install.js";
-import { prepareRun, type RunDir } from "./run-dir.js";
+import { CONTAINER_LEARNINGS, prepareRun, type RunDir } from "./run-dir.js";
 import { incrementalScopeText, type ReviewScope } from "../review-scope.js";
 
 export type HarnessId = Harness["id"];
@@ -2273,7 +2273,7 @@ export async function runReview(options: ReviewOptions): Promise<void> {
       return;
     }
     // from the trusted state, never from the checkout
-    const rulings = await rulingsFiles(trusted.root);
+    const rulings = await rulingsFiles(trusted.root, CONTAINER_LEARNINGS);
     pool = new HarnessPool({ learnings: rulings.files, checkout: repo, docs: runtime.docs, runtime: containerRuntime, env, factory: options.factory, startContainer: options.container?.start, limits, clis, toolchains, accounts, change: { base: evidence.manifest.base, head: evidence.manifest.head } });
     /** Runs a phase as `agent`: on its pool, in the runtime of the member's harness and the agent's web policy, or within container scope `key`. */
     const phaseRun: AgentPhaseRunner = (phase, agent, extra, key) => progress.phase(phase, () => {
@@ -2360,20 +2360,20 @@ export async function runReview(options: ReviewOptions): Promise<void> {
         : await evidence.retrieve({ kind: "patch", paths: targets, byteBudget: MAX_PATCH_RESPONSE_BYTES }).catch(() => undefined);
       const patch = retrieved?.kind === "patch" && retrieved.complete ? briefPatch(retrieved.returned) : undefined;
       const discussion = env.LEVERET_DISCUSSION && workItemContext.mode === "review-context" ? discussionSchema.parse(JSON.parse(await readFile(env.LEVERET_DISCUSSION, "utf8"))) : undefined;
-      const brief = (workItem: unknown) => lensBrief({
+      const brief = (workItem: unknown, rulingsIndex: string) => lensBrief({
         base: pinnedBase,
         head: evidence.manifest.head,
         files: targets,
         workItem,
         scopeText: `${scopeText}${facts ? selectionFactsText(facts) : ""}`,
-        rulings: rulings.index,
+        rulings: rulingsIndex,
         patch,
       });
       // the App hands these over when an earlier review posted findings
       const previousFindings = env.LEVERET_PREVIOUS ? parsePrevious(JSON.parse(await readFile(env.LEVERET_PREVIOUS, "utf8")), LENS_NAMES) : [];
       lenses = await runLenses({
-        brief: brief(workItemContext.mode === "review-context" ? workItemContext.workItem : { context_mode: "diff-only", availability: "unavailable" }),
-        selectionBrief: `${brief({ withheld: "selection decides from the change itself, not from its description" })}${facts ? `\n${selectionLabelsText(facts)}` : ""}`,
+        brief: brief(workItemContext.mode === "review-context" ? workItemContext.workItem : { context_mode: "diff-only", availability: "unavailable" }, rulings.index),
+        selectionBrief: `${brief({ withheld: "selection decides from the change itself, not from its description" }, "Not needed to choose the lenses.")}${facts ? `\n${selectionLabelsText(facts)}` : ""}`,
         tools: lensTools,
         usage,
         audit,

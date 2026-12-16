@@ -6,11 +6,12 @@ import type { Harness } from "./harness.js";
 import { HARNESS_HOME_INSTRUCTIONS, HARNESS_INSTRUCTIONS_FILE, HARNESS_SETTINGS_DIR } from "./harness-env.js";
 import { ANTIGRAVITY_TMPDIR } from "./harness-antigravity.js";
 import { codexUserConfig } from "./harness-codex.js";
-import { RULINGS_DIR } from "../memory.js";
 import { TOOLCHAINS } from "./serena-catalog.js";
 
 /** The harness user's home inside the container: the per-run home, with the working directory `work/` beneath it. */
 export const CONTAINER_HOME = "/home/leveret";
+/** The repository's rulings, one file per area (`rulingsFiles`), as the harness sees them inside the container. */
+export const CONTAINER_LEARNINGS = `${CONTAINER_HOME}/work/learnings`;
 /** Where the directory holding the MCP socket appears inside the container. */
 export const CONTAINER_MCP_DIR = "/run/leveret";
 
@@ -34,7 +35,7 @@ export interface RunDir {
   harness: { cwd: string; home: string; socketPath: string };
   /** A turn prompt as this harness gets it: preceded by the standing instructions when no file in `work/` carries them. */
   turnPrompt(prompt: string): string;
-  /** Every instruction and settings file Leveret places for the harness, by its path in the container (`~` its home), with its text; a directory's path ends in `/`. */
+  /** Every instruction, settings and rulings file Leveret places for the harness, by its path in the container (`~` its home), with its text; a directory's path ends in `/`. */
   files: Array<{ path: string; text: string }>;
   remove(): Promise<void>;
 }
@@ -199,9 +200,10 @@ export async function prepareRun(options: PrepareRunOptions): Promise<RunDir> {
     await mkdir(join(home, "work"));
     await mkdir(join(work, "project"));
     if (options.harness === "claude" && options.change) await changeRepo(work, checkout, options.change);
-    if (Object.keys(options.learnings ?? {}).length) {
-      await mkdir(join(work, RULINGS_DIR));
-      for (const [name, text] of Object.entries(options.learnings!)) await writeFile(join(work, RULINGS_DIR, name), text);
+    for (const [name, text] of Object.entries(options.learnings ?? {})) {
+      await mkdir(join(work, "learnings"), { recursive: true });
+      await writeFile(join(work, "learnings", name), text);
+      files.push({ path: `~/work/learnings/${name}`, text });
     }
     if (Object.keys(docs).length) {
       await mkdir(join(work, "docs"));

@@ -82,6 +82,8 @@ describe("prepareRun", () => {
     expect(run.pinned).toEqual([".codex/AGENTS.md", ".codex/AGENTS.override.md", ".codex/hooks.json", ".codex/config.toml", ".codex/environments.toml", ".codex/skills", ".codex/agents", ".agents/skills", ".codex/rules"]);
     expect((await readdir(run.work)).sort()).toEqual(["AGENTS.md", "docs", "learnings", "project"]);
     expect(await readFile(join(run.work, "learnings", "status.md"), "utf8")).toBe("- a rule\n");
+    // the session's record shows the rulings it had
+    expect(run.files).toContainEqual({ path: "~/work/learnings/status.md", text: "- a rule\n" });
     expect(await readFile(join(run.work, "AGENTS.md"), "utf8")).toBe(standingInstructions(["node"]));
     // The standing instructions are in the file, so the turn prompt goes alone.
     expect(run.turnPrompt("PHASE")).toBe("PHASE");

@@ -68,8 +68,8 @@ server.registerTool(
     description:
       "Persist a human-taught convention to the repo's review memory: free-text " +
       "teaching sourced from feedback on a finding (a maintainer reply, an explicit " +
-      "instruction). Conventions are injected into the review/verify prompts, where " +
-      "they both suppress priced classes and RAISE findings that violate them; they " +
+      "instruction). The review and verify agents read conventions, which " +
+      "both suppress priced classes and RAISE findings that violate them; they " +
       "are never matched mechanically and never garbage-collected — a human retires " +
       "one by deleting its line. Always attribute: author is the human whose ruling " +
       "this is, not the agent relaying it.",

@@ -47,19 +47,19 @@ describe("prompt injection of repo rulings", () => {
     await learn({ repo, text: "unsorted", author: "a" });
     await learn({ repo, text: "the suite timeout reports hangs", author: "a", area: "testing" });
     await learn({ repo, text: "nothing is released yet", author: "a", area: "status" });
-    appendFileSync(join(repo, ".leveret", "memory.jsonl"), '{"kind":"convention","text":"mistyped","author":"a","area":"toString","created":"2026-01-01"}\n');
-    const order = ["**Project status**", "nothing is released yet", "**Testing**", "the suite timeout", "**Other rulings**", "unsorted", "mistyped"];
+    appendFileSync(join(repo, ".leveret", "memory.jsonl"), '{"kind":"convention","text":"mistyped","author":"a","area":"toString","created":"2026-01-01"}\n{"kind":"convention","text":"emptied","author":"a","area":"","created":"2026-01-01"}\n');
+    const order = ["**Project status**", "nothing is released yet", "**Testing**", "the suite timeout", "**Other rulings**", "unsorted", "mistyped", "emptied"];
     const text = await rulingsText(repo);
     const at = order.map((part) => text.indexOf(part));
     expect(at).not.toContain(-1);
     expect(at).toEqual(at.toSorted((a, b) => a - b));
     expect(text).not.toContain("**Coding standards**");
 
-    const { files, index } = await rulingsFiles(repo);
+    const { files, index } = await rulingsFiles(repo, "/home/x/learnings");
     expect(Object.keys(files)).toEqual(["status.md", "testing.md", "other.md"]);
     expect(files["testing.md"]).toContain("the suite timeout reports hangs");
-    expect(files["other.md"]).toMatch(/unsorted[^]*mistyped/);
-    expect(index).toContain("`learnings/other.md` (2)");
+    expect(files["other.md"]).toMatch(/unsorted[^]*mistyped[^]*emptied/);
+    expect(index).toContain("`/home/x/learnings/other.md` (3 rulings)");
     expect(index).not.toContain("the suite timeout");
   });
 

@@ -513,7 +513,8 @@ The pieces, top to bottom:
   `process` or `design`. A `scope` of paths only marks a rule about one component or kind of
   file. Review sessions get the rules of
   all areas as files, `learnings/<area>.md` in their working directory outside the checkout; the
-  prompt names each file with what it covers, and the session reads those that bear on its work. A rule joins the
+  prompt names each file with what it covers, and the session reads those that bear on its work
+  (the discovery legs of `specialized/v1` are not told of them, nor is lens selection). A rule joins the
   repository's learnings with a link to its thread, and the next review reads it; edit or
   delete it in the dashboard. A later reply on the thread judges it again, and its result
   replaces the thread's earlier learning, an edited one included. The agent runs on
@@ -951,7 +952,8 @@ repository in place of its versioned file. Rules learned from replies are kept a
 file per thread, and join whichever of the two is in effect; editing or deleting only those
 creates no override. A review takes one snapshot for the
 whole run. A stale editor must reload before saving again. Versioned
-learnings larger than 128 KiB must be edited in the repository.
+learnings larger than 128 KiB must be edited in the repository. A dashboard older than the
+App rejects a save when it finds a field it does not know, so update the dashboard first.
 
 #### Prometheus
 
@@ -1150,8 +1152,8 @@ verify-output JSON (see `agents/verify.md`).
 The App also runs this command to read replies for learnings, then with `LEVERET_LEARN_INPUT`
 (a JSON file with `known` rules and `threads`) and without `LEVERET_REPO` or `LEVERET_BASE`. It
 must print `{"results": [...], "usage": {...}}` with one row per thread: its `id` and a
-`learning` (`{"text", "area", "scope"}`, or null for none), or its `id` and an `error`. A runner without
-this mode learns nothing from replies; its reviews are unaffected.
+`learning` (`{"text", "area", "scope"}`, or null for none), or its `id` and an `error`. `area` may be
+left out; a row with an unknown one is not stored. A runner without this mode learns nothing from replies; its reviews are unaffected.
 
 Discovery mode is host-owned: only `single` and opt-in `specialized/v1` and
 `lenses/v1` are accepted. Scheduling is separately host-owned: `serial/v1` is the specialized

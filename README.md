@@ -56,7 +56,8 @@ flowchart TD
    publication state remain separate structured accounting.
 3. **Memory that learns from humans.** `.leveret/memory.jsonl`, versioned in the
    reviewed repo: fingerprint verdicts plus **conventions** — free-text rulings
-   taught by maintainers via `learn`, which the agents read as repo case law, able both to suppress noise and to *raise* findings that violate them.
+   taught by maintainers via `learn`, which the agents read as repo case law, able
+   both to suppress noise and to *raise* findings that violate them.
 4. **Adversarial contracts.** The discovery walk runs five lenses (correctness and
    hostile inputs, contract conformance, test honesty, blast radius, and explicitly
    deferred leads triage) without deterministic lead material, and traces changed
