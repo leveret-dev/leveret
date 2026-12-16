@@ -41,7 +41,7 @@ describe("learn (conventions)", () => {
   });
 });
 
-describe("prompt injection of repo rulings", () => {
+describe("repo rulings for the agents", () => {
   it("lists sorted conventions under their area, and the rest after them", async () => {
     const repo = pyRepo();
     await learn({ repo, text: "unsorted", author: "a" });

@@ -2274,6 +2274,8 @@ export async function runReview(options: ReviewOptions): Promise<void> {
     }
     // from the trusted state, never from the checkout
     const rulings = await rulingsFiles(trusted.root, CONTAINER_LEARNINGS);
+    // the prompts hold only their index
+    await audit?.record("prompts", "rulings_files", rulings.files);
     pool = new HarnessPool({ learnings: rulings.files, checkout: repo, docs: runtime.docs, runtime: containerRuntime, env, factory: options.factory, startContainer: options.container?.start, limits, clis, toolchains, accounts, change: { base: evidence.manifest.base, head: evidence.manifest.head } });
     /** Runs a phase as `agent`: on its pool, in the runtime of the member's harness and the agent's web policy, or within container scope `key`. */
     const phaseRun: AgentPhaseRunner = (phase, agent, extra, key) => progress.phase(phase, () => {

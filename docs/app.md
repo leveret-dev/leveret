@@ -508,14 +508,14 @@ The pieces, top to bottom:
   minutes after the first reply on that pull request, reads its threads with replies not
   read yet, those of a session that failed included: the finding, the code at the reviewed commit and every reply. Threads whose replies only
   confirm a fix end there. For the others the runner's `learn` agent returns the standing
-  rule the replies imply, or none, which is the usual result. Each rule has an `area`, by what it
+  rule the replies imply, or none, which is the usual result. Each rule it returns has an `area`, by what it
   is about rather than the file the finding was on: `status`, `environment`, `coding`, `testing`,
   `process` or `design`. A `scope` of paths only marks a rule about one component or kind of
   file. Review sessions get the rules of
-  all areas as files, `learnings/<area>.md` in their working directory outside the checkout; the
+  all areas as files, `learnings/<area>.md` (`other.md` for rules without one) in their working directory outside the checkout; the
   prompt names each file with what it covers, and the session reads those that bear on its work
-  (the discovery legs of `specialized/v1` are not told of them, nor is lens selection). A rule joins the
-  repository's learnings with a link to its thread, and the next review reads it; edit or
+  (the discovery legs of `specialized/v1`, lens selection and the grouping of candidates are not told of them). A rule joins the
+  repository's learnings with a link to its thread, and the next review gets it; edit or
   delete it in the dashboard. A later reply on the thread judges it again, and its result
   replaces the thread's earlier learning, an edited one included. The agent runs on
   `review.routes.learn`, or on the verifier's route, without a checkout, Leveret's review
