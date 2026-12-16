@@ -2043,9 +2043,9 @@ describe("runLearn", () => {
       expect(turn.prompt).toContain("Known rule.");
       const own = ids.filter((id) => turn.prompt.includes(`"id": "${id}"`));
       // a later session knows what an earlier one learned
-      expect(turn.prompt.includes("- A rule.")).toBe(own.includes("T12"));
+      expect(turn.prompt.includes("- A rule. [scope: src/**]")).toBe(own.includes("T12"));
       if (own.includes("T12")) throw new Error("broken session");
-      await turn.call("leveret_submit_phase", { rows: own.map((id) => ({ id, learning: id === "T1" ? { text: "A rule.", scope: [] } : null, reason: "r" })) });
+      await turn.call("leveret_submit_phase", { rows: own.map((id) => ({ id, learning: id === "T1" ? { text: "A rule.", scope: ["src/**"] } : null, reason: "r" })) });
     });
     const fake = fakeReviewContainer();
     let output = "";

@@ -117,7 +117,7 @@ import {
 import { decisionsText, discussionSchema, type Discussion } from "./discussion.js";
 import { selectionFacts, selectionFactsText, selectionLabelsText, type SelectionFacts } from "./selection-facts.js";
 import { checkSuggestion, parseSuggest, suggestSchema, suggestText, type Suggestion, type SuggestRow } from "./suggest.js";
-import { LEARN_ROLE, LEARN_SLICE, learnInputSchema, learnPrompt, learnSchema, parseLearn, type LearnResult, type LearnRow } from "./learn.js";
+import { knownRule, LEARN_ROLE, LEARN_SLICE, learnInputSchema, learnPrompt, learnSchema, parseLearn, type LearnResult, type LearnRow } from "./learn.js";
 import { postsInline } from "../app/render.js";
 import { accountConcurrency, accountVariables, PoolSelector, reviewPools, withoutLogins } from "./pools.js";
 import { narrowWeb, operatorWeb, type Web, type WebPolicy } from "./web.js";
@@ -2822,7 +2822,7 @@ export async function runLearn(options: LearnOptions): Promise<void> {
           usage,
           deadlineMs: runtime.deadlineMs,
         }) as LearnRow[];
-        known.push(...rows.flatMap((row) => row.learning?.text ?? []));
+        known.push(...rows.flatMap((row) => (row.learning ? knownRule(row.learning) : [])));
         results.push(...rows);
       } catch (error) {
         results.push(...ids.map((id) => ({ id, error: String(error) })));

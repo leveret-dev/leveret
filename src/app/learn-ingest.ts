@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout } from "node:timers/promises";
 import { runStreaming } from "../exec.js";
-import type { LearnInput, LearnResult, LearnThread } from "../runner/learn.js";
+import { knownRule, type LearnInput, type LearnResult, type LearnThread } from "../runner/learn.js";
 import type { Counts } from "../runner/harness.js";
 import { parseProfile } from "../profile.js";
 import { routingOverlay, RUNNER_TIMEOUT_MS, runnerArgv, type LoadedConfig } from "./config.js";
@@ -121,8 +121,9 @@ export const knownLearnings = (text: string, except: ReadonlySet<string>): strin
   if (!line.trim()) return [];
   // the versioned file may hold a line that is no JSON, such as a merge conflict's
   try {
-    const { text: rule, reason, source } = JSON.parse(line) as { text?: string; reason?: string; source?: string };
-    return source && except.has(source) ? [] : rule ?? reason ?? [];
+    const { text: rule, scope, reason, source } = JSON.parse(line) as { text?: string; scope?: string[]; reason?: string; source?: string };
+    if (source && except.has(source)) return [];
+    return rule ? knownRule({ text: rule, scope }) : reason ?? [];
   } catch { return []; }
 });
 

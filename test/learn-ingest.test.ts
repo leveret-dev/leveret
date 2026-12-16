@@ -166,9 +166,10 @@ it("reads the known learnings of both kinds, without those judged again", () => 
   const text = [
     { kind: "convention", text: "rule", author: "a", created: "2026-01-01", source: "https://x/1" },
     { kind: "convention", text: "kept", author: "a", created: "2026-01-01" },
+    { kind: "convention", text: "scoped", author: "a", scope: ["test/**", "ci/**"], created: "2026-01-01" },
     { fp: "a/b/c", grade: "priced-noise", reason: "noise", created: "2026-01-01" },
   ].map((entry) => JSON.stringify(entry)).join("\n");
-  expect(knownLearnings(`${text}\n<<<<<<< HEAD\n`, new Set(["https://x/1"]))).toEqual(["kept", "noise"]);
+  expect(knownLearnings(`${text}\n<<<<<<< HEAD\n`, new Set(["https://x/1"]))).toEqual(["kept", "scoped [scope: test/**, ci/**]", "noise"]);
 });
 
 it("takes exactly one row per thread, and keeps a learning on one line", () => {
