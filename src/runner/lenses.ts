@@ -16,8 +16,8 @@ import { CHANGE_REPO, CONTAINER_HOME } from "./run-dir.js";
 export const LENS_DIR = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "agents", "lenses");
 const STAGE_FILES = { common: "COMMON.md", select: "SELECT.md", merge: "MERGE.md", probe: "PROBE.md", gate: "GATE.md", suggest: "SUGGEST.md", previous: "PREVIOUS.md" } as const;
 const LENS_NAME = /^[a-z][a-z0-9-]*$/;
-/** Selection, the merge and the probe are agents of their own, as is the verifier: no lens may take their names. */
-const RESERVED = new Set(["verifier", "select", "merge", "probe", "gate", "suggest", "previous"]);
+/** Selection, the merge and the probe are agents of their own, as are the verifier and the learn agent: no lens may take their names. */
+const RESERVED = new Set(["verifier", "select", "merge", "probe", "gate", "suggest", "previous", "learn"]);
 
 export const LENS_DISCOVERY = { id: "lenses/v1", version: 1, method: "v6", probe_slice: 20, gate_slice: 10, merge_budget: 400_000 } as const;
 

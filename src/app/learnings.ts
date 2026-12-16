@@ -88,7 +88,7 @@ export class OperatorLearnings {
     });
   }
 
-  /** The learnings review threads taught, oldest first. */
+  /** The learnings review threads taught, by the day they were learned. */
   private async taught(repo: string): Promise<(Taught & { line: string })[]> {
     const dir = this.path(repo, "threads");
     const names = await readdir(dir).catch((error: NodeJS.ErrnoException) => {

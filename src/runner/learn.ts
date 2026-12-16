@@ -3,8 +3,8 @@ import { rowGaps } from "./lenses.js";
 
 /**
  * Turning maintainers' replies on findings into repository learnings (#196). The App collects each thread; a session
- * reads a slice of them and returns, per thread, the standing rule its replies imply, or none. The sessions get no
- * tools and no checkout: everything they judge is in the prompt.
+ * reads a slice of them and returns, per thread, the standing rule its replies imply, or none. The sessions get none
+ * of the review tools and no checkout: everything they judge is in the prompt.
  */
 export const learnInputSchema = z.object({
   /** What the repository's learnings already say. */

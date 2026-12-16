@@ -47,7 +47,7 @@ describe("the lens set", () => {
     expect(set.lenses.map((lens) => lens.name)).toEqual(["architecture", "zeta"]);
     expect(set.merge).toBe("merge");
     expect(loadLensSet(lensDir({ "zeta.md": "changed", "architecture.md": "a" })).sha256).not.toBe(set.sha256);
-    for (const reserved of ["verifier", "select", "merge", "probe", "previous"]) expect(() => loadLensSet(lensDir({ [`${reserved}.md`]: "v" }))).toThrow(`invalid lens file name: ${reserved}.md`);
+    for (const reserved of ["verifier", "select", "merge", "probe", "previous", "learn"]) expect(() => loadLensSet(lensDir({ [`${reserved}.md`]: "v" }))).toThrow(`invalid lens file name: ${reserved}.md`);
     expect(() => loadLensSet(lensDir({ "Bad Name.md": "v" }))).toThrow("invalid lens file name");
     expect(() => loadLensSet(lensDir({}))).toThrow("no lens files");
   });

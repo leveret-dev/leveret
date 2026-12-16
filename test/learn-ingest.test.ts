@@ -126,6 +126,13 @@ describe("ingestReplies", () => {
     expect(await t.ingest([thread(1, [argued])], () => ({ learning: null, reason: "nothing" }))).toMatchObject({ judged: 1, failed: 0 });
     expect(await t.learnings.override("o/r")).toBeUndefined();
   });
+
+  it("stores nothing for a custom runner's row with neither a learning nor an error", async () => {
+    await using t = await setup();
+    expect(await t.ingest([thread(1, [argued])], () => ({ reason: "r" }) as never)).toMatchObject({ learned: 0, failed: 1 });
+    expect(await t.learnings.override("o/r")).toBeUndefined();
+    expect(await t.ingest([thread(1, [argued])], () => rule)).toMatchObject({ judged: 1, learned: 1 });
+  });
 });
 
 it("gathers the replies of one window into one run with the newest one's access, which every caller waits for", async () => {

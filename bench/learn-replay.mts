@@ -6,7 +6,7 @@
 // `collect` reads each thread from GitHub; `extract` runs the learn agent on the server's routes and writes, per
 // repository, the learnings as the server would store them, and a report of what each stage dropped.
 import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { loadServerConfig } from "../src/app/config.js";
 import { tokenAccess } from "../src/app/github.js";
 import { collectThreads, extractLearnings, toEntry, type CollectedThread } from "../src/app/learn-ingest.js";
@@ -14,6 +14,8 @@ import { collectThreads, extractLearnings, toEntry, type CollectedThread } from 
 interface FeedLine { repo: string; pr: number; receivedAt: string }
 interface Collected { repo: string; lines: number; fixed: number; collected: (CollectedThread & { at: string })[] }
 
+// the files hold code and replies, also of private repositories
+process.umask(0o077);
 const [command, ...args] = process.argv.slice(2);
 const fileOf = (repo: string): string => repo.replace("/", "__");
 
@@ -44,7 +46,7 @@ if (command === "collect") {
     const { repo, collected, ...counts } = JSON.parse(await readFile(join(out, name), "utf8")) as Collected;
     const threads = collected.slice(-Number(max));
     if (!threads.length) return;
-    const { results, usage } = await extractLearnings({ known: [], threads: threads.map(({ thread }) => thread) }, config, process.env, dataDir);
+    const { results, usage } = await extractLearnings({ known: [], threads: threads.map(({ thread }) => thread) }, config, process.env, resolve(dataDir));
     const byId = new Map(threads.map((item) => [item.thread.id, item]));
     const learned = results.flatMap((result) => ("learning" in result && result.learning ? [{ ...result, learning: result.learning, item: byId.get(result.id)! }] : []));
     const failed = results.filter((result) => "error" in result);

@@ -87,7 +87,7 @@ export async function collectThreads(access: GitHubAccess, repo: string, pr: num
         diff_hunk: (first.diffHunk ?? "").slice(-3000),
         code: typeof content === "string" ? around(content, line) : null,
         // people only: another app's comment can quote anyone
-        replies: people.map((comment) => cut(comment.body ?? "", 3000)),
+        replies: people.map((comment) => cut(comment.body ?? "", 10_000)),
         ended: node.isResolved ? "resolved by a maintainer" : "open",
       },
     });
@@ -144,8 +144,8 @@ export async function ingestReplies(options: {
   const { results } = await options.extract({ known, threads: threads.map(({ thread }) => thread) });
   for (const item of threads) {
     const result = results.find(({ id }) => id === item.thread.id);
-    // left unjudged: the pull request's next reply tries again
-    if (!result || "error" in result) { counts.failed += 1; continue; }
+    // left unjudged: the pull request's next reply tries again. A custom runner's row may lack both fields
+    if (!result || !("learning" in result)) { counts.failed += 1; continue; }
     try {
       await learnings.learn(repo, item.source, item.version, result.learning && toEntry(result.learning, item.author, new Date().toISOString()));
       if (result.learning) counts.learned += 1;
