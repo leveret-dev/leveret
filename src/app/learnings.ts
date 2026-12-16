@@ -89,6 +89,7 @@ export class OperatorLearnings {
    * takes that back. It writes the operator's override, as `save` does, and nothing when nothing changes.
    */
   learn(repo: string, source: string, entry: Omit<Extract<z.infer<typeof learning>, { kind: "convention" }>, "source"> | null): Promise<void> {
+    // shortcut: the queue orders one process's writes; a blue/green peer learning in the same instant can lose one, lock the file if that happens
     return this.write(async () => {
       const { text } = await this.read(repo);
       const lines = text.split("\n").filter((line) => line.trim());
