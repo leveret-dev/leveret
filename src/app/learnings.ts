@@ -112,7 +112,9 @@ export class OperatorLearnings {
     if (line) validate(line);
     return this.write(async () => {
       const others = (await this.taught(repo)).filter((item) => item.source !== source).map((item) => item.line);
-      if (line) validate(joined([...others, line]));
+      // with the file they join, they must still fit the dashboard's editor
+      const own = linesOf(await this.get(this.path(repo, "operator")) ?? await this.versioned(repo) ?? "");
+      if (line && Buffer.byteLength(joined([...own, ...others, line])) > MAX_LEARNINGS_BYTES) throw new InvalidLearning("repository learnings exceed the size limit");
       await this.replace(this.threadPath(repo, source), JSON.stringify({ source, version, line } satisfies Taught));
     });
   }
@@ -144,8 +146,9 @@ export class OperatorLearnings {
   async save(repo: string, text: string, revision: string): Promise<string | undefined> {
     validate(text);
     return this.write(async () => {
-      if ((await this.read(repo)).revision !== revision) return undefined;
+      // read before the check: a rule the App stores after this reading changes the revision, or is left alone
       const taught = await this.taught(repo);
+      if ((await this.read(repo)).revision !== revision) return undefined;
       const edited = new Map<string, string>();
       const own = linesOf(text).filter((line) => {
         const source = sourceOf(line);

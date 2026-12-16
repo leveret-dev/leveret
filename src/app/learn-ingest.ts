@@ -10,7 +10,7 @@ import { parseProfile } from "../profile.js";
 import { routingOverlay, RUNNER_TIMEOUT_MS, runnerArgv, type LoadedConfig } from "./config.js";
 import { fetchReviewThreads, fileAtCommit, type GitHubAccess } from "./github.js";
 import { byPerson, unmark } from "./incremental.js";
-import type { OperatorLearnings } from "./learnings.js";
+import { InvalidLearning, type OperatorLearnings } from "./learnings.js";
 
 /**
  * From the replies people with write access post on findings to the repository's learnings (#196). A thread is the
@@ -45,7 +45,7 @@ const cut = (value: string, limit: number): string => (value.length > limit ? `$
 /** A reply that says the finding was fixed, names the commit, and holds no word of a rule or an argument. */
 const FIXED = /^\W*(?:(?:confirmed|agreed|valid|correct|good catch|accepted)\b[^\n]{0,40}?\b)?(?:fixed|addressed|done|resolved)\b/i;
 const COMMIT = /\b[0-9a-f]{7,40}\b/;
-const ARGUES = /\b(?:always|never|must|should|rule|convention|project|we|fine|leave|accept\w*|trade-?offs?|reject\w*|declin\w*|intentional\w*|intended|by design|on purpose|deliberate\w*|(?:though )?not (?:by|chang(?:ed|ing)|fix(?:ed|ing)|a (?:bug|defect|problem))|won['’]?t fix|partly|partially|second|the (?:rest|other))\b/i;
+const ARGUES = /\b(?:always|never|avoid|prefer|do not|don['’]?t|must|should|rule|convention|project|we|fine|leave|accept\w*|trade-?offs?|reject\w*|declin\w*|intentional\w*|intended|by design|on purpose|deliberate\w*|(?:though )?not (?:by|chang(?:ed|ing)|fix(?:ed|ing)|a (?:bug|defect|problem))|won['’]?t fix|partly|partially|second|the (?:rest|other))\b/i;
 export const onlyConfirms = (bodies: readonly string[]): boolean => bodies.every((body) => FIXED.test(body) && COMMIT.test(body) && !ARGUES.test(body));
 
 const CONTEXT_LINES = 40;
@@ -146,8 +146,14 @@ export async function ingestReplies(options: {
     const result = results.find(({ id }) => id === item.thread.id);
     // left unjudged: the pull request's next reply tries again
     if (!result || "error" in result) { counts.failed += 1; continue; }
-    await learnings.learn(repo, item.source, item.version, result.learning && toEntry(result.learning, item.author, new Date().toISOString()));
-    if (result.learning) counts.learned += 1;
+    try {
+      await learnings.learn(repo, item.source, item.version, result.learning && toEntry(result.learning, item.author, new Date().toISOString()));
+      if (result.learning) counts.learned += 1;
+    } catch (error) {
+      // no room for this rule: the other threads' results still count
+      if (!(error instanceof InvalidLearning)) throw error;
+      counts.failed += 1;
+    }
   }
   return counts;
 }

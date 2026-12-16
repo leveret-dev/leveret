@@ -104,6 +104,15 @@ describe("ingestReplies", () => {
     expect((await t.learnings.read("o/r")).text).toBe("");
   });
 
+  it("keeps the other threads' results when one rule has no room", async () => {
+    await using t = await setup();
+    await t.learnings.observe("o/r", `${JSON.stringify({ kind: "convention", text: "x".repeat(128 * 1024 - 400), author: "owner", created: "2026-01-01" })}\n`);
+    const long = { learning: { text: "y".repeat(600), scope: [] }, reason: "r" };
+    const none = { learning: null, reason: "nothing" };
+    expect(await t.ingest([thread(1, [argued]), thread(2, [argued])], (id) => (id === "T1" ? long : none))).toEqual({ fixed: 0, judged: 2, learned: 0, failed: 1 });
+    expect(await t.ingest([thread(1, [argued]), thread(2, [argued])], () => none)).toMatchObject({ judged: 1 });
+  });
+
   it("sends nothing of a repository that turned Leveret off", async () => {
     await using t = await setup();
     t.settings.yml = "review:\n  enabled: false\n";
