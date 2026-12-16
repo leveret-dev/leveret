@@ -78,7 +78,7 @@ flowchart TD
 out the head, builds the evidence pack, drives the standardized runner,
 and posts the review — inline comments plus walkthrough. The App holds only a GitHub
 App key and webhook secret; model credentials live exclusively in the runner. Human
-replies on findings feed `learn`. Getting started + diagram: [docs/app.md](docs/app.md).
+replies on findings become learnings. Getting started + diagram: [docs/app.md](docs/app.md).
 
 **Local mode (no App).** For an AI plan that is personal and cannot back an
 organization-wide bot, one server on your own computer reads the repositories you name

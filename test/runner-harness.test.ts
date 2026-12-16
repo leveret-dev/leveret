@@ -13,7 +13,8 @@ import { SPECIALIZED_LEG_DEFINITIONS } from "../src/runner/discovery-legs.js";
 import { LENS_NAMES, LENS_SET } from "../src/runner/lenses.js";
 import { onePool, type Account, type LoadedRouting, type RoutedPhase, type RoutePool } from "../src/runner/experiment.js";
 import { accountVariables, LIMIT_COOLDOWN_MS, memberId, poolKey, PoolSelector, processEntry, reviewPools, type PoolData } from "../src/runner/pools.js";
-import { BACKOFF_GIVE_UP_MS, HarnessPool, loginFile, main, FILTER_RESUME_PROMPT, RESUME_PROMPT, runPhase, SILENT_MS, SUBMISSION_REMINDER, type HarnessId, runReview, sessionUsage, usageSummary, type HarnessRuntime, type PhaseUsage, type RunPhaseOptions, type ToolMetric } from "../src/runner/runner.js";
+import { BACKOFF_GIVE_UP_MS, HarnessPool, loginFile, main, FILTER_RESUME_PROMPT, RESUME_PROMPT, runPhase, SILENT_MS, SUBMISSION_REMINDER, type HarnessId, runLearn,
+  runReview, sessionUsage, usageSummary, type HarnessRuntime, type PhaseUsage, type RunPhaseOptions, type ToolMetric } from "../src/runner/runner.js";
 import { postsInline } from "../src/app/render.js";
 import { EGRESS_PROXY_ENV, type Container, type startContainer } from "../src/runner/container.js";
 import { BlockedError, limitOf, localLauncher, type Harness, type ProcessLauncher, type Usage } from "../src/runner/harness.js";
@@ -2026,6 +2027,47 @@ function fixtureRepo(files: { base?: Record<string, string>; head?: Record<strin
   git("commit", "-qm", "head");
   return { repo, base };
 }
+
+describe("runLearn", () => {
+  it("judges threads a slice at a time without tools or web access, and a failed session costs its own threads only", async () => {
+    const runtimeDir = scratch("leveret-learn-runtime-");
+    const input = join(runtimeDir, "threads.json");
+    const ids = Array.from({ length: 12 }, (_, index) => `T${index + 1}`);
+    writeFileSync(input, JSON.stringify({ known: ["Known rule."], threads: ids.map((id) => ({
+      id, location: "a.ts:1", finding: "f", diff_hunk: "", code: null, replies: ["Rejected: by design."], ended: "open",
+    })) }));
+    const tools: string[][] = [];
+    const harness = scripted(async (turn) => {
+      tools.push(await turn.listTools());
+      expect(turn.options.web).toBe("off");
+      expect(turn.prompt).toContain("Known rule.");
+      const own = ids.filter((id) => turn.prompt.includes(`"id": "${id}"`));
+      // a later session knows what an earlier one learned
+      expect(turn.prompt.includes("- A rule. [scope: src/**]")).toBe(own.includes("T12"));
+      if (own.includes("T12")) throw new Error("broken session");
+      await turn.call("leveret_submit_phase", { rows: own.map((id) => ({ id, learning: id === "T1" ? { text: "A rule.", scope: ["src/**"] } : null, reason: "r" })) });
+    });
+    const fake = fakeReviewContainer();
+    let output = "";
+    await runLearn({
+      runtimeDir,
+      env: { PATH: process.env.PATH, CODEX_API_KEY: "test-key", LEVERET_LEARN_INPUT: input },
+      argv: ["--model", "gpt-test"],
+      factory: () => harness,
+      container: fake.container,
+      write: (text) => { output += text; },
+    });
+    await expect(runLearn({ runtimeDir: scratch("leveret-learn-runtime-"), env: { PATH: process.env.PATH, LEVERET_LEARN_INPUT: input }, argv: ["--harness", "antigravity"], container: fake.container }))
+      .rejects.toThrow("without web access");
+    const { results } = JSON.parse(output) as { results: Array<{ id: string; learning?: unknown; error?: string }> };
+    expect(results.map((result) => result.id)).toEqual(ids);
+    expect(results[0]).toMatchObject({ learning: { text: "A rule." } });
+    expect(results.slice(1, 10).every((result) => result.learning === null)).toBe(true);
+    expect(results.slice(10).every((result) => result.error?.includes("broken session"))).toBe(true);
+    expect(new Set(tools.flat())).toEqual(new Set(["leveret_submit_phase"]));
+    expect(existsSync(fake.runs[0]!)).toBe(false);
+  });
+});
 
 describe("runReview with a scripted harness", () => {
   for (const mode of ["single", "specialized/v1"] as const) {

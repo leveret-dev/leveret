@@ -307,8 +307,11 @@ flowchart TD
             RUN --> RA --> VA
         end
         FEED[("🧠 learn-feed.jsonl")]:::store
+        LA["🧠 Learn agent<br>a standing rule or none"]:::agent
+        OL[("📚 operator-learnings/")]:::store
         SCAN --> RUN
         WH --> FEED
+        WH --> LA --> OL --> RUN
     end
 
     PR --> T
@@ -500,9 +503,19 @@ The pieces, top to bottom:
   then waits like any other. Of the requests that waited together, only the newest runs,
   and one someone asked for wins over an automatic one (a `full review` over any other); it follows the head the pull
   request settled on. An operator retry starts at once.
-- **The learn feed.** Human replies on findings are captured raw to
-  `learn-feed.jsonl` in the data dir; an agent session later ingests rulings into
-  the repo's review memory via the `learn` tool.
+- **Learning from replies.** When someone with write access replies on a review bot's
+  finding, the App keeps the reply raw in `learn-feed.jsonl` in the data dir and, two
+  minutes after the first reply on that pull request, reads its threads with replies not
+  read yet, those of a session that failed included: the finding, the code at the reviewed commit and every reply. Threads whose replies only
+  confirm a fix end there. For the others the runner's `learn` agent returns the standing
+  rule the replies imply, or none, which is the usual result. A rule joins the
+  repository's learnings with a link to its thread, and the next review reads it; edit or
+  delete it in the dashboard. A later reply on the thread judges it again, and its result
+  replaces the thread's earlier learning, an edited one included. The agent runs on
+  `review.routes.learn`, or on the verifier's route, without a checkout, Leveret's review
+  tools or web access (so never on Antigravity). `bench/learn-replay.mts` runs the same
+  steps over a learn feed without storing anything. Nothing is read when the default
+  branch's `.leveret.yml` sets `review.enabled: false`.
 
 Credentials on disk (`~/.leveret-app`, mode 0600): App ID, private key, webhook
 secret — all owned by you, created by the setup flow, never leaving the machine.
@@ -929,7 +942,9 @@ the operator token reads it, and nothing of it goes to stdout or the App's logs.
 The learnings editor shows `.leveret/memory.jsonl` from the last trusted base the
 server observed for that repository. Saving valid JSONL creates a host-owned
 override in `$LEVERET_DATA/operator-learnings`, used by future reviews of that
-repository in place of its versioned file. A review takes one snapshot for the
+repository in place of its versioned file. Rules learned from replies are kept apart, one
+file per thread, and join whichever of the two is in effect; editing or deleting only those
+creates no override. A review takes one snapshot for the
 whole run. A stale editor must reload before saving again. Versioned
 learnings larger than 128 KiB must be edited in the repository.
 
@@ -1127,6 +1142,12 @@ writes from `review.routes`, never an operator setting), `LEVERET_POOL_STATE`, o
 `--model` and `--effort` arguments the configuration file sets, and must print the
 verify-output JSON (see `agents/verify.md`).
 
+The App also runs this command to read replies for learnings, then with `LEVERET_LEARN_INPUT`
+(a JSON file with `known` rules and `threads`) and without `LEVERET_REPO` or `LEVERET_BASE`. It
+must print `{"results": [...], "usage": {...}}` with one row per thread: its `id` and a
+`learning` (`{"text", "scope"}`, or null for none), or its `id` and an `error`. A runner without
+this mode learns nothing from replies; its reviews are unaffected.
+
 Discovery mode is host-owned: only `single` and opt-in `specialized/v1` and
 `lenses/v1` are accepted. Scheduling is separately host-owned: `serial/v1` is the specialized
 default, `bounded-concurrent/v1` the lenses default; `bounded-concurrent/v1` uses a bound from one through sixteen and invokes
@@ -1160,9 +1181,13 @@ For autonomous reviews, `.leveret.yml` and `.leveret/memory.jsonl` are read from
 the trusted base commit, not the pull-request head.
 
 The runner's reviewer can read those trusted rulings but cannot write new ones. Its
-verdicts are retained in the run artifact, while versioned repo memory and human
-replies through the learn feed remain the durable write paths. A reviewed checkout
-therefore cannot teach future reviews through prompt injection.
+verdicts are retained in the run artifact, while versioned repo memory, the dashboard and
+replies on findings from people with write access remain the durable write paths. The learn
+agent does read a thread's code, which a pull request's author wrote: it runs only once
+someone with write access replied, treats the thread as evidence, and can return nothing but a
+short rule that names its thread. It has no checkout, none of Leveret's review tools and no
+web tools; its harness's own tools, such as a shell, run in the harness container like a
+reviewer's.
 
 Each review runs Serena in a container of its own: no network, no capabilities, a
 read-only root, and the checkout, Leveret's generated project config and the
@@ -1245,6 +1270,9 @@ code under a running review. Both share `$LEVERET_DATA`:
   server already runs.
 - Each audit run has a directory of its own, named by its run id.
 - `learn-feed.jsonl` takes one appended line per write.
+- `operator-learnings/` holds one file per thread read for learnings, so instances that read
+  different threads never write each other's. Two that read one thread at once leave the later
+  result; if it was judged at older replies, the pull request's next reply has it read again.
 - `paused/` holds one empty file per paused pull request, created exclusively.
 - `pool-state.json` is already shared by every runner process, under a lock file.
 - Each instance keeps its own journal, `jobs/<port>/`, so neither reads or deletes the other's

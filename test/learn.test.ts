@@ -51,6 +51,12 @@ describe("prompt injection of repo rulings", () => {
     expect(text).not.toMatch(/\{\{[A-Z_]+\}\}/);
   });
 
+  it("serves a ruling that holds a placeholder or a replacement pattern as it is", async () => {
+    const repo = pyRepo();
+    await learn({ repo, text: "templates use {{NAME}} and $& literally", author: "andrebrait" });
+    for (const contract of ["review", "verify"] as const) expect(await loadContract(contract, { repo, base: "main" })).toContain("templates use {{NAME}} and $& literally");
+  });
+
   it("a repo with no rulings serves a contract that says so instead of leaking the placeholder", async () => {
     const repo = pyRepo();
     const text = await loadContract("verify", { repo, base: "main" });

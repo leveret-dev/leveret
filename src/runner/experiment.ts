@@ -71,13 +71,15 @@ export const LEG_PHASES = ["correctness", "test-honesty", "contract-operability"
 export const LENS_STEPS = ["select"] as const;
 /** The steps of lens discovery after the lenses: the probe, then the same/different check (`merge`); each runs on the verifier's route and web policy unless given its own. */
 export const VERIFIER_STEPS = ["merge", "probe"] as const;
+/** The agent that turns maintainers' replies into learnings, outside any review: on the verifier's route unless given its own, and never with web access. */
+export const LEARN_AGENT = "learn";
 /** The error for a name that is no agent: a removed lens names the lens that took over its job, any other name `valid`. */
 export const unknownAgent = (name: string, valid?: string): string => {
   const hint = MERGED_INTO.has(name) ? `merged into ${MERGED_INTO.get(name)}` : valid;
   return `unknown agent ${name}${hint ? ` (${hint})` : ""}`;
 };
-/** Every agent a route or a web policy can name: the legs, the verifier, the lens steps and each lens (a lens may share a leg's name). */
-export const ROUTED_PHASES: readonly string[] = [...new Set([...LEG_PHASES, ...LENS_STEPS, ...VERIFIER_STEPS, ...LENS_NAMES])];
+/** Every agent a route can name: the legs, the verifier, the lens steps, each lens (a lens may share a leg's name) and the learn agent. */
+export const ROUTED_PHASES: readonly string[] = [...new Set([...LEG_PHASES, ...LENS_STEPS, ...VERIFIER_STEPS, ...LENS_NAMES, LEARN_AGENT])];
 export type RoutedPhase = string;
 const routingSchema = z.discriminatedUnion("mode", [
   z.object({ schema: z.literal(MODEL_ROUTING_SCHEMA), mode: z.literal("fixed"), route: entrySchema, ...accountsField }).strict(),
@@ -215,7 +217,7 @@ export async function loadModelRouting(
   const steps: readonly string[] = [...LENS_STEPS, ...VERIFIER_STEPS];
   const pools: Partial<Record<RoutedPhase, RoutePool>> = Object.fromEntries(ROUTED_PHASES.filter((phase) => !steps.includes(phase)).map((phase) => [phase,
     config.mode === "fixed" ? config.route : config.routes[phase] ?? onePool(fallback)]));
-  for (const step of VERIFIER_STEPS) pools[step] = (config.mode === "routed" ? config.routes[step] : undefined) ?? pools.verifier;
+  for (const step of [...VERIFIER_STEPS, LEARN_AGENT]) pools[step] = (config.mode === "routed" ? config.routes[step] : undefined) ?? pools.verifier;
   // Selection runs on its own pool, or else on the small model of the harness every other agent
   // runs on by default (a fixed pool's first member's, or the runner's); never on a lens's pool.
   const small = stepDefault(config.mode === "fixed" ? config.route.routes[0]!.harness : fallback.harness);

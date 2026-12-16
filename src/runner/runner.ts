@@ -46,6 +46,7 @@ import {
   discoveryScheduler,
   experimentVariableIdentity,
   loadModelRouting,
+  LEARN_AGENT,
   phaseRoutes,
   ROUTED_PHASES,
   routeOf,
@@ -116,6 +117,7 @@ import {
 import { decisionsText, discussionSchema, type Discussion } from "./discussion.js";
 import { selectionFacts, selectionFactsText, selectionLabelsText, type SelectionFacts } from "./selection-facts.js";
 import { checkSuggestion, parseSuggest, suggestSchema, suggestText, type Suggestion, type SuggestRow } from "./suggest.js";
+import { knownRule, LEARN_ROLE, LEARN_SLICE, learnInputSchema, learnPrompt, learnSchema, parseLearn, type LearnResult, type LearnRow } from "./learn.js";
 import { postsInline } from "../app/render.js";
 import { accountConcurrency, accountVariables, PoolSelector, reviewPools, withoutLogins } from "./pools.js";
 import { narrowWeb, operatorWeb, type Web, type WebPolicy } from "./web.js";
@@ -2775,13 +2777,78 @@ export async function runReview(options: ReviewOptions): Promise<void> {
   }
 }
 
+export type LearnOptions = Pick<ReviewOptions, "runtimeDir" | "env" | "argv" | "cwd" | "write" | "factory" | "container">;
+
+/**
+ * The runner's other job (#196): reads the threads of `LEVERET_LEARN_INPUT` and writes one `LearnResult` each. It runs
+ * outside any review: no checkout, no Leveret tools and no web access. A session that fails costs its own threads only.
+ */
+export async function runLearn(options: LearnOptions): Promise<void> {
+  const { runtimeDir, env } = options;
+  const { known, threads } = learnInputSchema.parse(JSON.parse(await readFile(env.LEVERET_LEARN_INPUT!, "utf8")));
+  const runtime = runtimeConfig(cliParams(options.argv), env, options.cwd);
+  // the harness container mounts a checkout: an empty one here
+  const checkout = join(runtimeDir, "no-checkout");
+  await mkdir(checkout);
+  const routing = await loadModelRouting(checkout, env.LEVERET_MODEL_ROUTING, env.LEVERET_MODEL_ROUTING_SHA256, { harness: runtime.harness, model: runtime.model, effort: runtime.effort });
+  const { pools, accounts } = reviewPools(routing, env);
+  const configured = pools[LEARN_AGENT]!;
+  // Antigravity cannot run without its web tools, and untrusted threads get none
+  const agentPool = { ...configured, routes: configured.routes.filter((member) => member.harness !== "antigravity") } as RoutePool;
+  if (!agentPool.routes.length) throw new Error("learning from replies runs without web access, which Antigravity cannot: route it (review.routes.learn, or the verifier in single discovery) to another harness");
+  const containerRuntime = options.container?.runtime ?? resolveSandbox({ runtime: runtime.containerRuntime }, (name) => onPath(name, env.PATH));
+  const selector = new PoolSelector(env.LEVERET_POOL_STATE, Date.now, runtime.accountConcurrency);
+  const maxEffort = effortCap(env.LEVERET_MAX_EFFORT);
+  const clis = await (options.container?.clis ?? latestClis)(containerRuntime, [...new Set(agentPool.routes.map((member) => member.harness))]);
+  const limits = await (options.container?.limits ?? effectiveLimits)(containerRuntime, runtime.limits).catch(() => runtime.limits);
+  const pool = new HarnessPool({ checkout, docs: {}, runtime: containerRuntime, env, factory: options.factory, startContainer: options.container?.start, limits, clis, accounts });
+  const usage: PhaseUsage[] = [];
+  try {
+    const results: LearnResult[] = [];
+    // one session after another: each sees what the earlier ones learned, so a rule many threads state is learned once
+    for (let start = 0; start < threads.length; start += LEARN_SLICE) {
+      const slice = threads.slice(start, start + LEARN_SLICE);
+      const ids = slice.map((thread) => thread.id);
+      const submission = zodPhaseSubmission(learnSchema, (value) => parseLearn(value, ids));
+      try {
+        const rows = await runPhase({
+          phase: `${LEARN_AGENT}-${start / LEARN_SLICE + 1}`,
+          prompt: learnPrompt(known, slice),
+          instructions: buildPhaseInstructions(phaseToolIdentityWithSubmission([], submission).names, LEARN_ROLE),
+          tools: [],
+          submission,
+          pool: { pool: agentPool, selector, maxEffort, open: (member) => pool.member(member, "off") },
+          metrics: [],
+          usage,
+          deadlineMs: runtime.deadlineMs,
+        }) as LearnRow[];
+        known.push(...rows.flatMap((row) => (row.learning ? knownRule(row.learning) : [])));
+        results.push(...rows);
+      } catch (error) {
+        results.push(...ids.map((id) => ({ id, error: String(error) })));
+      }
+    }
+    (options.write ?? ((text: string) => void process.stdout.write(text)))(JSON.stringify({ results, usage: usageSummary(usage).total }));
+  } finally {
+    await pool.close();
+  }
+}
+
 export async function main(): Promise<void> {
   const previousCwd = process.cwd();
+  process.env.LEVERET_SANITIZE_CHILD_ENV = "1";
+  if (process.env.LEVERET_LEARN_INPUT) {
+    const runtimeDir = await mkdtemp(join(tmpdir(), "leveret-runner-"));
+    try {
+      return await runLearn({ runtimeDir, env: process.env, argv: process.argv.slice(2), cwd: previousCwd });
+    } finally {
+      await rm(runtimeDir, { recursive: true, force: true });
+    }
+  }
   const repo = process.env.LEVERET_REPO;
   if (!repo) throw new Error("LEVERET_REPO and LEVERET_BASE are required");
   const audit = await openRunnerAudit(auditConfig(process.env.LEVERET_DATA ?? join(homedir(), ".leveret-app")), process.env, repo);
   const runtimeDir = await mkdtemp(join(tmpdir(), "leveret-runner-"));
-  process.env.LEVERET_SANITIZE_CHILD_ENV = "1";
   process.chdir(runtimeDir);
   try {
     await withAuditTrace(audit, () => runReview({ runtimeDir, env: process.env, argv: process.argv.slice(2), cwd: previousCwd, audit }));

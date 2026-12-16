@@ -22,6 +22,8 @@ export interface MemoryEntry {
   /** Written by earlier versions: sha256 of the source line an instance verdict pinned. */
   anchor?: string;
   author?: string;
+  /** convention entries learned from a review thread: that thread's URL */
+  source?: string;
   created: string;
   /** Written by earlier versions; nothing updates it now. */
   lastApplied?: string;

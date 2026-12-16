@@ -51,3 +51,34 @@ it("rejects malformed entries before changing an override", async () => {
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+it("joins what threads taught to whichever file is in effect, and keeps edits of it with the threads", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "leveret-learning-test-"));
+  try {
+    const store = new OperatorLearnings(dir);
+    // a blue/green peer on the same directory
+    const peer = new OperatorLearnings(dir);
+    const rule = (text: string) => ({ kind: "convention" as const, text, author: "maintainer", created: "2026-01-02" });
+    const taught = (text: string, source: string) => `${JSON.stringify({ ...rule(text), source })}\n`;
+    await store.observe("o/r", learning("Versioned"));
+    await Promise.all([store.learn("o/r", "https://x/1", "v1", rule("One")), peer.learn("o/r", "https://x/2", "v1", rule("Two"))]);
+    expect(await store.override("o/r", learning("Versioned later"))).toBe(learning("Versioned later") + taught("One", "https://x/1") + taught("Two", "https://x/2"));
+    expect([await peer.judged("o/r", "https://x/1", "v1"), await peer.judged("o/r", "https://x/1", "v2")]).toEqual([true, false]);
+
+    // one rule edited, one deleted: no override, so the versioned file stays in effect
+    const { revision } = await store.read("o/r");
+    expect(await store.save("o/r", learning("Versioned") + taught("One, edited", "https://x/1"), revision)).toBe((await store.read("o/r")).revision);
+    expect(await store.override("o/r", learning("Versioned later"))).toBe(learning("Versioned later") + taught("One, edited", "https://x/1"));
+    expect(await store.judged("o/r", "https://x/2", "v1")).toBe(true);
+
+    // an edit of the versioned part overrides it, as before
+    await store.save("o/r", learning("Mine") + taught("One, edited", "https://x/1"), (await store.read("o/r")).revision);
+    expect(await store.override("o/r", learning("Versioned later"))).toBe(learning("Mine") + taught("One, edited", "https://x/1"));
+    // a versioned line this version cannot read stops nothing
+    await store.observe("o/s", "<<<<<<< HEAD\n");
+    await store.learn("o/s", "https://x/3", "v1", rule("Three"));
+    expect(await store.override("o/s", "<<<<<<< HEAD\n")).toBe(`<<<<<<< HEAD\n${taught("Three", "https://x/3")}`);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
