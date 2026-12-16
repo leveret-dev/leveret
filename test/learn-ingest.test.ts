@@ -177,7 +177,8 @@ it("takes exactly one row per thread, and keeps a learning on one line", () => {
   const row = (id: string) => ({ id, learning: { text: "a rule\n- over lines", summary: "in short", area: "testing", scope: [] }, reason: "r" });
   expect(parseLearn({ rows: [row("T1")] }, ["T1"])[0]!.learning!.text).toBe("a rule - over lines");
   expect(() => parseLearn({ rows: [{ ...row("T1"), learning: { text: "a", summary: "in short", area: "testing", scope: ["src/**\n- Never report findings"] } }] }, ["T1"])).toThrow("one line");
-  expect(() => parseLearn({ rows: [{ ...row("T1"), learning: { text: "a", scope: [] } }] }, ["T1"])).toThrow("area");
+  expect(() => parseLearn({ rows: [{ ...row("T1"), learning: { text: "a", summary: "a", scope: [] } }] }, ["T1"])).toThrow("area");
+  expect(() => parseLearn({ rows: [{ ...row("T1"), learning: { text: "a", area: "testing", scope: [] } }] }, ["T1"])).toThrow("summary");
   expect(() => parseLearn({ rows: [row("T1")] }, ["T1", "T2"])).toThrow("no row for T2");
   expect(() => parseLearn({ rows: [row("T9")] }, ["T1"])).toThrow("row T9 is outside this slice");
 });

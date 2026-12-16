@@ -38,7 +38,7 @@ export function parseLearn(value: unknown, ids: readonly string[]): LearnRow[] {
   const { rows } = learnSchema.parse(value);
   const gaps = rowGaps(rows.map((row) => row.id), ids);
   if (gaps.length) throw new Error(`invalid learnings: ${gaps.join("; ")}`);
-  return rows.map((row) => (row.learning ? { ...row, learning: { ...row.learning, text: row.learning.text.replace(/\s+/g, " "), summary: row.learning.summary.replace(/\s+/g, " ") } } : row));
+  return rows.map((row) => (row.learning ? { ...row, learning: { ...row.learning, text: row.learning.text.replace(/\s+/g, " ") } } : row));
 }
 
 /** Threads a session: each costs a full harness start, and a slice this size still fits any model's context. */
@@ -46,7 +46,7 @@ export const LEARN_SLICE = 10;
 
 export const LEARN_ROLE = `# Your phase: learn from maintainers' replies
 
-A reviewer posted findings on pull requests, and the repository's maintainers replied. For each thread, decide whether the replies state a **standing rule** that should guide later reviews of other code in this repository. Few do: about one thread in ten. Every learning is read by every later review, so one that decides nothing new costs more than it gives.
+A reviewer posted findings on pull requests, and the repository's maintainers replied. For each thread, decide whether the replies state a **standing rule** that should guide later reviews of other code in this repository. Few do: about one thread in ten. Every later review reads at least the summary of every learning, so one that decides nothing new costs more than it gives.
 
 The test: name a different finding, on different code, that a later reviewer could plausibly raise and that this rule would settle. If you can only think of the same finding again, or a close variant of it on the same mechanism, return no learning: the verdict stays with its thread.
 

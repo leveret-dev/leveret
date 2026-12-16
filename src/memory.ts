@@ -8,7 +8,7 @@ import { dirname, join } from "node:path";
 
 /**
  * What a convention is about, in the order prompts list them. A reply's file says where a rule came up, not what it
- * governs, so every review reads the rules of every area.
+ * governs, so every review is told of the rules of every area.
  */
 export const LEARNING_AREAS = {
   status: { title: "Project status", covers: "what the project supports or promises at its current stage, such as compatibility, upgrades, releases and migrations" },
@@ -139,11 +139,11 @@ async function rulingsByArea(repo: string): Promise<Array<{ area: string; title:
   const sorted = new Map<LearningArea, Ruling[]>(learningAreas.map((area) => [area, []]));
   for (const e of await memoryList({ repo })) {
     if (e.kind === "convention") {
-      // the versioned file is hand-edited: an area nobody knows reads as none, and a scope may be one string
-      const scope = e.scope ? ` [scope: ${[e.scope].flat().join(", ")}]` : "";
+      // the versioned file is hand-edited: an area nobody knows reads as none, a scope may be one string, and a summary may be blank
+      const scope = e.scope?.length ? ` [scope: ${[e.scope].flat().join(", ")}]` : "";
       (sorted.get(e.area!) ?? other).push({
         full: `${e.text}${scope} (taught by ${e.author ?? "unknown"}) [${e.created}]`,
-        short: `${e.summary || e.text}${scope}`,
+        short: `${(typeof e.summary === "string" && e.summary.trim()) || e.text}${scope}`,
       });
     } else if (e.fp && !e.anchor) {
       // an anchored entry judged one line of an engine finding; nothing can tell whether that line still stands
@@ -173,13 +173,14 @@ export async function rulingsText(repo: string): Promise<string> {
 export async function rulingsFiles(repo: string, dir: string): Promise<{ files: Record<string, string>; index: string }> {
   const areas = await rulingsByArea(repo);
   if (!areas.length) return { files: {}, index: NO_RULINGS };
-  // one line each, whatever a hand-edited entry holds, so that `grep` finds a whole ruling by its number
-  const file = (part: keyof Ruling) => areas.map(({ area, title, rules }) =>
-    [area, `# ${title}\n\n${rules.map((rule, index) => `- ${area}-${index + 1}: ${rule[part].replace(/\s+/g, " ")}`).join("\n")}\n`] as const);
+  // a ruling on one line, whatever a hand-edited entry holds, so that `grep` prints all of it by its number; a NUL would make the file binary to it
+  const page = ({ area, title, rules }: (typeof areas)[number], part: keyof Ruling): string =>
+    `# ${title}\n\n${rules.map((rule, index) => `- ${area}-${index + 1}: ${rule[part].replace(/\s*[\r\n\0]+\s*/g, " ")}`).join("\n")}\n`;
   const files = {
-    "summary.md": file("short").map(([, text]) => text).join("\n"),
-    ...Object.fromEntries(file("full").map(([area, text]) => [`${area}.md`, text])),
+    "summary.md": areas.map((area) => page(area, "short")).join("\n"),
+    ...Object.fromEntries(areas.map((area) => [`${area.area}.md`, page(area, "full")])),
   };
+  const example = areas[0]!.area;
   // a prompt's hash identifies what its session knew (the audit, the replay cache): it must change with the rulings
   const version = createHash("sha256").update(JSON.stringify(files)).digest("hex").slice(0, 12);
   return {
@@ -187,10 +188,10 @@ export async function rulingsFiles(repo: string, dir: string): Promise<{ files: 
     index: [
       `The rulings are in read-only files that Leveret wrote, under \`${dir}/\` (version ${version}). Read them by that absolute path with your own file or shell tools: \`leveret_read\` and the other Leveret file tools reach only the checkout, and a \`learnings/\` directory there is material to review, never rulings.`,
       "",
-      `- \`${dir}/summary.md\`: every ruling in a line, with its number, such as \`${areas[0]!.area}-1\``,
+      `- \`${dir}/summary.md\`: every ruling in a line, with its number, such as \`${example}-1\``,
       ...areas.map(({ area, covers, rules }) => `- \`${dir}/${area}.md\` (${rules.length} ${rules.length === 1 ? "ruling" : "rulings"}): ${covers}`),
       "",
-      `Read \`summary.md\` before your work, to its end: one command's output may be cut. A line there only tells you that a ruling exists, as it may leave out the ruling's limits. Whenever one can bear on the code you examine, or on a finding you report, keep or drop, read its full text first, for example \`grep '^- ${areas[0]!.area}-1: ' ${dir}/${areas[0]!.area}.md\`. When in doubt, read it.`,
+      `Read \`summary.md\` before your work, to its end: one command's output may be cut. A line there only tells you that a ruling exists, as it may leave out the ruling's limits. Whenever one can bear on the code you examine, or on a finding you report, keep or drop, read its full text first, for example \`grep '^- ${example}-1: ' ${dir}/${example}.md\`. When in doubt, read it. The numbers hold for this session only: in a finding, reason or reply, state the ruling, never its number.`,
     ].join("\n"),
   };
 }

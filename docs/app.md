@@ -1154,7 +1154,7 @@ The App also runs this command to read replies for learnings, then with `LEVERET
 (a JSON file with `known` rules and `threads`) and without `LEVERET_REPO` or `LEVERET_BASE`. It
 must print `{"results": [...], "usage": {...}}` with one row per thread: its `id` and a
 `learning` (`{"text", "summary", "area", "scope"}`, or null for none), or its `id` and an `error`. `summary` and `area` may be
-left out; a row with an unknown one is not stored. A runner without this mode learns nothing from replies; its reviews are unaffected.
+left out; a row with an unknown `area` or an empty `summary` is not stored. A runner without this mode learns nothing from replies; its reviews are unaffected.
 
 Discovery mode is host-owned: only `single` and opt-in `specialized/v1` and
 `lenses/v1` are accepted. Scheduling is separately host-owned: `serial/v1` is the specialized
