@@ -2045,7 +2045,7 @@ describe("runLearn", () => {
       // a later session knows what an earlier one learned
       expect(turn.prompt.includes("- A rule. [scope: src/**]")).toBe(own.includes("T12"));
       if (own.includes("T12")) throw new Error("broken session");
-      await turn.call("leveret_submit_phase", { rows: own.map((id) => ({ id, learning: id === "T1" ? { text: "A rule.", scope: ["src/**"] } : null, reason: "r" })) });
+      await turn.call("leveret_submit_phase", { rows: own.map((id) => ({ id, learning: id === "T1" ? { text: "A rule.", area: "design", scope: ["src/**"] } : null, reason: "r" })) });
     });
     const fake = fakeReviewContainer();
     let output = "";
@@ -2429,8 +2429,13 @@ describe("runReview with a scripted harness", () => {
     const lensPrompts: string[] = [];
     const stepPrompts: string[] = [];
     let unexaminedBy = /^# Your lens: security$/m;
+    const fake = fakeReviewContainer();
+    const ruling = "an unchecked loop bound in src/app.js is intended";
+    let sessions = 0;
     const harness = scripted(async (turn) => {
       let value: unknown;
+      sessions += 1;
+      expect(readFileSync(join(fake.runs.at(-1)!, "work", "learnings", "other.md"), "utf8")).toContain(ruling);
       if (!/^# Your lens: /m.test(turn.prompt)) stepPrompts.push(turn.prompt);
       if (turn.prompt.includes("# Selection: choose the lenses that run")) value = { lenses: LENS_NAMES.map((lens) => ({ lens, decision: "skip", reason: "nothing to find" })) };
       // one lens, then every lens, did not examine the only changed file
@@ -2445,7 +2450,7 @@ describe("runReview with a scripted harness", () => {
         env: { PATH: process.env.PATH, LEVERET_REPO: repo, LEVERET_BASE: base, CODEX_API_KEY: "test-key", LEVERET_MODEL_ROUTING: routingFile, LEVERET_MODEL_ROUTING_SHA256: sha(routingFile), LEVERET_TRUSTED_MEMORY: join(dir, "memory.jsonl"), LEVERET_TRUSTED_MEMORY_SHA256: sha(join(dir, "memory.jsonl")) },
         argv: ["--discovery-mode", "lenses/v1", "--model", model, "--effort", "low"],
         factory: () => harness,
-        container: fakeReviewContainer().container,
+        container: fake.container,
         write: (text) => { output += text; },
       });
       const result = JSON.parse(output);
@@ -2461,9 +2466,13 @@ describe("runReview with a scripted harness", () => {
     expect(notChecked).toBeUndefined();
     unexaminedBy = /^# Your lens: /m;
     const b = await run("gpt-b");
-    // the host's taught convention reaches every lens session, as it reaches the review and verify contracts
+    // every session is told of the files with the host's taught conventions, whose text no prompt repeats
     expect(lensPrompts.length).toBeGreaterThan(0);
-    for (const prompt of [...lensPrompts, ...stepPrompts]) expect(prompt).toContain("an unchecked loop bound in src/app.js is intended");
+    for (const prompt of [...lensPrompts, ...stepPrompts]) {
+      expect(prompt).toContain("`learnings/other.md` (1)");
+      expect(prompt).not.toContain(ruling);
+    }
+    expect(sessions).toBe(lensPrompts.length + stepPrompts.length);
     expect(stepPrompts.length).toBeGreaterThan(0);
     // no lead and no prior finding: the verifier has nothing to triage
     expect(stepPrompts.some((prompt) => prompt.includes("## Bounded routed post-walk lead stream"))).toBe(false);

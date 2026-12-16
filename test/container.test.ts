@@ -71,7 +71,7 @@ describe("prepareRun", () => {
   it("creates a private run directory: a home with the harness's settings directory, and a sister work/ with mount points", async () => {
     const checkout = await mkdtemp(join(tmpdir(), "leveret-checkout-"));
     const docs = await mkdtemp(join(tmpdir(), "leveret-docs-"));
-    const run = await prepareRun({ harness: "codex", checkout, docs: { node: docs } });
+    const run = await prepareRun({ harness: "codex", checkout, docs: { node: docs }, learnings: { "status.md": "- a rule\n" } });
     runs.push(run);
     expect((await stat(run.dir)).mode & 0o777).toBe(0o700);
     expect((await stat(run.home)).mode & 0o777).toBe(0o700);
@@ -80,7 +80,8 @@ describe("prepareRun", () => {
     // Only this harness's settings and pinned directories, outside work/; work/ holds the instructions and the mount points.
     expect((await readdir(run.home)).sort()).toEqual([".agents", ".codex", "work"]);
     expect(run.pinned).toEqual([".codex/AGENTS.md", ".codex/AGENTS.override.md", ".codex/hooks.json", ".codex/config.toml", ".codex/environments.toml", ".codex/skills", ".codex/agents", ".agents/skills", ".codex/rules"]);
-    expect((await readdir(run.work)).sort()).toEqual(["AGENTS.md", "docs", "project"]);
+    expect((await readdir(run.work)).sort()).toEqual(["AGENTS.md", "docs", "learnings", "project"]);
+    expect(await readFile(join(run.work, "learnings", "status.md"), "utf8")).toBe("- a rule\n");
     expect(await readFile(join(run.work, "AGENTS.md"), "utf8")).toBe(standingInstructions(["node"]));
     // The standing instructions are in the file, so the turn prompt goes alone.
     expect(run.turnPrompt("PHASE")).toBe("PHASE");

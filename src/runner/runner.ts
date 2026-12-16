@@ -13,7 +13,7 @@ import { ensureChangeEvidence, MAX_PATCH_RESPONSE_BYTES } from "../change-eviden
 import { changeManifestSha256, createEvidencePack, loadEvidencePack, writeEvidencePack, type EvidencePack } from "../evidence-pack.js";
 import { createGuidanceResult, loadGuidanceResult, writeGuidanceResult, type GuidanceResult } from "../semantic-checks.js";
 import { loadContract } from "../prompts.js";
-import { rulingsText } from "../memory.js";
+import { rulingsFiles } from "../memory.js";
 import { projectFacts } from "../project-facts.js";
 import { loadProfile } from "../profile.js";
 import { buildPhaseInstructions, PHASE_INSTRUCTIONS_VERSION } from "./phase-instructions.js";
@@ -677,6 +677,8 @@ export interface HarnessPoolOptions {
   accounts?: Record<string, Account>;
   /** The tools volume's toolchains (`availableToolchains`), named in the standing instructions. */
   toolchains?: readonly string[];
+  /** The repository's rulings, which every run gets as `work/learnings/` (`prepareRun`). */
+  learnings?: Record<string, string>;
   /** The reviewed change, which Claude Code's runs get as `work/change/` (`prepareRun`). */
   change?: { base: string; head: string };
 }
@@ -740,7 +742,7 @@ export class HarnessPool {
     const { options } = this;
     const env = options.env ?? process.env;
     const named = account ? options.accounts?.[account] : undefined;
-    const run = await prepareRun({ harness: id, checkout: options.checkout, docs: options.docs, web, toolchains: options.toolchains, change: options.change });
+    const run = await prepareRun({ harness: id, checkout: options.checkout, docs: options.docs, web, toolchains: options.toolchains, learnings: options.learnings, change: options.change });
     let container: Container | undefined;
     let openGate: (() => void) | undefined;
     let gateKey: string | undefined;
@@ -2270,7 +2272,9 @@ export async function runReview(options: ReviewOptions): Promise<void> {
       }, null, 2));
       return;
     }
-    pool = new HarnessPool({ checkout: repo, docs: runtime.docs, runtime: containerRuntime, env, factory: options.factory, startContainer: options.container?.start, limits, clis, toolchains, accounts, change: { base: evidence.manifest.base, head: evidence.manifest.head } });
+    // from the trusted state, never from the checkout
+    const rulings = await rulingsFiles(trusted.root);
+    pool = new HarnessPool({ learnings: rulings.files, checkout: repo, docs: runtime.docs, runtime: containerRuntime, env, factory: options.factory, startContainer: options.container?.start, limits, clis, toolchains, accounts, change: { base: evidence.manifest.base, head: evidence.manifest.head } });
     /** Runs a phase as `agent`: on its pool, in the runtime of the member's harness and the agent's web policy, or within container scope `key`. */
     const phaseRun: AgentPhaseRunner = (phase, agent, extra, key) => progress.phase(phase, () => {
       const run = () => runPhase({
@@ -2315,7 +2319,7 @@ export async function runReview(options: ReviewOptions): Promise<void> {
       const discoveryToolIdentity = phaseToolIdentityWithSubmission(bundle.tools, reviewSubmission);
       const discoverySystemPrompt = buildPhaseInstructions(discoveryToolIdentity.names);
       const reviewPrompt = [
-        contractText(await loadContract("review", { repo, base: pinnedBase, rulingsRepo: trusted.root })),
+        contractText(await loadContract("review", { repo, base: pinnedBase, rulings: rulings.index })),
         scopeText,
         "\n## Bounded deterministic scope, applicability, and workflow facts (no routed leads)\n",
         JSON.stringify(discoveryInput, null, 1),
@@ -2342,8 +2346,6 @@ export async function runReview(options: ReviewOptions): Promise<void> {
       });
       reviewOutput = parseReviewOutput(review);
     } else if (lensMode) {
-      // the rulings come from the trusted state, as the review and verify contracts' do: never from the checkout
-      const rulings = await rulingsText(trusted.root);
       // only narrows the review: without the facts every changed file is a target and ALWAYS_RUN is the floor
       // a later push is selected on the change since the last review alone (#104 section 2)
       const facts = await selectionFacts(repo, scopedManifest).catch(async (error: unknown) => {
@@ -2364,7 +2366,7 @@ export async function runReview(options: ReviewOptions): Promise<void> {
         files: targets,
         workItem,
         scopeText: `${scopeText}${facts ? selectionFactsText(facts) : ""}`,
-        rulings,
+        rulings: rulings.index,
         patch,
       });
       // the App hands these over when an earlier review posted findings
@@ -2506,7 +2508,7 @@ export async function runReview(options: ReviewOptions): Promise<void> {
     }));
     const confirmed = lenses?.findings.report.filter((item) => !item.unchecked);
     const verifyPrompt = [
-      contractText(await loadContract("verify", { repo, base: pinnedBase, rulingsRepo: trusted.root })),
+      contractText(await loadContract("verify", { repo, base: pinnedBase, rulings: rulings.index })),
       ...(specialized ? ["\n## Specialized accounting override\nConcern IDs are host-namespaced (for example `correctness:R1`), not bare `R` IDs. Preserve every supplied concern and post-walk lead ID exactly and emit one verdict for each.\n"] : []),
       specialized ? "\n## Normalized discovery concerns to verify\n" : "\n## The review agent's concerns to verify\n",
       concerns,

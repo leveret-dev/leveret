@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout } from "node:timers/promises";
 import { runStreaming } from "../exec.js";
-import { knownRule, type LearnInput, type LearnResult, type LearnThread } from "../runner/learn.js";
+import { knownRule, type LearnInput, type LearnResult, type LearnRow, type LearnThread } from "../runner/learn.js";
 import type { Counts } from "../runner/harness.js";
 import { parseProfile } from "../profile.js";
 import { routingOverlay, RUNNER_TIMEOUT_MS, runnerArgv, type LoadedConfig } from "./config.js";
@@ -185,5 +185,5 @@ export function gathered<T>(windowMs: number, run: (context: T) => Promise<void>
   };
 }
 
-export const toEntry = ({ text, scope }: { text: string; scope: string[] }, author: string, at: string) =>
-  ({ kind: "convention" as const, text, author, ...(scope.length ? { scope } : {}), created: at.slice(0, 10) });
+export const toEntry = ({ text, area, scope }: NonNullable<LearnRow["learning"]>, author: string, at: string) =>
+  ({ kind: "convention" as const, text, author, area, ...(scope.length ? { scope } : {}), created: at.slice(0, 10) });

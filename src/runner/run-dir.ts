@@ -6,6 +6,7 @@ import type { Harness } from "./harness.js";
 import { HARNESS_HOME_INSTRUCTIONS, HARNESS_INSTRUCTIONS_FILE, HARNESS_SETTINGS_DIR } from "./harness-env.js";
 import { ANTIGRAVITY_TMPDIR } from "./harness-antigravity.js";
 import { codexUserConfig } from "./harness-codex.js";
+import { RULINGS_DIR } from "../memory.js";
 import { TOOLCHAINS } from "./serena-catalog.js";
 
 /** The harness user's home inside the container: the per-run home, with the working directory `work/` beneath it. */
@@ -49,6 +50,8 @@ export interface PrepareRunOptions {
   web?: "on" | "off";
   /** The tools volume's toolchains the container has (`availableToolchains`), which the standing instructions name. */
   toolchains?: readonly string[];
+  /** The repository's rulings (`rulingsFiles`), by file name, read-only at `work/learnings/`. */
+  learnings?: Record<string, string>;
   /** The reviewed change, for Claude Code's `work/change/` (`changeRepo`). */
   change?: { base: string; head: string };
 }
@@ -137,6 +140,7 @@ async function directory(path: string, what: string): Promise<string> {
  * <run>/work/AGENTS.md       Leveret's standing instructions for Codex
  * <run>/work/project/        the checkout bind mount point
  * <run>/work/docs/<name>/    local documentation
+ * <run>/work/learnings/      the repository's rulings, one file per area
  * <run>/work/change/.git/    Claude Code only: the change as a branch (`changeRepo`)
  * <run>/mcp/mcp.sock         Leveret's MCP server (container: /run/leveret/mcp.sock)
  * ```
@@ -195,6 +199,10 @@ export async function prepareRun(options: PrepareRunOptions): Promise<RunDir> {
     await mkdir(join(home, "work"));
     await mkdir(join(work, "project"));
     if (options.harness === "claude" && options.change) await changeRepo(work, checkout, options.change);
+    if (Object.keys(options.learnings ?? {}).length) {
+      await mkdir(join(work, RULINGS_DIR));
+      for (const [name, text] of Object.entries(options.learnings!)) await writeFile(join(work, RULINGS_DIR, name), text);
+    }
     if (Object.keys(docs).length) {
       await mkdir(join(work, "docs"));
       for (const name of Object.keys(docs)) await mkdir(join(work, "docs", name));
