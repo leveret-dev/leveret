@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout } from "node:timers/promises";
@@ -43,10 +43,10 @@ export interface CollectedThread {
 const sha256 = (value: string): string => createHash("sha256").update(value).digest("hex");
 const cut = (value: string, limit: number): string => (value.length > limit ? `${value.slice(0, limit)} [cut]` : value);
 
-/** A reply that says the finding was fixed, names the commit, and argues about nothing. */
+/** A reply that says the finding was fixed, names the commit, and holds no word of a rule or an argument. */
 const FIXED = /^\W*(?:(?:confirmed|agreed|valid|correct|good catch|accepted)\b[^\n]{0,40}?\b)?(?:fixed|addressed|done|resolved)\b/i;
 const COMMIT = /\b[0-9a-f]{7,40}\b/;
-const ARGUES = /\b(?:reject\w*|declin\w*|intentional\w*|intended|by design|on purpose|deliberate\w*|not (?:changed|fixed|a (?:bug|defect|problem))|won['’]?t fix|convention|accepted (?:risk|trade-?off)|partly|partially|second|the (?:rest|other))\b/i;
+const ARGUES = /\b(?:always|never|must|should|rule|convention|project|we|fine|leave|accept\w*|trade-?offs?|reject\w*|declin\w*|intentional\w*|intended|by design|on purpose|deliberate\w*|not (?:changed|fixed|a (?:bug|defect|problem))|won['’]?t fix|partly|partially|second|the (?:rest|other))\b/i;
 export const onlyConfirms = (bodies: readonly string[]): boolean => bodies.every((body) => FIXED.test(body) && COMMIT.test(body) && !ARGUES.test(body));
 
 const CONTEXT_LINES = 40;
@@ -76,8 +76,6 @@ export async function collectThreads(access: GitHubAccess, repo: string, pr: num
     const path = node.path ?? "";
     const commit = first.originalCommit?.oid;
     const content = commit && path ? await fileAtCommit(access, repo, commit, path).catch(() => undefined) : undefined;
-    // the finding itself is among the comments of a thread of at most 100
-    const replies = comments.filter((comment) => comment.body !== first.body || byPerson(comment)).slice(-20);
     threads.push({
       repo,
       commentId: first.databaseId,
@@ -90,7 +88,8 @@ export async function collectThreads(access: GitHubAccess, repo: string, pr: num
         finding: cut(unmark(first.body ?? ""), 4000),
         diff_hunk: (first.diffHunk ?? "").slice(-3000),
         code: typeof content === "string" ? around(content, line) : null,
-        replies: replies.map((comment) => ({ from: byPerson(comment) ? "maintainer" : "review bot", body: cut(unmark(comment.body ?? ""), 3000) })),
+        // people only: another app's comment can quote anyone
+        replies: people.map((comment) => cut(comment.body ?? "", 3000)),
         ended: node.isResolved ? "resolved by a maintainer" : "open",
       },
     });
@@ -119,44 +118,26 @@ export async function extractLearnings(input: LearnInput, config: LoadedConfig, 
   }
 }
 
-/** The replies each thread was last judged at, one file a thread: a restart, or a blue/green peer, judges none again. */
-export class JudgedThreads {
-  constructor(private readonly root: string) {}
-
-  private file({ repo, commentId }: CollectedThread): string {
-    return join(this.root, `${sha256(repo.toLowerCase())}-${commentId}`);
-  }
-
-  async has(thread: CollectedThread): Promise<boolean> {
-    return await readFile(this.file(thread), "utf8").catch((error: NodeJS.ErrnoException) => {
-      if (error.code === "ENOENT") return undefined;
-      throw error;
-    }) === thread.version;
-  }
-
-  async add(thread: CollectedThread): Promise<void> {
-    await mkdir(this.root, { recursive: true, mode: 0o700 });
-    await writeFile(this.file(thread), thread.version, { mode: 0o600 });
-  }
-}
-
 /** The learnings a repository has, as the learn agent reads them: those of `except`, which are judged again, left out. */
-export const knownLearnings = (text: string, except: ReadonlySet<string> = new Set()): string[] => text.split("\n").flatMap((line) => {
+export const knownLearnings = (text: string, except: ReadonlySet<string>): string[] => text.split("\n").flatMap((line) => {
   if (!line.trim()) return [];
-  const { text: rule, reason, source } = JSON.parse(line) as { text?: string; reason?: string; source?: string };
-  return source && except.has(source) ? [] : rule ?? reason ?? [];
+  // the versioned file may hold a line that is no JSON, such as a merge conflict's
+  try {
+    const { text: rule, reason, source } = JSON.parse(line) as { text?: string; reason?: string; source?: string };
+    return source && except.has(source) ? [] : rule ?? reason ?? [];
+  } catch { return []; }
 });
 
 /** Learns from the threads of one pull request that got replies; returns what happened to them, for the log. */
 export async function ingestReplies(options: {
   access: GitHubAccess; repo: string; pr: number; commentIds: ReadonlySet<number>;
-  learnings: OperatorLearnings; judged: JudgedThreads;
+  learnings: OperatorLearnings;
   extract(input: LearnInput): Promise<{ results: LearnResult[] }>;
 }): Promise<{ threads: number; fixed: number; judged: number; learned: number; failed: number }> {
-  const { access, repo, pr, commentIds, learnings, judged } = options;
+  const { access, repo, pr, commentIds, learnings } = options;
   const { threads, fixed } = await collectThreads(access, repo, pr, commentIds);
   const fresh: CollectedThread[] = [];
-  for (const thread of threads) if (!await judged.has(thread)) fresh.push(thread);
+  for (const thread of threads) if (!await learnings.judged(repo, thread.source, thread.version)) fresh.push(thread);
   const counts = { threads: commentIds.size, fixed, judged: fresh.length, learned: 0, failed: 0 };
   if (!fresh.length) return counts;
   const known = knownLearnings((await learnings.read(repo)).text, new Set(fresh.map((thread) => thread.source)));
@@ -165,8 +146,7 @@ export async function ingestReplies(options: {
     const result = results.find(({ id }) => id === item.thread.id);
     // left unjudged: the thread's next reply tries again
     if (!result || "error" in result) { counts.failed += 1; continue; }
-    await learnings.learn(repo, item.source, result.learning && toEntry(result.learning, item.author, new Date().toISOString()));
-    await judged.add(item);
+    await learnings.learn(repo, item.source, item.version, result.learning && toEntry(result.learning, item.author, new Date().toISOString()));
     if (result.learning) counts.learned += 1;
   }
   return counts;
@@ -178,6 +158,8 @@ export async function ingestReplies(options: {
  */
 export function gathered<T>(windowMs: number, run: (context: T, ids: ReadonlySet<number>) => Promise<void>): (key: string, context: T, id: number) => Promise<void> {
   const open = new Map<string, { ids: Set<number>; done: Promise<void> }>();
+  // one run of a key at a time: an older one ending last would bring back what a later reply withdrew
+  const last = new Map<string, Promise<void>>();
   return (key, context, id) => {
     const current = open.get(key);
     if (current) {
@@ -185,10 +167,11 @@ export function gathered<T>(windowMs: number, run: (context: T, ids: ReadonlySet
       return current.done;
     }
     const ids = new Set([id]);
-    const done = setTimeout(windowMs).then(() => {
+    const done = Promise.allSettled([setTimeout(windowMs), last.get(key)]).then(() => {
       open.delete(key);
       return run(context, ids);
-    });
+    }).finally(() => { if (last.get(key) === done) last.delete(key); });
+    last.set(key, done);
     open.set(key, { ids, done });
     return done;
   };

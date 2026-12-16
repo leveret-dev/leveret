@@ -2795,7 +2795,7 @@ export async function runLearn(options: LearnOptions): Promise<void> {
   const configured = pools[LEARN_AGENT]!;
   // Antigravity cannot run without its web tools, and untrusted threads get none
   const agentPool = { ...configured, routes: configured.routes.filter((member) => member.harness !== "antigravity") } as RoutePool;
-  if (!agentPool.routes.length) throw new Error("learning from replies runs without web access, which Antigravity cannot: give review.routes.learn another harness");
+  if (!agentPool.routes.length) throw new Error("learning from replies runs without web access, which Antigravity cannot: route it (review.routes.learn, or the verifier in single discovery) to another harness");
   const containerRuntime = options.container?.runtime ?? resolveSandbox({ runtime: runtime.containerRuntime }, (name) => onPath(name, env.PATH));
   const selector = new PoolSelector(env.LEVERET_POOL_STATE, Date.now, runtime.accountConcurrency);
   const maxEffort = effortCap(env.LEVERET_MAX_EFFORT);
@@ -2836,6 +2836,7 @@ export async function runLearn(options: LearnOptions): Promise<void> {
 
 export async function main(): Promise<void> {
   const previousCwd = process.cwd();
+  process.env.LEVERET_SANITIZE_CHILD_ENV = "1";
   if (process.env.LEVERET_LEARN_INPUT) {
     const runtimeDir = await mkdtemp(join(tmpdir(), "leveret-runner-"));
     try {
@@ -2848,7 +2849,6 @@ export async function main(): Promise<void> {
   if (!repo) throw new Error("LEVERET_REPO and LEVERET_BASE are required");
   const audit = await openRunnerAudit(auditConfig(process.env.LEVERET_DATA ?? join(homedir(), ".leveret-app")), process.env, repo);
   const runtimeDir = await mkdtemp(join(tmpdir(), "leveret-runner-"));
-  process.env.LEVERET_SANITIZE_CHILD_ENV = "1";
   process.chdir(runtimeDir);
   try {
     await withAuditTrace(audit, () => runReview({ runtimeDir, env: process.env, argv: process.argv.slice(2), cwd: previousCwd, audit }));

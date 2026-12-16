@@ -938,9 +938,9 @@ the operator token reads it, and nothing of it goes to stdout or the App's logs.
 The learnings editor shows `.leveret/memory.jsonl` from the last trusted base the
 server observed for that repository. Saving valid JSONL creates a host-owned
 override in `$LEVERET_DATA/operator-learnings`, used by future reviews of that
-repository in place of its versioned file. A rule learned from a reply creates the same
-override, starting from the versioned file's learnings: later edits to the versioned file
-then no longer reach this server's reviews. A review takes one snapshot for the
+repository in place of its versioned file. Rules learned from replies are kept apart, one
+file per thread, and join whichever of the two is in effect; editing or deleting only those
+creates no override. A review takes one snapshot for the
 whole run. A stale editor must reload before saving again. Versioned
 learnings larger than 128 KiB must be edited in the repository.
 
@@ -1258,7 +1258,8 @@ code under a running review. Both share `$LEVERET_DATA`:
   server already runs.
 - Each audit run has a directory of its own, named by its run id.
 - `learn-feed.jsonl` takes one appended line per write.
-- `learn-judged/` holds one file per thread read for learnings, with the replies it was read at.
+- `operator-learnings/` holds one file per thread read for learnings, so instances never write
+  each other's.
 - `paused/` holds one empty file per paused pull request, created exclusively.
 - `pool-state.json` is already shared by every runner process, under a lock file.
 - Each instance keeps its own journal, `jobs/<port>/`, so neither reads or deletes the other's

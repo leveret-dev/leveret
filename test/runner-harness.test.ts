@@ -2034,7 +2034,7 @@ describe("runLearn", () => {
     const input = join(runtimeDir, "threads.json");
     const ids = Array.from({ length: 12 }, (_, index) => `T${index + 1}`);
     writeFileSync(input, JSON.stringify({ known: ["Known rule."], threads: ids.map((id) => ({
-      id, location: "a.ts:1", finding: "f", diff_hunk: "", code: null, replies: [{ from: "maintainer", body: "Rejected: by design." }], ended: "open",
+      id, location: "a.ts:1", finding: "f", diff_hunk: "", code: null, replies: ["Rejected: by design."], ended: "open",
     })) }));
     const tools: string[][] = [];
     const harness = scripted(async (turn) => {

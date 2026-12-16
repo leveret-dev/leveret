@@ -24,11 +24,9 @@ export async function loadContract(
 ): Promise<string> {
   const raw = readFileSync(join(AGENTS_DIR, CONTRACTS[name]), "utf8");
   const rulings = await rulingsText(args.rulingsRepo ?? args.repo);
-  const text = raw
-    .replaceAll("{{REPO}}", args.repo)
-    .replaceAll("{{BASE}}", args.base)
-    .replaceAll("{{RULINGS}}", rulings);
-  const leftover = text.match(/\{\{[A-Z_]+\}\}/);
+  const text = raw.replaceAll("{{REPO}}", () => args.repo).replaceAll("{{BASE}}", () => args.base);
+  const leftover = text.replaceAll("{{RULINGS}}", "").match(/\{\{[A-Z_]+\}\}/);
   if (leftover) throw new Error(`contract ${name}: unsubstituted placeholder ${leftover[0]}`);
-  return text;
+  // last, and as it is: a ruling may itself hold a placeholder or a `$&`
+  return text.replaceAll("{{RULINGS}}", () => rulings);
 }

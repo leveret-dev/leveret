@@ -17,7 +17,8 @@ export const learnInputSchema = z.object({
     diff_hunk: z.string(),
     /** The file around the finding at the reviewed commit, numbered; null when GitHub no longer has it. */
     code: z.string().nullable(),
-    replies: z.array(z.object({ from: z.string(), body: z.string() }).strict()).min(1),
+    /** The maintainers' replies, oldest first. */
+    replies: z.array(z.string()).min(1),
     ended: z.enum(["open", "resolved by a maintainer"]),
   }).strict()),
 }).strict();
@@ -25,7 +26,7 @@ export type LearnInput = z.infer<typeof learnInputSchema>;
 export type LearnThread = LearnInput["threads"][number];
 
 const text = z.string().trim().min(1);
-const learning = z.object({ text: text.max(600), scope: z.array(text.max(200)).max(5) }).strict();
+const learning = z.object({ text: text.max(600), scope: z.array(z.string().regex(/^\S.*$/, "one line").max(200)).max(5) }).strict();
 export const learnSchema = z.object({ rows: z.array(z.object({ id: text, learning: learning.nullable(), reason: text.max(400) }).strict()) }).strict();
 export type LearnRow = z.infer<typeof learnSchema>["rows"][number];
 /** One thread's outcome: its row, or why its session gave none. */

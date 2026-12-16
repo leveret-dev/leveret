@@ -18,7 +18,7 @@ import { Settler, type SettleTicket } from "./settle.js";
 import { PausedPullRequests } from "./pr-reviews.js";
 import { Instances } from "../dashboard/instances.js";
 import { OperatorLearnings } from "./learnings.js";
-import { extractLearnings, gathered, ingestReplies, JudgedThreads } from "./learn-ingest.js";
+import { extractLearnings, gathered, ingestReplies } from "./learn-ingest.js";
 import { instanceSocketDir, listenForInstance } from "./instance-api.js";
 import { describeContainers } from "./review-details.js";
 import type { DetailItem } from "../runner/operator-progress.js";
@@ -85,7 +85,6 @@ const runnerWeb = (env: Env) => ({ web: env.LEVERET_WEB ?? "on", agents: env.LEV
 const DATA_DIR = process.env.LEVERET_DATA ?? join(homedir(), ".leveret-app");
 const CONFIG_PATH = process.env.LEVERET_CONFIG ?? join(DATA_DIR, "config.yml");
 const operatorLearnings = new OperatorLearnings(join(DATA_DIR, "operator-learnings"));
-const judgedThreads = new JudgedThreads(join(DATA_DIR, "learn-judged"));
 
 // The live configuration: main() loads it before serving; every review and every SIGHUP reloads it.
 // what main() bound once: a change to these takes a restart
@@ -186,8 +185,9 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
       if (resolvedBase.code !== 0 || resolvedBase.stdout.trim() !== job.baseSha) throw new Error("failed to resolve exact webhook base SHA");
       const base = job.baseSha;
       let memoryOverlay: TrustedMemoryOverlay | undefined;
-      const memory = await operatorLearnings.override(job.repo);
-      await operatorLearnings.observe(job.repo, (await versionedMemory(work, base)) ?? "")
+      const versioned = (await versionedMemory(work, base)) ?? "";
+      const memory = await operatorLearnings.override(job.repo, versioned);
+      await operatorLearnings.observe(job.repo, versioned)
         .catch((error: unknown) => log.warn("could not snapshot repository learnings for the operator", { err: error }));
       if (memory !== undefined) {
         const path = join(runnerWork, "operator-memory.jsonl");
@@ -309,7 +309,7 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
           items: [
             { name: `head ${job.headSha.slice(0, 12)}`, state: "done", note: `pull/${job.pr}/head` },
             { name: `base ${base.slice(0, 12)}`, state: "done", note: job.baseRef },
-            { name: "repository learnings", state: "done", note: memoryOverlay ? "the operator's override" : "the base's own file, if any" },
+            { name: "repository learnings", state: "done", note: memoryOverlay ? "with the operator's and the review threads' additions" : "the base's own file, if any" },
             { name: `scope: ${scope.mode}`, state: "chosen", note: scope.reason, counts: { out: scope.files.length } },
             ...(access ? [{ name: "acknowledgement comment", state: ackId ? "posted" as const : "failed" as const }] : []),
           ],
@@ -814,10 +814,10 @@ const ingest = gathered<{ repo: string; pr: number; access: GitHubAccess }>(2 * 
   const bound = { component: "app", repo, pr };
   try {
     const counts = await ingestReplies({
-      access, repo, pr, commentIds: threads, learnings: operatorLearnings, judged: judgedThreads,
+      access, repo, pr, commentIds: threads, learnings: operatorLearnings,
       extract: async (input) => extractLearnings(input, await configuration.reload(), process.env, DATA_DIR),
     });
-    process.stdout.write(`${formatLine("info", "replies read for learnings", bound, counts)}\n`);
+    process.stdout.write(`${formatLine(counts.failed ? "warn" : "info", "replies read for learnings", bound, counts)}\n`);
   } catch (error) {
     process.stderr.write(`${formatLine("warn", "learning from replies failed", bound, { err: error })}\n`);
   }
