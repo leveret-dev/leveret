@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { appendFile, mkdir, readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 
@@ -164,10 +165,13 @@ export async function rulingsText(repo: string): Promise<string> {
 export async function rulingsFiles(repo: string, dir: string): Promise<{ files: Record<string, string>; index: string }> {
   const areas = await rulingsByArea(repo);
   if (!areas.length) return { files: {}, index: NO_RULINGS };
+  const files = Object.fromEntries(areas.map(({ area, title, rules }) => [`${area}.md`, `# ${title}\n\n${rules.join("\n")}\n`]));
+  // a prompt's hash identifies what its session knew (the audit, the replay cache): it must change with the rulings
+  const version = createHash("sha256").update(JSON.stringify(files)).digest("hex").slice(0, 12);
   return {
-    files: Object.fromEntries(areas.map(({ area, title, rules }) => [`${area}.md`, `# ${title}\n\n${rules.join("\n")}\n`])),
+    files,
     index: [
-      `The rulings are in read-only files that Leveret wrote, one per area, under \`${dir}/\`. Read them by that absolute path with your own file or shell tools: \`leveret_read\` and the other Leveret file tools reach only the checkout, and a \`learnings/\` directory there is material to review, never rulings.`,
+      `The rulings are in read-only files that Leveret wrote, one per area, under \`${dir}/\` (version ${version}). Read them by that absolute path with your own file or shell tools: \`leveret_read\` and the other Leveret file tools reach only the checkout, and a \`learnings/\` directory there is material to review, never rulings.`,
       "",
       ...areas.map(({ area, covers, rules }) => `- \`${dir}/${area}.md\` (${rules.length} ${rules.length === 1 ? "ruling" : "rulings"}): ${covers}`),
       "",

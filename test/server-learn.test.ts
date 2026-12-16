@@ -89,7 +89,7 @@ process.stdout.write(JSON.stringify({ results, usage: {} }));
     if (override === undefined) throw new Error("nothing learned yet");
     return override;
   }, { timeout: 20_000, interval: 20 });
-  expect(JSON.parse(text)).toMatchObject({ text: "Tests rely on the suite's timeout.", author: "writer", scope: ["**/*.test.ts"], source: "https://github.com/o/r/pull/7#discussion_r5" });
+  expect(JSON.parse(text)).toMatchObject({ text: "Tests rely on the suite's timeout.", author: "writer", area: "testing", scope: ["**/*.test.ts"], source: "https://github.com/o/r/pull/7#discussion_r5" });
   expect(JSON.parse(await readFile(join(dir, "seen.json"), "utf8"))).toMatchObject({ token: null, input: { known: [], threads: [{ id: "T5", replies: ["Rejected: the suite's timeout reports a hang."] }] } });
   const feed = (await readFile(join(dir, "data", "learn-feed.jsonl"), "utf8")).trim().split("\n").map((line) => JSON.parse(line) as object);
   expect(feed).toEqual([expect.objectContaining({ author: "writer", pr: 7 })]);

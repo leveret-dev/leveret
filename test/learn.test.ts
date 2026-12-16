@@ -61,6 +61,10 @@ describe("prompt injection of repo rulings", () => {
     expect(files["other.md"]).toMatch(/unsorted[^]*mistyped[^]*emptied \[scope: src\/\*\*\]/);
     expect(index).toContain("`/home/x/learnings/other.md` (3 rulings)");
     expect(index).not.toContain("the suite timeout");
+    // the same counts, other text: the prompts must differ
+    const store = join(repo, ".leveret", "memory.jsonl");
+    writeFileSync(store, readFileSync(store, "utf8").replace("nothing is released yet", "version 1 is released"));
+    expect((await rulingsFiles(repo, "/home/x/learnings")).index).not.toBe(index);
   });
 
   it("served contracts carry the repo's conventions and memory reasons", async () => {
