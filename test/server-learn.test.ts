@@ -34,13 +34,13 @@ vi.mock("../src/app/github.js", async (original) => {
     ...await original<typeof import("../src/app/github.js")>(),
     makeApp: vi.fn(),
     appAccess: () => ({}),
-    canWrite: async () => true,
+    canWrite: async (_access: unknown, _repo: string, login: string) => login === "writer",
     fileAtCommit: async () => undefined,
     fetchReviewThreads: async () => ({ data: { repository: { pullRequest: { reviewThreads: { nodes: [thread] } } } } }),
   };
 });
 
-it("turns a maintainer's reply into a learning reviews read", async ({ onTestFinished }) => {
+it("turns a maintainer's reply into a learning reviews read, and ignores an outsider's", async ({ onTestFinished }) => {
   const dir = await mkdtemp(join(tmpdir(), "leveret-server-learn-"));
   const signals = new Set([...process.listeners("SIGHUP"), ...process.listeners("SIGTERM")]);
   onTestFinished(async () => {
@@ -69,14 +69,19 @@ process.stdout.write(JSON.stringify({ results, usage: {} }));
   await import("../src/app/server.js");
   const handler = await ready.promise;
 
-  const body = JSON.stringify({ action: "created", installation: { id: 1 }, pull_request: { number: 7, base: { repo: { full_name: "o/r" } } },
-    comment: { id: 6, in_reply_to_id: 5, user: { login: "writer", type: "User" }, body: "Rejected: the suite's timeout reports a hang." } });
-  const req = Object.assign(new PassThrough(), { method: "POST", url: "/", headers: {
-    "content-type": "application/json", "x-github-event": "pull_request_review_comment",
-    "x-hub-signature-256": `sha256=${createHmac("sha256", "fixture secret").update(body).digest("hex")}`,
-  } }) as unknown as IncomingMessage;
-  handler(req, { writeHead: vi.fn().mockReturnThis(), end: vi.fn() } as unknown as ServerResponse);
-  (req as unknown as PassThrough).end(body);
+  const deliver = (login: string, pr: number) => {
+    const body = JSON.stringify({ action: "created", installation: { id: 1 }, pull_request: { number: pr, base: { repo: { full_name: "o/r" } } },
+      comment: { id: 6, in_reply_to_id: 5, user: { login, type: "User" }, body: "Rejected: the suite's timeout reports a hang." } });
+    const req = Object.assign(new PassThrough(), { method: "POST", url: "/", headers: {
+      "content-type": "application/json", "x-github-event": "pull_request_review_comment",
+      "x-hub-signature-256": `sha256=${createHmac("sha256", "fixture secret").update(body).digest("hex")}`,
+    } }) as unknown as IncomingMessage;
+    handler(req, { writeHead: vi.fn().mockReturnThis(), end: vi.fn() } as unknown as ServerResponse);
+    (req as unknown as PassThrough).end(body);
+  };
+  // first, so that a run it started would have ended too
+  deliver("outsider", 8);
+  deliver("writer", 7);
 
   const learnings = new OperatorLearnings(join(dir, "data", "operator-learnings"));
   const text = await vi.waitFor(async () => {
@@ -86,4 +91,6 @@ process.stdout.write(JSON.stringify({ results, usage: {} }));
   }, { timeout: 20_000, interval: 20 });
   expect(JSON.parse(text)).toMatchObject({ text: "Tests rely on the suite's timeout.", author: "writer", scope: ["**/*.test.ts"], source: "https://github.com/o/r/pull/7#discussion_r5" });
   expect(JSON.parse(await readFile(join(dir, "seen.json"), "utf8"))).toMatchObject({ token: null, input: { known: [], threads: [{ id: "T5", replies: ["Rejected: the suite's timeout reports a hang."] }] } });
+  const feed = (await readFile(join(dir, "data", "learn-feed.jsonl"), "utf8")).trim().split("\n").map((line) => JSON.parse(line) as object);
+  expect(feed).toEqual([expect.objectContaining({ author: "writer", pr: 7 })]);
 });

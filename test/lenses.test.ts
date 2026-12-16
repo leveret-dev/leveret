@@ -104,6 +104,7 @@ describe("selection's route", () => {
     const unset = await file({});
     expect(unset.pools.merge).toEqual(pool("verifier"));
     expect(unset.pools.probe).toEqual(pool("verifier"));
+    expect(unset.pools.learn).toEqual(pool("verifier"));
     const own = await file({ merge: pool("merge"), probe: pool("probe") });
     expect(own.pools.merge).toEqual(pool("merge"));
     expect(own.routes.probe).toEqual({ harness: "codex", model: "probe", effort: "high" });
