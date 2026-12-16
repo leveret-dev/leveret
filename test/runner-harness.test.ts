@@ -2496,6 +2496,7 @@ describe("runReview with a scripted harness", () => {
       expect(prompt).not.toContain(ruling);
     }
     expect(sessions).toBe(lensPrompts.length + stepPrompts.length);
+    expect(stepPrompts.find((prompt) => prompt.includes("# Selection: choose the lenses that run"))).toContain("Not needed to choose the lenses.");
     expect(stepPrompts.length).toBeGreaterThan(0);
     // no lead and no prior finding: the verifier has nothing to triage
     expect(stepPrompts.some((prompt) => prompt.includes("## Bounded routed post-walk lead stream"))).toBe(false);

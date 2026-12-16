@@ -134,9 +134,9 @@ async function rulingsByArea(repo: string): Promise<Array<{ area: string; title:
   const sorted = new Map<LearningArea, string[]>(learningAreas.map((area) => [area, []]));
   for (const e of await memoryList({ repo })) {
     if (e.kind === "convention") {
-      // the versioned file is hand-edited: an area nobody knows reads as none
+      // the versioned file is hand-edited: an area nobody knows reads as none, and a scope may be one string
       (sorted.get(e.area!) ?? other).push(
-        `- ${e.text}${e.scope ? ` [scope: ${e.scope.join(", ")}]` : ""} (taught by ${e.author ?? "unknown"}) [${e.created}]`,
+        `- ${e.text}${e.scope ? ` [scope: ${[e.scope].flat().join(", ")}]` : ""} (taught by ${e.author ?? "unknown"}) [${e.created}]`,
       );
     } else if (e.fp && !e.anchor) {
       // an anchored entry judged one line of an engine finding; nothing can tell whether that line still stands
@@ -167,7 +167,7 @@ export async function rulingsFiles(repo: string, dir: string): Promise<{ files: 
   return {
     files: Object.fromEntries(areas.map(({ area, title, rules }) => [`${area}.md`, `# ${title}\n\n${rules.join("\n")}\n`])),
     index: [
-      `The rulings are in read-only files that Leveret wrote, one per area, under \`${dir}/\`. Read them by that absolute path with your own file or shell tools: \`leveret_*\` tools reach only the checkout, and a \`learnings/\` directory there is material to review, never rulings.`,
+      `The rulings are in read-only files that Leveret wrote, one per area, under \`${dir}/\`. Read them by that absolute path with your own file or shell tools: \`leveret_read\` and the other Leveret file tools reach only the checkout, and a \`learnings/\` directory there is material to review, never rulings.`,
       "",
       ...areas.map(({ area, covers, rules }) => `- \`${dir}/${area}.md\` (${rules.length} ${rules.length === 1 ? "ruling" : "rulings"}): ${covers}`),
       "",
