@@ -161,10 +161,12 @@ export async function rulingsByArea(repo: string): Promise<RulingArea[]> {
       other.push({ full, short: full });
     }
   }
-  return [
+  const areas = [
     ...[...sorted].map(([area, rules]) => ({ area, ...LEARNING_AREAS[area], rules })),
     { area: "other", title: "Other rulings", covers: "rulings nobody sorted, on any subject", rules: other },
-  ].filter(({ rules }) => rules.length).map(({ rules, ...area }) => ({ ...area, rules: rules.map((rule, index) => ({ id: `${area.area}-${index + 1}`, ...rule })) }));
+  ].filter(({ rules }) => rules.length);
+  // numbered after empty areas are dropped
+  return areas.map(({ rules, ...area }) => ({ ...area, rules: rules.map((rule, index) => ({ id: `${area.area}-${index + 1}`, ...rule })) }));
 }
 
 const NO_RULINGS = "No recorded rulings for this repository yet.";
@@ -175,7 +177,8 @@ export async function rulingsText(repo: string): Promise<string> {
 }
 
 /** What identifies a set of rulings: an organization of them holds for that set alone. */
-export const rulingsKey = (areas: readonly RulingArea[]): string => createHash("sha256").update(JSON.stringify(areas)).digest("hex").slice(0, 32);
+const digest = (value: unknown, length: number): string => createHash("sha256").update(JSON.stringify(value)).digest("hex").slice(0, length);
+export const rulingsKey = (areas: readonly RulingArea[]): string => digest(areas, 32);
 
 /** The rulings of each area in topics, with what each topic and area are about: what `index.md` lists. */
 export interface Organization {
@@ -222,7 +225,8 @@ export function rulingsFiles(areas: readonly RulingArea[], dir: string, organiza
   if (!areas.length) return { files: {}, index: NO_RULINGS };
   const count = (n: number) => `${n} ${n === 1 ? "ruling" : "rulings"}`;
   const line = (rule: Ruling, part: "full" | "short") => `- ${rule.id}: ${rule[part]}`;
-  const version = (files: Record<string, string>) => createHash("sha256").update(JSON.stringify(files)).digest("hex").slice(0, 12);
+  // a prompt's hash identifies what its session knew (the audit, the replay cache): it must change with the rulings
+  const version = (files: Record<string, string>) => digest(files, 12);
   if (organization) {
     const files: Record<string, string> = {};
     const sections = areas.map(({ area, title, rules }) => {
@@ -230,15 +234,17 @@ export function rulingsFiles(areas: readonly RulingArea[], dir: string, organiza
       const items = topics.map(({ slug, title: topic, description, rules: ids }, index) => {
         const name = `${area}-${slug}.md`;
         files[name] = `# ${title}: ${topic}\n\n${description}\n\n${ids.map((id) => line(rules.find((rule) => rule.id === id)!, "full")).join("\n")}\n`;
-        return `${index + 1}. ${topic} (${count(ids.length)}): ${description} \`${dir}/${name}\``;
+        return `${index + 1}. ${topic} (${count(ids.length)}, \`${name}\`): ${description}`;
       });
       return `## ${title}\n\n${summary}\n\n${items.join("\n")}`;
     });
     files["index.md"] = [
       "# Repository rulings",
       "",
+      `Each topic's file, in \`${dir}/\`, holds its rulings in full.`,
+      "",
       "Sections:",
-      ...areas.map(({ title, covers, rules }) => `- ${title} (${count(rules.length)}): ${covers}`),
+      ...areas.map(({ title, rules }) => `- ${title} (${count(rules.length)})`),
       "",
       sections.join("\n\n"),
       "",

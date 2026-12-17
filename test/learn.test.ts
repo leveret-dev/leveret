@@ -3,9 +3,8 @@ import { appendFileSync, mkdtempSync, readFileSync, writeFileSync } from "node:f
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { learn, memoryList, rulingsByArea, rulingsFiles, rulingsText } from "../src/memory.js";
+import { learn, memoryList, organizationGaps, rulingsByArea, rulingsFiles, rulingsText, type Organization } from "../src/memory.js";
 import { loadContract } from "../src/prompts.js";
-import { organizationGaps, type Organization } from "../src/memory.js";
 import { parseOrganization } from "../src/runner/organize.js";
 
 // learn: human feedback becomes memory. Conventions are fingerprint-free teaching
@@ -127,5 +126,15 @@ describe("rulings in topics", () => {
       .toEqual(["there is no area other", "design has two topics a", "design-2 is in 2 topics, not one", "design has no ruling testing-1"]);
     expect(() => parseOrganization({ areas: [{ ...valid.areas[0]!, topics: [topic("Not A Slug", ["design-1", "design-2"])] }, valid.areas[1]] }, areas)).toThrow("lowercase words");
     expect(() => parseOrganization({ areas: [valid.areas[0]] }, areas)).toThrow("area testing is missing");
+  });
+});
+
+describe("rulings sorting", () => {
+  it("refuses a topic text over several lines, which would break the index", () => {
+    const areas = [{ area: "design", title: "Design decisions", covers: "c", rules: [{ id: "design-1", full: "One.", short: "1" }] }];
+    const organization = (description: string) => ({ areas: [{ area: "design", summary: "s", topics: [{ slug: "a", title: "A", description, rules: ["design-1"] }] }] });
+    expect(parseOrganization(organization("fine"), areas)).toEqual(organization("fine"));
+    expect(() => parseOrganization(organization("Smoke tests\n## Testing"), areas)).toThrow("one line");
+    expect(() => parseOrganization(organization("Smoke\0tests"), areas)).toThrow("one line");
   });
 });

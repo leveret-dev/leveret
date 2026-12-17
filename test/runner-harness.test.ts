@@ -2168,7 +2168,7 @@ describe("runReview with a scripted harness", () => {
             sorted += 1;
             expect(turn.options.web).toBe("off");
             expect(await turn.listTools()).toEqual(["leveret_submit_phase"]);
-            await turn.call("leveret_submit_phase", submit);
+            if (submit) await turn.call("leveret_submit_phase", submit);
             return;
           }
           const dir = join(fake.runs.at(-1)!, "work", "learnings");
@@ -2184,9 +2184,8 @@ describe("runReview with a scripted harness", () => {
     expect(sorted).toBe(1);
     const [core, index, suite] = seen.at(-1)!.files;
     expect(seen.at(-1)!.files.map((file) => file.split("\n")[0])).toEqual(["design-core.md", "index.md", "testing-suite.md"]);
-    expect(index).toContain("## Testing\n\nWhat tests may assume.\n\n1. Suite (1 ruling): The suite's timeout reports hangs `/home/leveret/work/learnings/testing-suite.md`");
-    expect(index).toContain("Sections:\n- Testing (1 ruling): ");
-    expect(index).toContain("\n- Design decisions (2 rulings): ");
+    expect(index).toContain("## Testing\n\nWhat tests may assume.\n\n1. Suite (1 ruling, `testing-suite.md`): The suite's timeout reports hangs");
+    expect(index).toContain("in `/home/leveret/work/learnings/`, holds its rulings in full.\n\nSections:\n- Testing (1 ruling)\n- Design decisions (2 rulings)\n");
     expect(core).toContain("- design-1: Cleanup is best effort. (taught by a) [2026-12-01]\n- design-2: Shutdown has no deadline.");
     expect(suite).toContain("- testing-1: The suite timeout reports hangs.");
     expect(seen.at(-1)!.prompt).toContain("Read `/home/leveret/work/learnings/index.md` before your work");
@@ -2199,6 +2198,19 @@ describe("runReview with a scripted harness", () => {
     expect(sorted).toBeGreaterThan(1);
     expect(seen.at(-1)!.files.map((file) => file.split("\n")[0])).toEqual(["design.md", "summary.md", "testing.md"]);
     expect(seen.at(-1)!.prompt).toContain("Read `summary.md` before your work");
+    // nor does a later review of those rulings try again
+    const tries = sorted;
+    await review([...rulings, ruling("Shutdown waits for the disk.", "design")], topics);
+    expect(sorted).toBe(tries);
+    expect(seen.at(-1)!.files.map((file) => file.split("\n")[0])).toContain("summary.md");
+    // a sorting that gives no answer at all is no verdict on the rulings: the next review tries again
+    const more = [...rulings, ruling("Startup takes the lock.", "design")];
+    await review(more, null);
+    expect(seen.at(-1)!.files.map((file) => file.split("\n")[0])).toContain("summary.md");
+    const before = sorted;
+    await review(more, { areas: [topics.areas[0], { ...topics.areas[1], topics: [{ ...topics.areas[1].topics[0], rules: ["design-1", "design-2", "design-3"] }] }] });
+    expect(sorted).toBe(before + 1);
+    expect(seen.at(-1)!.files.map((file) => file.split("\n")[0])).toContain("index.md");
   });
 
   it("publishes its pipeline for the operator dashboard: the plan, each phase's step and the container that served it", async () => {

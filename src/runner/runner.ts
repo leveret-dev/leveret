@@ -14,7 +14,7 @@ import { changeManifestSha256, createEvidencePack, loadEvidencePack, writeEviden
 import { createGuidanceResult, loadGuidanceResult, writeGuidanceResult, type GuidanceResult } from "../semantic-checks.js";
 import { loadContract } from "../prompts.js";
 import { rulingsByArea, rulingsFiles, rulingsKey } from "../memory.js";
-import { cachedOrganization, ORGANIZE_ROLE, organizePrompt, organizationSchema, parseOrganization, storeOrganization } from "./organize.js";
+import { cachedOrganization, ORGANIZE_ROLE, organizationKey, organizePrompt, organizationSchema, parseOrganization, sortingFailed, storeOrganization } from "./organize.js";
 import { projectFacts } from "../project-facts.js";
 import { loadProfile } from "../profile.js";
 import { buildPhaseInstructions, PHASE_INSTRUCTIONS_VERSION } from "./phase-instructions.js";
@@ -2274,7 +2274,7 @@ export async function runReview(options: ReviewOptions): Promise<void> {
       return;
     }
     // from the trusted state, never from the checkout
-    const rulings = await reviewRulings({ root: trusted.root, runtimeDir, env, runtime, pools, accounts, selector, maxEffort, usage, container: options.container, factory: options.factory });
+    const rulings = await reviewRulings({ root: trusted.root, runtimeDir, env, audit, runtime, pools, accounts, selector, maxEffort, usage, container: options.container, factory: options.factory });
     // the prompts hold only their index
     await audit?.record("prompts", "rulings_files", rulings.files);
     pool = new HarnessPool({ learnings: rulings.files, checkout: repo, docs: runtime.docs, runtime: containerRuntime, env, factory: options.factory, startContainer: options.container?.start, limits, clis, toolchains, accounts, change: { base: evidence.manifest.base, head: evidence.manifest.head } });
@@ -2789,11 +2789,15 @@ const emptyCheckout = async (runtimeDir: string): Promise<string> => {
   return checkout;
 };
 
+type OfflineOptions = Pick<ReviewOptions, "runtimeDir" | "env" | "container" | "factory"> & {
+  runtime: RuntimeConfig; pools: Partial<Record<RoutedPhase, RoutePool>>; accounts: Record<string, Account>;
+};
+
 /**
  * The learn agent's sessions, for work outside the change: no checkout, no Leveret tools and no web access, so never on
  * Antigravity, whose web tools cannot be turned off.
  */
-async function offlinePool(options: Pick<ReviewOptions, "runtimeDir" | "env" | "container" | "factory"> & { runtime: RuntimeConfig; pools: Partial<Record<RoutedPhase, RoutePool>>; accounts: Record<string, Account>; what: string }) {
+async function offlinePool(options: OfflineOptions & { what: string }) {
   const { env, runtime, container } = options;
   const configured = options.pools[LEARN_AGENT]!;
   const agentPool = { ...configured, routes: configured.routes.filter((member) => member.harness !== "antigravity") } as RoutePool;
@@ -2810,21 +2814,30 @@ async function offlinePool(options: Pick<ReviewOptions, "runtimeDir" | "env" | "
  * (`LEVERET_RULINGS_CACHE`), sorted by the learn agent's session once per set of rulings; one line each when it keeps
  * none or the session fails, which the review survives.
  */
-async function reviewRulings(options: Pick<ReviewOptions, "runtimeDir" | "env" | "container" | "factory"> & {
-  root: string; runtime: RuntimeConfig; pools: Partial<Record<RoutedPhase, RoutePool>>; accounts: Record<string, Account>;
-  selector: PoolSelector; maxEffort: ReturnType<typeof effortCap>; usage: PhaseUsage[];
+async function reviewRulings(options: OfflineOptions & Pick<ReviewOptions, "audit"> & {
+  root: string; selector: PoolSelector; maxEffort: ReturnType<typeof effortCap>; usage: PhaseUsage[];
 }): Promise<ReturnType<typeof rulingsFiles>> {
   const areas = await rulingsByArea(options.root);
   const cache = options.env.LEVERET_RULINGS_CACHE;
   if (!areas.length || !cache) return rulingsFiles(areas, CONTAINER_LEARNINGS);
-  const key = rulingsKey(areas);
+  const key = organizationKey(rulingsKey(areas));
   let organization = await cachedOrganization(cache, key, areas);
-  if (!organization) {
+  // a sorting that failed would cost every review its session again: it waits for other rulings
+  if (!organization && !await sortingFailed(cache, key)) {
     let offline: Awaited<ReturnType<typeof offlinePool>> | undefined;
+    // only a refused answer is remembered as a failure: a limit or a failed start is tried again next review
+    let refused = false;
     try {
       offline = await offlinePool({ ...options, what: "organizing the rulings" });
       const { agentPool, pool } = offline;
-      const submission = zodPhaseSubmission(organizationSchema, (value) => parseOrganization(value, areas));
+      const submission = zodPhaseSubmission(organizationSchema, (value) => {
+        try {
+          return parseOrganization(value, areas);
+        } catch (error) {
+          refused = true;
+          throw error;
+        }
+      });
       organization = await runPhase({
         phase: "organize",
         prompt: organizePrompt(areas),
@@ -2834,15 +2847,18 @@ async function reviewRulings(options: Pick<ReviewOptions, "runtimeDir" | "env" |
         pool: { pool: agentPool, selector: options.selector, maxEffort: options.maxEffort, open: (member) => pool.member(member, "off") },
         metrics: [],
         usage: options.usage,
+        audit: options.audit,
         deadlineMs: options.runtime.deadlineMs,
+        // a limit must not hold up the review: it falls back to a line per ruling
+        optional: true,
       }) as typeof organization;
-      await storeOrganization(cache, key, organization!);
     } catch (error) {
       process.stderr.write(`leveret: organizing the rulings failed, sessions get them one line each: ${String(error).slice(0, 300)}\n`);
       organization = undefined;
     } finally {
       await offline?.pool.close();
     }
+    if (organization || refused) await storeOrganization(cache, key, organization ?? "failed").catch((error) => process.stderr.write(`leveret: caching the rulings' topics failed: ${String(error).slice(0, 300)}\n`));
   }
   return rulingsFiles(areas, CONTAINER_LEARNINGS, organization);
 }
