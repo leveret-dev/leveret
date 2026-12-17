@@ -2,7 +2,7 @@ import type { SerenaBridge } from "../src/runner/serena.js";
 import type { SessionRecord } from "../src/runner/operator-progress.js";
 import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -14,7 +14,7 @@ import { LENS_NAMES, LENS_SET } from "../src/runner/lenses.js";
 import { onePool, type Account, type LoadedRouting, type RoutedPhase, type RoutePool } from "../src/runner/experiment.js";
 import { accountVariables, LIMIT_COOLDOWN_MS, memberId, poolKey, PoolSelector, processEntry, reviewPools, type PoolData } from "../src/runner/pools.js";
 import { BACKOFF_GIVE_UP_MS, HarnessPool, loginFile, main, FILTER_RESUME_PROMPT, RESUME_PROMPT, runPhase, SILENT_MS, SUBMISSION_REMINDER, type HarnessId, runLearn,
-  runReview, sessionUsage, usageSummary, type HarnessRuntime, type PhaseUsage, type RunPhaseOptions, type ToolMetric } from "../src/runner/runner.js";
+  runReview, sessionUsage, usageSummary, type HarnessRuntime, type PhaseUsage, type ReviewOptions, type RunPhaseOptions, type ToolMetric } from "../src/runner/runner.js";
 import { postsInline } from "../src/app/render.js";
 import { EGRESS_PROXY_ENV, type Container, type startContainer } from "../src/runner/container.js";
 import { BlockedError, limitOf, localLauncher, type Harness, type ProcessLauncher, type Usage } from "../src/runner/harness.js";
@@ -2156,7 +2156,7 @@ describe("runReview with a scripted harness", () => {
     ] };
     let sorted = 0;
     const seen: { prompt: string; files: string[] }[] = [];
-    const review = async (rulings: string[], submit: unknown) => {
+    const review = async (rulings: string[], submit: unknown, session?: ReviewOptions["session"]) => {
       writeFileSync(memory, rulings.map((line) => `${line}\n`).join(""));
       const fake = fakeReviewContainer();
       await runReview({
@@ -2177,6 +2177,7 @@ describe("runReview with a scripted harness", () => {
         }),
         container: fake.container,
         write: () => {},
+        ...(session ? { session } : {}),
       });
     };
     const rulings = [ruling("Cleanup is best effort.", "design"), ruling("Shutdown has no deadline.", "design"), ruling("The suite timeout reports hangs.", "testing")];
@@ -2212,13 +2213,19 @@ describe("runReview with a scripted harness", () => {
     await review(more, { areas: [topics.areas[0], { ...topics.areas[1], topics: [{ ...topics.areas[1].topics[0], rules: ["design-1", "design-2", "design-3"] }] }] });
     expect(sorted).toBe(before + 1);
     expect(seen.at(-1)!.files.map((file) => file.split("\n")[0])).toContain("index.md");
-    // a cache it cannot write keeps the topics for this review
-    chmodSync(cache, 0o500);
-    try {
-      await review([...more, ruling("Startup logs its arguments.", "design")], { areas: [topics.areas[0], { ...topics.areas[1], topics: [{ ...topics.areas[1].topics[0], rules: ["design-1", "design-2", "design-3", "design-4"] }] }] });
-    } finally {
-      chmodSync(cache, 0o700);
-    }
+    // a session interceptor (a replay) answers for the sorting too: one it refuses starts no session
+    const intercepted: string[] = [];
+    const last = [...more, ruling("Startup logs its arguments.", "design")];
+    await review(last, topics, async (phase, _input, run) => phase === "organize" ? (intercepted.push(phase), Promise.reject(new Error("not recorded"))) : run());
+    expect(intercepted).toEqual(["organize"]);
+    expect(sorted).toBe(before + 1);
+    expect(seen.at(-1)!.files.map((file) => file.split("\n")[0])).toContain("summary.md");
+    // a cache it cannot write (a file where its folder should be, whatever the uid) keeps the topics for this review
+    rmSync(cache, { recursive: true });
+    writeFileSync(cache, "");
+    await review(last, { areas: [topics.areas[0], { ...topics.areas[1], topics: [{ ...topics.areas[1].topics[0], rules: ["design-1", "design-2", "design-3", "design-4"] }] }] });
+    expect(sorted).toBe(before + 2);
+    expect(statSync(cache).isFile()).toBe(true);
     expect(seen.at(-1)!.files.map((file) => file.split("\n")[0])).toContain("index.md");
   });
 

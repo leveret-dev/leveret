@@ -2274,7 +2274,7 @@ export async function runReview(options: ReviewOptions): Promise<void> {
       return;
     }
     // from the trusted state, never from the checkout
-    const rulings = await reviewRulings({ root: trusted.root, runtimeDir, env, audit, runtime, pools, accounts, selector, maxEffort, usage, container: options.container, factory: options.factory });
+    const rulings = await reviewRulings({ root: trusted.root, runtimeDir, env, audit, runtime, pools, accounts, selector, maxEffort, usage, container: options.container, factory: options.factory, session: options.session });
     // the prompts hold only their index
     await audit?.record("prompts", "rulings_files", rulings.files);
     pool = new HarnessPool({ learnings: rulings.files, checkout: repo, docs: runtime.docs, runtime: containerRuntime, env, factory: options.factory, startContainer: options.container?.start, limits, clis, toolchains, accounts, change: { base: evidence.manifest.base, head: evidence.manifest.head } });
@@ -2814,7 +2814,7 @@ async function offlinePool(options: OfflineOptions & { what: string }) {
  * (`LEVERET_RULINGS_CACHE`), sorted by the learn agent's session once per set of rulings; one line each when it keeps
  * none or the session fails, which the review survives.
  */
-async function reviewRulings(options: OfflineOptions & Pick<ReviewOptions, "audit"> & {
+async function reviewRulings(options: OfflineOptions & Pick<ReviewOptions, "audit" | "session"> & {
   root: string; selector: PoolSelector; maxEffort: ReturnType<typeof effortCap>; usage: PhaseUsage[];
 }): Promise<ReturnType<typeof rulingsFiles>> {
   const areas = await rulingsByArea(options.root);
@@ -2838,10 +2838,10 @@ async function reviewRulings(options: OfflineOptions & Pick<ReviewOptions, "audi
           throw error;
         }
       });
-      organization = await runPhase({
+      const input = { prompt: organizePrompt(areas), instructions: buildPhaseInstructions(phaseToolIdentityWithSubmission([], submission).names, ORGANIZE_ROLE) };
+      const run = () => runPhase({
         phase: "organize",
-        prompt: organizePrompt(areas),
-        instructions: buildPhaseInstructions(phaseToolIdentityWithSubmission([], submission).names, ORGANIZE_ROLE),
+        ...input,
         tools: [],
         submission,
         pool: { pool: agentPool, selector: options.selector, maxEffort: options.maxEffort, open: (member) => pool.member(member, "off") },
@@ -2851,7 +2851,8 @@ async function reviewRulings(options: OfflineOptions & Pick<ReviewOptions, "audi
         deadlineMs: options.runtime.deadlineMs,
         // a limit must not hold up the review: it falls back to a line per ruling
         optional: true,
-      }) as typeof organization;
+      });
+      organization = await (options.session ? options.session("organize", input, run) : run()) as typeof organization;
     } catch (error) {
       process.stderr.write(`leveret: organizing the rulings failed, sessions get them one line each: ${String(error).slice(0, 300)}\n`);
       organization = undefined;
