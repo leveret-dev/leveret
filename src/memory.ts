@@ -253,7 +253,7 @@ export function rulingsFiles(areas: readonly RulingArea[], dir: string, organiza
       files,
       index: [
         ...readFrom(dir, version(files)),
-        `Read \`${dir}/index.md\` before your work, to its end: it lists the sections, and in each its topics with what they decide and the file that holds them. Then read, in full, every topic file that can bear on the code you examine or on a finding you report, keep or drop. When in doubt, read it. ${NUMBERS}`,
+        `Read \`${dir}/index.md\` before your work, to its end: one command's output may be cut. It lists the sections, and in each its topics with what they decide and the file that holds them. Then read, in full, every topic file that can bear on the code you examine or on a finding you report, keep or drop. When in doubt, read it. ${NUMBERS}`,
       ].join("\n"),
     };
   }

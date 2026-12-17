@@ -2189,6 +2189,7 @@ describe("runReview with a scripted harness", () => {
     expect(core).toContain("- design-1: Cleanup is best effort. (taught by a) [2026-12-01]\n- design-2: Shutdown has no deadline.");
     expect(suite).toContain("- testing-1: The suite timeout reports hangs.");
     expect(seen.at(-1)!.prompt).toContain("Read `/home/leveret/work/learnings/index.md` before your work");
+    expect(seen.at(-1)!.prompt).toContain("Then read, in full, every topic file that can bear on the code you examine");
     // the same rulings: the stored topics, no session
     await review(rulings, topics);
     expect(sorted).toBe(1);
