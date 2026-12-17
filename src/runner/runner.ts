@@ -13,7 +13,8 @@ import { ensureChangeEvidence, MAX_PATCH_RESPONSE_BYTES } from "../change-eviden
 import { changeManifestSha256, createEvidencePack, loadEvidencePack, writeEvidencePack, type EvidencePack } from "../evidence-pack.js";
 import { createGuidanceResult, loadGuidanceResult, writeGuidanceResult, type GuidanceResult } from "../semantic-checks.js";
 import { loadContract } from "../prompts.js";
-import { rulingsFiles } from "../memory.js";
+import { rulingsByArea, rulingsFiles, rulingsKey } from "../memory.js";
+import { cachedOrganization, ORGANIZE_ROLE, organizePrompt, organizationSchema, parseOrganization, storeOrganization } from "./organize.js";
 import { projectFacts } from "../project-facts.js";
 import { loadProfile } from "../profile.js";
 import { buildPhaseInstructions, PHASE_INSTRUCTIONS_VERSION } from "./phase-instructions.js";
@@ -2273,7 +2274,7 @@ export async function runReview(options: ReviewOptions): Promise<void> {
       return;
     }
     // from the trusted state, never from the checkout
-    const rulings = await rulingsFiles(trusted.root, CONTAINER_LEARNINGS);
+    const rulings = await reviewRulings({ root: trusted.root, runtimeDir, env, runtime, pools, accounts, selector, maxEffort, usage, container: options.container, factory: options.factory });
     // the prompts hold only their index
     await audit?.record("prompts", "rulings_files", rulings.files);
     pool = new HarnessPool({ learnings: rulings.files, checkout: repo, docs: runtime.docs, runtime: containerRuntime, env, factory: options.factory, startContainer: options.container?.start, limits, clis, toolchains, accounts, change: { base: evidence.manifest.base, head: evidence.manifest.head } });
@@ -2781,6 +2782,71 @@ export async function runReview(options: ReviewOptions): Promise<void> {
   }
 }
 
+const emptyCheckout = async (runtimeDir: string): Promise<string> => {
+  // the harness container mounts a checkout: an empty one here
+  const checkout = join(runtimeDir, "no-checkout");
+  await mkdir(checkout, { recursive: true });
+  return checkout;
+};
+
+/**
+ * The learn agent's sessions, for work outside the change: no checkout, no Leveret tools and no web access, so never on
+ * Antigravity, whose web tools cannot be turned off.
+ */
+async function offlinePool(options: Pick<ReviewOptions, "runtimeDir" | "env" | "container" | "factory"> & { runtime: RuntimeConfig; pools: Partial<Record<RoutedPhase, RoutePool>>; accounts: Record<string, Account>; what: string }) {
+  const { env, runtime, container } = options;
+  const configured = options.pools[LEARN_AGENT]!;
+  const agentPool = { ...configured, routes: configured.routes.filter((member) => member.harness !== "antigravity") } as RoutePool;
+  if (!agentPool.routes.length) throw new Error(`${options.what} runs without web access, which Antigravity cannot: route it (review.routes.learn, or the verifier in single discovery) to another harness`);
+  const containerRuntime = container?.runtime ?? resolveSandbox({ runtime: runtime.containerRuntime }, (name) => onPath(name, env.PATH));
+  const clis = await (container?.clis ?? latestClis)(containerRuntime, [...new Set(agentPool.routes.map((member) => member.harness))]);
+  const limits = await (container?.limits ?? effectiveLimits)(containerRuntime, runtime.limits).catch(() => runtime.limits);
+  const pool = new HarnessPool({ checkout: await emptyCheckout(options.runtimeDir), docs: {}, runtime: containerRuntime, env, factory: options.factory, startContainer: container?.start, limits, clis, accounts: options.accounts });
+  return { agentPool, pool };
+}
+
+/**
+ * The rulings as a review's sessions get them (`rulingsFiles`): in topics when the host keeps organizations
+ * (`LEVERET_RULINGS_CACHE`), sorted by the learn agent's session once per set of rulings; one line each when it keeps
+ * none or the session fails, which the review survives.
+ */
+async function reviewRulings(options: Pick<ReviewOptions, "runtimeDir" | "env" | "container" | "factory"> & {
+  root: string; runtime: RuntimeConfig; pools: Partial<Record<RoutedPhase, RoutePool>>; accounts: Record<string, Account>;
+  selector: PoolSelector; maxEffort: ReturnType<typeof effortCap>; usage: PhaseUsage[];
+}): Promise<ReturnType<typeof rulingsFiles>> {
+  const areas = await rulingsByArea(options.root);
+  const cache = options.env.LEVERET_RULINGS_CACHE;
+  if (!areas.length || !cache) return rulingsFiles(areas, CONTAINER_LEARNINGS);
+  const key = rulingsKey(areas);
+  let organization = await cachedOrganization(cache, key, areas);
+  if (!organization) {
+    let offline: Awaited<ReturnType<typeof offlinePool>> | undefined;
+    try {
+      offline = await offlinePool({ ...options, what: "organizing the rulings" });
+      const { agentPool, pool } = offline;
+      const submission = zodPhaseSubmission(organizationSchema, (value) => parseOrganization(value, areas));
+      organization = await runPhase({
+        phase: "organize",
+        prompt: organizePrompt(areas),
+        instructions: buildPhaseInstructions(phaseToolIdentityWithSubmission([], submission).names, ORGANIZE_ROLE),
+        tools: [],
+        submission,
+        pool: { pool: agentPool, selector: options.selector, maxEffort: options.maxEffort, open: (member) => pool.member(member, "off") },
+        metrics: [],
+        usage: options.usage,
+        deadlineMs: options.runtime.deadlineMs,
+      }) as typeof organization;
+      await storeOrganization(cache, key, organization!);
+    } catch (error) {
+      process.stderr.write(`leveret: organizing the rulings failed, sessions get them one line each: ${String(error).slice(0, 300)}\n`);
+      organization = undefined;
+    } finally {
+      await offline?.pool.close();
+    }
+  }
+  return rulingsFiles(areas, CONTAINER_LEARNINGS, organization);
+}
+
 export type LearnOptions = Pick<ReviewOptions, "runtimeDir" | "env" | "argv" | "cwd" | "write" | "factory" | "container">;
 
 /**
@@ -2791,21 +2857,11 @@ export async function runLearn(options: LearnOptions): Promise<void> {
   const { runtimeDir, env } = options;
   const { known, threads } = learnInputSchema.parse(JSON.parse(await readFile(env.LEVERET_LEARN_INPUT!, "utf8")));
   const runtime = runtimeConfig(cliParams(options.argv), env, options.cwd);
-  // the harness container mounts a checkout: an empty one here
-  const checkout = join(runtimeDir, "no-checkout");
-  await mkdir(checkout);
-  const routing = await loadModelRouting(checkout, env.LEVERET_MODEL_ROUTING, env.LEVERET_MODEL_ROUTING_SHA256, { harness: runtime.harness, model: runtime.model, effort: runtime.effort });
+  const routing = await loadModelRouting(await emptyCheckout(runtimeDir), env.LEVERET_MODEL_ROUTING, env.LEVERET_MODEL_ROUTING_SHA256, { harness: runtime.harness, model: runtime.model, effort: runtime.effort });
   const { pools, accounts } = reviewPools(routing, env);
-  const configured = pools[LEARN_AGENT]!;
-  // Antigravity cannot run without its web tools, and untrusted threads get none
-  const agentPool = { ...configured, routes: configured.routes.filter((member) => member.harness !== "antigravity") } as RoutePool;
-  if (!agentPool.routes.length) throw new Error("learning from replies runs without web access, which Antigravity cannot: route it (review.routes.learn, or the verifier in single discovery) to another harness");
-  const containerRuntime = options.container?.runtime ?? resolveSandbox({ runtime: runtime.containerRuntime }, (name) => onPath(name, env.PATH));
   const selector = new PoolSelector(env.LEVERET_POOL_STATE, Date.now, runtime.accountConcurrency);
   const maxEffort = effortCap(env.LEVERET_MAX_EFFORT);
-  const clis = await (options.container?.clis ?? latestClis)(containerRuntime, [...new Set(agentPool.routes.map((member) => member.harness))]);
-  const limits = await (options.container?.limits ?? effectiveLimits)(containerRuntime, runtime.limits).catch(() => runtime.limits);
-  const pool = new HarnessPool({ checkout, docs: {}, runtime: containerRuntime, env, factory: options.factory, startContainer: options.container?.start, limits, clis, accounts });
+  const { agentPool, pool } = await offlinePool({ runtimeDir, env, runtime, pools, accounts, container: options.container, factory: options.factory, what: "learning from replies" });
   const usage: PhaseUsage[] = [];
   try {
     const results: LearnResult[] = [];

@@ -504,6 +504,8 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
         ...routingEnv,
         // pool turns, in-flight sessions and rate limits, shared by every review on the host
         LEVERET_POOL_STATE: join(DATA_DIR, "pool-state.json"),
+        // each set of rulings sorted into topics once, for every later review
+        LEVERET_RULINGS_CACHE: join(DATA_DIR, "cache", "rulings"),
         LEVERET_REPO: work,
         LEVERET_BASE: base,
         LEVERET_WORK_ITEM: workItemFile.path,

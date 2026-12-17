@@ -2145,6 +2145,62 @@ describe("runReview with a scripted harness", () => {
     }
   });
 
+  it("sorts the rulings into topics once per set of rulings, and gives a line each when that fails", async () => {
+    const { repo, base } = fixtureRepo();
+    const ruling = (text: string, area: string) => JSON.stringify({ kind: "convention", text, summary: `${text} in short`, author: "a", area, created: "2026-12-01" });
+    const memory = join(scratch("leveret-memory-"), "memory.jsonl");
+    const cache = scratch("leveret-rulings-cache-");
+    const topics = { areas: [
+      { area: "testing", summary: "What tests may assume.", topics: [{ slug: "suite", title: "Suite", description: "The suite's timeout reports hangs", rules: ["testing-1"] }] },
+      { area: "design", summary: "How Core behaves.", topics: [{ slug: "core", title: "Core", description: "Core's cleanup and shutdown", rules: ["design-1", "design-2"] }] },
+    ] };
+    let sorted = 0;
+    const seen: { prompt: string; files: string[] }[] = [];
+    const review = async (rulings: string[], submit: unknown) => {
+      writeFileSync(memory, rulings.map((line) => `${line}\n`).join(""));
+      const fake = fakeReviewContainer();
+      await runReview({
+        runtimeDir: scratch("leveret-runner-runtime-"),
+        env: { PATH: process.env.PATH, LEVERET_REPO: repo, LEVERET_BASE: base, CODEX_API_KEY: "test-key", LEVERET_RULINGS_CACHE: cache, LEVERET_TRUSTED_MEMORY: memory, LEVERET_TRUSTED_MEMORY_SHA256: createHash("sha256").update(readFileSync(memory)).digest("hex") },
+        argv: ["--discovery-mode", "single", "--model", "gpt-test", "--effort", "low"],
+        factory: () => scripted(async (turn) => {
+          if (turn.prompt.includes("## design: Design decisions")) {
+            sorted += 1;
+            expect(turn.options.web).toBe("off");
+            expect(await turn.listTools()).toEqual(["leveret_submit_phase"]);
+            await turn.call("leveret_submit_phase", submit);
+            return;
+          }
+          const dir = join(fake.runs.at(-1)!, "work", "learnings");
+          seen.push({ prompt: turn.prompt, files: readdirSync(dir).sort().map((name) => `${name}\n${readFileSync(join(dir, name), "utf8")}`) });
+          await reviewer(turn);
+        }),
+        container: fake.container,
+        write: () => {},
+      });
+    };
+    const rulings = [ruling("Cleanup is best effort.", "design"), ruling("Shutdown has no deadline.", "design"), ruling("The suite timeout reports hangs.", "testing")];
+    await review(rulings, topics);
+    expect(sorted).toBe(1);
+    const [core, index, suite] = seen.at(-1)!.files;
+    expect(seen.at(-1)!.files.map((file) => file.split("\n")[0])).toEqual(["design-core.md", "index.md", "testing-suite.md"]);
+    expect(index).toContain("## Testing\n\nWhat tests may assume.\n\n1. Suite (1 ruling): The suite's timeout reports hangs `/home/leveret/work/learnings/testing-suite.md`");
+    expect(index).toContain("Sections:\n- Testing (1 ruling): ");
+    expect(index).toContain("\n- Design decisions (2 rulings): ");
+    expect(core).toContain("- design-1: Cleanup is best effort. (taught by a) [2026-12-01]\n- design-2: Shutdown has no deadline.");
+    expect(suite).toContain("- testing-1: The suite timeout reports hangs.");
+    expect(seen.at(-1)!.prompt).toContain("Read `/home/leveret/work/learnings/index.md` before your work");
+    // the same rulings: the stored topics, no session
+    await review(rulings, topics);
+    expect(sorted).toBe(1);
+    expect(seen.at(-1)!.files.map((file) => file.split("\n")[0])).toContain("index.md");
+    // other rulings, and a sorting that leaves one out: a line each, and the review goes on
+    await review([...rulings, ruling("Shutdown waits for the disk.", "design")], topics);
+    expect(sorted).toBeGreaterThan(1);
+    expect(seen.at(-1)!.files.map((file) => file.split("\n")[0])).toEqual(["design.md", "summary.md", "testing.md"]);
+    expect(seen.at(-1)!.prompt).toContain("Read `summary.md` before your work");
+  });
+
   it("publishes its pipeline for the operator dashboard: the plan, each phase's step and the container that served it", async () => {
     const { repo, base } = fixtureRepo();
     const progressFile = join(scratch("leveret-runner-progress-"), "operator-progress.json");
