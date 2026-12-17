@@ -1210,6 +1210,15 @@ for (let i = 0; i < 200; i++) selector.take({ strategy: "round-robin", routes: [
       taken(selector.take(one("a")));
     });
 
+    it("gives up at once on a full account when the phase would rather not wait", async () => {
+      const selector = new PoolSelector(poolState(), Date.now, 1);
+      const held = taken(selector.take(one("a")));
+      const runtime = await scriptedRuntime(scripted(submit));
+      await expect(runPhase(phaseOptions(runtime, { pool: { pool: one("a"), selector, open: async () => ({ runtime, env: runtime.env }) }, noSlotWait: true })))
+        .rejects.toThrow("every account it may use is at its session limit");
+      held.end();
+    });
+
     it("holds inside the process when the state file cannot be used, sessions taken before that included", () => {
       const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
       try {

@@ -913,6 +913,8 @@ export interface RunPhaseOptions {
   signal?: AbortSignal;
   /** The caller has a fallback that costs little: the phase fails at once when a limit leaves it no member. */
   optional?: boolean;
+  /** The caller would rather fall back than wait for a slot that other sessions hold on every account it may use. */
+  noSlotWait?: boolean;
   /**
    * Set by a phase that may resume a session the filter blocked, told to skip what tripped it; `used` says whether its
    * last session was one. Only for a phase whose submission can leave out any part of its work.
@@ -1052,6 +1054,7 @@ export async function runPhase(options: RunPhaseOptions): Promise<unknown> {
   const take = async (members: RoutePool, without: () => ReadonlySet<number>, context: { phase: string; attempt: number }) => {
     let taken = pool.selector.take(members, without());
     if (taken !== "full") return taken;
+    if (options.noSlotWait) throw new Error(`phase ${options.phase}: every account it may use is at its session limit`);
     // This phase holds no session here, so the slot it waits for is another's.
     const since = Date.now();
     try {
@@ -2849,8 +2852,9 @@ async function reviewRulings(options: OfflineOptions & Pick<ReviewOptions, "audi
         usage: options.usage,
         audit: options.audit,
         deadlineMs: options.runtime.deadlineMs,
-        // a limit must not hold up the review: it falls back to a line per ruling
+        // neither a limit nor a full account may hold up the review: it falls back to a line per ruling
         optional: true,
+        noSlotWait: true,
       });
       organization = await (options.session ? options.session("organize", input, run) : run()) as typeof organization;
     } catch (error) {
