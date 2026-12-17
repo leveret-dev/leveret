@@ -2,7 +2,7 @@ import type { SerenaBridge } from "../src/runner/serena.js";
 import type { SessionRecord } from "../src/runner/operator-progress.js";
 import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -2211,6 +2211,14 @@ describe("runReview with a scripted harness", () => {
     const before = sorted;
     await review(more, { areas: [topics.areas[0], { ...topics.areas[1], topics: [{ ...topics.areas[1].topics[0], rules: ["design-1", "design-2", "design-3"] }] }] });
     expect(sorted).toBe(before + 1);
+    expect(seen.at(-1)!.files.map((file) => file.split("\n")[0])).toContain("index.md");
+    // a cache it cannot write keeps the topics for this review
+    chmodSync(cache, 0o500);
+    try {
+      await review([...more, ruling("Startup logs its arguments.", "design")], { areas: [topics.areas[0], { ...topics.areas[1], topics: [{ ...topics.areas[1].topics[0], rules: ["design-1", "design-2", "design-3", "design-4"] }] }] });
+    } finally {
+      chmodSync(cache, 0o700);
+    }
     expect(seen.at(-1)!.files.map((file) => file.split("\n")[0])).toContain("index.md");
   });
 
