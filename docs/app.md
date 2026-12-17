@@ -1149,7 +1149,7 @@ A custom
 `LEVERET_WORK_ITEM`, `LEVERET_DISCOVERY_MODE`,
 `LEVERET_DISCOVERY_SCHEDULER`, `LEVERET_DISCOVERY_CONCURRENCY`, `LEVERET_ACCOUNT_CONCURRENCY`, the paired
 `LEVERET_MODEL_ROUTING` / `LEVERET_MODEL_ROUTING_SHA256` (the routing file the server
-writes from `review.routes`, never an operator setting), `LEVERET_POOL_STATE`, `LEVERET_RULINGS_CACHE` (where the topics of each set of rulings are kept; without it, sessions get the rulings one line each), optional
+writes from `review.routes`, never an operator setting), `LEVERET_POOL_STATE`, `LEVERET_RULINGS_CACHE` (an absolute path: where the built-in runner keeps the topics of each set of rulings; without it, its sessions get the rulings one line each), optional
 `LEVERET_PRIOR`, `LEVERET_PREVIOUS`, `LEVERET_DISCUSSION`, `LEVERET_TRACE_DIR`, and `LEVERET_RUN_ID`, plus the `--harness`,
 `--model` and `--effort` arguments the configuration file sets, and must print the
 verify-output JSON (see `agents/verify.md`).

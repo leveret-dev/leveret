@@ -135,7 +135,7 @@ export async function learn(opts: {
 const oneLine = (text: string): string => text.split(/[\r\n\0]+/).map((part) => part.trim()).filter(Boolean).join(" ");
 
 export interface Ruling {
-  /** Its area and place there, such as `testing-3`: it holds for one review only, as an edit renumbers the rest. */
+  /** Its area and place there, such as `testing-3`: it holds for one review only, as adding or removing a ruling renumbers those after it. */
   id: string;
   full: string;
   /** its summary, or all of it when nobody wrote one */
@@ -143,7 +143,7 @@ export interface Ruling {
 }
 export interface RulingArea { area: string; title: string; covers: string; rules: Ruling[] }
 
-/** The recorded rulings by area, areas without any left out: conventions verbatim plus fingerprint reasons. */
+/** The recorded rulings by area, areas without any left out: conventions and fingerprint reasons, each on one line. */
 export async function rulingsByArea(repo: string): Promise<RulingArea[]> {
   const other: Omit<Ruling, "id">[] = [];
   const sorted = new Map<LearningArea, Omit<Ruling, "id">[]>(learningAreas.map((area) => [area, []]));

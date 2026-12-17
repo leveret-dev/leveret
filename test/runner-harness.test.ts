@@ -2155,6 +2155,7 @@ describe("runReview with a scripted harness", () => {
       { area: "design", summary: "How Core behaves.", topics: [{ slug: "core", title: "Core", description: "Core's cleanup and shutdown", rules: ["design-1", "design-2"] }] },
     ] };
     let sorted = 0;
+    const sorts: { web: unknown; tools: string[] }[] = [];
     const seen: { prompt: string; files: string[] }[] = [];
     const review = async (rulings: string[], submit: unknown, session?: ReviewOptions["session"]) => {
       writeFileSync(memory, rulings.map((line) => `${line}\n`).join(""));
@@ -2166,8 +2167,8 @@ describe("runReview with a scripted harness", () => {
         factory: () => scripted(async (turn) => {
           if (turn.prompt.includes("## design: Design decisions")) {
             sorted += 1;
-            expect(turn.options.web).toBe("off");
-            expect(await turn.listTools()).toEqual(["leveret_submit_phase"]);
+            sorts.push({ web: turn.options.web, tools: await turn.listTools() });
+            if (submit === "limit") throw new Error("Rate limit reached. Please try again in 0.01s");
             if (submit) await turn.call("leveret_submit_phase", submit);
             return;
           }
@@ -2179,7 +2180,12 @@ describe("runReview with a scripted harness", () => {
         write: () => {},
         ...(session ? { session } : {}),
       });
+      // each review reached its reviewer, so the files checked are its own
+      expect(seen.length).toBeGreaterThan(reviewed);
+      reviewed = seen.length;
+      expect(sorts.every((sort) => sort.web === "off" && sort.tools.join() === "leveret_submit_phase")).toBe(true);
     };
+    let reviewed = 0;
     const rulings = [ruling("Cleanup is best effort.", "design"), ruling("Shutdown has no deadline.", "design"), ruling("The suite timeout reports hangs.", "testing")];
     await review(rulings, topics);
     expect(sorted).toBe(1);
@@ -2213,18 +2219,28 @@ describe("runReview with a scripted harness", () => {
     await review(more, { areas: [topics.areas[0], { ...topics.areas[1], topics: [{ ...topics.areas[1].topics[0], rules: ["design-1", "design-2", "design-3"] }] }] });
     expect(sorted).toBe(before + 1);
     expect(seen.at(-1)!.files.map((file) => file.split("\n")[0])).toContain("index.md");
+    // a limit is no verdict either, and does not hold up the review
+    const limited = [...more, ruling("Startup checks the disk.", "design")];
+    const started = Date.now();
+    await review(limited, "limit");
+    expect(Date.now() - started).toBeLessThan(5_000);
+    expect(seen.at(-1)!.files.map((file) => file.split("\n")[0])).toContain("summary.md");
+    const afterLimit = sorted;
+    await review(limited, "limit");
+    expect(sorted).toBeGreaterThan(afterLimit);
     // a session interceptor (a replay) answers for the sorting too: one it refuses starts no session
     const intercepted: string[] = [];
+    const quiet = sorted;
     const last = [...more, ruling("Startup logs its arguments.", "design")];
     await review(last, topics, async (phase, _input, run) => phase === "organize" ? (intercepted.push(phase), Promise.reject(new Error("not recorded"))) : run());
     expect(intercepted).toEqual(["organize"]);
-    expect(sorted).toBe(before + 1);
+    expect(sorted).toBe(quiet);
     expect(seen.at(-1)!.files.map((file) => file.split("\n")[0])).toContain("summary.md");
     // a cache it cannot write (a file where its folder should be, whatever the uid) keeps the topics for this review
     rmSync(cache, { recursive: true });
     writeFileSync(cache, "");
     await review(last, { areas: [topics.areas[0], { ...topics.areas[1], topics: [{ ...topics.areas[1].topics[0], rules: ["design-1", "design-2", "design-3", "design-4"] }] }] });
-    expect(sorted).toBe(before + 2);
+    expect(sorted).toBe(quiet + 1);
     expect(statSync(cache).isFile()).toBe(true);
     expect(seen.at(-1)!.files.map((file) => file.split("\n")[0])).toContain("index.md");
   });
