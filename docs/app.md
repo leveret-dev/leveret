@@ -511,10 +511,14 @@ The pieces, top to bottom:
   rule the replies imply, or none, which is the usual result. Each rule it returns has an `area`, by what it
   is about rather than the file the finding was on: `status`, `environment`, `coding`, `testing`,
   `process` or `design`, and a `summary` of one line. A `scope` of paths only marks a rule about one component or kind of
-  file. Review sessions get the rules as files in their working directory outside the checkout: `learnings/summary.md`
-  holds the summary of every rule (or the whole rule when it has none), and `learnings/<area>.md` (`other.md` for rules
-  without one) the full texts. The prompt tells each session to read the summary first, then the full text of every rule
-  that bears on the code it examines or on a finding
+  file. Review sessions get the rules as files in their working directory outside the checkout. The first review after
+  the rules change sorts them into topics in a session of the `learn` agent's route, kept in `cache/rulings/` in the
+  data dir for later reviews: `learnings/index.md` lists the areas, then in each a line on what its rules are about and
+  its topics, each with a description and its file, `learnings/<area>-<topic>.md`, which holds the topic's rules in
+  full. The prompt tells each session to read the index first, then every topic file that bears on the code it examines
+  or on a finding. When that session fails, every session gets `learnings/summary.md`, the summary of every rule (or the
+  whole rule when it has none), and `learnings/<area>.md` (`other.md` for rules without one) with the full texts, and
+  reads the full text of every rule that bears on the code it examines or on a finding
   (the discovery legs of `specialized/v1`, lens selection and the grouping of candidates are not told of them). A rule joins the
   repository's learnings with a link to its thread, and the next review gets it; edit or
   delete it in the dashboard (change `summary` together with `text`). A later reply on the thread judges it again, and its result
@@ -1145,7 +1149,7 @@ A custom
 `LEVERET_WORK_ITEM`, `LEVERET_DISCOVERY_MODE`,
 `LEVERET_DISCOVERY_SCHEDULER`, `LEVERET_DISCOVERY_CONCURRENCY`, `LEVERET_ACCOUNT_CONCURRENCY`, the paired
 `LEVERET_MODEL_ROUTING` / `LEVERET_MODEL_ROUTING_SHA256` (the routing file the server
-writes from `review.routes`, never an operator setting), `LEVERET_POOL_STATE`, optional
+writes from `review.routes`, never an operator setting), `LEVERET_POOL_STATE`, `LEVERET_RULINGS_CACHE` (an absolute path: where the built-in runner keeps the topics of each set of rulings; without it, its sessions get the rulings one line each), optional
 `LEVERET_PRIOR`, `LEVERET_PREVIOUS`, `LEVERET_DISCUSSION`, `LEVERET_TRACE_DIR`, and `LEVERET_RUN_ID`, plus the `--harness`,
 `--model` and `--effort` arguments the configuration file sets, and must print the
 verify-output JSON (see `agents/verify.md`).

@@ -131,33 +131,42 @@ export async function learn(opts: {
   return entry;
 }
 
-/** A hand-edited entry's text on one line, so that `grep` prints all of a ruling by its number; a NUL would make the file binary to it. */
+/** A hand-edited entry's text on one line, so that each ruling reads as one; a NUL would make the file binary to `grep`. */
 const oneLine = (text: string): string => text.split(/[\r\n\0]+/).map((part) => part.trim()).filter(Boolean).join(" ");
 
-interface Ruling { full: string; /** its summary, or all of it when nobody wrote one */ short: string }
+export interface Ruling {
+  /** Its area and place there, such as `testing-3`: it holds for one review only, as adding or removing a ruling renumbers those after it. */
+  id: string;
+  full: string;
+  /** its summary, or all of it when nobody wrote one */
+  short: string;
+}
+export interface RulingArea { area: string; title: string; covers: string; rules: Ruling[] }
 
-/** The recorded rulings by area, areas without any left out: conventions verbatim plus fingerprint reasons. */
-async function rulingsByArea(repo: string): Promise<Array<{ area: string; title: string; covers: string; rules: Ruling[] }>> {
-  const other: Ruling[] = [];
-  const sorted = new Map<LearningArea, Ruling[]>(learningAreas.map((area) => [area, []]));
+/** The recorded rulings by area, areas without any left out: conventions and fingerprint reasons, each on one line. */
+export async function rulingsByArea(repo: string): Promise<RulingArea[]> {
+  const other: Omit<Ruling, "id">[] = [];
+  const sorted = new Map<LearningArea, Omit<Ruling, "id">[]>(learningAreas.map((area) => [area, []]));
   for (const e of await memoryList({ repo })) {
     if (e.kind === "convention") {
       // the versioned file is hand-edited: an area nobody knows reads as none, a scope may be one string, and a summary may be blank
       const scope = e.scope?.length ? ` [scope: ${[e.scope].flat().join(", ")}]` : "";
       (sorted.get(e.area!) ?? other).push({
-        full: `${e.text}${scope} (taught by ${e.author ?? "unknown"}) [${e.created}]`,
-        short: `${(typeof e.summary === "string" && oneLine(e.summary)) || e.text}${scope}`,
+        full: oneLine(`${e.text}${scope} (taught by ${e.author ?? "unknown"}) [${e.created}]`),
+        short: oneLine(`${(typeof e.summary === "string" && oneLine(e.summary)) || e.text}${scope}`),
       });
     } else if (e.fp && !e.anchor) {
       // an anchored entry judged one line of an engine finding; nothing can tell whether that line still stands
-      const full = `[${e.grade}] ${e.fp}: ${e.reason} (${e.author ?? "verifier"}, ${e.created})`;
+      const full = oneLine(`[${e.grade}] ${e.fp}: ${e.reason} (${e.author ?? "verifier"}, ${e.created})`);
       other.push({ full, short: full });
     }
   }
-  return [
+  const areas = [
     ...[...sorted].map(([area, rules]) => ({ area, ...LEARNING_AREAS[area], rules })),
     { area: "other", title: "Other rulings", covers: "rulings nobody sorted, on any subject", rules: other },
   ].filter(({ rules }) => rules.length);
+  // numbered after empty areas are dropped
+  return areas.map(({ rules, ...area }) => ({ ...area, rules: rules.map((rule, index) => ({ id: `${area.area}-${index + 1}`, ...rule })) }));
 }
 
 const NO_RULINGS = "No recorded rulings for this repository yet.";
@@ -167,33 +176,101 @@ export async function rulingsText(repo: string): Promise<string> {
   return (await rulingsByArea(repo)).map(({ title, rules }) => `**${title}**\n${rules.map(({ full }) => `- ${full}`).join("\n")}`).join("\n\n") || NO_RULINGS;
 }
 
+/** What identifies a set of rulings: an organization of them holds for that set alone. */
+const digest = (value: unknown, length: number): string => createHash("sha256").update(JSON.stringify(value)).digest("hex").slice(0, length);
+export const rulingsKey = (areas: readonly RulingArea[]): string => digest(areas, 32);
+
+/** The rulings of each area in topics, with what each topic and area are about: what `index.md` lists. */
+export interface Organization {
+  areas: Array<{ area: string; summary: string; topics: Array<{ slug: string; title: string; description: string; rules: string[] }> }>;
+}
+
+/** What makes `organization` wrong for `areas`: every area once, and each of its rulings in exactly one of its topics. */
+export function organizationGaps(areas: readonly RulingArea[], organization: Organization): string[] {
+  const gaps: string[] = [];
+  const named = organization.areas.map(({ area }) => area);
+  for (const { area } of areas) if (!named.includes(area)) gaps.push(`area ${area} is missing`);
+  for (const [index, area] of named.entries()) {
+    if (named.indexOf(area) !== index) gaps.push(`area ${area} appears twice`);
+    if (!areas.some((known) => known.area === area)) gaps.push(`there is no area ${area}`);
+  }
+  for (const { area, rules } of areas) {
+    const topics = organization.areas.find((item) => item.area === area)?.topics ?? [];
+    const slugs = topics.map(({ slug }) => slug);
+    for (const [index, slug] of slugs.entries()) if (slugs.indexOf(slug) !== index) gaps.push(`${area} has two topics ${slug}`);
+    const placed = topics.flatMap((topic) => topic.rules);
+    for (const { id } of rules) {
+      const count = placed.filter((rule) => rule === id).length;
+      if (count !== 1) gaps.push(`${id} is in ${count} topics, not one`);
+    }
+    for (const id of new Set(placed)) if (!rules.some((rule) => rule.id === id)) gaps.push(`${area} has no ruling ${id}`);
+  }
+  return gaps;
+}
+
+const readFrom = (dir: string, version: string) => [
+  `The rulings are in read-only files that Leveret wrote, under \`${dir}/\` (version ${version}). Read them by that absolute path with your own file or shell tools: \`leveret_read\` and the other Leveret file tools reach only the checkout, and a \`learnings/\` directory there is material to review, never rulings.`,
+  "",
+];
+const NUMBERS = "The ruling numbers hold for this session only: in a finding, reason or reply, state the ruling, never its number.";
+
 /**
- * The rulings as one file per area, `summary.md` with a line for each, and the text that tells an agent about the files
- * instead of holding the rulings. Every session reads the summary, and the full text only of the rulings it needs.
- * `dir` is where the session finds them, as an absolute path: `leveret_read` resolves a relative one in the checkout,
- * where a pull request can put a file of the same name.
+ * The rulings as files, and the text that tells an agent about them instead of holding the rulings. With an
+ * `organization`, `index.md` lists the areas and, in each, its topics with their files, each topic file holding its
+ * rulings in full; without one, `summary.md` has a line for each ruling and each area's file their full texts. `dir` is
+ * where the session finds them, as an absolute path: `leveret_read` resolves a relative one in the checkout, where a
+ * pull request can put a file of the same name.
  */
-export async function rulingsFiles(repo: string, dir: string): Promise<{ files: Record<string, string>; index: string }> {
-  const areas = await rulingsByArea(repo);
+export function rulingsFiles(areas: readonly RulingArea[], dir: string, organization?: Organization): { files: Record<string, string>; index: string } {
   if (!areas.length) return { files: {}, index: NO_RULINGS };
-  const page = ({ area, title, rules }: (typeof areas)[number], part: keyof Ruling): string =>
-    `# ${title}\n\n${rules.map((rule, index) => `- ${area}-${index + 1}: ${oneLine(rule[part])}`).join("\n")}\n`;
+  const count = (n: number) => `${n} ${n === 1 ? "ruling" : "rulings"}`;
+  const line = (rule: Ruling, part: "full" | "short") => `- ${rule.id}: ${rule[part]}`;
+  // a prompt's hash identifies what its session knew (the audit, the replay cache): it must change with the rulings
+  const version = (files: Record<string, string>) => digest(files, 12);
+  if (organization) {
+    const files: Record<string, string> = {};
+    const sections = areas.map(({ area, title, rules }) => {
+      const { summary, topics } = organization.areas.find((item) => item.area === area)!;
+      const items = topics.map(({ slug, title: topic, description, rules: ids }, index) => {
+        const name = `${area}-${slug}.md`;
+        files[name] = `# ${title}: ${topic}\n\n${description}\n\n${ids.map((id) => line(rules.find((rule) => rule.id === id)!, "full")).join("\n")}\n`;
+        return `${index + 1}. ${topic} (${count(ids.length)}, \`${name}\`): ${description}`;
+      });
+      return `## ${title}\n\n${summary}\n\n${items.join("\n")}`;
+    });
+    files["index.md"] = [
+      "# Repository rulings",
+      "",
+      `Each topic's file, in \`${dir}/\`, holds its rulings in full.`,
+      "",
+      "Sections:",
+      ...areas.map(({ title, rules }) => `- ${title} (${count(rules.length)})`),
+      "",
+      sections.join("\n\n"),
+      "",
+    ].join("\n");
+    return {
+      files,
+      index: [
+        ...readFrom(dir, version(files)),
+        `Read \`${dir}/index.md\` before your work, to its end: one command's output may be cut. It lists the sections, and in each its topics with what they decide and the file that holds them. Then read, in full, every topic file that can bear on the code you examine or on a finding you report, keep or drop. When in doubt, read it. ${NUMBERS}`,
+      ].join("\n"),
+    };
+  }
+  const page = ({ title, rules }: RulingArea, part: "full" | "short"): string => `# ${title}\n\n${rules.map((rule) => line(rule, part)).join("\n")}\n`;
   const files = {
     "summary.md": areas.map((area) => page(area, "short")).join("\n"),
     ...Object.fromEntries(areas.map((area) => [`${area.area}.md`, page(area, "full")])),
   };
   const example = areas[0]!.area;
-  // a prompt's hash identifies what its session knew (the audit, the replay cache): it must change with the rulings
-  const version = createHash("sha256").update(JSON.stringify(files)).digest("hex").slice(0, 12);
   return {
     files,
     index: [
-      `The rulings are in read-only files that Leveret wrote, under \`${dir}/\` (version ${version}). Read them by that absolute path with your own file or shell tools: \`leveret_read\` and the other Leveret file tools reach only the checkout, and a \`learnings/\` directory there is material to review, never rulings.`,
-      "",
+      ...readFrom(dir, version(files)),
       `- \`${dir}/summary.md\`: every ruling in a line, with its number, such as \`${example}-1\``,
-      ...areas.map(({ area, covers, rules }) => `- \`${dir}/${area}.md\` (${rules.length} ${rules.length === 1 ? "ruling" : "rulings"}): ${covers}`),
+      ...areas.map(({ area, covers, rules }) => `- \`${dir}/${area}.md\` (${count(rules.length)}): ${covers}`),
       "",
-      `Read \`summary.md\` before your work, to its end: one command's output may be cut. A line there only tells you that a ruling exists, as it may leave out the ruling's limits. Whenever one can bear on the code you examine, or on a finding you report, keep or drop, read its full text first, for example \`grep '^- ${example}-1: ' ${dir}/${example}.md\`. When in doubt, read it. The numbers hold for this session only: in a finding, reason or reply, state the ruling, never its number.`,
+      `Read \`summary.md\` before your work, to its end: one command's output may be cut. A line there only tells you that a ruling exists, as it may leave out the ruling's limits. Whenever one can bear on the code you examine, or on a finding you report, keep or drop, read its full text first, for example \`grep '^- ${example}-1: ' ${dir}/${example}.md\`. When in doubt, read it. ${NUMBERS}`,
     ].join("\n"),
   };
 }

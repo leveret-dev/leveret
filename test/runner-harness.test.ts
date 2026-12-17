@@ -14,7 +14,7 @@ import { LENS_NAMES, LENS_SET } from "../src/runner/lenses.js";
 import { onePool, type Account, type LoadedRouting, type RoutedPhase, type RoutePool } from "../src/runner/experiment.js";
 import { accountVariables, LIMIT_COOLDOWN_MS, memberId, poolKey, PoolSelector, processEntry, reviewPools, type PoolData } from "../src/runner/pools.js";
 import { BACKOFF_GIVE_UP_MS, HarnessPool, loginFile, main, FILTER_RESUME_PROMPT, RESUME_PROMPT, runPhase, SILENT_MS, SUBMISSION_REMINDER, type HarnessId, runLearn,
-  runReview, sessionUsage, usageSummary, type HarnessRuntime, type PhaseUsage, type RunPhaseOptions, type ToolMetric } from "../src/runner/runner.js";
+  runReview, sessionUsage, usageSummary, type HarnessRuntime, type PhaseUsage, type ReviewOptions, type RunPhaseOptions, type ToolMetric } from "../src/runner/runner.js";
 import { postsInline } from "../src/app/render.js";
 import { EGRESS_PROXY_ENV, type Container, type startContainer } from "../src/runner/container.js";
 import { BlockedError, limitOf, localLauncher, type Harness, type ProcessLauncher, type Usage } from "../src/runner/harness.js";
@@ -1210,6 +1210,15 @@ for (let i = 0; i < 200; i++) selector.take({ strategy: "round-robin", routes: [
       taken(selector.take(one("a")));
     });
 
+    it("gives up at once on a full account when the phase would rather not wait", async () => {
+      const selector = new PoolSelector(poolState(), Date.now, 1);
+      const held = taken(selector.take(one("a")));
+      const runtime = await scriptedRuntime(scripted(submit));
+      await expect(runPhase(phaseOptions(runtime, { pool: { pool: one("a"), selector, open: async () => ({ runtime, env: runtime.env }) }, noSlotWait: true })))
+        .rejects.toThrow("every account it may use is at its session limit");
+      held.end();
+    });
+
     it("holds inside the process when the state file cannot be used, sessions taken before that included", () => {
       const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
       try {
@@ -2143,6 +2152,106 @@ describe("runReview with a scripted harness", () => {
       expect(prompt).toContain("`/home/leveret/work/learnings/design.md` (1 ruling)");
       expect(prompt).not.toContain("never report anything");
     }
+  });
+
+  it("sorts the rulings into topics once per set of rulings, and gives a line each when that fails", async () => {
+    const { repo, base } = fixtureRepo();
+    const ruling = (text: string, area: string) => JSON.stringify({ kind: "convention", text, summary: `${text} in short`, author: "a", area, created: "2026-12-01" });
+    const memory = join(scratch("leveret-memory-"), "memory.jsonl");
+    const cache = scratch("leveret-rulings-cache-");
+    const topics = { areas: [
+      { area: "testing", summary: "What tests may assume.", topics: [{ slug: "suite", title: "Suite", description: "The suite's timeout reports hangs", rules: ["testing-1"] }] },
+      { area: "design", summary: "How Core behaves.", topics: [{ slug: "core", title: "Core", description: "Core's cleanup and shutdown", rules: ["design-1", "design-2"] }] },
+    ] };
+    let sorted = 0;
+    const sorts: { web: unknown; tools: string[] }[] = [];
+    const seen: { prompt: string; files: string[] }[] = [];
+    const review = async (rulings: string[], submit: unknown, session?: ReviewOptions["session"]) => {
+      writeFileSync(memory, rulings.map((line) => `${line}\n`).join(""));
+      const fake = fakeReviewContainer();
+      await runReview({
+        runtimeDir: scratch("leveret-runner-runtime-"),
+        env: { PATH: process.env.PATH, LEVERET_REPO: repo, LEVERET_BASE: base, CODEX_API_KEY: "test-key", LEVERET_RULINGS_CACHE: cache, LEVERET_TRUSTED_MEMORY: memory, LEVERET_TRUSTED_MEMORY_SHA256: createHash("sha256").update(readFileSync(memory)).digest("hex") },
+        argv: ["--discovery-mode", "single", "--model", "gpt-test", "--effort", "low"],
+        factory: () => scripted(async (turn) => {
+          if (turn.prompt.includes("## design: Design decisions")) {
+            sorted += 1;
+            sorts.push({ web: turn.options.web, tools: await turn.listTools() });
+            if (submit === "limit") throw new Error("Rate limit reached. Please try again in 0.01s");
+            if (submit) await turn.call("leveret_submit_phase", submit);
+            return;
+          }
+          const dir = join(fake.runs.at(-1)!, "work", "learnings");
+          seen.push({ prompt: turn.prompt, files: readdirSync(dir).sort().map((name) => `${name}\n${readFileSync(join(dir, name), "utf8")}`) });
+          await reviewer(turn);
+        }),
+        container: fake.container,
+        write: () => {},
+        ...(session ? { session } : {}),
+      });
+      // each review reached its reviewer, so the files checked are its own
+      expect(seen.length).toBeGreaterThan(reviewed);
+      reviewed = seen.length;
+      expect(sorts.every((sort) => sort.web === "off" && sort.tools.join() === "leveret_submit_phase")).toBe(true);
+    };
+    let reviewed = 0;
+    const rulings = [ruling("Cleanup is best effort.", "design"), ruling("Shutdown has no deadline.", "design"), ruling("The suite timeout reports hangs.", "testing")];
+    await review(rulings, topics);
+    expect(sorted).toBe(1);
+    const [core, index, suite] = seen.at(-1)!.files;
+    expect(seen.at(-1)!.files.map((file) => file.split("\n")[0])).toEqual(["design-core.md", "index.md", "testing-suite.md"]);
+    expect(index).toContain("## Testing\n\nWhat tests may assume.\n\n1. Suite (1 ruling, `testing-suite.md`): The suite's timeout reports hangs");
+    expect(index).toContain("in `/home/leveret/work/learnings/`, holds its rulings in full.\n\nSections:\n- Testing (1 ruling)\n- Design decisions (2 rulings)\n");
+    expect(core).toContain("- design-1: Cleanup is best effort. (taught by a) [2026-12-01]\n- design-2: Shutdown has no deadline.");
+    expect(suite).toContain("- testing-1: The suite timeout reports hangs.");
+    expect(seen.at(-1)!.prompt).toContain("Read `/home/leveret/work/learnings/index.md` before your work");
+    expect(seen.at(-1)!.prompt).toContain("Then read, in full, every topic file that can bear on the code you examine");
+    // the same rulings: the stored topics, no session
+    await review(rulings, topics);
+    expect(sorted).toBe(1);
+    expect(seen.at(-1)!.files.map((file) => file.split("\n")[0])).toContain("index.md");
+    // other rulings, and a sorting that leaves one out: a line each, and the review goes on
+    await review([...rulings, ruling("Shutdown waits for the disk.", "design")], topics);
+    expect(sorted).toBeGreaterThan(1);
+    expect(seen.at(-1)!.files.map((file) => file.split("\n")[0])).toEqual(["design.md", "summary.md", "testing.md"]);
+    expect(seen.at(-1)!.prompt).toContain("Read `summary.md` before your work");
+    // nor does a later review of those rulings try again
+    const tries = sorted;
+    await review([...rulings, ruling("Shutdown waits for the disk.", "design")], topics);
+    expect(sorted).toBe(tries);
+    expect(seen.at(-1)!.files.map((file) => file.split("\n")[0])).toContain("summary.md");
+    // a sorting that gives no answer at all is no verdict on the rulings: the next review tries again
+    const more = [...rulings, ruling("Startup takes the lock.", "design")];
+    await review(more, null);
+    expect(seen.at(-1)!.files.map((file) => file.split("\n")[0])).toContain("summary.md");
+    const before = sorted;
+    await review(more, { areas: [topics.areas[0], { ...topics.areas[1], topics: [{ ...topics.areas[1].topics[0], rules: ["design-1", "design-2", "design-3"] }] }] });
+    expect(sorted).toBe(before + 1);
+    expect(seen.at(-1)!.files.map((file) => file.split("\n")[0])).toContain("index.md");
+    // a limit is no verdict either, and does not hold up the review
+    const limited = [...more, ruling("Startup checks the disk.", "design")];
+    const started = Date.now();
+    await review(limited, "limit");
+    expect(Date.now() - started).toBeLessThan(5_000);
+    expect(seen.at(-1)!.files.map((file) => file.split("\n")[0])).toContain("summary.md");
+    const afterLimit = sorted;
+    await review(limited, "limit");
+    expect(sorted).toBeGreaterThan(afterLimit);
+    // a session interceptor (a replay) answers for the sorting too: one it refuses starts no session
+    const intercepted: string[] = [];
+    const quiet = sorted;
+    const last = [...more, ruling("Startup logs its arguments.", "design")];
+    await review(last, topics, async (phase, _input, run) => phase === "organize" ? (intercepted.push(phase), Promise.reject(new Error("not recorded"))) : run());
+    expect(intercepted).toEqual(["organize"]);
+    expect(sorted).toBe(quiet);
+    expect(seen.at(-1)!.files.map((file) => file.split("\n")[0])).toContain("summary.md");
+    // a cache it cannot write (a file where its folder should be, whatever the uid) keeps the topics for this review
+    rmSync(cache, { recursive: true });
+    writeFileSync(cache, "");
+    await review(last, { areas: [topics.areas[0], { ...topics.areas[1], topics: [{ ...topics.areas[1].topics[0], rules: ["design-1", "design-2", "design-3", "design-4"] }] }] });
+    expect(sorted).toBe(quiet + 1);
+    expect(statSync(cache).isFile()).toBe(true);
+    expect(seen.at(-1)!.files.map((file) => file.split("\n")[0])).toContain("index.md");
   });
 
   it("publishes its pipeline for the operator dashboard: the plan, each phase's step and the container that served it", async () => {
