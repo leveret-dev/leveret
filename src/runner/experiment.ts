@@ -42,9 +42,10 @@ export type PoolMember = z.infer<typeof poolMemberSchema>;
 /**
  * How a pool picks the member for each session, skipping members a rate limit (or a failed start) took out:
  * `failover` the first, `round-robin` the next in turn, `load-balance` the one with the fewest sessions in flight,
- * `reset-aware` the one whose unused weekly quota is soonest lost to its reset.
+ * `reset-aware` the one whose unused weekly quota is soonest lost to its reset, `vendor-fallback-reset-aware` likewise
+ * but only among the members on the first one's harness.
  */
-export const POOL_STRATEGIES = ["failover", "round-robin", "load-balance", "reset-aware"] as const;
+export const POOL_STRATEGIES = ["failover", "round-robin", "load-balance", "reset-aware", "vendor-fallback-reset-aware"] as const;
 /** Every route is a pool: a strategy and at least one member. */
 export const poolSchema = z.object({ strategy: z.enum(POOL_STRATEGIES), routes: z.array(poolMemberSchema).min(1) }).strict();
 export type RoutePool = z.infer<typeof poolSchema>;

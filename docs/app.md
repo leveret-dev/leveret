@@ -592,7 +592,8 @@ review:
   webAgents: { correctness: off }
   routes:                        # each a pool; specialized/v1 or lenses/v1 (a lens, select, merge and probe are phases too); unlisted phases use the default route (merge and probe: the verifier's)
     verifier:
-      strategy: failover         # failover, round-robin, load-balance or reset-aware
+      strategy: failover         # failover, round-robin, load-balance, reset-aware or
+                                 # vendor-fallback-reset-aware
       routes:                    # at least one
         - { harness: claude, model: claude-opus-5-5, effort: high, account: claude-brait }
         - { harness: claude, model: claude-opus-5-5, effort: high, account: claude-work }
@@ -658,7 +659,10 @@ accounts:                        # where each secret lives, never the secret its
   before one with 80% left that resets in six days. Each session's last report of its account's
   weekly quota and reset time (Claude Code reports both; other harnesses do not yet) goes to the
   host's state; a member whose account has no report, or whose window has reset since, counts as
-  a fresh, unused week, so it is used, and its quota learned, whenever no account has more to lose. A usage or rate limit takes that member's account (its harness and
+  a fresh, unused week, so it is used, and its quota learned, whenever no account has more to lose.
+  `reset-aware` ranks the whole pool this way, whatever the harness; `vendor-fallback-reset-aware`
+  keeps to the harness of the first member that is in, ranks only the members on it, and goes on to
+  the next harness in the list once all of those are out or full. A usage or rate limit takes that member's account (its harness and
   account, or the host's login for its harness) out for 15 minutes, for every member and phase
   on it, and the session moves on. A model without capacity is out alone, at every effort: the
   other models on its account stay in. `failover` returns to an earlier member once its time is
