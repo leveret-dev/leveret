@@ -11,7 +11,7 @@ import { Type } from "typebox";
 import { auditConfig, createAuditRun } from "../src/audit.js";
 import { SPECIALIZED_LEG_DEFINITIONS } from "../src/runner/discovery-legs.js";
 import { LENS_NAMES, LENS_SET } from "../src/runner/lenses.js";
-import { onePool, type Account, type LoadedRouting, type RoutedPhase, type RoutePool } from "../src/runner/experiment.js";
+import { onePool, type Account, type LoadedRouting, type RoutedPhase, type PoolMember, type RoutePool } from "../src/runner/experiment.js";
 import { accountVariables, LIMIT_COOLDOWN_MS, memberId, poolKey, PoolSelector, processEntry, reviewPools, type PoolData } from "../src/runner/pools.js";
 import { BACKOFF_GIVE_UP_MS, HarnessPool, loginFile, main, FILTER_RESUME_PROMPT, RESUME_PROMPT, runPhase, SILENT_MS, SUBMISSION_REMINDER, type HarnessId, runLearn,
   runReview, sessionUsage, usageSummary, type HarnessRuntime, type PhaseUsage, type ReviewOptions, type RunPhaseOptions, type ToolMetric } from "../src/runner/runner.js";
@@ -1112,6 +1112,31 @@ for (let i = 0; i < 200; i++) selector.take({ strategy: "round-robin", routes: [
       // within one window too, the earlier reset stands, with the larger share
       first.quota(pool.routes[0]!, 0.2, now + 1.5 * day);
       expect(readPoolState(state).quotas[JSON.stringify(["claude", "a"])]).toEqual({ used: 0.3, resetsAt: now + 1.5 * day });
+    });
+
+    it("ranks every vendor's members by quota under reset-aware, and only the first open vendor's under vendor-fallback-reset-aware", () => {
+      const now = Date.now();
+      const day = 24 * 3_600_000;
+      const selector = new PoolSelector(poolState(), () => now);
+      const [a, b] = two.routes as [PoolMember, PoolMember];
+      const codex: PoolMember = { harness: "codex", model: "gpt-6.2-sol", effort: "medium" };
+      const routes = [codex, { ...codex, model: "gpt-6.1-terra" }, a, b];
+      selector.quota(a, 0.2, now + 6 * day);
+      selector.quota(b, 0.2, now + day);
+      const take = (strategy: RoutePool["strategy"], tried?: ReadonlySet<number>) => { const { index, end } = taken(selector.take({ strategy, routes }, tried)); end(); return index; };
+      expect(take("reset-aware")).toBe(3);
+      const fallback = "vendor-fallback-reset-aware";
+      expect(take(fallback)).toBe(0);
+      expect(take(fallback, new Set([0]))).toBe(1);
+      expect(take(fallback, new Set([0, 1]))).toBe(3);
+      expect(take(fallback, new Set([0, 1, 3]))).toBe(2);
+      // a limit, not only a phase's own failed try, moves the pool on to the next vendor
+      selector.limit(codex, "account");
+      expect(take(fallback)).toBe(3);
+      // so does an account with no room for another session
+      const busy = new PoolSelector(poolState(), () => now, 1);
+      const pool: RoutePool = { strategy: fallback, routes };
+      expect([taken(busy.take(pool)).index, taken(busy.take(pool)).index]).toEqual([0, 2]);
     });
 
     it("starts a reset-aware pool that knows no quota on its first member, however the clock moves meanwhile", () => {

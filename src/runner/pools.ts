@@ -40,7 +40,7 @@ export const poolKey = ({ strategy, routes }: RoutePool): string => JSON.stringi
  * The host's pool state (`LEVERET_POOL_STATE`, under `$LEVERET_DATA`), shared by every runner on the host: when a limit
  * last took each credential (`memberKey`) or model (`modelKey`) out, each round-robin pool's next turn, and the runner
  * processes (`processEntry`) with a session in flight on each member (one entry a session), and each credential's
- * weekly quota (`reset-aware`). Keyed by member and pool, so it survives a reload for the members
+ * weekly quota (the reset-aware strategies). Keyed by member and pool, so it survives a reload for the members
  * that still exist.
  */
 export interface PoolData {
@@ -284,7 +284,7 @@ export class PoolSelector {
       const load = ({ member }: { member: PoolMember }) => data.inFlight[memberId(member)]?.length ?? 0;
       return open.reduce((best, item) => load(item) < load(best) ? item : best).index;
     }
-    if (pool.strategy === "reset-aware") {
+    if (pool.strategy === "reset-aware" || pool.strategy === "vendor-fallback-reset-aware") {
       const now = this.now();
       // a member with no quota known counts as a fresh week, all of it left for seven days: used when nothing more
       // urgent is, and so learned; one constant, so that unknown members tie and the first goes
@@ -292,7 +292,8 @@ export class PoolSelector {
         const quota = data.quotas[memberKey(member)];
         return quota && quota.resetsAt > now ? expiring(quota, now) : 1 / (7 * DAY_MS);
       };
-      return open.reduce((best, item) => score(item) > score(best) ? item : best).index;
+      const ranked = pool.strategy === "reset-aware" ? open : open.filter(({ member }) => member.harness === open[0]!.member.harness);
+      return ranked.reduce((best, item) => score(item) > score(best) ? item : best).index;
     }
     const key = poolKey(pool);
     const turn = (data.turns[key] ?? 0) % routes.length;
