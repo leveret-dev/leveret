@@ -662,7 +662,8 @@ accounts:                        # where each secret lives, never the secret its
   a fresh, unused week, so it is used, and its quota learned, whenever no account has more to lose.
   `reset-aware` ranks the whole pool this way, whatever the harness; `vendor-fallback-reset-aware`
   keeps to the harness of the first member that is in, ranks only the members on it, and goes on to
-  the next harness in the list once all of those are out or full. A usage or rate limit takes that member's account (its harness and
+  the next harness in the list once all of those are out or full. Both put quota before the listed
+  order of models, which settles ties only. A usage or rate limit takes that member's account (its harness and
   account, or the host's login for its harness) out for 15 minutes, for every member and phase
   on it, and the session moves on. A model without capacity is out alone, at every effort: the
   other models on its account stay in. `failover` returns to an earlier member once its time is

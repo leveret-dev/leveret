@@ -1133,6 +1133,10 @@ for (let i = 0; i < 200; i++) selector.take({ strategy: "round-robin", routes: [
       // a limit, not only a phase's own failed try, moves the pool on to the next vendor
       selector.limit(codex, "account");
       expect(take(fallback)).toBe(3);
+      // so does an account with no room for another session
+      const busy = new PoolSelector(poolState(), () => now, 1);
+      const pool: RoutePool = { strategy: fallback, routes };
+      expect([taken(busy.take(pool)).index, taken(busy.take(pool)).index]).toEqual([0, 2]);
     });
 
     it("starts a reset-aware pool that knows no quota on its first member, however the clock moves meanwhile", () => {
