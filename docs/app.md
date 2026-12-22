@@ -183,6 +183,11 @@ LEVERET_RUNNER="node $PWD/dist/runner/runner.js" \
 node dist/app/server.js
 ```
 
+The shared App was called `leveret-ai` before. A box set up then may still carry
+`LEVERET_RELAY_BOT_LOGIN='leveret-ai[bot]'`, which overrides the default. Change it to
+`leveret-dev[bot]` (or remove it) and restart the box. Until then, the box ignores
+`@leveret-dev review` and does not recognise the App's earlier reviews.
+
 The box answers `/.well-known/leveret?repo=…&iid=…` only for served repositories.
 For deliveries it verifies the proxy key, five-minute timestamp window, raw body,
 repository, installation, event, GitHub delivery ID, and sealed-configuration hash
