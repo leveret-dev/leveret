@@ -1188,7 +1188,7 @@ export async function main(): Promise<void> {
   const accessFor = (job: Job, token?: string): GitHubAccess | undefined => {
     if (localGitHub) return localGitHub;
     if (token) {
-      const relayed = tokenAccess(token, process.env.LEVERET_RELAY_BOT_LOGIN ?? "leveret-ai[bot]");
+      const relayed = tokenAccess(token, process.env.LEVERET_RELAY_BOT_LOGIN ?? "leveret-dev[bot]");
       relayTokens.set(relayed, token);
       return relayed;
     }

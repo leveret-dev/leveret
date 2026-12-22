@@ -52,7 +52,7 @@ export function appAccess(app: App, installationId: number): GitHubAccess {
   };
 }
 
-export function tokenAccess(token: string, login = "leveret-ai[bot]", as: Pick<GitHubAccess, "person" | "draft"> = {}): GitHubAccess {
+export function tokenAccess(token: string, login = "leveret-dev[bot]", as: Pick<GitHubAccess, "person" | "draft"> = {}): GitHubAccess {
   const octokit = new ThrottledOctokit({ auth: token });
   return { octokit: async () => octokit, botLogin: async () => login, token: async () => token, ...as };
 }

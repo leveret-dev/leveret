@@ -160,7 +160,7 @@ walkthrough summary.
 
 ### Shared Leveret App relay
 
-The shared App, [Leveret AI](https://github.com/apps/leveret-ai) (it posts as `leveret-ai[bot]`), sends GitHub webhooks to `https://proxy.leveret-dev.io/hook`; the
+The shared App, [Leveret](https://github.com/apps/leveret-dev) (it posts as `leveret-dev[bot]`), sends GitHub webhooks to `https://proxy.leveret-dev.io/hook`; the
 proxy forwards a signed delivery and a repository-scoped installation token to
 your box. Your endpoint remains encrypted in the repository.
 
@@ -178,10 +178,15 @@ destination-side authority and accepts comma-separated repository globs:
 ```sh
 LEVERET_SERVES='your-owner/*' \
 LEVERET_RELAY_SIGNING_KEYS='{"sig-2026-08-23":{"crv":"Ed25519","x":"0O-SD4D0p7MSoKL3njPV4rvkJXDM9DAKC7sKPXlwGnc","kty":"OKP"}}' \
-LEVERET_RELAY_BOT_LOGIN='leveret-ai[bot]' \
+LEVERET_RELAY_BOT_LOGIN='leveret-dev[bot]' \
 LEVERET_RUNNER="node $PWD/dist/runner/runner.js" \
 node dist/app/server.js
 ```
+
+The shared App was called `leveret-ai` before. A box set up then may still carry
+`LEVERET_RELAY_BOT_LOGIN='leveret-ai[bot]'`, which overrides the default. Change it to
+`leveret-dev[bot]` (or remove it) and restart the box. Until then, the box ignores
+`@leveret-dev review` and does not recognise the App's earlier reviews.
 
 The box answers `/.well-known/leveret?repo=…&iid=…` only for served repositories.
 For deliveries it verifies the proxy key, five-minute timestamp window, raw body,
@@ -219,7 +224,7 @@ request's base commit. With automatic reviews off for the repository only, Lever
 posts one comment when a pull request opens explaining how to request a review.
 
 To ask for a review, comment exactly `@<app> review` on the pull request, where
-`<app>` is the App that serves the repository (`@leveret-ai review` for the shared
+`<app>` is the App that serves the repository (`@leveret-dev review` for the shared
 App, `@leveret-<your-handle> review` for your own). The comment must be the mention
 and the word `review` alone. Leveret answers only users with write, maintain or admin
 access to the repository; comments from bots and anyone else, and comments on issues,
@@ -499,7 +504,7 @@ The pieces, top to bottom:
 - **Waiting for a quiet pull request.** A review starts only once no other review of
   its pull request runs (see "One review of a pull request at a time") and its pull request has
   had no push, review request or reply on a finding for `review.settle` (2 minutes by
-  default). A `@leveret-ai review` comment gets its 👀 reaction at once; the review
+  default). A `@leveret-dev review` comment gets its 👀 reaction at once; the review
   then waits like any other. Of the requests that waited together, only the newest runs,
   and one someone asked for wins over an automatic one (a `full review` over any other); it follows the head the pull
   request settled on. An operator retry starts at once.
