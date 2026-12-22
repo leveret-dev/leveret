@@ -32,7 +32,7 @@ Every review bot (Codex reads this section natively) applies these rules to a pu
   `AGENTS.md`, and research notes) do not need a pull request; push them straight to `main`
   (from a linked worktree, then fast-forward the primary checkout).
 - **Request Leveret on demand.** Once CI is green, post a top-level comment containing only
-  `@leveret-ai review`. Check the reviewed commit and triage findings like Codex findings.
+  `@leveret-dev review`. Check the reviewed commit and triage findings like Codex findings.
 - **Merge PRs when ready:** squash-merge pull requests automatically as soon as they are ready.
   A PR is ready when CI is green, `pr-review-round` has been run and recorded, at least Codex
   (and preferably CodeRabbit as well) has reviewed the current head, and all valid findings
