@@ -235,7 +235,7 @@ async function reviewJob(job: Extract<Job, { kind: "review" }>, access?: GitHubA
       // never show a silent bot or an eternal "working on it"; a draft posts nothing but its pending review
       if (access && !access.draft) {
         try {
-          ackId = await postComment(access, job.repo, job.pr, ackMessage(job.headSha, `${route.harness}/${route.model}`));
+          ackId = await postComment(access, job.repo, job.pr, ackMessage(job.headSha));
           await audit?.record("app", "publication_completed", { action: "ack-comment", comment_id: ackId });
         } catch (error) {
           await audit?.record("app", "publication_failed", { action: "ack-comment", error });

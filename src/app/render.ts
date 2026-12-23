@@ -292,13 +292,11 @@ export function renderInline(v: VerifyOutput): InlineComment[] {
 // Posted the moment a review job starts, then EDITED to the outcome — so the PR
 // never shows a silent bot or an eternal "working on it".
 
-export function ackMessage(headSha: string, model: string): string {
+export function ackMessage(headSha: string): string {
   return [
     `🐇 **Reviewing \`${headSha.slice(0, 7)}\`…**`,
     "",
     "Results will appear as inline comments and a summary comment in a few minutes.",
-    "",
-    `<sub>Model: \`${model}\`</sub>`,
   ].join("\n");
 }
 
