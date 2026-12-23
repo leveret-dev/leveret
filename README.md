@@ -111,7 +111,7 @@ Grok `auth.json`, the Antigravity profile token), copied into the container; a
 rotated Codex copy is written back only when it names the same account.
 **Subscription logins are supported at your own risk.** The harness can
 read its own login inside the container; use limited or throwaway keys where
-possible. Every walkthrough records the harness, model, sandbox, instruction hashes,
+possible. Every review's run configuration, kept on the host, records the harness, model, sandbox, instruction hashes,
 capabilities, tool metrics and token usage. A custom `LEVERET_RUNNER` remains the
 bring-your-own-harness escape hatch. Reference: [docs/app.md](docs/app.md#runner-reference).
 

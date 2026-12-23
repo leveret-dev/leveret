@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { expect, it, vi } from "vitest";
 import type { ReviewActivity } from "../src/app/activity.js";
-import { QUEUED_MESSAGE as QUEUED } from "../src/app/render.js";
+import { ackMessage, QUEUED_MESSAGE as QUEUED } from "../src/app/render.js";
 import { reviewJobFor } from "../src/app/webhook.js";
 
 // One review of a pull request at a time: a push during a review pauses follow-up reviews, and a writer's request
@@ -156,7 +156,7 @@ it("pauses follow-up reviews of a pull request in active development, and queues
   // a redelivery of the head under review is no development
   push();
   await settled(2);
-  expect(comments).toHaveLength(1);
+  expect(comments).toEqual([ackMessage(upstream.head)]);
   upstream.head = await commit({ "a.ts": "a\nb2\n" });
   push();
   await settled(3);

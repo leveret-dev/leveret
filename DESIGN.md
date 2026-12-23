@@ -534,7 +534,7 @@ verdicts into memory. Its verdicts remain in the durable run artifact; versioned
 repo memory and the authenticated human learn feed remain the write paths. This
 prevents review-target prompt injection from teaching future reviews.
 
-Every walkthrough records the harness, model, effort, sandbox level and images,
+Every review's run configuration, kept on the host, records the harness, model, effort, sandbox level and images,
 docs mounts, the phase instructions' hashes, live capabilities, per-phase Leveret
 tool metrics, the harness's own tool calls per phase, and token usage per phase
 attempt (input, cached input, cache write, output, reasoning). `LEVERET_RUNNER`

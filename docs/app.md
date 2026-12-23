@@ -638,7 +638,7 @@ accounts:                        # where each secret lives, never the secret its
   carries `--harness`, `--model`, `--effort` or a `--discovery-*` flag is refused the same way.
 - **Default model.** Without `review.model` (or a route's `model`), the harness runs its own
   default model: no model flag reaches it. The runner's records (usage, audit trace and the
-  walkthrough's run configuration) name such a model `harness default` with the harness CLI
+  review's run configuration) name such a model `harness default` with the harness CLI
   version that picked it, such as `harness default (codex-0.173.0)`, so runs on two CLI versions
   stay apart; the App's effective-configuration record, written before the runner starts, says
   `harness default`. Lens selection still defaults to the harness's small
