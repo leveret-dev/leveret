@@ -438,8 +438,8 @@ describe("brand casing", () => {
 describe("acknowledgement messages", () => {
   it("the ack names the commit and sets expectations, in Leveret's own voice", async () => {
     const { ackMessage } = await import("../src/app/render.js");
-    const msg = ackMessage("abc123def456", "gpt-5.6-sol");
-    expect(msg).toBe("🐇 **Reviewing `abc123d`…**\n\nResults will appear as inline comments and a summary comment in a few minutes.\n\n<sub>Model: `gpt-5.6-sol`</sub>");
+    const msg = ackMessage("abc123def456");
+    expect(msg).toBe("🐇 **Reviewing `abc123d`…**\n\nResults will appear as inline comments and a summary comment in a few minutes.");
     expect(msg).toMatch(/🐇/);
     // not CodeRabbit's furniture ("walkthrough" is Leveret's own established term)
     expect(msg).not.toMatch(/Tip:|<details>|Review Stack|chill/i);
