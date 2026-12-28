@@ -9,7 +9,7 @@ review companion rather than the organization's bot.
 
 Everything else works as it does for the App: the same runner, containers, reviews,
 incremental re-reviews, review cache, audit traces and
-[operator dashboard](app.md#operator-dashboard). Only the way work arrives and the
+[operator dashboard](dashboard.md). Only the way work arrives and the
 identity that publishes change.
 
 ## Getting started
@@ -22,7 +22,7 @@ identity that publishes change.
    on the repositories. Its token needs read access to contents and read/write access
    to pull requests and issues. With a fine-grained token, select **Contents: Read**,
    **Pull requests: Read and write** and **Issues: Read and write**.
-3. Write the `local` section of the [server configuration file](app.md#server-configuration-file)
+3. Write the `local` section of the [server configuration file](configuration.md)
    (`$LEVERET_DATA/config.yml`, by default `~/.leveret-app/config.yml`):
 
    ```yaml

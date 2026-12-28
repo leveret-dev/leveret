@@ -1,173 +1,217 @@
 <p align="center">
-  <img src="assets/logo.svg" width="360" alt="Leveret logo">
+  <img src="assets/logo.svg" width="320" alt="Leveret logo">
 </p>
 
-# Leveret
+<h1 align="center">Leveret</h1>
 
-A leveret is a young hare — small, fast, and born with its eyes open.
+<p align="center">
+  <em>A leveret is a young hare — small, fast, and born with its eyes open.</em>
+</p>
 
-Leveret is a self-hosted, hybrid engine for private code reviews: the successor to
-hosted AI review bots for teams that want reviews to run on their own infrastructure.
-It combines deterministic change facts and guidance, language-server navigation of
-every checkout, a graded noise filter with durable memory, and adversarial agent
-contracts — driven by the AI you bring (BYOAI: your harness, provider and model —
-Claude Code, Codex, Grok Build or Antigravity, by API key or subscription). The
-engine layer itself never calls an LLM, and Leveret operates no hosted analysis
-service: reviewed-checkout analysis and provider credentials are never routed
-through Leveret-operated infrastructure. The model provider you configure does
-receive the prompts and source excerpts the runner sends it. An optional webhook relay, if you choose one, sees
-webhook payloads and a scoped token (see [DESIGN.md](DESIGN.md)); self-hosting
-without it involves no relay.
+<p align="center">
+  <strong>Self-hosted, bring-your-own-AI code reviews that read the whole codebase and verify every finding before posting.</strong>
+</p>
 
-Priorities are working end-to-end reviews, accurate and actionable reports,
-consequential defect recall with independent verification and beyond-diff evidence,
-and honest coverage reporting. The target policy is no arbitrary file-count limits
-by default, with optional client limits. Evidence-pack file-detail caps remain and
-must be evaluated against coverage quality, not service economics. See
-[DESIGN.md](DESIGN.md#current-priorities-and-deployment-reality-owner-decision-2026-10-02).
+---
+
+Leveret is an open-source, self-hosted alternative to hosted AI code-review bots. It runs
+on your own machine or server, drives the AI agent harnesses you already use (**Claude Code**,
+**Codex**, **Grok Build**, or **Antigravity** — via API keys or subscriptions), navigates
+your repository with real language servers, and challenges every candidate finding in an
+independent verification pass before anything reaches a pull request.
+
+The engine layer never calls an LLM itself, and Leveret operates no hosted analysis
+service: your repository checkouts and AI credentials stay on your own infrastructure.
+
+> **Status:** Early public availability. Leveret is used daily on real repositories and
+> ready to try, with active iteration on discovery modes and ergonomics.
+
+## Why Leveret?
+
+- **Bring your own AI (BYOAI).** Use Claude Code, Codex, Grok Build, or Antigravity with
+  your existing API keys or subscriptions. Configure multi-account pools with `failover`,
+  `round-robin`, `load-balance`, or quota `reset-aware` routing.
+- **Private by architecture.** Everything runs in locked-down containers on your own
+  hardware. Prompts and source excerpts go only from your runner to the model provider you
+  configure — never through Leveret-operated analysis servers.
+- **Reads beyond the diff.** A read-only [Serena](docs/runner.md#installing-serena-and-language-servers)
+  language-server container lets reviewers trace definitions, references, and blast radius
+  across the entire checkout.
+- **Adversarial verification, not noise.** Discovery finds concerns across correctness,
+  hostile inputs, contracts, test honesty, and blast radius; a verification step then
+  tries to refute every claim. Unverified claims are dropped. Survivors publish in clear
+  tiers (`critical`, `major`, `minor`, `nit`) with optional syntax-checked fix
+  suggestions.
+- **Learns from your team.** Maintainer replies on PR findings automatically turn into
+  standing repository rules (alongside `.leveret/memory.jsonl` and the operator dashboard),
+  building codebase-specific case law that both suppresses noise and catches rule
+  violations.
+- **Built for real workflows.** Incremental re-reviews on new pushes, `@<app> review` and
+  `full review` commands, active-development pause, an operator dashboard with live
+  transcripts and token/cost/quota tracking, and private audit traces.
+
+## Choose how to run it
+
+| Mode | Best for | Setup | Guide |
+| --- | --- | --- | --- |
+| **Local mode** | Solo developers or personal AI subscriptions | Polls named GitHub repos as one account — no App, webhook, or public URL; includes a local MCP endpoint | [docs/local.md](docs/local.md) |
+| **GitHub App (self-hosted)** | Teams & organizations wanting full control | Register your own GitHub App via `/setup` + Tailscale/Cloudflare tunnel | [docs/app.md](docs/app.md) |
+| **Shared App relay (proxy)** | Autonomous reviews without creating your own GitHub App | Install [`leveret-dev`](https://github.com/apps/leveret-dev) + commit `.leveret.yml`; reviews still run on your box | [docs/app.md#shared-leveret-app-relay](docs/app.md#shared-leveret-app-relay) |
+| **Interactive (MCP)** | On-demand local reviews inside your own agent client | Register the MCP server in Claude Code or any MCP client | [docs/interactive.md](docs/interactive.md) |
+
+## Self-hosted vs. proxy mode
+
+In both autonomous modes, **your code, language servers, AI harnesses, and AI credentials
+never leave your machine**. The only difference is whether GitHub delivers webhooks
+directly to your own App or through the official `leveret-dev` App proxy:
+
+```mermaid
+flowchart LR
+    subgraph selfhosted["Self-hosted (your own GitHub App)"]
+        direction LR
+        GH1["📄 GitHub PR"]:::gh
+        TUN1["🚇 Your tunnel<br>(Tailscale / Cloudflare)"]:::tun
+        subgraph box1["🏠 Your machine"]
+            direction TB
+            APP1["⚙️ leveret-app<br>holds your App key"]:::core
+            RUN1["📦 Isolated containers<br>Serena LSP + AI harness"]:::agent
+            APP1 --> RUN1
+        end
+        LLM1["🧠 Your AI provider"]:::ext
+        GH1 -- "webhook" --> TUN1 --> APP1
+        RUN1 -- "prompts + excerpts" --> LLM1
+        APP1 -. "review as<br>leveret-you[bot]" .-> GH1
+    end
+
+    subgraph proxy["Proxy mode (official leveret-dev App)"]
+        direction LR
+        GH2["📄 GitHub PR"]:::gh
+        RELAY["🔀 Official App + proxy.leveret-dev.io<br>no code · no AI keys"]:::tun
+        subgraph box2["🏠 Your machine"]
+            direction TB
+            APP2["⚙️ leveret-app<br>verifies signature +<br>LEVERET_SERVES"]:::core
+            RUN2["📦 Isolated containers<br>Serena LSP + AI harness"]:::agent
+            APP2 --> RUN2
+        end
+        LLM2["🧠 Your AI provider"]:::ext
+        GH2 -- "webhook" --> RELAY -- "signed delivery +<br>scoped token" --> APP2
+        RUN2 -- "prompts + excerpts" --> LLM2
+        APP2 -. "review as<br>leveret-dev[bot]" .-> GH2
+    end
+
+    classDef gh fill:#6ea8fe,stroke:#3d6fd9,color:#111
+    classDef tun fill:#ffc86b,stroke:#cc8f22,color:#111
+    classDef core fill:#7ed6a2,stroke:#3d9e6a,color:#111
+    classDef agent fill:#c9a0f5,stroke:#9059d1,color:#111
+    classDef ext fill:#9fd8e3,stroke:#4d9aab,color:#111
+```
+
+In proxy mode, `proxy.leveret-dev.io` sees only webhook payloads and forwards a signed
+delivery plus a short-lived, repository-scoped installation token to the encrypted
+endpoint in `.leveret.yml`. Self-hosting your own App (or using local mode) involves no
+relay at all.
+
+## Quick start
+
+**Prerequisites:** Node 22.19+, `git`, `rg` (ripgrep), Docker (26+) or Podman, and a login
+or API key for Claude Code, Codex, Grok Build, or Antigravity.
+
+```sh
+git clone https://github.com/leveret-dev/leveret && cd leveret
+npm install && npm run build
+npm run container:build
+npx leveret-harness install            # installs Claude Code, Codex, Grok Build, Antigravity CLIs
+npx leveret-serena install             # installs Serena + language servers (read-only volume)
+```
+
+Then pick your mode:
+
+- **Fastest trial (Local mode):** Configure `local:` in `~/.leveret-app/config.yml` and
+  run `LEVERET_RUNNER="node $PWD/dist/runner/runner.js" node dist/app/server.js`.
+  See [docs/local.md](docs/local.md).
+- **Autonomous GitHub App:** Expose port `8090` (for example `tailscale funnel --bg 8090`),
+  start the server with `LEVERET_PUBLIC_URL`, and visit `/setup`.
+  See [docs/app.md](docs/app.md).
+- **Interactive MCP (no containers needed):**
+
+  ```sh
+  claude mcp add leveret -- node "$PWD/dist/server.js"
+  ```
+
+  See [docs/interactive.md](docs/interactive.md).
 
 ## How a review works
 
 ```mermaid
 flowchart TD
     D[/"📄 PR diff"/]:::gh
-    S["🔍 host facts<br>evidence pack +<br>guidance rules"]:::core
-    R["🐇 review agent<br>five lenses,<br>cross-file blast radius"]:::agent
-    V["⚖️ verification agent<br>refute or evidence,<br>three grades"]:::agent
-    T[/"📋 tiered findings<br>+ walkthrough report"/]:::gh
+    S["🔍 Host facts<br>evidence pack + guidance rules"]:::core
+    R["🐇 Discovery<br>lenses + cross-file blast radius"]:::agent
+    V["⚖️ Verification<br>refute or ground in cited code"]:::agent
+    T[/"📋 Tiered inline comments<br>+ walkthrough summary"/]:::gh
     D --> S
     D --> R -- concerns --> V -- survivors only --> T
     S -- bounded post-walk leads --> V
     classDef gh fill:#6ea8fe,stroke:#3d6fd9,color:#111
-    classDef tun fill:#ffc86b,stroke:#cc8f22,color:#111
     classDef core fill:#7ed6a2,stroke:#3d9e6a,color:#111
     classDef agent fill:#c9a0f5,stroke:#9059d1,color:#111
-    classDef store fill:#9fd8e3,stroke:#4d9aab,color:#111
 ```
 
-1. **Deterministic facts.** The host builds an evidence pack from what the change
-   touches (file dispositions, project and workflow facts) and selects caveat cards
-   and guidance rules for it. Leveret runs no static-analysis engines and no
-   dependency vulnerability scanners: run those in your own CI.
-2. **Accounted filter.** After discovery completes, the guidance rules' leads
-   enter verification as one bounded, routed stream. Every supplied concern and lead
-   ends as `actionable`, `priced-noise`, `false-positive`, or `dropped`. Nothing is
-   silent: exact-mechanism deduplication, overflow IDs/bytes, verifier rationale, and
-   publication state remain separate structured accounting.
-3. **Memory that learns from humans.** `.leveret/memory.jsonl`, versioned in the
-   reviewed repo: fingerprint verdicts plus **conventions** — free-text rulings
-   taught by maintainers via `learn`, which the agents read as repo case law, able
-   both to suppress noise and to *raise* findings that violate them.
-4. **Adversarial contracts.** The discovery walk runs five lenses (correctness and
-   hostile inputs, contract conformance, test honesty, blast radius, and explicitly
-   deferred leads triage) without deterministic lead material, and traces changed
-   symbols to call sites *outside* the diff. After the walk, the verification agent
-   tries to refute every concern and routed lead; claims it can neither refute nor
-   ground in cited code are dropped, not published.
-5. **Reporting.** Findings publish in importance tiers (`critical / major / minor /
-   nit`). Actionable in-diff findings become inline
-   comments; the summary comment lists them in sight and collapses the rest: nits,
-   out-of-diff findings with their stated correlation to the change, and the review
-   details (per-lens outcomes, clean included, per-file verdicts, and the run
-   environment). Internal telemetry such as post-walk lead metrics stays in the
-   private audit trace.
+1. **Deterministic host facts.** Leveret builds a bounded evidence pack from the diff
+   (file dispositions, project/workflow facts, caveat cards, and guidance rules). It runs
+   no static-analysis engines or vulnerability scanners — keep those in your CI.
+2. **Discovery.** Agent harnesses inspect the change and trace changed symbols across the
+   codebase via Serena LSP (single-phase by default, with opt-in `specialized/v1` and
+   multi-lens `lenses/v1` pipelines).
+3. **Adversarial verification.** Every concern and post-walk lead is challenged against
+   the actual code. Claims that can neither be refuted nor grounded in cited code are
+   dropped — never silently published.
+4. **Tiered reporting.** Actionable in-diff findings (`critical` / `major` / `minor`)
+   become inline comments with optional syntax-checked fix suggestions. Out-of-diff
+   findings, pre-existing issues, test/docs findings, nits, and run details stay neatly
+   collapsed in the walkthrough summary.
+5. **Continuous learning.** Replies from maintainers on findings are distilled into
+   repository rulings (stored in `.leveret/memory.jsonl` or host learnings and editable in
+   the dashboard) so future reviews apply your team's conventions.
 
-## Ways to run it
+## Security & isolation
 
-**GitHub App (autonomous).** A self-hosted App layer receives PR webhooks, checks
-out the head, builds the evidence pack, drives the standardized runner,
-and posts the review — inline comments plus walkthrough. The App holds only a GitHub
-App key and webhook secret; model credentials live exclusively in the runner. Human
-replies on findings become learnings. Getting started + diagram: [docs/app.md](docs/app.md).
+Leveret treats every reviewed checkout as **hostile input**:
 
-**Local mode (no App).** For an AI plan that is personal and cannot back an
-organization-wide bot, one server on your own computer reads the repositories you name
-as one GitHub account (yours, or one kept for Leveret) and reviews their pull requests
-on a push, a review request or an `@<login> review` comment. It publishes as that
-account, or leaves each review as a pending draft for you to edit and submit, and serves
-an MCP endpoint through which local agents ask for reviews. No webhook, public URL or
-App is needed. Getting started: [docs/local.md](docs/local.md).
+- **Isolated containers:** Each harness runs in a fresh container with a read-only CLI
+  mount and a per-run home. The reviewed repo's `AGENTS.md`, `CLAUDE.md`, hooks, skills,
+  and settings are treated as material to review, never as instructions.
+- **No repo code execution:** Neither Leveret nor the harness container runs project
+  builds, tests, or scripts beside model credentials. Serena runs in its own no-network,
+  read-only container.
+- **Optional egress lockdown (`--web off`):** Restricts an agent container to its model
+  provider's endpoints through an allowlist proxy with TLS SNI verification and disables
+  harness web tools.
+- **Private audit traces:** Every autonomous run writes a redacted, checksummed,
+  owner-only audit trace under `LEVERET_DATA`; raw repository content never enters default
+  stdout.
 
-**Standardized runner.** `leveret-runner` drives the review/verify contracts through
-the vendors' own agent harnesses: Claude Code, Codex, Grok Build or Antigravity
-(`--harness claude|codex|grok|antigravity`, default `codex`). Each harness runs with
-its own system prompt and native read/search tools inside a locked-down container
-(Docker or Podman; one image built with `npm run container:build`, each harness CLI
-installed at its latest version by `leveret-harness install`), and
-reaches Leveret's review tools over MCP. Models submit phase results through
-`leveret_submit_phase`; assistant text is not parsed as JSON. The harness starts in a
-working directory beside the checkout, with a per-run home holding only its own
-login, so the checkout's own instruction files, settings, hooks, skills and MCP
-configuration, and the host's, do not load. The container reaches the web but not
-local networks; `--web off` (or `--web-agent <agent>=off`) leaves an agent only its
-model provider, through an allowlist egress proxy, with the harness's web tools
-off. You choose harness, model and effort (`review.harness` / `review.model` /
-`review.effort` in the server configuration file, or the runner's `--harness` /
-`--model` / `--effort`; defaults `codex`, the harness's own default model, and
-`high`), and `review.routes` can name a harness per discovery leg.
-Logins: API keys (`ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN`, `CODEX_API_KEY`,
-`XAI_API_KEY`, `GEMINI_API_KEY`) or subscription login files (Codex `auth.json`,
-Grok `auth.json`, the Antigravity profile token), copied into the container; a
-rotated Codex copy is written back only when it names the same account.
-**Subscription logins are supported at your own risk.** The harness can
-read its own login inside the container; use limited or throwaway keys where
-possible. Every review's run configuration, kept on the host, records the harness, model, sandbox, instruction hashes,
-capabilities, tool metrics and token usage. A custom `LEVERET_RUNNER` remains the
-bring-your-own-harness escape hatch. Reference: [docs/app.md](docs/app.md#runner-reference).
+> **Note on credentials:** A harness can read its own login inside its container; use
+> scoped API keys where possible. Subscription logins are supported at your own risk.
 
-Autonomous reviews retain a private, owner-controlled audit trace by default:
-per-attempt harness event logs, normalized runner events, App/subprocess
-activity, exact failed output, checksums, and a verified zstd-or-gzip archive under
-`LEVERET_DATA`. Raw content never enters default stdout. See
-[Private audit traces](docs/app.md#private-audit-traces) for policy, retention,
-export, security, and inspection controls.
+## Documentation
 
-**Interactive (MCP).** Register the server in any MCP-capable client and drive
-reviews yourself — the served `review`/`verify` prompts arrive with your repo's
-accumulated rulings substituted in (getting started + diagram:
-[docs/interactive.md](docs/interactive.md)):
+Browse the [documentation index](docs/README.md) or jump straight to a guide:
+
+- **Getting started:** [Local mode](docs/local.md) · [GitHub App & shared relay](docs/app.md) · [Interactive MCP](docs/interactive.md)
+- **Configuration & runner:** [Server config & multi-account pools](docs/configuration.md) · [Runner, toolbelt, web access & logins](docs/runner.md)
+- **Operations:** [Operator dashboard & Prometheus](docs/dashboard.md) · [Restarts, blue/green deploys, cache & audit traces](docs/operations.md)
+- **Architecture:** [DESIGN.md](DESIGN.md)
+
+## Development
 
 ```sh
-npm install && npm run build
-claude mcp add leveret -- node /path/to/leveret/dist/server.js
+npm run build   # compile TypeScript
+npm test        # run test suite
 ```
 
-MCP tools: `context` (churn and recency — prioritization signal, not findings),
-`remember` (persist a graded verdict), `memory` (inspect the store), `learn`
-(persist a human-taught convention); MCP prompts: `review`, `verify`.
-
-## The reviewer toolbelt
-
-The language servers are capabilities of the reviewer, not the reviewed repository.
-`leveret-serena install` puts Serena with its language servers and their toolchains
-in the `leveret-tools` volume once, naming each server and its license first. Every
-review mounts the volume read-only, and Serena runs in its own no-network container
-([details](docs/app.md)). Runtime downloads are refused.
-
-Before autonomous model work, Leveret warms one Serena symbol query per
-detected installed language. Missing indexes fail closed by default; set
-`LEVERET_REQUIRE_INDEXES=0` only for an explicitly degraded run.
-
-```sh
-npm test        # test suite
-```
-
-## Repository layout
-
-This is the canonical Leveret monorepo.
-
-| Command | Runs |
-|---|---|
-| `npm run build` / `npm test` | TypeScript build / test suite |
-
-Once per clone, run `sh scripts/setup-hooks.sh` from the repository root to
-configure Worktrunk.
-
-## Design and status
-
-[DESIGN.md](DESIGN.md) holds the architecture and decisions: the three-grade
-filter, memory and learnings, runner standardization, the GitHub App split, and the
-validation benchmark that gates replacing a hosted review bot with Leveret.
+Once per clone, run `sh scripts/setup-hooks.sh` from the repository root to configure
+Worktrunk.
 
 ## License
 

@@ -5,7 +5,7 @@ Drive reviews yourself from any MCP-capable agent client. Start with
 
 ## Getting started
 
-Prerequisites: Node 22+ and the [reviewer toolbelt](../README.md#the-reviewer-toolbelt).
+Prerequisites: Node 22+ and the [reviewer toolbelt](runner.md#harnesses-and-the-reviewer-toolbelt).
 
 **1. Build and register:**
 

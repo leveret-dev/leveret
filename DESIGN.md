@@ -482,7 +482,7 @@ started only once its session holds an account slot and removed when its lens is
 done, so the account limit bounds the lens containers at work; one whose lens waits
 out a rate limit stays, idle, without a slot; no container gets the container runtime's socket), where the network lock lets out only the uid of
 an egress proxy sidecar that tunnels to the harness's provider hosts alone, and the
-harness's web tools are off ([docs/app.md](docs/app.md#web-access)). Without a
+harness's web tools are off ([docs/runner.md](docs/runner.md#web-access)). Without a
 container runtime the runner refuses to start; host execution (`--sandbox=none`) is
 not supported. Bubblewrap is not used.
 
