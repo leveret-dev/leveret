@@ -90,11 +90,13 @@ machine.
 
 ## Shared Leveret App relay
 
-If you prefer not to register your own GitHub App, the shared App
-[Leveret](https://github.com/apps/leveret-dev) (`leveret-dev[bot]`) sends GitHub webhooks
-to `https://proxy.leveret-dev.io/hook`. The proxy forwards a signed delivery and a
-repository-scoped installation token to your box; your endpoint URL stays encrypted in
-`.leveret.yml`, and your code and AI credentials never touch the proxy.
+If you prefer not to register and maintain your own GitHub App, the official
+[Leveret](https://github.com/apps/leveret-dev) App (`leveret-dev[bot]`) uses a
+zero-knowledge proxy at `https://proxy.leveret-dev.io/hook`. It pairs cleanly with
+**Cloudflare Tunnels** and **Tailscale Funnel**: the proxy forwards only a signed webhook
+delivery and a short-lived, repository-scoped installation token to your box. Your
+endpoint URL stays encrypted in `.leveret.yml` (`endpoint_jwe`), and your repository code,
+diffs, and AI credentials never touch the proxy.
 
 1. Generate the repository config at `https://proxy.leveret-dev.io/setup` and commit
    `.leveret.yml` to your default branch:

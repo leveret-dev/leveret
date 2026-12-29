@@ -124,6 +124,11 @@ For local-mode settings (`local:`), see [docs/local.md](local.md).
 
 ## Route pools and strategies
 
+> **Terms and Conditions:** Check your service provider's Terms and Conditions before
+> using multi-account pooling or subscription logins, as they may not be allowed by them.
+> Using a dedicated account for Leveret *may* be fine, depending on the provider, even when
+> pooling isn't.
+
 Every route is a `strategy` and a list of `routes` (members), each naming a harness,
 optional model, effort, and optional account. A phase without an entry runs on the default
 harness, model, and effort as a one-member pool.

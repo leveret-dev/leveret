@@ -31,6 +31,15 @@ service: your repository checkouts and AI credentials stay on your own infrastru
 - **Bring your own AI (BYOAI).** Use Claude Code, Codex, Grok Build, or Antigravity with
   your existing API keys or subscriptions. Configure multi-account pools with `failover`,
   `round-robin`, `load-balance`, or quota `reset-aware` routing.
+  *(Check your service provider's Terms and Conditions before using subscription logins or
+  account pooling, as they may not be allowed by your provider. Using a dedicated account
+  for Leveret **may** be fine, depending on the provider, even when pooling isn't.)*
+- **Zero-knowledge official GitHub App proxy.** Don't want to register and maintain your
+  own GitHub App? Install the official [`leveret-dev`](https://github.com/apps/leveret-dev)
+  App and point it at your box through our zero-knowledge proxy (`proxy.leveret-dev.io`) —
+  an architecture not currently offered by other review tools. Your endpoint URL stays
+  encrypted in `.leveret.yml`, the proxy never sees your code or AI keys, and it pairs
+  effortlessly with **Cloudflare Tunnels** and **Tailscale Funnel**.
 - **Private by architecture.** Everything runs in locked-down containers on your own
   hardware. Prompts and source excerpts go only from your runner to the model provider you
   configure — never through Leveret-operated analysis servers.
@@ -49,6 +58,20 @@ service: your repository checkouts and AI credentials stay on your own infrastru
 - **Built for real workflows.** Incremental re-reviews on new pushes, `@<app> review` and
   `full review` commands, active-development pause, an operator dashboard with live
   transcripts and token/cost/quota tracking, and private audit traces.
+
+## See it in action
+
+**Tiered inline review with committable fix suggestion and lens attribution:**
+
+<p align="center">
+  <img src="assets/pr-review.png" width="880" alt="Leveret PR review walkthrough and inline Major finding with committable suggestion">
+</p>
+
+**Operator dashboard with live pipeline stages, container transcripts, and token/cost/quota tracking:**
+
+<p align="center">
+  <img src="assets/dashboard-review.png" width="880" alt="Leveret operator dashboard showing review pipeline, containers, and usage">
+</p>
 
 ## Choose how to run it
 
@@ -191,8 +214,11 @@ Leveret treats every reviewed checkout as **hostile input**:
   owner-only audit trace under `LEVERET_DATA`; raw repository content never enters default
   stdout.
 
-> **Note on credentials:** A harness can read its own login inside its container; use
-> scoped API keys where possible. Subscription logins are supported at your own risk.
+> **Note on credentials & terms:** A harness can read its own login inside its container;
+> use scoped API keys where possible. Subscription logins are supported at your own risk.
+> Check your service provider's Terms and Conditions before using subscription logins or
+> multi-account pooling, as they may not be allowed by them. Using a dedicated account for
+> it *may* be fine, depending on the provider, even when pooling isn't.
 
 ## Documentation
 

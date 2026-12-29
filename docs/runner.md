@@ -255,9 +255,12 @@ may log the host out.
 When Leveret runs as root, the harness runs as uid `10001`, so the checkout and `--docs`
 paths must be readable by other users.
 
-> **Security note:** A harness can read its own login inside its container, so a
+> **Security & Terms note:** A harness can read its own login inside its container, so a
 > prompt-injected reviewer could exfiltrate it. Use scoped or throwaway API keys where
-> possible. **Subscription logins are supported at your own risk.**
+> possible. **Subscription logins are supported at your own risk.** Check your service
+> provider's Terms and Conditions before using subscription logins or multi-account
+> pooling, as they may not be allowed by them. Using a dedicated account for it *may* be
+> fine, depending on the provider, even when pooling isn't.
 
 ## Custom runner protocol
 
