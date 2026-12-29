@@ -97,7 +97,7 @@ repository, fetches pull request diffs, or holds your AI credentials.
 ```mermaid
 flowchart TD
     GH["📄 GitHub PR / comment / reply"]:::gh
-    PROXY["🔀 Official leveret-dev App +<br>proxy.leveret-dev.io<br>(no code · no AI keys)"]:::tun
+    PROXY["🔀 Official leveret-dev App +<br>proxy.leveret-dev.io<br>(no repo clones · no AI keys)"]:::tun
     TUN["🌐 HTTPS endpoint<br>(reverse proxy / Cloudflare / Tailscale)"]:::tun
     LLM["🧠 Your AI provider"]:::store
 
