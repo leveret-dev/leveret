@@ -45,7 +45,7 @@ export async function startLeveretMcp<T>(options: LeveretMcpOptions<T>): Promise
   const open = new Set<Server>();
 
   function mcpServer(): Server {
-    const server = new Server({ name: "leveret", version: "0.1.0" }, { capabilities: { tools: {} } });
+    const server = new Server({ name: "leveret", version: "0.9.0" }, { capabilities: { tools: {} } });
     server.setRequestHandler(ListToolsRequestSchema, () => ({
       // MCP requires an object-typed input schema; a union of object schemas stays valid with it.
       tools: [...tools.values()].map((tool) => ({ name: tool.name, description: tool.description, inputSchema: { ...tool.inputSchema, type: "object" as const } })),

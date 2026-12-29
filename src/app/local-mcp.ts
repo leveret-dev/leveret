@@ -20,7 +20,7 @@ const repo = repository.describe("owner/name, one of the server's configured rep
 const text = (value: unknown) => ({ content: [{ type: "text" as const, text: typeof value === "string" ? value : JSON.stringify(value, null, 1) }] });
 
 function server(local: LocalMcp): McpServer {
-  const mcp = new McpServer({ name: "leveret-local", version: "0.1.0" });
+  const mcp = new McpServer({ name: "leveret-local", version: "0.9.0" });
   mcp.registerTool("review_pull_request", {
     description: "Queue a Leveret review of a pull request's current head. It publishes on GitHub as the local account does (a comment review, or a pending draft). Poll review_status for the outcome.",
     inputSchema: { repo, pr: z.number().int().positive(), full: z.boolean().optional().describe("review the whole change, not only what changed since the last review") },
