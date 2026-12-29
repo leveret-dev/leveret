@@ -8,10 +8,10 @@ the reference guides for tuning, monitoring, and production operations.
 - **[Local mode](local.md)** — Fastest way to try Leveret. Runs on your own machine as a
   single GitHub account (polling named repos, posting comments or pending draft reviews,
   plus a local MCP endpoint). No GitHub App, webhook, or public URL needed.
-- **[GitHub App & shared relay](app.md)** — Autonomous reviews for teams and
-  organizations: create your own self-hosted GitHub App via `/setup`, or connect to the
-  shared `leveret-dev` App relay (`proxy.leveret-dev.io`), plus PR commands
-  (`@<app> review`, `full review`, `resume`) and pipeline overview.
+- **[GitHub App & zero-knowledge proxy](app.md)** — Autonomous reviews for teams and
+  organizations: connect to the official `leveret-dev` GitHub App via its zero-knowledge
+  proxy (`proxy.leveret-dev.io`), or create your own self-hosted GitHub App via `/setup`,
+  plus PR commands (`@<app> review`, `full review`, `resume`) and pipeline overview.
 - **[Interactive (MCP)](interactive.md)** — Plug Leveret's `review`/`verify` prompts and
   memory tools (`context`, `remember`, `memory`, `learn`) directly into Claude Code or any
   MCP-capable client.

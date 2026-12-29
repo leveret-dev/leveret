@@ -57,7 +57,9 @@ are convenient alternatives, and both approaches are equally supported:
   cloudflared tunnel --url http://127.0.0.1:8090
   ```
 
-- **smee.io** (quick local test — relays webhooks only):
+- **smee.io** (quick local test for **self-hosted GitHub App mode only** — smee.io relays
+  POST requests only, so it does not work with the official proxy's `GET /.well-known/leveret`
+  readiness check):
 
   ```sh
   npx -y smee-client -u https://smee.io/YOUR_CHANNEL -t http://127.0.0.1:8090/
@@ -74,11 +76,12 @@ Choose how GitHub reaches your server:
 - **More self-hosted approach — [Create your own GitHub App (self-hosted)](#create-your-own-github-app-self-hosted):**
   Register and brand your own GitHub App with no external relay at all.
 
-Both approaches are **equally private**: your repository code, diffs, language servers,
-and AI credentials never leave your machine. The proxy never sees your code or AI keys
-(keeping only minimal operational logging for debugging), your endpoint URL is
-asymmetrically encrypted in `.leveret.yml`, and the proxy itself is open source under
-AGPL-3.0 at [`leveret-dev/proxy`](https://github.com/leveret-dev/proxy).
+Both approaches are **equally private**: your repository checkouts, language servers, and
+AI credentials stay on your machine. The proxy never clones your repository, fetches pull
+request diffs, or holds your AI keys (webhook events pass through in memory, with only
+minimal operational logging for debugging), your endpoint URL is asymmetrically encrypted
+in `.leveret.yml`, and the proxy itself is open source under AGPL-3.0 at
+[`leveret-dev/proxy`](https://github.com/leveret-dev/proxy).
 
 ## Official GitHub App (zero-knowledge proxy)
 
@@ -88,13 +91,13 @@ zero-knowledge proxy at `https://proxy.leveret-dev.io/hook` (open source under A
 at [`leveret-dev/proxy`](https://github.com/leveret-dev/proxy)). It forwards only a signed
 webhook delivery and a short-lived, repository-scoped installation token to your box. Your
 endpoint URL is asymmetrically encrypted (`endpoint_jwe`) in `.leveret.yml` so it stays
-private from others even in public repositories, and your repository code, diffs, and AI
-credentials never touch the proxy.
+private from others even in public repositories, and the proxy never clones your
+repository, fetches pull request diffs, or holds your AI credentials.
 
 ```mermaid
 flowchart TD
     GH["📄 GitHub PR / comment / reply"]:::gh
-    PROXY["🔀 Official leveret-dev App +<br>proxy.leveret-dev.io<br>(no code · no AI keys)"]:::tun
+    PROXY["🔀 Official leveret-dev App +<br>proxy.leveret-dev.io<br>(no repo clones · no AI keys)"]:::tun
     TUN["🌐 HTTPS endpoint<br>(reverse proxy / Cloudflare / Tailscale)"]:::tun
     LLM["🧠 Your AI provider"]:::store
 
@@ -122,17 +125,18 @@ flowchart TD
     classDef store fill:#9fd8e3,stroke:#4d9aab,color:#111
 ```
 
-1. **Install** the official [`leveret-dev`](https://github.com/apps/leveret-dev) GitHub
-   App on your repositories.
-2. **Generate `.leveret.yml`** at `https://proxy.leveret-dev.io/setup` with your HTTPS
-   endpoint URL from step 2, and commit it to your repository's default branch:
+1. **Generate `.leveret.yml`** at `https://proxy.leveret-dev.io/setup` (or via the
+   [local CLI guide](https://github.com/leveret-dev/proxy/blob/main/docs/manual-setup.md))
+   using the base HTTPS URL that reaches your server from step 2 (for example,
+   `https://leveret.example.ts.net` — without a `/hook` path), and commit the `relay`
+   section to your repository's default branch (preserving any existing settings):
 
    ```yaml
    relay:
      endpoint_jwe: "eyJ...compact-jwe"
    ```
 
-3. **Start the server** without local GitHub App credentials. `LEVERET_SERVES` is the
+2. **Start the server** without local GitHub App credentials. `LEVERET_SERVES` is the
    final destination-side authority (comma-separated repository globs). Save a small
    start script (for example `start-leveret.sh`) and run `sh start-leveret.sh`:
 
@@ -150,6 +154,8 @@ flowchart TD
    (`LEVERET_RELAY_BOT_LOGIN` defaults to `leveret-dev[bot]`, and `runner.command` can
    also be set in [config.yml](configuration.md) instead of `LEVERET_RUNNER`.)
 
+3. **Install** the official [`leveret-dev`](https://github.com/apps/leveret-dev) GitHub
+   App on your repositories.
 4. **Open a pull request.** Done — the review arrives as tiered inline comments plus a
    walkthrough summary from `leveret-dev[bot]`.
 
