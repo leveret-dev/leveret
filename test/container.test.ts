@@ -1,10 +1,10 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
-import { lstat, mkdtemp, readdir, readFile, readlink, stat } from "node:fs/promises";
+import { lstat, mkdtemp, readdir, readFile, readlink, realpath, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { availableToolchains, CONTAINER_UID, containerIdentity, containerLimits, containerLauncher, effectiveLimits, EGRESS_PROXY_ENV, egressProxyArgs, execArgs, harnessToolsEnvironment, LEVERET_IMAGE, LEVERET_PACKAGE_DIR, netLockArgs, PROXY_UID, resolveSandbox, runArgs, TOOLS_VOLUME, SERENA_SETUP, shareWithContainer, startContainer, startSerenaContainer, type ContainerLimits, type ContainerSpec } from "../src/runner/container.js";
+import { availableToolchains, CONTAINER_UID, containerIdentity, containerLimits, containerLauncher, effectiveLimits, EGRESS_PROXY_ENV, egressProxyArgs, execArgs, harnessToolsEnvironment, LEVERET_IMAGE, LEVERET_PACKAGE_DIR, netLockArgs, PROXY_UID, resolveNodeModules, resolveSandbox, runArgs, TOOLS_VOLUME, SERENA_SETUP, shareWithContainer, startContainer, startSerenaContainer, type ContainerLimits, type ContainerSpec } from "../src/runner/container.js";
 import { HarnessPool } from "../src/runner/runner.js";
 import { ScriptedHarness } from "./scripted-harness.js";
 import { HARNESS_CLI_PATHS, HARNESS_PROVIDER_HOSTS, HARNESS_SETTINGS_DIR, harnessEnv } from "../src/runner/harness-env.js";
@@ -752,5 +752,66 @@ esac
     expect(existsSync(runtime.run.dir)).toBe(false);
     await Promise.all([released, pool.release("lens/security")]);
     expect(stops).toBe(1);
+  });
+});
+
+describe("resolveNodeModules", () => {
+  it("uses package-local node_modules when @modelcontextprotocol/sdk is present there", async () => {
+    const root = await mkdtemp(join(tmpdir(), "leveret-nm-local-"));
+    try {
+      const pkg = join(root, "leveret");
+      mkdirSync(join(pkg, "node_modules", "@modelcontextprotocol", "sdk"), { recursive: true });
+      expect(await resolveNodeModules(pkg)).toBe(await realpath(join(pkg, "node_modules")));
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("finds hoisted parent node_modules when installed via npm/npx", async () => {
+    const root = await mkdtemp(join(tmpdir(), "leveret-nm-hoisted-"));
+    try {
+      const nm = join(root, "node_modules");
+      const pkg = join(nm, "leveret");
+      mkdirSync(pkg, { recursive: true });
+      mkdirSync(join(nm, "@modelcontextprotocol", "sdk"), { recursive: true });
+      expect(await resolveNodeModules(pkg)).toBe(await realpath(nm));
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("prefers hoisted parent node_modules when local node_modules lacks the SDK", async () => {
+    const root = await mkdtemp(join(tmpdir(), "leveret-nm-partial-"));
+    try {
+      const nm = join(root, "node_modules");
+      const pkg = join(nm, "leveret");
+      mkdirSync(join(pkg, "node_modules", "other-pkg"), { recursive: true });
+      mkdirSync(join(nm, "@modelcontextprotocol", "sdk"), { recursive: true });
+      expect(await resolveNodeModules(pkg)).toBe(await realpath(nm));
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("falls back to existing local node_modules when SDK is absent everywhere", async () => {
+    const root = await mkdtemp(join(tmpdir(), "leveret-nm-fallback-"));
+    try {
+      const pkg = join(root, "leveret");
+      mkdirSync(join(pkg, "node_modules"), { recursive: true });
+      expect(await resolveNodeModules(pkg)).toBe(await realpath(join(pkg, "node_modules")));
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("throws ENOENT when no node_modules exists", async () => {
+    const root = await mkdtemp(join(tmpdir(), "leveret-nm-missing-"));
+    try {
+      const pkg = join(root, "leveret");
+      mkdirSync(pkg, { recursive: true });
+      await expect(resolveNodeModules(pkg)).rejects.toMatchObject({ code: "ENOENT" });
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
   });
 });

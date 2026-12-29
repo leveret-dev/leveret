@@ -3,7 +3,7 @@ import { randomBytes } from "node:crypto";
 import { accessSync, constants, existsSync, readFileSync } from "node:fs";
 import { chmod, chown, lchown, mkdir, readdir, realpath, stat, writeFile } from "node:fs/promises";
 import { networkInterfaces } from "node:os";
-import { delimiter, dirname, join, resolve } from "node:path";
+import { basename, delimiter, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import type { Harness, ProcessLauncher } from "./harness.js";
@@ -561,6 +561,26 @@ export async function removeLeftoverContainers(runtime: ContainerRuntime): Promi
   return removed;
 }
 
+/** Find the `node_modules` directory that holds Leveret's runtime dependencies (local or hoisted by npm/npx). */
+export async function resolveNodeModules(packageDir: string): Promise<string> {
+  const local = join(packageDir, "node_modules");
+  const hasSdk = async (dir: string) => {
+    try {
+      await stat(join(dir, "@modelcontextprotocol", "sdk"));
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  if (await hasSdk(local)) return await realpath(local);
+  for (let dir = dirname(packageDir); ; dir = dirname(dir)) {
+    const candidate = basename(dir) === "node_modules" ? dir : join(dir, "node_modules");
+    if (await hasSdk(candidate)) return await realpath(candidate);
+    if (dir === dirname(dir)) break;
+  }
+  return await realpath(local);
+}
+
 /**
  * Starts the review's container, then locks its network; nothing runs in it before the lock is in place.
  * When the harness runs as `CONTAINER_UID`, the run's home, work/ and socket directory are handed to it first.
@@ -611,7 +631,7 @@ export async function startContainer(options: StartContainerOptions): Promise<Co
     keepId: identity.keepId,
     name: `leveret-${randomBytes(6).toString("hex")}`,
     user: identity.user,
-    nodeModules: await realpath(join(packageDir, "node_modules")),
+    nodeModules: await resolveNodeModules(packageDir),
     cli,
     ...(tools ? { tools } : {}),
     limits: withDefaultCpus(options.limits ?? DEFAULT_CONTAINER_LIMITS, identity.cpus),
