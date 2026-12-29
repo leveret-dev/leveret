@@ -39,6 +39,7 @@ const CARDS: readonly CaveatCard[] = [
     retirement: { revalidateAfter: "2027-02-24", condition: "Revalidate when systemd semantics change." },
   },
   {
+    // GitHub Docs excerpt, shortened, CC BY 4.0: THIRD_PARTY_NOTICES.md
     schema: CAVEAT_CARD_SCHEMA, id: "github-actions-job-local-state", version: 1,
     selector: { languages: ["YAML"], fileKinds: ["workflow"] },
     source: { url: "https://docs.github.com/en/actions/get-started/understand-github-actions#jobs", upstreamVersion: "GitHub Actions docs 2026-08-24", retrievedAt: "2026-08-24", excerpt: "A job is a set of steps in a workflow that is executed on the same runner. Steps are executed in order and are dependent on each other.", sha256: "5e23d3ac77669069e61d2c54de168f5cf3b7b45b2bd2e3fd73ff1992d31d0f95" },

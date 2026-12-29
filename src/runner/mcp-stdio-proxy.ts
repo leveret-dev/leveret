@@ -17,12 +17,12 @@ if (!socketPath || !token) {
   process.exit(2);
 }
 
-const client = new Client({ name: "leveret-mcp-stdio", version: "0.9.0" });
+const client = new Client({ name: "leveret-mcp-stdio", version: "0.9.1" });
 await client.connect(new StreamableHTTPClientTransport(new URL(MCP_SOCKET_URL), {
   fetch: unixSocketFetch(socketPath),
   requestInit: { headers: { authorization: `Bearer ${token}` } },
 }));
-const server = new Server({ name: "leveret", version: "0.9.0" }, { capabilities: { tools: {} } });
+const server = new Server({ name: "leveret", version: "0.9.1" }, { capabilities: { tools: {} } });
 server.setRequestHandler(ListToolsRequestSchema, (request, extra) => client.listTools(request.params, { signal: extra.signal }));
 server.setRequestHandler(CallToolRequestSchema, (request, extra) => client.callTool(request.params, undefined, { signal: extra.signal, timeout: CALL_TIMEOUT_MS }));
 server.onclose = () => void client.close();

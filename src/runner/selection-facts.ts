@@ -30,6 +30,7 @@ const isAttributeFile = (path: string) => /(^|\/)\.gitattributes$/.test(path) ||
 
 /**
  * A few of Linguist's own path rules (`vendor.yml`, `generated.rb`), which mark files without any attribute.
+ * MIT licence notice: THIRD_PARTY_NOTICES.md.
  * shortcut: path rules only, none of Linguist's content checks (minified or "generated" headers); port more when a
  * replay shows a generated file reviewed as a target.
  */
