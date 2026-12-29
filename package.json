@@ -4,7 +4,7 @@
   "description": "Self-hosted, bring-your-own-AI code reviews with Serena LSP navigation, adversarial verification, and a zero-knowledge GitHub App proxy.",
   "type": "module",
   "engines": {
-    "node": ">=22.19.0"
+    "node": ">=22.19.0 <23.0.0 || >=23.2.0"
   },
   "repository": {
     "type": "git",
