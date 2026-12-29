@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { addSession, DEFAULT_PRICES, emptyTotals, modelCost, quotaUse, type PriceTable } from "../src/app/prices.js";
+import { addSession, DEFAULT_PRICES, emptyTotals, modelCost, modelPrice, quotaUse, type PriceTable } from "../src/app/prices.js";
 
 const table: PriceTable = {
   flat: { input: 4, cacheRead: 0.2, cacheWrite: 8, output: 20 },
@@ -53,6 +53,33 @@ describe("modelCost", () => {
         const { longContext } = prices;
         for (const key of ["input", "cacheRead", "cacheWrite", "output"] as const) expect(longContext[key], `${model} ${key}`).toBeGreaterThan(prices[key]);
       }
+      if (prices.changes) {
+        let prev = "";
+        for (const change of prices.changes) {
+          expect(change.from, model).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+          expect(change.from > prev, `${model} changes sorted`).toBe(true);
+          prev = change.from;
+          for (const value of [change.input, change.cacheRead, change.cacheWrite, change.output]) expect(value, `${model}@${change.from}`).toBeGreaterThan(0);
+        }
+      }
+    }
+  });
+
+  it("applies scheduled Gemini price changes on 2027-01-01 and 2027-01-12 by UTC date", () => {
+    // Gemini 3.8 / 3.6 Flash double on 2027-01-01 UTC
+    for (const model of ["gemini-3.8-flash", "gemini-3.6-flash"]) {
+      expect(modelPrice(model, DEFAULT_PRICES, "2026-12-31T23:59:59Z")).toMatchObject({ input: 0.75, cacheRead: 0.075, cacheWrite: 0.75, output: 3.75 });
+      expect(modelPrice(model, DEFAULT_PRICES, "2027-01-01T00:30:00+02:00")).toMatchObject({ input: 0.75, cacheRead: 0.075, cacheWrite: 0.75, output: 3.75 });
+      expect(modelPrice(model, DEFAULT_PRICES, "2027-01-01T00:00:00Z")).toMatchObject({ input: 1.5, cacheRead: 0.15, cacheWrite: 1.5, output: 7.5 });
+    }
+    // Gemini 4 cache writes move to 1.25x input on 2027-01-12 UTC
+    for (const [model, before, after] of [
+      ["gemini-4-neon", 3, 3.75],
+      ["gemini-4-carbon", 4, 5],
+      ["gemini-4-hydrogen", 1.5, 1.875],
+    ] as const) {
+      expect(modelPrice(model, DEFAULT_PRICES, "2027-01-11T23:59:59Z")?.cacheWrite).toBe(before);
+      expect(modelPrice(model, DEFAULT_PRICES, "2027-01-12T00:00:00Z")?.cacheWrite).toBe(after);
     }
   });
 });

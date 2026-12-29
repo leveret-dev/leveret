@@ -6,18 +6,45 @@ import type { ModelTokens, SessionUsage } from "../runner/operator-progress.js";
 
 /** USD per million tokens. `input` is uncached input; a cache read or write is priced on its own. */
 export interface Prices { input: number; cacheRead: number; cacheWrite: number; output: number }
+/** A scheduled price change taking effect on `from` (UTC `YYYY-MM-DD`). */
+export interface ScheduledPrice extends Prices { from: string; longContext?: Prices & { above: number } }
 /**
  * A model's prices, and its long-context prices when it has them: a call whose prompt (input, cache read and cache
- * write) is above `above` tokens pays those for all its tokens.
+ * write) is above `above` tokens pays those for all its tokens. Optional `changes` hold scheduled price changes in
+ * ascending UTC `from` (`YYYY-MM-DD`) order.
  */
-export interface ModelPrice extends Prices { longContext?: Prices & { above: number } }
+export interface ModelPrice extends Prices {
+  longContext?: Prices & { above: number };
+  changes?: readonly ScheduledPrice[];
+}
 export type PriceTable = Record<string, ModelPrice>;
 
 /** When the shipped prices were read from each provider's official pricing page. */
 export const PRICES_AS_OF = "2026-12-11";
 
-const price = (input: number, cacheRead: number, cacheWrite: number, output: number, longContext?: ModelPrice["longContext"]): ModelPrice =>
-  ({ input, cacheRead, cacheWrite, output, ...(longContext ? { longContext } : {}) });
+const price = (
+  input: number,
+  cacheRead: number,
+  cacheWrite: number,
+  output: number,
+  longContext?: ModelPrice["longContext"],
+  changes?: readonly ScheduledPrice[],
+): ModelPrice => ({
+  input,
+  cacheRead,
+  cacheWrite,
+  output,
+  ...(longContext ? { longContext } : {}),
+  ...(changes?.length ? { changes } : {}),
+});
+const since = (
+  from: string,
+  input: number,
+  cacheRead: number,
+  cacheWrite: number,
+  output: number,
+  longContext?: ModelPrice["longContext"],
+): ScheduledPrice => ({ from, input, cacheRead, cacheWrite, output, ...(longContext ? { longContext } : {}) });
 const long = (above: number, input: number, cacheRead: number, cacheWrite: number, output: number) => ({ above, input, cacheRead, cacheWrite, output });
 
 export const DEFAULT_PRICES: PriceTable = {
@@ -58,14 +85,15 @@ export const DEFAULT_PRICES: PriceTable = {
   "grok-4.5": price(2, 0.3, 2, 6, long(199_999, 4, 0.6, 4, 12)),
   "grok-4.3": price(1.25, 0.2, 1.25, 2.5, long(199_999, 2.5, 0.4, 2.5, 5)),
   // https://ai.google.dev/gemini-api/docs/pricing (now https://aistudio.google.com/docs/pricing), standard tier. Gemini
-  // has no separate cache-write price until 2027-01-12, so a write is priced as input; output includes thinking. The
-  // Flash prices rise on 2027-01-01.
-  "gemini-4-neon": price(3, 0.15, 3, 15),
-  "gemini-4-carbon": price(4, 0.2, 4, 20),
-  "gemini-4-hydrogen": price(1.5, 0.075, 1.5, 7.5),
+  // has no separate cache-write price until 2027-01-12 (1.25x base input on Gemini 4 models;
+  // https://aistudio.google.com/docs/caching), so writes are priced as input before then; output includes thinking.
+  // Gemini 3.8 Flash and 3.6 Flash standard prices double on 2027-01-01.
+  "gemini-4-neon": price(3, 0.15, 3, 15, undefined, [since("2027-01-12", 3, 0.15, 3.75, 15)]),
+  "gemini-4-carbon": price(4, 0.2, 4, 20, undefined, [since("2027-01-12", 4, 0.2, 5, 20)]),
+  "gemini-4-hydrogen": price(1.5, 0.075, 1.5, 7.5, undefined, [since("2027-01-12", 1.5, 0.075, 1.875, 7.5)]),
   "gemini-3.1-pro-preview": price(2, 0.2, 2, 12, long(200_000, 4, 0.4, 4, 18)),
-  "gemini-3.8-flash": price(0.75, 0.075, 0.75, 3.75),
-  "gemini-3.6-flash": price(0.75, 0.075, 0.75, 3.75),
+  "gemini-3.8-flash": price(0.75, 0.075, 0.75, 3.75, undefined, [since("2027-01-01", 1.5, 0.15, 1.5, 7.5)]),
+  "gemini-3.6-flash": price(0.75, 0.075, 0.75, 3.75, undefined, [since("2027-01-01", 1.5, 0.15, 1.5, 7.5)]),
 };
 
 /** An estimate in USD: exact when `min` and `max` agree, else the range its unknown context tier leaves. */
@@ -75,13 +103,28 @@ export type Tier = "standard" | "long" | "not reported";
 const at = (prices: Prices, t: ModelTokens): number =>
   (t.input * prices.input + t.cacheRead * prices.cacheRead + t.cacheWrite * prices.cacheWrite + t.output * prices.output) / 1e6;
 
+const utcDay = (when?: string): string => {
+  const parsed = when ? Date.parse(when) : NaN;
+  return new Date(Number.isFinite(parsed) ? parsed : Date.now()).toISOString().slice(0, 10);
+};
+
 /**
- * A model's price: under its own name, else without a date or bracketed suffix (`claude-haiku-4-5-20251001`,
- * `gpt-5.5-2026-04-23`, `x[1m]`).
+ * A model's price at `when` (ISO timestamp or `YYYY-MM-DD`; defaults to now): under its own name, else without a date
+ * or bracketed suffix (`claude-haiku-4-5-20251001`, `gpt-5.5-2026-04-23`, `x[1m]`). Scheduled `changes` apply when
+ * their UTC `from` date is on or before `when`.
  */
-export function modelPrice(model: string, table: PriceTable): ModelPrice | undefined {
+export function modelPrice(model: string, table: PriceTable, when?: string): ModelPrice | undefined {
   for (const name of [model, model.replace(/\[[^\]]*\]$/, "").replace(/-(?:\d{8}|\d{4}-\d{2}-\d{2})$/, "")]) {
-    if (Object.hasOwn(table, name)) return table[name];
+    if (Object.hasOwn(table, name)) {
+      const entry = table[name];
+      if (!entry.changes?.length) return entry;
+      const day = utcDay(when);
+      let active: ModelPrice = entry;
+      for (const change of entry.changes) {
+        if (change.from <= day) active = change;
+      }
+      return active;
+    }
   }
   return undefined;
 }
@@ -91,8 +134,8 @@ export function modelPrice(model: string, table: PriceTable): ModelPrice | undef
  * none reported, a context window within it, or all its prompt tokens together within it) uses the standard prices. Otherwise the cost is the range between the two
  * tiers: a peak context above the threshold shows only that some calls paid the long-context prices.
  */
-export function modelCost(tokens: ModelTokens, table: PriceTable): { cost: Cost; tier: Tier } | undefined {
-  const prices = modelPrice(tokens.model, table);
+export function modelCost(tokens: ModelTokens, table: PriceTable, when?: string): { cost: Cost; tier: Tier } | undefined {
+  const prices = modelPrice(tokens.model, table, when);
   if (!prices) return undefined;
   const standard = at(prices, tokens);
   const { longContext } = prices;
@@ -129,7 +172,7 @@ export interface UsageTotals {
 export const emptyTotals = (): UsageTotals => ({ sessions: 0, unreported: 0, input: 0, cacheRead: 0, cacheWrite: 0, output: 0, reasoning: 0, cost: { min: 0, max: 0 }, unpriced: [] });
 
 /** Adds one session's tokens and cost to `totals`. */
-export function addSession(totals: UsageTotals, session: SessionUsage, table: PriceTable): UsageTotals {
+export function addSession(totals: UsageTotals, session: SessionUsage, table: PriceTable, when?: string): UsageTotals {
   totals.sessions++;
   if (session.unreported) {
     totals.unreported++;
@@ -141,7 +184,7 @@ export function addSession(totals: UsageTotals, session: SessionUsage, table: Pr
     totals.cacheWrite += tokens.cacheWrite;
     totals.output += tokens.output;
     totals.reasoning += tokens.reasoning ?? 0;
-    const priced = modelCost(tokens, table);
+    const priced = modelCost(tokens, table, when);
     if (priced) {
       totals.cost.min += priced.cost.min;
       totals.cost.max += priced.cost.max;
