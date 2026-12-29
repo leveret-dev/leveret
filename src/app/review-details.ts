@@ -170,9 +170,9 @@ function priced(step: Step, prices: PriceTable): StepView {
   if (!step.usage?.length) return step as StepView;
   const usage = step.usage.map((session) => ({
     ...session,
-    models: session.unreported ? session.models : session.models.map((tokens): ModelTokensView => ({ ...tokens, ...modelCost(tokens, prices) })),
+    models: session.unreported ? session.models : session.models.map((tokens): ModelTokensView => ({ ...tokens, ...modelCost(tokens, prices, step.startedAt) })),
   }));
-  return { ...step, usage, totals: step.usage.reduce((sum, session) => addSession(sum, session, prices), emptyTotals()) };
+  return { ...step, usage, totals: step.usage.reduce((sum, session) => addSession(sum, session, prices, step.startedAt), emptyTotals()) };
 }
 
 /** The review's totals over its stages, and the weekly quota each reporting account's sessions span. */
