@@ -1,8 +1,36 @@
 {
   "name": "leveret",
   "version": "0.9.0",
-  "description": "leveret — self-hosted, private code reviews by AI review agents that read the code, with graded filtering, over MCP.",
+  "description": "Self-hosted, bring-your-own-AI code reviews with Serena LSP navigation, adversarial verification, and a zero-knowledge GitHub App proxy.",
   "type": "module",
+  "engines": {
+    "node": ">=22.19.0"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/leveret-dev/leveret.git"
+  },
+  "homepage": "https://github.com/leveret-dev/leveret#readme",
+  "bugs": {
+    "url": "https://github.com/leveret-dev/leveret/issues"
+  },
+  "keywords": [
+    "code-review",
+    "ai",
+    "github-app",
+    "mcp",
+    "self-hosted",
+    "byoai",
+    "lsp",
+    "serena"
+  ],
+  "files": [
+    "dist",
+    "agents",
+    "container",
+    "assets/logo.png",
+    "assets/logo.svg"
+  ],
   "bin": {
     "leveret": "dist/server.js",
     "leveret-app": "dist/app/server.js",
@@ -21,6 +49,7 @@
     "build": "tsc",
     "container:build": "sh container/build.sh",
     "dev": "tsx src/server.ts",
+    "prepack": "npm run build",
     "test": "vitest run"
   },
   "license": "AGPL-3.0-or-later",
