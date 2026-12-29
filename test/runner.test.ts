@@ -1,4 +1,4 @@
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -77,6 +77,17 @@ describe("runner configuration and tools", () => {
     });
     expect(manifest.bin).not.toHaveProperty("leveret-runner-pi");
     expect(manifest.dependencies).not.toHaveProperty("@earendil-works/pi-coding-agent");
+  });
+
+  it("packs every command's source, the build configuration and the third-party notices", () => {
+    const root = new URL("..", import.meta.url);
+    const manifest = JSON.parse(readFileSync(new URL("package.json", root), "utf8"));
+    // no scripts: prepack would rebuild dist/ under the other tests
+    const [pack] = JSON.parse(execFileSync("npm", ["pack", "--dry-run", "--json", "--ignore-scripts"], { cwd: root, encoding: "utf8" }));
+    const files: string[] = pack.files.map((file: { path: string }) => file.path);
+    const sources = Object.values<string>(manifest.bin).map((path) => path.replace(/^dist\//, "src/").replace(/\.js$/, ".ts"));
+    expect(files).toEqual(expect.arrayContaining([...sources, "tsconfig.json", "LICENSE", "THIRD_PARTY_NOTICES.md"]));
+    expect(files.filter((path) => /^(docs|tests?|bench|scripts)\//.test(path))).toEqual([]);
   });
 
   it("drives Codex through codex exec unless LEVERET_CODEX_DRIVER picks app-server", () => {

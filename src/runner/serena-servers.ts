@@ -1,6 +1,6 @@
 // Extracted from Serena 2.1.0's language-server classes (src/solidlsp/ls_config.py and language_servers/): ids,
 // extensions, pinned versions and requirements. Update it by hand from those classes when SERENA_VERSION changes.
-// MIT licence notice: THIRD_PARTY_NOTICES.md.
+// MIT licence notice: THIRD_PARTY_NOTICES.md; update the version it names, and the notice, at the same time.
 import type { SerenaServer } from "./serena-catalog.js";
 
 export const SERENA_SERVERS: readonly SerenaServer[] = [
