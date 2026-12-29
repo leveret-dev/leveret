@@ -9,7 +9,8 @@ reviewed.
 ## Contents
 
 - [Getting started](#getting-started)
-- [Shared Leveret App relay](#shared-leveret-app-relay)
+- [Official GitHub App (zero-knowledge proxy)](#official-github-app-zero-knowledge-proxy)
+- [Create your own GitHub App (self-hosted)](#create-your-own-github-app-self-hosted)
 - [Manual reviews](#manual-reviews)
 - [How it works](#how-it-works)
 - [Manual App creation (alternative to /setup)](#manual-app-creation-alternative-to-setup)
@@ -57,45 +58,30 @@ Pick one:
   npx -y smee-client -u https://smee.io/YOUR_CHANNEL -t http://127.0.0.1:8090/
   ```
 
-### 3. Start the server
+### 3. Connect GitHub
 
-```sh
-LEVERET_PUBLIC_URL=https://YOUR-PUBLIC-URL \
-LEVERET_RUNNER="node $PWD/dist/runner/runner.js" \
-node dist/app/server.js
-```
+Choose how GitHub reaches your server:
 
-### 4. Create and install your GitHub App
+- **Standard approach — [Official GitHub App (zero-knowledge proxy)](#official-github-app-zero-knowledge-proxy):**
+  Install [`leveret-dev`](https://github.com/apps/leveret-dev) and skip registering or
+  maintaining your own GitHub App. Pairs seamlessly with Cloudflare Tunnels and Tailscale
+  Funnel.
+- **More self-hosted approach — [Create your own GitHub App (self-hosted)](#create-your-own-github-app-self-hosted):**
+  Register and brand your own GitHub App with no external relay at all.
 
-Open `https://YOUR-PUBLIC-URL/setup` in a browser (with smee, browse the server directly
-at `http://SERVER-ADDRESS:8090/setup`). Add `?org=NAME` to create an organization-owned
-App.
+Both approaches are **equally private**: your repository code, diffs, language servers,
+and AI credentials never leave your machine. The proxy never sees your code or AI keys
+(keeping only minimal operational logging for debugging), your endpoint URL is
+asymmetrically encrypted in `.leveret.yml`, and the proxy itself is open source under
+AGPL-3.0 at [`leveret-dev/proxy`](https://github.com/leveret-dev/proxy).
 
-Enter your account or organization handle (GitHub App names are globally unique; leading
-with `Leveret`, such as `Leveret acme`, posts reviews as `leveret-acme[bot]`), click
-**Create the App on GitHub**, and confirm.
+## Official GitHub App (zero-knowledge proxy)
 
-On the confirmation page:
-
-1. Upload `assets/logo.png` as the App's avatar (GitHub manifests do not include an avatar
-   field).
-2. Install the App on your repositories.
-
-### 5. Open a pull request
-
-Done — the review arrives as tiered inline comments plus a walkthrough summary.
-
-Credentials are stored on disk under `~/.leveret-app` (mode `0600`) and never leave your
-machine.
-
-## Shared Leveret App relay
-
-If you prefer not to register and maintain your own GitHub App, the official
+This is the standard way to run Leveret as a GitHub App. The official
 [Leveret](https://github.com/apps/leveret-dev) App (`leveret-dev[bot]`) uses a
 zero-knowledge proxy at `https://proxy.leveret-dev.io/hook` (open source under AGPL-3.0
-at [`leveret-dev/proxy`](https://github.com/leveret-dev/proxy)). It pairs cleanly with
-**Cloudflare Tunnels** and **Tailscale Funnel**: the proxy forwards only a signed webhook
-delivery and a short-lived, repository-scoped installation token to your box. Your
+at [`leveret-dev/proxy`](https://github.com/leveret-dev/proxy)). It forwards only a signed
+webhook delivery and a short-lived, repository-scoped installation token to your box. Your
 endpoint URL is asymmetrically encrypted (`endpoint_jwe`) in `.leveret.yml` so it stays
 private from others even in public repositories, and your repository code, diffs, and AI
 credentials never touch the proxy.
@@ -107,7 +93,7 @@ flowchart TD
     TUN["🚇 Cloudflare Tunnel /<br>Tailscale Funnel"]:::tun
     LLM["🧠 Your AI provider"]:::store
 
-    subgraph box["🏠 Your machine — leveret-app (relay mode)"]
+    subgraph box["🏠 Your machine — leveret-app (proxy mode)"]
         direction TB
         WK["🔐 /.well-known/leveret +<br>Ed25519 signature, timestamp,<br>sealed hash &amp; LEVERET_SERVES check"]:::core
         CO["📦 Throwaway checkout +<br>evidence pack + guidance"]:::core
@@ -131,16 +117,18 @@ flowchart TD
     classDef store fill:#9fd8e3,stroke:#4d9aab,color:#111
 ```
 
-1. Generate the repository config at `https://proxy.leveret-dev.io/setup` and commit
-   `.leveret.yml` to your default branch:
+1. **Install** the official [`leveret-dev`](https://github.com/apps/leveret-dev) GitHub
+   App on your repositories.
+2. **Generate `.leveret.yml`** at `https://proxy.leveret-dev.io/setup` with your tunnel
+   URL from step 2, and commit it to your repository's default branch:
 
    ```yaml
    relay:
      endpoint_jwe: "eyJ...compact-jwe"
    ```
 
-2. Start your box without local GitHub App credentials. `LEVERET_SERVES` is the final
-   destination-side authority (comma-separated repository globs):
+3. **Start the server** without local GitHub App credentials. `LEVERET_SERVES` is the
+   final destination-side authority (comma-separated repository globs):
 
    ```sh
    LEVERET_SERVES='your-owner/*' \
@@ -149,6 +137,9 @@ flowchart TD
    LEVERET_RUNNER="node $PWD/dist/runner/runner.js" \
    node dist/app/server.js
    ```
+
+4. **Open a pull request.** Done — the review arrives as tiered inline comments plus a
+   walkthrough summary from `leveret-dev[bot]`.
 
 > **Note for earlier installs:** The shared App was previously named `leveret-ai`. If your
 > environment still sets `LEVERET_RELAY_BOT_LOGIN='leveret-ai[bot]'`, update it to
@@ -164,6 +155,39 @@ mode-`0600` journal entry until the job completes.
 Keep `LEVERET_RELAY_SIGNING_KEYS` host-owned and install rotating public keys before their
 `kid` becomes current. Optional runner tuning goes in
 [config.yml](configuration.md).
+
+## Create your own GitHub App (self-hosted)
+
+If you want zero external relay at all — or want a custom-branded bot name such as
+`leveret-acme[bot]` — register your own GitHub App directly against your server.
+
+1. **Start the server** with the public URL from step 2:
+
+   ```sh
+   LEVERET_PUBLIC_URL=https://YOUR-PUBLIC-URL \
+   LEVERET_RUNNER="node $PWD/dist/runner/runner.js" \
+   node dist/app/server.js
+   ```
+
+2. **Create and install your App:** Open `https://YOUR-PUBLIC-URL/setup` in a browser
+   (with smee, browse the server directly at `http://SERVER-ADDRESS:8090/setup`). Add
+   `?org=NAME` to create an organization-owned App.
+
+   Enter your account or organization handle (GitHub App names are globally unique;
+   leading with `Leveret`, such as `Leveret acme`, posts reviews as `leveret-acme[bot]`),
+   click **Create the App on GitHub**, and confirm.
+
+   On the confirmation page:
+   - Upload `assets/logo.png` as the App's avatar (GitHub manifests do not include an
+     avatar field).
+   - Install the App on your repositories.
+
+3. **Open a pull request.** Done — the review arrives as tiered inline comments plus a
+   walkthrough summary.
+
+Credentials are stored on disk under `~/.leveret-app` (mode `0600`) and never leave your
+machine. For creating the App without `/setup`, see
+[Manual App creation](#manual-app-creation-alternative-to-setup).
 
 ## Manual reviews
 

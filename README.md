@@ -79,8 +79,8 @@ service: your repository checkouts and AI credentials stay on your own infrastru
 
 | Mode | Best for | Setup | Guide |
 | --- | --- | --- | --- |
-| **Official GitHub App (proxy mode)** | Easiest autonomous reviews without creating your own GitHub App | Install [`leveret-dev`](https://github.com/apps/leveret-dev) + commit `.leveret.yml` + Cloudflare Tunnel / Tailscale Funnel; reviews run on your box | [docs/app.md#shared-leveret-app-relay](docs/app.md#shared-leveret-app-relay) |
-| **GitHub App (self-hosted)** | Teams & organizations wanting full control with zero relay | Register your own GitHub App via `/setup` + Tailscale Funnel / Cloudflare Tunnel | [docs/app.md](docs/app.md) |
+| **Official GitHub App (proxy mode)** | Easiest autonomous reviews without creating your own GitHub App | Install [`leveret-dev`](https://github.com/apps/leveret-dev) + commit `.leveret.yml` + Cloudflare Tunnel / Tailscale Funnel; reviews run on your box | [docs/app.md#official-github-app-zero-knowledge-proxy](docs/app.md#official-github-app-zero-knowledge-proxy) |
+| **GitHub App (self-hosted)** | Teams & organizations wanting full control with zero relay | Register your own GitHub App via `/setup` + Tailscale Funnel / Cloudflare Tunnel | [docs/app.md#create-your-own-github-app-self-hosted](docs/app.md#create-your-own-github-app-self-hosted) |
 | **Local mode** | Solo developers or personal AI subscriptions | Polls named GitHub repos as one account — no App, webhook, or public URL; includes a local MCP endpoint | [docs/local.md](docs/local.md) |
 | **Interactive (MCP)** | On-demand local reviews inside your own agent client | Register the stdio MCP server in Claude Code or any MCP client (no containers required) | [docs/interactive.md](docs/interactive.md) |
 
@@ -104,7 +104,7 @@ pairing effortlessly with **Cloudflare Tunnels** and **Tailscale Funnel**. Your 
 verifies the Ed25519 signature and `LEVERET_SERVES` allowlist, clones and reviews locally,
 and posts directly to GitHub as `leveret-dev[bot]`. The proxy never sees your code,
 diffs, or AI keys. Guide:
-[docs/app.md#shared-leveret-app-relay](docs/app.md#shared-leveret-app-relay).
+[docs/app.md#official-github-app-zero-knowledge-proxy](docs/app.md#official-github-app-zero-knowledge-proxy).
 
 ```mermaid
 flowchart LR
@@ -136,7 +136,7 @@ Register your own GitHub App via Leveret's `/setup` page and expose port `8090` 
 tunnel (Tailscale Funnel, Cloudflare Tunnel, or smee). GitHub delivers webhooks directly
 to your server, which holds your App's private key and webhook secret locally — no proxy
 or relay is involved at all. Reviews publish under your own bot name (for example
-`leveret-acme[bot]`). Guide: [docs/app.md](docs/app.md).
+`leveret-acme[bot]`). Guide: [docs/app.md#create-your-own-github-app-self-hosted](docs/app.md#create-your-own-github-app-self-hosted).
 
 ```mermaid
 flowchart LR
