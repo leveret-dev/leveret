@@ -231,12 +231,15 @@ npx leveret-serena install             # installs Serena + language servers (rea
 
 Then pick your mode:
 
-- **Fastest trial (Local mode):** Configure `local:` in `~/.leveret-app/config.yml` and
-  run `LEVERET_RUNNER="node $PWD/dist/runner/runner.js" node dist/app/server.js`.
+- **Official GitHub App (proxy mode):** Expose port `8090` (Tailscale Funnel or
+  Cloudflare Tunnel), install [`leveret-dev`](https://github.com/apps/leveret-dev),
+  commit `.leveret.yml` from `https://proxy.leveret-dev.io/setup`, and start the server.
+  See [docs/app.md#official-github-app-zero-knowledge-proxy](docs/app.md#official-github-app-zero-knowledge-proxy).
+- **Local mode (no App or tunnel):** Configure `runner.command` and `local:` in
+  `~/.leveret-app/config.yml` and run `node dist/app/server.js`.
   See [docs/local.md](docs/local.md).
-- **Autonomous GitHub App:** Expose port `8090` (for example `tailscale funnel --bg 8090`),
-  start the server with `LEVERET_PUBLIC_URL`, and visit `/setup`.
-  See [docs/app.md](docs/app.md).
+- **Self-hosted GitHub App:** Expose port `8090`, start the server, and visit `/setup`.
+  See [docs/app.md#create-your-own-github-app-self-hosted](docs/app.md#create-your-own-github-app-self-hosted).
 - **Interactive MCP (no containers needed):**
 
   ```sh

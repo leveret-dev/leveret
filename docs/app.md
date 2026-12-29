@@ -128,15 +128,22 @@ flowchart TD
    ```
 
 3. **Start the server** without local GitHub App credentials. `LEVERET_SERVES` is the
-   final destination-side authority (comma-separated repository globs):
+   final destination-side authority (comma-separated repository globs). Save a small
+   start script (for example `start-leveret.sh`) and run `sh start-leveret.sh`:
 
    ```sh
-   LEVERET_SERVES='your-owner/*' \
-   LEVERET_RELAY_SIGNING_KEYS='{"sig-2026-08-23":{"crv":"Ed25519","x":"0O-SD4D0p7MSoKL3njPV4rvkJXDM9DAKC7sKPXlwGnc","kty":"OKP"}}' \
-   LEVERET_RELAY_BOT_LOGIN='leveret-dev[bot]' \
-   LEVERET_RUNNER="node $PWD/dist/runner/runner.js" \
-   node dist/app/server.js
+   #!/bin/sh
+   set -eu
+
+   export LEVERET_SERVES='your-owner/*'
+   export LEVERET_RELAY_SIGNING_KEYS='{"sig-2026-08-23":{"crv":"Ed25519","x":"0O-SD4D0p7MSoKL3njPV4rvkJXDM9DAKC7sKPXlwGnc","kty":"OKP"}}'
+   export LEVERET_RUNNER="node $PWD/dist/runner/runner.js"
+
+   exec node dist/app/server.js
    ```
+
+   (`LEVERET_RELAY_BOT_LOGIN` defaults to `leveret-dev[bot]`, and `runner.command` can
+   also be set in [config.yml](configuration.md) instead of `LEVERET_RUNNER`.)
 
 4. **Open a pull request.** Done — the review arrives as tiered inline comments plus a
    walkthrough summary from `leveret-dev[bot]`.
@@ -161,12 +168,18 @@ Keep `LEVERET_RELAY_SIGNING_KEYS` host-owned and install rotating public keys be
 If you want zero external relay at all — or want a custom-branded bot name such as
 `leveret-acme[bot]` — register your own GitHub App directly against your server.
 
-1. **Start the server** with the public URL from step 2:
+1. **Start the server** with the public URL from step 2 (save as `start-leveret.sh` and
+   run `sh start-leveret.sh`, or put `server.publicUrl` and `runner.command` in
+   [config.yml](configuration.md)):
 
    ```sh
-   LEVERET_PUBLIC_URL=https://YOUR-PUBLIC-URL \
-   LEVERET_RUNNER="node $PWD/dist/runner/runner.js" \
-   node dist/app/server.js
+   #!/bin/sh
+   set -eu
+
+   export LEVERET_PUBLIC_URL='https://YOUR-PUBLIC-URL'
+   export LEVERET_RUNNER="node $PWD/dist/runner/runner.js"
+
+   exec node dist/app/server.js
    ```
 
 2. **Create and install your App:** Open `https://YOUR-PUBLIC-URL/setup` in a browser
@@ -341,14 +354,19 @@ flowchart TD
    **Issue comment**.
 4. Create the App, note the App ID, generate a private key, and install it on your repos.
 5. Start the server with explicit credentials (environment variables override stored
-   credentials):
+   credentials; save as `start-leveret.sh` with mode `0600` or load from a systemd
+   `EnvironmentFile`):
 
 ```sh
-LEVERET_APP_ID=12345 \
-LEVERET_PRIVATE_KEY_PATH=/path/to/app.pem \
-LEVERET_WEBHOOK_SECRET=... \
-LEVERET_RUNNER="node $PWD/dist/runner/runner.js" \
-node dist/app/server.js
+#!/bin/sh
+set -eu
+
+export LEVERET_APP_ID='12345'
+export LEVERET_PRIVATE_KEY_PATH='/path/to/app.pem'
+export LEVERET_WEBHOOK_SECRET='...'
+export LEVERET_RUNNER="node $PWD/dist/runner/runner.js"
+
+exec node dist/app/server.js
 ```
 
 ## Further reference

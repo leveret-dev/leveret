@@ -36,6 +36,8 @@ identity that publishes change.
 
    ```yaml
    schema: leveret.server-config/v1
+   runner:
+     command: node /path/to/leveret/dist/runner/runner.js
    local:
      # where the token lives; without this, `gh auth token`
      token: { env: LEVERET_GITHUB_TOKEN }   # or { file: /home/me/.config/leveret/token } (mode 0600)
@@ -54,7 +56,7 @@ identity that publishes change.
 4. Start the server:
 
    ```sh
-   LEVERET_RUNNER="node $PWD/dist/runner/runner.js" node dist/app/server.js
+   node dist/app/server.js
    ```
 
    It listens on `127.0.0.1` only, logs `mode: "local"` with the account it reads as,
