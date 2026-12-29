@@ -98,6 +98,37 @@ delivery and a short-lived, repository-scoped installation token to your box. Yo
 endpoint URL stays encrypted in `.leveret.yml` (`endpoint_jwe`), and your repository code,
 diffs, and AI credentials never touch the proxy.
 
+```mermaid
+flowchart TD
+    GH["📄 GitHub PR / comment / reply"]:::gh
+    PROXY["🔀 Official leveret-dev App +<br>proxy.leveret-dev.io<br>(no code · no AI keys)"]:::tun
+    TUN["🚇 Cloudflare Tunnel /<br>Tailscale Funnel"]:::tun
+    LLM["🧠 Your AI provider"]:::store
+
+    subgraph box["🏠 Your machine — leveret-app (relay mode)"]
+        direction TB
+        WK["🔐 /.well-known/leveret +<br>Ed25519 signature, timestamp,<br>sealed hash &amp; LEVERET_SERVES check"]:::core
+        CO["📦 Throwaway checkout +<br>evidence pack + guidance"]:::core
+        RUN["🤖 leveret-runner<br>isolated Serena LSP + AI harness containers"]:::agent
+        LEARN["🧠 Learn agent → operator-learnings/"]:::store
+        WK --> CO --> RUN
+        WK --> LEARN --> RUN
+    end
+
+    GH -- "webhook" --> PROXY
+    PROXY -- "reads encrypted endpoint_jwe<br>from .leveret.yml" --> GH
+    PROXY -- "signed delivery +<br>short-lived repo token" --> TUN --> WK
+    CO -- "clone PR head<br>(scoped token)" --> GH
+    RUN -- "prompts + excerpts" --> LLM
+    RUN -. "posts review directly<br>as leveret-dev[bot]" .-> GH
+
+    classDef gh fill:#6ea8fe,stroke:#3d6fd9,color:#111
+    classDef tun fill:#ffc86b,stroke:#cc8f22,color:#111
+    classDef core fill:#7ed6a2,stroke:#3d9e6a,color:#111
+    classDef agent fill:#c9a0f5,stroke:#9059d1,color:#111
+    classDef store fill:#9fd8e3,stroke:#4d9aab,color:#111
+```
+
 1. Generate the repository config at `https://proxy.leveret-dev.io/setup` and commit
    `.leveret.yml` to your default branch:
 

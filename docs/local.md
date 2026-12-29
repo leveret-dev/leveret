@@ -12,6 +12,15 @@ incremental re-reviews, review cache, audit traces and
 [operator dashboard](dashboard.md). Only the way work arrives and the
 identity that publishes change.
 
+## Contents
+
+- [Getting started](#getting-started)
+- [How it works](#how-it-works)
+- [What starts a review](#what-starts-a-review)
+- [Publishing](#publishing)
+- [MCP endpoint for local agents](#mcp-endpoint-for-local-agents)
+- [Limits](#limits)
+
 ## Getting started
 
 1. Follow the App's [Getting started](app.md#getting-started) step 1: build Leveret and
@@ -50,6 +59,36 @@ identity that publishes change.
 
    It listens on `127.0.0.1` only, logs `mode: "local"` with the account it reads as,
    and reads each repository once a poll interval.
+
+## How it works
+
+```mermaid
+flowchart TD
+    GH["📄 Named GitHub repositories<br>(pushes, review requests, @login review,<br>unmarked replies)"]:::gh
+    AGENT["💻 Local coding agent<br>(optional)"]:::tun
+    LLM["🧠 Your AI provider"]:::store
+
+    subgraph box["🏠 Your machine — leveret-app (local mode)"]
+        direction TB
+        POLL["🔄 Poller (every local.poll)<br>+ loopback MCP http://127.0.0.1:8090/mcp"]:::core
+        CO["📦 Throwaway checkout +<br>evidence pack + guidance"]:::core
+        RUN["🤖 leveret-runner<br>isolated Serena LSP + AI harness containers"]:::agent
+        LEARN["🧠 Learn agent<br>unmarked replies → operator-learnings/"]:::store
+        POLL --> CO --> RUN
+        POLL --> LEARN --> RUN
+    end
+
+    GH -- "GitHub API poll<br>(your token / gh auth)" --> POLL
+    AGENT -- "Streamable HTTP MCP<br>review_pull_request / review_status" --> POLL
+    RUN -- "prompts + excerpts" --> LLM
+    RUN -. "publish: comment or draft<br>with hidden leveret:own marker" .-> GH
+
+    classDef gh fill:#6ea8fe,stroke:#3d6fd9,color:#111
+    classDef tun fill:#ffc86b,stroke:#cc8f22,color:#111
+    classDef core fill:#7ed6a2,stroke:#3d9e6a,color:#111
+    classDef agent fill:#c9a0f5,stroke:#9059d1,color:#111
+    classDef store fill:#9fd8e3,stroke:#4d9aab,color:#111
+```
 
 ## What starts a review
 

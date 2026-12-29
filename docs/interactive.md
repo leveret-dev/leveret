@@ -3,9 +3,16 @@
 Drive reviews yourself from any MCP-capable agent client. Start with
 [Getting started](#getting-started); [How it works](#how-it-works) has the diagram.
 
+## Contents
+
+- [Getting started](#getting-started)
+- [How it works](#how-it-works)
+- [Tools and prompts](#tools-and-prompts)
+
 ## Getting started
 
-Prerequisites: Node 22+ and the [reviewer toolbelt](runner.md#harnesses-and-the-reviewer-toolbelt).
+Prerequisites: Node 22.19+ and `git` (no Docker, containers, or Serena installation
+required).
 
 **1. Build and register:**
 
@@ -67,3 +74,14 @@ flowchart TD
 - Your client supplies the model and the sandbox: probes the agent executes run
   under your normal tool permissions. This path is deliberately not standardized —
   you are present to judge.
+
+## Tools and prompts
+
+| Surface | Name | Purpose |
+| --- | --- | --- |
+| Prompt | `review` (`repo`, `base`) | Read-only discovery contract with repo rulings injected; emits falsifiable concerns as JSON. |
+| Prompt | `verify` (`repo`, `base`) | Adversarial verification contract; refutes or grounds concerns and grades drops. |
+| Tool | `context` (`repo`, `files`) | 12-month git churn and recency per file (prioritization signal, not findings). |
+| Tool | `remember` (`repo`, `fp`, `grade`, `reason`, `author?`) | Persist a `priced-noise` or `false-positive` verdict to `.leveret/memory.jsonl`. |
+| Tool | `memory` (`repo`) | List all persisted fingerprint verdicts and conventions for the repository. |
+| Tool | `learn` (`repo`, `text`, `author`, `area?`, `scope?`) | Persist a human-taught convention to `.leveret/memory.jsonl`. |

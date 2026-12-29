@@ -82,11 +82,13 @@ service: your repository checkouts and AI credentials stay on your own infrastru
 | **Shared App relay (proxy)** | Autonomous reviews without creating your own GitHub App | Install [`leveret-dev`](https://github.com/apps/leveret-dev) + commit `.leveret.yml`; reviews still run on your box | [docs/app.md#shared-leveret-app-relay](docs/app.md#shared-leveret-app-relay) |
 | **Interactive (MCP)** | On-demand local reviews inside your own agent client | Register the MCP server in Claude Code or any MCP client | [docs/interactive.md](docs/interactive.md) |
 
-## Self-hosted vs. proxy mode
+## How each operation mode works
 
-In both autonomous modes, **your code, language servers, AI harnesses, and AI credentials
-never leave your machine**. The only difference is whether GitHub delivers webhooks
-directly to your own App or through the official `leveret-dev` App proxy:
+Across every mode, **your repository code, language servers, and AI credentials stay on
+your own machine**. What changes is how review triggers arrive and how findings are
+published.
+
+### Autonomous GitHub modes: Self-hosted App vs. Zero-knowledge proxy
 
 ```mermaid
 flowchart LR
@@ -100,7 +102,7 @@ flowchart LR
             RUN1["📦 Isolated containers<br>Serena LSP + AI harness"]:::agent
             APP1 --> RUN1
         end
-        LLM1["🧠 Your AI provider"]:::ext
+        LLM1["🧠 Your AI provider"]:::store
         GH1 -- "webhook" --> TUN1 --> APP1
         RUN1 -- "prompts + excerpts" --> LLM1
         APP1 -. "review as<br>leveret-you[bot]" .-> GH1
@@ -116,7 +118,7 @@ flowchart LR
             RUN2["📦 Isolated containers<br>Serena LSP + AI harness"]:::agent
             APP2 --> RUN2
         end
-        LLM2["🧠 Your AI provider"]:::ext
+        LLM2["🧠 Your AI provider"]:::store
         GH2 -- "webhook" --> RELAY -- "signed delivery +<br>scoped token" --> APP2
         RUN2 -- "prompts + excerpts" --> LLM2
         APP2 -. "review as<br>leveret-dev[bot]" .-> GH2
@@ -126,13 +128,53 @@ flowchart LR
     classDef tun fill:#ffc86b,stroke:#cc8f22,color:#111
     classDef core fill:#7ed6a2,stroke:#3d9e6a,color:#111
     classDef agent fill:#c9a0f5,stroke:#9059d1,color:#111
-    classDef ext fill:#9fd8e3,stroke:#4d9aab,color:#111
+    classDef store fill:#9fd8e3,stroke:#4d9aab,color:#111
 ```
 
-In proxy mode, `proxy.leveret-dev.io` sees only webhook payloads and forwards a signed
-delivery plus a short-lived, repository-scoped installation token to the encrypted
-endpoint in `.leveret.yml`. Self-hosting your own App (or using local mode) involves no
-relay at all.
+In proxy mode, `proxy.leveret-dev.io` reads your encrypted `endpoint_jwe` from
+`.leveret.yml` and forwards only a signed webhook delivery plus a short-lived,
+repository-scoped installation token — pairing cleanly with Cloudflare Tunnels and
+Tailscale Funnel. Self-hosting your own App involves no relay at all.
+
+### Local-first modes: Local mode vs. Interactive MCP
+
+```mermaid
+flowchart LR
+    subgraph localmode["Local mode (no App · no tunnel)"]
+        direction LR
+        GH3["📄 GitHub repos<br>(pushes, requests,<br>@login review)"]:::gh
+        AGENT3["💻 Local agent<br>(optional MCP)"]:::tun
+        subgraph box3["🏠 Your machine"]
+            direction TB
+            APP3["⚙️ leveret-app (local)<br>polls API + 127.0.0.1/mcp"]:::core
+            RUN3["📦 Isolated containers<br>Serena LSP + AI harness"]:::agent
+            APP3 --> RUN3
+        end
+        LLM3["🧠 Your AI provider"]:::store
+        GH3 -- "poll" --> APP3
+        AGENT3 -- "HTTP MCP" --> APP3
+        RUN3 -- "prompts + excerpts" --> LLM3
+        APP3 -. "comments or<br>pending draft" .-> GH3
+    end
+
+    subgraph interactive["Interactive (MCP · no containers)"]
+        direction LR
+        CLIENT["💻 Your agent client<br>(Claude Code, etc.)"]:::agent
+        MCP["🔌 leveret MCP server<br>prompts + context + memory"]:::core
+        REPO["📁 Local checkout<br>+ .leveret/memory.jsonl"]:::store
+        CLIENT <-- "stdio MCP" --> MCP
+        MCP <-- "git history + rulings" --> REPO
+    end
+
+    classDef gh fill:#6ea8fe,stroke:#3d6fd9,color:#111
+    classDef tun fill:#ffc86b,stroke:#cc8f22,color:#111
+    classDef core fill:#7ed6a2,stroke:#3d9e6a,color:#111
+    classDef agent fill:#c9a0f5,stroke:#9059d1,color:#111
+    classDef store fill:#9fd8e3,stroke:#4d9aab,color:#111
+```
+
+Detailed architecture diagrams for each mode live in [docs/app.md](docs/app.md),
+[docs/local.md](docs/local.md), and [docs/interactive.md](docs/interactive.md).
 
 ## Quick start
 
