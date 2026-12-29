@@ -38,9 +38,14 @@ details, language-server licensing, `LEVERET_REQUIRE_INDEXES`, and credential ha
 
 ### 2. Make the machine reachable for webhooks
 
-Pick one:
+Any HTTPS endpoint forwarding to `http://127.0.0.1:8090` works — a standard reverse proxy
+(such as Caddy, nginx, or Traefik) on a server you already run is fully supported.
 
-- **Tailscale Funnel (recommended — stable URL, nothing else to run):**
+Because the URL only needs to be reachable from the Leveret proxy (or GitHub in
+self-hosted mode), setting up a full reverse proxy and DNS/TLS can be overkill. Tunnels
+are convenient alternatives, and both approaches are equally supported:
+
+- **Tailscale Funnel** (stable HTTPS URL, nothing else to run):
 
   ```sh
   tailscale funnel --bg 8090
@@ -52,7 +57,7 @@ Pick one:
   cloudflared tunnel --url http://127.0.0.1:8090
   ```
 
-- **smee.io (quick test — relays webhooks only):**
+- **smee.io** (quick local test — relays webhooks only):
 
   ```sh
   npx -y smee-client -u https://smee.io/YOUR_CHANNEL -t http://127.0.0.1:8090/
@@ -90,7 +95,7 @@ credentials never touch the proxy.
 flowchart TD
     GH["📄 GitHub PR / comment / reply"]:::gh
     PROXY["🔀 Official leveret-dev App +<br>proxy.leveret-dev.io<br>(no code · no AI keys)"]:::tun
-    TUN["🚇 Cloudflare Tunnel /<br>Tailscale Funnel"]:::tun
+    TUN["🌐 HTTPS endpoint<br>(reverse proxy / Cloudflare / Tailscale)"]:::tun
     LLM["🧠 Your AI provider"]:::store
 
     subgraph box["🏠 Your machine — leveret-app (proxy mode)"]
@@ -119,8 +124,8 @@ flowchart TD
 
 1. **Install** the official [`leveret-dev`](https://github.com/apps/leveret-dev) GitHub
    App on your repositories.
-2. **Generate `.leveret.yml`** at `https://proxy.leveret-dev.io/setup` with your tunnel
-   URL from step 2, and commit it to your repository's default branch:
+2. **Generate `.leveret.yml`** at `https://proxy.leveret-dev.io/setup` with your HTTPS
+   endpoint URL from step 2, and commit it to your repository's default branch:
 
    ```yaml
    relay:

@@ -79,8 +79,8 @@ service: your repository checkouts and AI credentials stay on your own infrastru
 
 | Mode | Best for | Setup | Guide |
 | --- | --- | --- | --- |
-| **Official GitHub App (proxy mode)** | Easiest autonomous reviews without creating your own GitHub App | Install [`leveret-dev`](https://github.com/apps/leveret-dev) + commit `.leveret.yml` + Cloudflare Tunnel / Tailscale Funnel; reviews run on your box | [docs/app.md#official-github-app-zero-knowledge-proxy](docs/app.md#official-github-app-zero-knowledge-proxy) |
-| **GitHub App (self-hosted)** | Teams & organizations wanting full control with zero relay | Register your own GitHub App via `/setup` + Tailscale Funnel / Cloudflare Tunnel | [docs/app.md#create-your-own-github-app-self-hosted](docs/app.md#create-your-own-github-app-self-hosted) |
+| **Official GitHub App (proxy mode)** | Easiest autonomous reviews without creating your own GitHub App | Install [`leveret-dev`](https://github.com/apps/leveret-dev) + commit `.leveret.yml` + HTTPS endpoint (reverse proxy or Cloudflare/Tailscale tunnel); reviews run on your box | [docs/app.md#official-github-app-zero-knowledge-proxy](docs/app.md#official-github-app-zero-knowledge-proxy) |
+| **GitHub App (self-hosted)** | Teams & organizations wanting full control with zero relay | Register your own GitHub App via `/setup` + HTTPS endpoint (reverse proxy or tunnel) | [docs/app.md#create-your-own-github-app-self-hosted](docs/app.md#create-your-own-github-app-self-hosted) |
 | **Local mode** | Solo developers or personal AI subscriptions | Polls named GitHub repos as one account — no App, webhook, or public URL; includes a local MCP endpoint | [docs/local.md](docs/local.md) |
 | **Interactive (MCP)** | On-demand local reviews inside your own agent client | Register the stdio MCP server in Claude Code or any MCP client (no containers required) | [docs/interactive.md](docs/interactive.md) |
 
@@ -110,7 +110,7 @@ diffs, or AI keys. Guide:
 flowchart LR
     GH["📄 GitHub PR /<br>comment / reply"]:::gh
     RELAY["🔀 Official leveret-dev App +<br>proxy.leveret-dev.io<br>(no code · no AI keys)"]:::tun
-    TUN["🚇 Cloudflare Tunnel /<br>Tailscale Funnel"]:::tun
+    TUN["🌐 HTTPS endpoint<br>(reverse proxy / Cloudflare / Tailscale)"]:::tun
     subgraph box["🏠 Your machine"]
         direction TB
         APP["⚙️ leveret-app<br>verifies signature +<br>LEVERET_SERVES"]:::core
@@ -132,16 +132,17 @@ flowchart LR
 
 #### 2. Self-hosted (your own GitHub App)
 
-Register your own GitHub App via Leveret's `/setup` page and expose port `8090` through a
-tunnel (Tailscale Funnel, Cloudflare Tunnel, or smee). GitHub delivers webhooks directly
-to your server, which holds your App's private key and webhook secret locally — no proxy
-or relay is involved at all. Reviews publish under your own bot name (for example
-`leveret-acme[bot]`). Guide: [docs/app.md#create-your-own-github-app-self-hosted](docs/app.md#create-your-own-github-app-self-hosted).
+Register your own GitHub App via Leveret's `/setup` page and expose port `8090` over
+HTTPS (via a reverse proxy, Tailscale Funnel, Cloudflare Tunnel, or smee). GitHub delivers
+webhooks directly to your server, which holds your App's private key and webhook secret
+locally — no proxy or relay is involved at all. Reviews publish under your own bot name
+(for example `leveret-acme[bot]`). Guide:
+[docs/app.md#create-your-own-github-app-self-hosted](docs/app.md#create-your-own-github-app-self-hosted).
 
 ```mermaid
 flowchart LR
     GH["📄 GitHub PR /<br>comment / reply"]:::gh
-    TUN["🚇 Your tunnel<br>(Tailscale / Cloudflare)"]:::tun
+    TUN["🌐 HTTPS endpoint<br>(reverse proxy / tunnel)"]:::tun
     subgraph box["🏠 Your machine"]
         direction TB
         APP["⚙️ leveret-app<br>holds your App key &amp;<br>webhook secret"]:::core
@@ -231,9 +232,10 @@ npx leveret-serena install             # installs Serena + language servers (rea
 
 Then pick your mode:
 
-- **Official GitHub App (proxy mode):** Expose port `8090` (Tailscale Funnel or
-  Cloudflare Tunnel), install [`leveret-dev`](https://github.com/apps/leveret-dev),
-  commit `.leveret.yml` from `https://proxy.leveret-dev.io/setup`, and start the server.
+- **Official GitHub App (proxy mode):** Expose port `8090` over HTTPS (reverse proxy,
+  Tailscale Funnel, or Cloudflare Tunnel), install
+  [`leveret-dev`](https://github.com/apps/leveret-dev), commit `.leveret.yml` from
+  `https://proxy.leveret-dev.io/setup`, and start the server.
   See [docs/app.md#official-github-app-zero-knowledge-proxy](docs/app.md#official-github-app-zero-knowledge-proxy).
 - **Local mode (no App or tunnel):** Configure `runner.command` and `local:` in
   `~/.leveret-app/config.yml` and run `node dist/app/server.js`.
