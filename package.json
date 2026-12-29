@@ -1,6 +1,6 @@
 {
   "name": "leveret",
-  "version": "0.1.0",
+  "version": "0.9.0",
   "description": "leveret — self-hosted, private code reviews by AI review agents that read the code, with graded filtering, over MCP.",
   "type": "module",
   "bin": {
