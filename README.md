@@ -39,9 +39,10 @@ service: your repository checkouts and AI credentials stay on your own infrastru
   App and point it at your box through our zero-knowledge proxy (`proxy.leveret-dev.io`) —
   an architecture not currently offered by other review tools. Your endpoint URL is
   asymmetrically encrypted (`endpoint_jwe`) in `.leveret.yml` so it stays private from
-  others even in public repositories, the proxy never sees your code or AI keys, it pairs
-  effortlessly with **Cloudflare Tunnels** and **Tailscale Funnel**, and the proxy itself
-  is open source (AGPL-3.0) at [`leveret-dev/proxy`](https://github.com/leveret-dev/proxy).
+  others even in public repositories, the proxy never clones your repository, fetches pull
+  request diffs, or holds your AI keys, it pairs effortlessly with **Cloudflare Tunnels**
+  and **Tailscale Funnel**, and the proxy itself is open source (AGPL-3.0) at
+  [`leveret-dev/proxy`](https://github.com/leveret-dev/proxy).
 - **Private by architecture.** Everything runs in locked-down containers on your own
   hardware. Prompts and source excerpts go only from your runner to the model provider you
   configure — never through Leveret-operated analysis servers.
@@ -102,8 +103,9 @@ PR event arrives, `proxy.leveret-dev.io` (open source under AGPL-3.0 at
 webhook delivery and a short-lived, repository-scoped installation token to your box,
 pairing effortlessly with **Cloudflare Tunnels** and **Tailscale Funnel**. Your server
 verifies the Ed25519 signature and `LEVERET_SERVES` allowlist, clones and reviews locally,
-and posts directly to GitHub as `leveret-dev[bot]`. The proxy never sees your code,
-diffs, or AI keys. Guide:
+and posts directly to GitHub as `leveret-dev[bot]`. The proxy never clones your
+repository, fetches pull request diffs, or holds your AI keys — webhook events only pass
+through in memory. Guide:
 [docs/app.md#official-github-app-zero-knowledge-proxy](docs/app.md#official-github-app-zero-knowledge-proxy).
 
 ```mermaid
