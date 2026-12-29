@@ -92,11 +92,13 @@ machine.
 
 If you prefer not to register and maintain your own GitHub App, the official
 [Leveret](https://github.com/apps/leveret-dev) App (`leveret-dev[bot]`) uses a
-zero-knowledge proxy at `https://proxy.leveret-dev.io/hook`. It pairs cleanly with
+zero-knowledge proxy at `https://proxy.leveret-dev.io/hook` (open source under AGPL-3.0
+at [`leveret-dev/proxy`](https://github.com/leveret-dev/proxy)). It pairs cleanly with
 **Cloudflare Tunnels** and **Tailscale Funnel**: the proxy forwards only a signed webhook
 delivery and a short-lived, repository-scoped installation token to your box. Your
-endpoint URL stays encrypted in `.leveret.yml` (`endpoint_jwe`), and your repository code,
-diffs, and AI credentials never touch the proxy.
+endpoint URL is asymmetrically encrypted (`endpoint_jwe`) in `.leveret.yml` so it stays
+private from others even in public repositories, and your repository code, diffs, and AI
+credentials never touch the proxy.
 
 ```mermaid
 flowchart TD

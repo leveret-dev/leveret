@@ -37,9 +37,11 @@ service: your repository checkouts and AI credentials stay on your own infrastru
 - **Zero-knowledge official GitHub App proxy.** Don't want to register and maintain your
   own GitHub App? Install the official [`leveret-dev`](https://github.com/apps/leveret-dev)
   App and point it at your box through our zero-knowledge proxy (`proxy.leveret-dev.io`) —
-  an architecture not currently offered by other review tools. Your endpoint URL stays
-  encrypted in `.leveret.yml`, the proxy never sees your code or AI keys, and it pairs
-  effortlessly with **Cloudflare Tunnels** and **Tailscale Funnel**.
+  an architecture not currently offered by other review tools. Your endpoint URL is
+  asymmetrically encrypted (`endpoint_jwe`) in `.leveret.yml` so it stays private from
+  others even in public repositories, the proxy never sees your code or AI keys, it pairs
+  effortlessly with **Cloudflare Tunnels** and **Tailscale Funnel**, and the proxy itself
+  is open source (AGPL-3.0) at [`leveret-dev/proxy`](https://github.com/leveret-dev/proxy).
 - **Private by architecture.** Everything runs in locked-down containers on your own
   hardware. Prompts and source excerpts go only from your runner to the model provider you
   configure — never through Leveret-operated analysis servers.
@@ -77,10 +79,10 @@ service: your repository checkouts and AI credentials stay on your own infrastru
 
 | Mode | Best for | Setup | Guide |
 | --- | --- | --- | --- |
+| **Official GitHub App (proxy mode)** | Easiest autonomous reviews without creating your own GitHub App | Install [`leveret-dev`](https://github.com/apps/leveret-dev) + commit `.leveret.yml` + Cloudflare Tunnel / Tailscale Funnel; reviews run on your box | [docs/app.md#shared-leveret-app-relay](docs/app.md#shared-leveret-app-relay) |
+| **GitHub App (self-hosted)** | Teams & organizations wanting full control with zero relay | Register your own GitHub App via `/setup` + Tailscale Funnel / Cloudflare Tunnel | [docs/app.md](docs/app.md) |
 | **Local mode** | Solo developers or personal AI subscriptions | Polls named GitHub repos as one account — no App, webhook, or public URL; includes a local MCP endpoint | [docs/local.md](docs/local.md) |
-| **GitHub App (self-hosted)** | Teams & organizations wanting full control | Register your own GitHub App via `/setup` + Tailscale/Cloudflare tunnel | [docs/app.md](docs/app.md) |
-| **Shared App relay (proxy)** | Autonomous reviews without creating your own GitHub App | Install [`leveret-dev`](https://github.com/apps/leveret-dev) + commit `.leveret.yml`; reviews still run on your box | [docs/app.md#shared-leveret-app-relay](docs/app.md#shared-leveret-app-relay) |
-| **Interactive (MCP)** | On-demand local reviews inside your own agent client | Register the MCP server in Claude Code or any MCP client | [docs/interactive.md](docs/interactive.md) |
+| **Interactive (MCP)** | On-demand local reviews inside your own agent client | Register the stdio MCP server in Claude Code or any MCP client (no containers required) | [docs/interactive.md](docs/interactive.md) |
 
 ## How each operation mode works
 
@@ -88,41 +90,38 @@ Across every mode, **your repository code, language servers, and AI credentials 
 your own machine**. What changes is how review triggers arrive and how findings are
 published.
 
-### Autonomous GitHub modes: Self-hosted App vs. Zero-knowledge proxy
+### Autonomous GitHub modes
+
+#### 1. Official GitHub App (zero-knowledge proxy mode)
+
+Install the official [`leveret-dev`](https://github.com/apps/leveret-dev) App and commit
+your asymmetrically encrypted endpoint (`endpoint_jwe`) in `.leveret.yml` — keeping your
+box's URL private from anyone else reading the repository, even on public repos. When a
+PR event arrives, `proxy.leveret-dev.io` (open source under AGPL-3.0 at
+[`leveret-dev/proxy`](https://github.com/leveret-dev/proxy)) forwards only a signed
+webhook delivery and a short-lived, repository-scoped installation token to your box,
+pairing effortlessly with **Cloudflare Tunnels** and **Tailscale Funnel**. Your server
+verifies the Ed25519 signature and `LEVERET_SERVES` allowlist, clones and reviews locally,
+and posts directly to GitHub as `leveret-dev[bot]`. The proxy never sees your code,
+diffs, or AI keys. Guide:
+[docs/app.md#shared-leveret-app-relay](docs/app.md#shared-leveret-app-relay).
 
 ```mermaid
 flowchart LR
-    subgraph selfhosted["Self-hosted (your own GitHub App)"]
-        direction LR
-        GH1["📄 GitHub PR"]:::gh
-        TUN1["🚇 Your tunnel<br>(Tailscale / Cloudflare)"]:::tun
-        subgraph box1["🏠 Your machine"]
-            direction TB
-            APP1["⚙️ leveret-app<br>holds your App key"]:::core
-            RUN1["📦 Isolated containers<br>Serena LSP + AI harness"]:::agent
-            APP1 --> RUN1
-        end
-        LLM1["🧠 Your AI provider"]:::store
-        GH1 -- "webhook" --> TUN1 --> APP1
-        RUN1 -- "prompts + excerpts" --> LLM1
-        APP1 -. "review as<br>leveret-you[bot]" .-> GH1
+    GH["📄 GitHub PR /<br>comment / reply"]:::gh
+    RELAY["🔀 Official leveret-dev App +<br>proxy.leveret-dev.io<br>(no code · no AI keys)"]:::tun
+    TUN["🚇 Cloudflare Tunnel /<br>Tailscale Funnel"]:::tun
+    subgraph box["🏠 Your machine"]
+        direction TB
+        APP["⚙️ leveret-app<br>verifies signature +<br>LEVERET_SERVES"]:::core
+        RUN["📦 Isolated containers<br>Serena LSP + AI harness"]:::agent
+        APP --> RUN
     end
-
-    subgraph proxy["Proxy mode (official leveret-dev App)"]
-        direction LR
-        GH2["📄 GitHub PR"]:::gh
-        RELAY["🔀 Official App + proxy.leveret-dev.io<br>no code · no AI keys"]:::tun
-        subgraph box2["🏠 Your machine"]
-            direction TB
-            APP2["⚙️ leveret-app<br>verifies signature +<br>LEVERET_SERVES"]:::core
-            RUN2["📦 Isolated containers<br>Serena LSP + AI harness"]:::agent
-            APP2 --> RUN2
-        end
-        LLM2["🧠 Your AI provider"]:::store
-        GH2 -- "webhook" --> RELAY -- "signed delivery +<br>scoped token" --> APP2
-        RUN2 -- "prompts + excerpts" --> LLM2
-        APP2 -. "review as<br>leveret-dev[bot]" .-> GH2
-    end
+    LLM["🧠 Your AI provider"]:::store
+    GH -- "webhook" --> RELAY
+    RELAY -- "signed delivery +<br>scoped token" --> TUN --> APP
+    RUN -- "prompts + excerpts" --> LLM
+    APP -. "clone & post as<br>leveret-dev[bot]" .-> GH
 
     classDef gh fill:#6ea8fe,stroke:#3d6fd9,color:#111
     classDef tun fill:#ffc86b,stroke:#cc8f22,color:#111
@@ -131,40 +130,28 @@ flowchart LR
     classDef store fill:#9fd8e3,stroke:#4d9aab,color:#111
 ```
 
-In proxy mode, `proxy.leveret-dev.io` reads your encrypted `endpoint_jwe` from
-`.leveret.yml` and forwards only a signed webhook delivery plus a short-lived,
-repository-scoped installation token — pairing cleanly with Cloudflare Tunnels and
-Tailscale Funnel. Self-hosting your own App involves no relay at all.
+#### 2. Self-hosted (your own GitHub App)
 
-### Local-first modes: Local mode vs. Interactive MCP
+Register your own GitHub App via Leveret's `/setup` page and expose port `8090` through a
+tunnel (Tailscale Funnel, Cloudflare Tunnel, or smee). GitHub delivers webhooks directly
+to your server, which holds your App's private key and webhook secret locally — no proxy
+or relay is involved at all. Reviews publish under your own bot name (for example
+`leveret-acme[bot]`). Guide: [docs/app.md](docs/app.md).
 
 ```mermaid
 flowchart LR
-    subgraph localmode["Local mode (no App · no tunnel)"]
-        direction LR
-        GH3["📄 GitHub repos<br>(pushes, requests,<br>@login review)"]:::gh
-        AGENT3["💻 Local agent<br>(optional MCP)"]:::tun
-        subgraph box3["🏠 Your machine"]
-            direction TB
-            APP3["⚙️ leveret-app (local)<br>polls API + 127.0.0.1/mcp"]:::core
-            RUN3["📦 Isolated containers<br>Serena LSP + AI harness"]:::agent
-            APP3 --> RUN3
-        end
-        LLM3["🧠 Your AI provider"]:::store
-        GH3 -- "poll" --> APP3
-        AGENT3 -- "HTTP MCP" --> APP3
-        RUN3 -- "prompts + excerpts" --> LLM3
-        APP3 -. "comments or<br>pending draft" .-> GH3
+    GH["📄 GitHub PR /<br>comment / reply"]:::gh
+    TUN["🚇 Your tunnel<br>(Tailscale / Cloudflare)"]:::tun
+    subgraph box["🏠 Your machine"]
+        direction TB
+        APP["⚙️ leveret-app<br>holds your App key &amp;<br>webhook secret"]:::core
+        RUN["📦 Isolated containers<br>Serena LSP + AI harness"]:::agent
+        APP --> RUN
     end
-
-    subgraph interactive["Interactive (MCP · no containers)"]
-        direction LR
-        CLIENT["💻 Your agent client<br>(Claude Code, etc.)"]:::agent
-        MCP["🔌 leveret MCP server<br>prompts + context + memory"]:::core
-        REPO["📁 Local checkout<br>+ .leveret/memory.jsonl"]:::store
-        CLIENT <-- "stdio MCP" --> MCP
-        MCP <-- "git history + rulings" --> REPO
-    end
+    LLM["🧠 Your AI provider"]:::store
+    GH -- "webhook" --> TUN --> APP
+    RUN -- "prompts + excerpts" --> LLM
+    APP -. "clone & post as<br>leveret-you[bot]" .-> GH
 
     classDef gh fill:#6ea8fe,stroke:#3d6fd9,color:#111
     classDef tun fill:#ffc86b,stroke:#cc8f22,color:#111
@@ -173,8 +160,61 @@ flowchart LR
     classDef store fill:#9fd8e3,stroke:#4d9aab,color:#111
 ```
 
-Detailed architecture diagrams for each mode live in [docs/app.md](docs/app.md),
-[docs/local.md](docs/local.md), and [docs/interactive.md](docs/interactive.md).
+### Local-first modes
+
+#### 3. Local mode (no App, no tunnel)
+
+Run `leveret-app` on your own computer with a `local:` section in `config.yml`. Instead
+of receiving webhooks, it polls the GitHub repositories you list using one GitHub account
+(yours or a dedicated machine user) and also serves a loopback MCP endpoint
+(`http://127.0.0.1:8090/mcp`) so local coding agents can request reviews on demand.
+Reviews publish either as normal comments or as pending drafts for you to edit before
+submitting. Guide: [docs/local.md](docs/local.md).
+
+```mermaid
+flowchart LR
+    GH["📄 Named GitHub repos<br>(pushes, requests,<br>@login review)"]:::gh
+    AGENT["💻 Local agent<br>(optional HTTP MCP)"]:::tun
+    subgraph box["🏠 Your machine"]
+        direction TB
+        APP["⚙️ leveret-app (local)<br>polls API + 127.0.0.1/mcp"]:::core
+        RUN["📦 Isolated containers<br>Serena LSP + AI harness"]:::agent
+        APP --> RUN
+    end
+    LLM["🧠 Your AI provider"]:::store
+    GH -- "API poll" --> APP
+    AGENT -- "review_pull_request" --> APP
+    RUN -- "prompts + excerpts" --> LLM
+    APP -. "comments or<br>pending draft" .-> GH
+
+    classDef gh fill:#6ea8fe,stroke:#3d6fd9,color:#111
+    classDef tun fill:#ffc86b,stroke:#cc8f22,color:#111
+    classDef core fill:#7ed6a2,stroke:#3d9e6a,color:#111
+    classDef agent fill:#c9a0f5,stroke:#9059d1,color:#111
+    classDef store fill:#9fd8e3,stroke:#4d9aab,color:#111
+```
+
+#### 4. Interactive (MCP, no containers)
+
+Register Leveret's stdio MCP server directly inside Claude Code or any MCP-capable agent
+client. No Docker, containers, or Serena install is needed: your client supplies the
+model and tools while Leveret serves the `review` and `verify` contracts (with your
+repo's accumulated rulings injected), git-churn `context`, and `remember` / `memory` /
+`learn` tools backed by `.leveret/memory.jsonl`. Guide:
+[docs/interactive.md](docs/interactive.md).
+
+```mermaid
+flowchart LR
+    CLIENT["💻 Your agent client<br>(Claude Code, etc.)"]:::agent
+    MCP["🔌 leveret MCP server<br>prompts + context + memory"]:::core
+    REPO["📁 Local checkout<br>+ .leveret/memory.jsonl"]:::store
+    CLIENT <-- "stdio MCP" --> MCP
+    MCP <-- "git history + rulings" --> REPO
+
+    classDef core fill:#7ed6a2,stroke:#3d9e6a,color:#111
+    classDef agent fill:#c9a0f5,stroke:#9059d1,color:#111
+    classDef store fill:#9fd8e3,stroke:#4d9aab,color:#111
+```
 
 ## Quick start
 
