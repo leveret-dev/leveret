@@ -16,25 +16,27 @@ the reference guides for tuning, monitoring, and production operations.
   memory tools (`context`, `remember`, `memory`, `learn`) directly into Claude Code or any
   MCP-capable client.
 
-## Configuration & runner
+## Reference
 
-- **[Server configuration](configuration.md)** — `config.yml` schema, live reload, model
-  and effort caps, multi-account route pools (`failover`, `round-robin`, `load-balance`,
-  `reset-aware`, `vendor-fallback-reset-aware`), account concurrency, and rate-limit
-  backoff.
-- **[Runner, toolbelt, sandboxing & logins](runner.md)** — Installing agent harnesses
-  (`leveret-harness install`) and Serena language servers (`leveret-serena install`),
-  runner CLI flags and environment variables, egress proxy (`--web off`), API keys and
-  subscription logins, custom runner protocol, and Serena container isolation.
-
-## Operations & observability
-
+- **[Repository configuration (`.leveret.yml`)](repository-config.md)** — Per-repo
+  settings (`relay.endpoint_jwe`, `review.enabled`, `review.auto`, `review.skipTitle`,
+  `review.web`, `review.webAgents`), `.leveret/memory.jsonl`, trust boundaries, and PR
+  commands.
+- **[Server configuration (`config.yml`)](configuration.md)** — Full `config.yml` schema,
+  live reload, model/effort caps, multi-account route pools (`failover`, `round-robin`,
+  `load-balance`, `reset-aware`, `vendor-fallback-reset-aware`), account concurrency, and
+  rate-limit backoff.
+- **[Runner, toolbelt, sandboxing & logins](runner.md)** — Supported harnesses at a
+  glance, installing harnesses (`leveret-harness install`) and Serena language servers
+  (`leveret-serena install`), runner CLI flags and env vars, egress proxy (`--web off`),
+  API keys and subscription logins, custom runner protocol, and Serena container
+  isolation.
 - **[Operator dashboard & Prometheus](dashboard.md)** — Live pipeline view, container
-  transcripts, token/cost/weekly-quota tracking, review history, learnings editor, and
-  `/metrics` scraping.
-- **[Production operations](operations.md)** — Job journaling, graceful drain on restart,
-  zero-downtime blue/green deploys, versioned review cache, and private audit traces
-  (`leveret-audit`).
+  transcripts, token/cost/weekly-quota tracking, review history, learnings editor, HTTP
+  API endpoints, and `/metrics` scraping.
+- **[Production operations](operations.md)** — `$LEVERET_DATA` layout, job journaling,
+  graceful drain on restart, zero-downtime blue/green deploys, versioned review cache,
+  and private audit traces (`leveret-audit`).
 
 ## Architecture & research
 

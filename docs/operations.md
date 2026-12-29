@@ -5,10 +5,33 @@ and private audit traces.
 
 ## Contents
 
+- [Data directory layout](#data-directory-layout)
 - [Restarts and deploys](#restarts-and-deploys)
 - [Blue/green deploys](#bluegreen-deploys)
 - [Review cache](#review-cache)
 - [Private audit traces](#private-audit-traces)
+
+## Data directory layout
+
+By default `$LEVERET_DATA` is `~/.leveret-app`. Keep it private (mode `0700`), outside
+every reviewed checkout, and short enough that Unix socket paths stay under 108 bytes:
+
+```text
+$LEVERET_DATA/
+  config.yml                  # host-owned server configuration
+  instances/<port>.sock       # per-instance Unix socket (dashboard & peer coordination)
+  jobs/<port>/                # active/queued job journal (mode 0600)
+  jobs/local-<port>/          # local-mode job journal (kept separate from App jobs)
+  paused/                     # PRs paused during active development
+  pool-state.json             # shared cooldowns, round-robin turns, in-flight slots & quotas
+  cache/review-v1/            # versioned review cache
+  cache/rulings/              # cached topic-organized learnings
+  runs/YYYY/MM/DD/<run-id>/   # private checksummed audit traces & verified archives
+  review-history/             # dashboard history (<instance>.jsonl + details & output)
+  learn-feed.jsonl            # raw write-access PR replies awaiting distillation
+  operator-learnings/         # dashboard overrides and per-thread learned rules
+  dashboard-sign-out          # global session revocation timestamp
+```
 
 ## Restarts and deploys
 

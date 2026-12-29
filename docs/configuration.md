@@ -6,6 +6,7 @@ settings.
 
 ## Contents
 
+- [Quick section reference](#quick-section-reference)
 - [Example configuration](#example-configuration)
 - [Reloading and precedence](#reloading-and-precedence)
 - [Models and effort](#models-and-effort)
@@ -13,6 +14,20 @@ settings.
 - [Account concurrency and rate limits](#account-concurrency-and-rate-limits)
 - [Accounts](#accounts)
 - [Audit and isolation](#audit-and-isolation)
+
+## Quick section reference
+
+| Section | Purpose | Reload behavior | Key constraints |
+| --- | --- | --- | --- |
+| `schema` | Must be `leveret.server-config/v1` | Hot-reloaded | Required |
+| `server` | `port`, `publicUrl` | `port` needs restart | `port`: 1–65535 (omit for blue/green) |
+| `runner` | Command, timeouts, container runtime/CPU/memory, `requireIndexes` | `containerRuntime` needs restart | `timeout` default `180m`; `phaseMaxTime` default `30m` |
+| `review` | `auto`, `settle`, default harness/model/effort, `maxEffort`, `discovery`, `accountConcurrency`, `web`, `webAgents`, `routes`, `cache` | Hot-reloaded per review & `SIGHUP` | `accountConcurrency` default `8`; `settle` default `2m` |
+| `local` | Local-mode polling, token source, `publish` (`comment`/`draft`), `commandsFrom`, `repositories` | `repositories` & `poll` hot-reload; `token` & `publish` need restart | `poll`: `10s`–`24h`; see [docs/local.md](local.md) |
+| `history` | `days` to keep finished reviews and transcripts | Hot-reloaded | `1`–`3650` (default `30`) |
+| `dashboard` | `sessionDays` inactivity lifetime | Read at dashboard startup | `1`–`365` (default `7`) |
+| `prices` | Per-model USD/1M token overrides + optional `longContext` | Hot-reloaded (recalculates on load) | Overrides shipped `src/app/prices.ts` |
+| `accounts` | Named credential references (`env`, `file`, or `login`) | Hot-reloaded | Never stores raw secrets; `file` must be mode `0600` |
 
 ## Example configuration
 

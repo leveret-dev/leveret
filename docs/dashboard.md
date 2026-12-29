@@ -11,6 +11,7 @@ separate service so it can restart or update without interrupting active reviews
 - [Pipeline details and transcripts](#pipeline-details-and-transcripts)
 - [Usage and cost](#usage-and-cost)
 - [Review history and learnings editor](#review-history-and-learnings-editor)
+- [HTTP endpoints reference](#http-endpoints-reference)
 - [Prometheus](#prometheus)
 
 ## Setup and authentication
@@ -181,6 +182,25 @@ base observed for a repository. Saving valid JSONL writes a host-owned override 
   edited in the repository.
 - Update the dashboard before the App server when schema fields are added: an older
   dashboard refuses to save unknown fields.
+
+## HTTP endpoints reference
+
+All `/api/*` endpoints require operator authentication (`LEVERET_DASHBOARD_TOKEN` bearer
+header or `__Host-leveret_session` cookie; cookie-authenticated writes also require the
+`x-leveret-session` header). `/metrics` accepts `LEVERET_METRICS_TOKEN`.
+
+| Endpoint | Method | Purpose |
+| --- | --- | --- |
+| `/` | `GET` | Operator dashboard UI. |
+| `/api/session` | `POST` / `DELETE` | Exchange token for an `HttpOnly` session cookie / sign out all active sessions. |
+| `/api/activity` | `GET` | Active and recent reviews across all live instances. |
+| `/api/reviews/<id>` | `GET` | Pipeline stages, steps, usage, costs, and containers for one review (`ReviewDetails`). |
+| `/api/reviews/<id>/cancel` | `POST` | Interrupt a running review before publication starts. |
+| `/api/reviews/<id>/retry` | `POST` | Queue a retry of the PR's current head. |
+| `/api/reviews/<id>/entries/<container>/<ref>` | `GET` | Read full text (up to 256 KiB) of a truncated transcript entry. |
+| `/api/reviews/<id>/sessions/<step>` | `GET` | Read recorded session inputs, prompt, schema, and submission for a step. |
+| `/api/learnings/<owner>/<repo>` | `GET` / `PUT` | Read or update a repository's learnings (creates host override on edit). |
+| `/metrics` | `GET` | Prometheus metrics across all instances (labeled by `server` port). |
 
 ## Prometheus
 

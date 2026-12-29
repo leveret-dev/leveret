@@ -6,12 +6,22 @@ containers, with read-only language-server navigation provided by Serena.
 
 ## Contents
 
+- [Supported harnesses at a glance](#supported-harnesses-at-a-glance)
 - [Harnesses and the reviewer toolbelt](#harnesses-and-the-reviewer-toolbelt)
 - [Runner flags and environment variables](#runner-flags-and-environment-variables)
 - [Web access](#web-access)
 - [Logins](#logins)
 - [Custom runner protocol](#custom-runner-protocol)
 - [Serena isolation](#serena-isolation)
+
+## Supported harnesses at a glance
+
+| Harness (`--harness`) | Effort range | API key / token env vars | Subscription login file | `--web off` support | Persistent session driver |
+| --- | --- | --- | --- | --- | --- |
+| `claude` (Claude Code) | `low`–`max` | `ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN` (`_2`, `_3`) | — (use OAuth token) | Yes | `LEVERET_CLAUDE_DRIVER=stream` |
+| `codex` (Codex, default) | `off`–`xhigh` | `CODEX_API_KEY` or `OPENAI_API_KEY` | `~/.codex/auth.json` (`LEVERET_CODEX_AUTH`) | Yes | `LEVERET_CODEX_DRIVER=app-server` |
+| `grok` (Grok Build) | `low`–`xhigh` | `XAI_API_KEY` | `~/.grok/auth.json` (`LEVERET_GROK_AUTH`) | Yes | `LEVERET_GROK_DRIVER=acp` |
+| `antigravity` (Antigravity) | `low`–`xhigh` | `GEMINI_API_KEY` | `~/.gemini/antigravity-acp/acp_token.json` (`LEVERET_ANTIGRAVITY_AUTH`) | Refused (no verifiable web-tool disable) | Native ACP |
 
 ## Harnesses and the reviewer toolbelt
 

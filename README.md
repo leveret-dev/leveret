@@ -262,14 +262,19 @@ Leveret treats every reviewed checkout as **hostile input**:
 > multi-account pooling, as they may not be allowed by them. Using a dedicated account for
 > it *may* be fine, depending on the provider, even when pooling isn't.
 
-## Documentation
+## Reference & documentation
 
-Browse the [documentation index](docs/README.md) or jump straight to a guide:
+Browse the full [documentation index](docs/README.md) or jump straight to a guide:
 
-- **Getting started:** [Local mode](docs/local.md) · [GitHub App & shared relay](docs/app.md) · [Interactive MCP](docs/interactive.md)
-- **Configuration & runner:** [Server config & multi-account pools](docs/configuration.md) · [Runner, toolbelt, web access & logins](docs/runner.md)
-- **Operations:** [Operator dashboard & Prometheus](docs/dashboard.md) · [Restarts, blue/green deploys, cache & audit traces](docs/operations.md)
-- **Architecture:** [DESIGN.md](DESIGN.md)
+| Topic | Guide |
+| --- | --- |
+| **Deployment modes** | [Local mode](docs/local.md) · [GitHub App & zero-knowledge proxy](docs/app.md) · [Interactive MCP](docs/interactive.md) |
+| **Repository config (`.leveret.yml`)** | [Repository configuration & PR commands](docs/repository-config.md) |
+| **Server config (`config.yml`)** | [Server configuration & multi-account pools](docs/configuration.md) |
+| **Runner & sandboxing** | [Harnesses, Serena toolbelt, `--web off` egress proxy & logins](docs/runner.md) |
+| **Dashboard & metrics** | [Operator dashboard, HTTP API & Prometheus](docs/dashboard.md) |
+| **Operations & audits** | [`$LEVERET_DATA` layout, blue/green deploys, cache & audit traces](docs/operations.md) |
+| **Architecture & design** | [DESIGN.md](DESIGN.md) |
 
 ## Development
 
