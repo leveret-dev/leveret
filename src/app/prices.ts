@@ -103,22 +103,22 @@ export type Tier = "standard" | "long" | "not reported";
 const at = (prices: Prices, t: ModelTokens): number =>
   (t.input * prices.input + t.cacheRead * prices.cacheRead + t.cacheWrite * prices.cacheWrite + t.output * prices.output) / 1e6;
 
-const utcDay = (at?: string): string => {
-  const parsed = at ? Date.parse(at) : NaN;
+const utcDay = (when?: string): string => {
+  const parsed = when ? Date.parse(when) : NaN;
   return new Date(Number.isFinite(parsed) ? parsed : Date.now()).toISOString().slice(0, 10);
 };
 
 /**
- * A model's price at `at` (ISO timestamp or `YYYY-MM-DD`; defaults to now): under its own name, else without a date or
- * bracketed suffix (`claude-haiku-4-5-20251001`, `gpt-5.5-2026-04-23`, `x[1m]`). Scheduled `changes` apply when their
- * UTC `from` date is on or before `at`.
+ * A model's price at `when` (ISO timestamp or `YYYY-MM-DD`; defaults to now): under its own name, else without a date
+ * or bracketed suffix (`claude-haiku-4-5-20251001`, `gpt-5.5-2026-04-23`, `x[1m]`). Scheduled `changes` apply when
+ * their UTC `from` date is on or before `when`.
  */
-export function modelPrice(model: string, table: PriceTable, at?: string): ModelPrice | undefined {
+export function modelPrice(model: string, table: PriceTable, when?: string): ModelPrice | undefined {
   for (const name of [model, model.replace(/\[[^\]]*\]$/, "").replace(/-(?:\d{8}|\d{4}-\d{2}-\d{2})$/, "")]) {
     if (Object.hasOwn(table, name)) {
       const entry = table[name];
       if (!entry.changes?.length) return entry;
-      const day = utcDay(at);
+      const day = utcDay(when);
       let active: ModelPrice = entry;
       for (const change of entry.changes) {
         if (change.from <= day) active = change;
@@ -134,8 +134,8 @@ export function modelPrice(model: string, table: PriceTable, at?: string): Model
  * none reported, a context window within it, or all its prompt tokens together within it) uses the standard prices. Otherwise the cost is the range between the two
  * tiers: a peak context above the threshold shows only that some calls paid the long-context prices.
  */
-export function modelCost(tokens: ModelTokens, table: PriceTable, at?: string): { cost: Cost; tier: Tier } | undefined {
-  const prices = modelPrice(tokens.model, table, at);
+export function modelCost(tokens: ModelTokens, table: PriceTable, when?: string): { cost: Cost; tier: Tier } | undefined {
+  const prices = modelPrice(tokens.model, table, when);
   if (!prices) return undefined;
   const standard = at(prices, tokens);
   const { longContext } = prices;
@@ -172,7 +172,7 @@ export interface UsageTotals {
 export const emptyTotals = (): UsageTotals => ({ sessions: 0, unreported: 0, input: 0, cacheRead: 0, cacheWrite: 0, output: 0, reasoning: 0, cost: { min: 0, max: 0 }, unpriced: [] });
 
 /** Adds one session's tokens and cost to `totals`. */
-export function addSession(totals: UsageTotals, session: SessionUsage, table: PriceTable, at?: string): UsageTotals {
+export function addSession(totals: UsageTotals, session: SessionUsage, table: PriceTable, when?: string): UsageTotals {
   totals.sessions++;
   if (session.unreported) {
     totals.unreported++;
@@ -184,7 +184,7 @@ export function addSession(totals: UsageTotals, session: SessionUsage, table: Pr
     totals.cacheWrite += tokens.cacheWrite;
     totals.output += tokens.output;
     totals.reasoning += tokens.reasoning ?? 0;
-    const priced = modelCost(tokens, table, at);
+    const priced = modelCost(tokens, table, when);
     if (priced) {
       totals.cost.min += priced.cost.min;
       totals.cost.max += priced.cost.max;
