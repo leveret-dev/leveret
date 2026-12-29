@@ -6,7 +6,7 @@ import { context } from "./context.js";
 import { loadContract } from "./prompts.js";
 import { learn, LEARNING_AREAS, learningAreas, memoryList, remember } from "./memory.js";
 
-const server = new McpServer({ name: "leveret", version: "0.9.0" });
+const server = new McpServer({ name: "leveret", version: "0.9.1" });
 
 server.registerTool(
   "context",
