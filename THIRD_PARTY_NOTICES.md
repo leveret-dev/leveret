@@ -6,7 +6,9 @@ its own licence.
 ## SolidLSP (part of Serena)
 
 `src/runner/serena-servers.ts` holds a table of language servers extracted from SolidLSP (`src/solidlsp/`) in
-[Serena](https://github.com/oraios/serena) 2.1.0. SolidLSP is under the MIT License:
+[Serena](https://github.com/oraios/serena) 2.1.0. Serena's `LICENSE` states
+"Copyright (c) 2025-2026 Jain & Panchenko IT-Berater Partnerschaft (Oraios AI) and contributors" for SolidLSP, which
+is under the MIT License:
 
 ```text
 MIT License
