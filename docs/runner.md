@@ -10,6 +10,7 @@ containers, with read-only language-server navigation provided by Serena.
 - [Harnesses and the reviewer toolbelt](#harnesses-and-the-reviewer-toolbelt)
 - [Runner flags and environment variables](#runner-flags-and-environment-variables)
 - [Web access](#web-access)
+- [Custom models through Codex](#custom-models-through-codex)
 - [Logins](#logins)
 - [Custom runner protocol](#custom-runner-protocol)
 - [Serena isolation](#serena-isolation)
@@ -232,6 +233,36 @@ configuration and audit trace record each agent's policy, its source (`default`,
 - When a Codex subscription login runs across multiple containers in one review, a token
   expiring within 24 hours is refreshed once in the first container and written back
   before other containers copy it so they do not reuse the same refresh token.
+
+## Custom models through Codex
+
+Set `LEVERET_CODEX_BASE_URL` in the App or runner environment to the API base URL as
+seen from the review container (for example, `https://gateway.example/v1`). Select the
+provider's exact model ID with `review.model` in [config.yml](configuration.md), a Codex
+route's `model`, or the runner's `--model` flag. For example:
+
+```sh
+export LEVERET_CODEX_BASE_URL=https://gateway.example/v1
+# If authentication is required, set LEVERET_CODEX_API_KEY from your secret store.
+npx leveret-runner --harness codex --model vendor/model-id
+```
+
+The endpoint must support streaming OpenAI Responses (`POST /responses`) and function
+calling. A Chat Completions-only provider needs a Responses-compatible gateway. Both
+Codex drivers use the endpoint for every Codex route. Unrouted lens selection steps
+reuse the default Codex route instead of requesting a built-in OpenAI model.
+
+Use `LEVERET_CODEX_API_KEY` for bearer authentication, or omit it for an unauthenticated
+endpoint. For named accounts, set `variable: LEVERET_CODEX_API_KEY` and supply the key
+through the account's `env` or `file`. Bearer authentication requires an HTTPS
+endpoint. With `--web off`, the egress proxy allows only
+the configured provider host and port for Codex. Use a DNS name in HTTPS URLs so the
+proxy can verify the TLS server name. Codex disables built-in web search for custom
+providers.
+
+External endpoints need an IPv4 address reachable from the review container. The
+container network policy blocks access to the runner host, private networks, and
+non-loopback IPv6.
 
 ## Logins
 

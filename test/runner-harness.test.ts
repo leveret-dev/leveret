@@ -2104,6 +2104,33 @@ describe("runLearn", () => {
 });
 
 describe("runReview with a scripted harness", () => {
+  it("pins the custom Codex endpoint in the experiment policy identity", async () => {
+    const { repo, base } = fixtureRepo();
+    const { container } = fakeReviewContainer();
+    const run = async (endpoint: string, identityOnly: boolean) => {
+      let output = "";
+      await runReview({
+        runtimeDir: scratch("leveret-runner-runtime-"),
+        env: {
+          PATH: process.env.PATH, LEVERET_REPO: repo, LEVERET_BASE: base,
+          LEVERET_CODEX_BASE_URL: endpoint, LEVERET_IDENTITY_ONLY: identityOnly ? "1" : undefined,
+        },
+        argv: ["--discovery-mode", "single", "--model", "vendor/model", "--web", "on"],
+        factory: () => scripted(reviewer),
+        container,
+        write: (text) => { output += text; },
+      });
+      return JSON.parse(output);
+    };
+    const endpoint = "https://gateway.example/first/v1";
+    const planned = await run(endpoint, true);
+    const other = await run("https://gateway.example/second/v1", true);
+    const completed = (await run(endpoint, false)).run_configuration;
+    expect(planned.routing).toEqual(other.routing);
+    expect(planned.identities.policy_sha256).not.toBe(other.identities.policy_sha256);
+    expect(completed.identities).toEqual(planned.identities);
+  });
+
   for (const mode of ["single", "specialized/v1"] as const) {
     it(`runs ${mode} discovery and verification, and reports the verdicts, coverage, tool calls and usage`, async () => {
       const { repo, base } = fixtureRepo();

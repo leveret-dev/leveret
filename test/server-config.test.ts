@@ -23,6 +23,27 @@ describe("loadServerConfig", () => {
     await expect(loadServerConfig(path, { LEVERET_DISCOVERY_MODE: "lenses/v1", LEVERET_DISCOVERY_CONCURRENCY: "9" })).rejects.toThrow("removed for lenses/v1");
   });
 
+  it("validates custom Codex routes while loading the App configuration", async () => {
+    const env = { LEVERET_CODEX_BASE_URL: "https://gateway.example/v1", GATEWAY_KEY: "test-key" };
+    await expect(loadServerConfig(path, env)).rejects.toThrow("requires an explicit Codex model");
+    await expect(loadServerConfig(path, { LEVERET_CODEX_BASE_URL: "invalid" })).rejects.toThrow("must be an HTTP(S) base URL");
+    const config = (member: string, accountVariable = "LEVERET_CODEX_API_KEY") => `
+schema: leveret.server-config/v1
+review:
+  harness: grok
+  discovery: { mode: single }
+  routes:
+    verifier: { strategy: failover, routes: [{ harness: codex, effort: medium${member} }] }
+accounts:
+  named: { harness: codex, variable: ${accountVariable}, env: GATEWAY_KEY }
+`;
+    await expect(load(config(""), env)).rejects.toThrow("requires an explicit Codex model");
+    await expect(load(config(", model: vendor/model, account: named", "OPENAI_API_KEY"), env)).rejects.toThrow("requires variable: LEVERET_CODEX_API_KEY");
+    await expect(load(config(", model: vendor/model, account: named"), { GATEWAY_KEY: "test-key" })).rejects.toThrow("requires LEVERET_CODEX_BASE_URL");
+    await expect(load(config(", model: vendor/model, account: named"), { ...env, LEVERET_CODEX_BASE_URL: "http://gateway.example/v1" })).rejects.toThrow("requires an HTTPS endpoint");
+    expect((await load(config(", model: vendor/model, account: named"), env)).routing).not.toBeNull();
+  });
+
   it("defaults to automatic reviews and accepts an explicit opt-out", async () => {
     const schema = "schema: leveret.server-config/v1\n";
     expect((await load(schema)).autoReview).toBe(true);

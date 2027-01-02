@@ -8,6 +8,7 @@ import {
   discoveryScheduler,
   experimentManifestSchema,
   loadModelRouting,
+  LENS_STEPS,
   runScheduled,
 } from "../src/runner/experiment.js";
 
@@ -63,6 +64,12 @@ describe("experiment scheduler and routing", () => {
     expect(signaled).toEqual(["b"]);
   });
 
+  it("uses the selected Codex model for default lens steps on a custom provider", async () => {
+    const custom = { ...route, model: "vendor/custom-model" };
+    const routing = await loadModelRouting(process.cwd(), undefined, undefined, custom, { LEVERET_CODEX_BASE_URL: "https://gateway.example/v1" });
+    for (const step of LENS_STEPS) expect(routing.routes[step]).toEqual(custom);
+  });
+
   it("loads only an outside-checkout hash-pinned host route naming a harness per route", async () => {
     const root = mkdtempSync(join(tmpdir(), "leveret-routing-"));
     const path = join(root, "routing.json");
@@ -104,7 +111,7 @@ describe("experiment scheduler and routing", () => {
         [{ ...config, route: { strategy: "least-recently-limited", routes: [route] } }, /./],
         [{ ...config, route: { strategy: "failover", routes: [{ ...route, account: "absent" }] } }, /account absent is not defined/],
         [{ ...config, route: { strategy: "failover", routes: [{ ...route, account: "a" }] }, accounts: { a: { harness: "claude", variable: "CLAUDE_CODE_OAUTH_TOKEN", env: "A" } } }, /account a is a claude account, not codex/],
-        [{ ...config, route: { strategy: "failover", routes: [{ ...route, account: "a" }] }, accounts: { a: { harness: "codex", variable: "PATH", env: "A" } } }, /codex reads CODEX_API_KEY or OPENAI_API_KEY, not PATH/],
+        [{ ...config, route: { strategy: "failover", routes: [{ ...route, account: "a" }] }, accounts: { a: { harness: "codex", variable: "PATH", env: "A" } } }, /codex reads CODEX_API_KEY or OPENAI_API_KEY or LEVERET_CODEX_API_KEY, not PATH/],
         [{ ...config, route: { strategy: "failover", routes: [{ ...route, account: "a" }] }, accounts: { a: { harness: "codex", login: "relative.json" } } }, /an absolute path/],
         // a lens merged into another names its successor
         [{ schema: "leveret.model-routing/v3", mode: "routed", routes: { correctness: one(route), "test-honesty": one(route), "contract-operability": one(route), verifier: one(route), cleanup: one(route) } }, /unknown agent cleanup \(merged into project-rules\)/],

@@ -506,6 +506,8 @@ export interface StartContainerOptions {
   packageDir?: string;
   /** `off`: only the egress proxy's allowlist is reachable (default `on`). */
   web?: "on" | "off";
+  /** Overrides the built-in provider hosts for this container. */
+  providerHosts?: readonly string[];
   /** Further allowlist entries (`host` or `host:port`) for the egress proxy, after the harness's provider hosts. */
   allow?: readonly string[];
   /** Default `DEFAULT_CONTAINER_LIMITS`. */
@@ -636,7 +638,7 @@ export async function startContainer(options: StartContainerOptions): Promise<Co
     ...(tools ? { tools } : {}),
     limits: withDefaultCpus(options.limits ?? DEFAULT_CONTAINER_LIMITS, identity.cpus),
   };
-  const allow = web === "off" ? [...HARNESS_PROVIDER_HOSTS[options.harness], ...(options.allow ?? [])] : undefined;
+  const allow = web === "off" ? [...(options.providerHosts ?? HARNESS_PROVIDER_HOSTS[options.harness]), ...(options.allow ?? [])] : undefined;
   const sidecar = `${spec.name}-egress`;
   live.set(spec.name, runtime);
   hookExit();

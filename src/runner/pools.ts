@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { constants, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { open } from "node:fs/promises";
-import { claudeAccounts, HARNESS_LOGIN_VARS } from "./harness-env.js";
+import { claudeAccounts, CODEX_PROVIDER_KEY, HARNESS_LOGIN_VARS } from "./harness-env.js";
 import { ROUTED_PHASES, type Account, type LoadedRouting, type PoolMember, type RoutedPhase, type RoutePool } from "./experiment.js";
 
 /**
@@ -451,5 +451,5 @@ export async function accountVariables(name: string, account: Account, env: Reco
 
 /** A harness process environment without the host's login variables for that harness. */
 export function withoutLogins(env: Record<string, string>, harness: Account["harness"]): Record<string, string> {
-  return Object.fromEntries(Object.entries(env).filter(([name]) => !HARNESS_LOGIN_VARS[harness].includes(name)));
+  return Object.fromEntries(Object.entries(env).filter(([name]) => !HARNESS_LOGIN_VARS[harness].includes(name) && name !== CODEX_PROVIDER_KEY));
 }

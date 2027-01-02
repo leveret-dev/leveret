@@ -95,6 +95,26 @@ export const HARNESS_PROVIDER_HOSTS: Record<Harness["id"], readonly string[]> = 
   antigravity: ["daily-cloudcode-pa.googleapis.com", "cloudcode-pa.googleapis.com", "generativelanguage.googleapis.com", "oauth2.googleapis.com"],
 };
 
+export const CODEX_PROVIDER_KEY = "LEVERET_CODEX_API_KEY";
+
+/** The operator's Responses API endpoint, kept separate from Codex's OpenAI login. */
+export function codexProviderUrl(env: NodeJS.ProcessEnv, namedKey = false): URL | undefined {
+  if (!env.LEVERET_CODEX_BASE_URL) return undefined;
+  const url = URL.parse(env.LEVERET_CODEX_BASE_URL);
+  if (!url || !["http:", "https:"].includes(url.protocol) || url.username || url.password || /[?#]/.test(url.href)) {
+    throw new Error("LEVERET_CODEX_BASE_URL must be an HTTP(S) base URL without credentials, a query, or a fragment");
+  }
+  if (url.protocol === "http:" && (namedKey || env[CODEX_PROVIDER_KEY])) {
+    throw new Error("Custom Codex bearer authentication requires an HTTPS endpoint");
+  }
+  return url;
+}
+
+export function providerHosts(harness: Harness["id"], env: NodeJS.ProcessEnv): readonly string[] {
+  const url = harness === "codex" ? codexProviderUrl(env) : undefined;
+  return url ? [`${url.hostname}:${url.port || (url.protocol === "https:" ? 443 : 80)}`] : HARNESS_PROVIDER_HOSTS[harness];
+}
+
 /** Each harness's settings and login directory in the per-run home (CLAUDE_CONFIG_DIR, CODEX_HOME, GROK_HOME, --gemini-dir). */
 export const HARNESS_SETTINGS_DIR: Record<Harness["id"], string> = {
   claude: ".claude",
@@ -159,7 +179,8 @@ const PASSED = ["PATH", "LANG", "TZ"];
 export function harnessEnv(harness: Harness["id"], host: NodeJS.ProcessEnv = process.env): Record<string, string> {
   const env: Record<string, string> = {};
   const telemetry = harnessTelemetry(harness, host);
-  for (const name of [...PASSED, ...HARNESS_LOGIN_VARS[harness], `LEVERET_${harness.toUpperCase()}_TELEMETRY`]) {
+  const login = harness === "codex" && codexProviderUrl(host) ? ["LEVERET_CODEX_BASE_URL", CODEX_PROVIDER_KEY] : HARNESS_LOGIN_VARS[harness];
+  for (const name of [...PASSED, ...login, `LEVERET_${harness.toUpperCase()}_TELEMETRY`]) {
     const value = host[name];
     if (value) env[name] = value;
   }

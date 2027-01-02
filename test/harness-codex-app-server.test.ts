@@ -117,6 +117,22 @@ describe("CodexAppServerHarness", () => {
     expect(sent(rec!, "turn/start")).toEqual([{ threadId: "th-1", input: [{ type: "text", text: "review this", text_elements: [] }] }]);
   });
 
+  it("uses the custom Responses provider and passes its credential only in the environment", async () => {
+    const fake = fakeAppServer("");
+    const options = { ...open, model: "vendor/custom-model", env: {
+      PATH: open.env.PATH, LEVERET_CODEX_BASE_URL: "https://gateway.example/v1", LEVERET_CODEX_API_KEY: "test-provider-secret",
+    } };
+    const session = await opened(new CodexAppServerHarness(fake.command), options);
+    expect(await collect(session.runTurn("review this", never))).toEqual([{ type: "terminal", status: "completed", usage: UNREPORTED }]);
+    const [rec] = fake.records();
+    expect(rec!.argv).toContain('model="vendor/custom-model"');
+    expect(rec!.argv).toContain('model_provider="leveret"');
+    expect(rec!.argv).toContain('model_providers.leveret={ name = "Leveret endpoint", base_url = "https://gateway.example/v1", wire_api = "responses", env_key = "LEVERET_CODEX_API_KEY" }');
+    expect(rec!.argv.join(" ")).not.toContain("test-provider-secret");
+    expect(rec!.env.LEVERET_CODEX_API_KEY).toBe("test-provider-secret");
+    expect(rec!.argv).toContain('web_search="disabled"');
+  });
+
   it("passes no model without one, so Codex uses its own default", async () => {
     const fake = fakeAppServer("");
     await collect((await opened(new CodexAppServerHarness(fake.command), { ...open, model: undefined })).runTurn("x", never));

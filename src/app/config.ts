@@ -4,10 +4,11 @@ import { isAbsolute, join } from "node:path";
 import { parse } from "yaml";
 import { z } from "zod";
 import { HARNESS_IDS } from "../runner/harness.js";
-import { EFFORT_LEVELS } from "../runner/harness-env.js";
+import { codexProviderUrl, EFFORT_LEVELS } from "../runner/harness-env.js";
 import {
   accountIssues,
   accountSchema,
+  codexAccountIssue,
   discoveryAgents,
   effortCap,
   LEARN_AGENT,
@@ -206,6 +207,7 @@ export async function loadServerConfig(path: string, processEnv: NodeJS.ProcessE
   for (const [name, key] of Object.entries(REMOVED_VARIABLES)) {
     if (processEnv[name] !== undefined) throw new Error(`${name} was removed: set ${key} in ${path} instead`);
   }
+  const customCodex = Boolean(codexProviderUrl(processEnv));
   let body: string;
   try {
     body = await readFile(path, "utf8");
@@ -214,6 +216,7 @@ export async function loadServerConfig(path: string, processEnv: NodeJS.ProcessE
     checkRunnerCommand(path, processEnv.LEVERET_RUNNER);
     // the environment alone must pass the checks a review makes, as a file's settings do
     runtimeConfig({}, processEnv);
+    if (customCodex) throw new Error(`${path}: LEVERET_CODEX_BASE_URL requires an explicit Codex model`);
     return empty(path);
   }
   let parsed;
@@ -242,7 +245,6 @@ export async function loadServerConfig(path: string, processEnv: NodeJS.ProcessE
   const named = routes as Partial<Record<RoutedPhase, RoutePool>> | undefined;
   const [accountIssue] = accountIssues(Object.values(named ?? {}) as RoutePool[], accounts);
   if (accountIssue) throw new Error(`${path}: review.routes: ${accountIssue}`);
-  await checkAccounts(path, accounts, processEnv);
   const token = config.local?.token;
   if (token && "env" in token && !processEnv[token.env]) throw new Error(`${path}: local.token: ${token.env} is not set`);
   if (token && "file" in token) await readSecretFile(token.file).catch((error: Error) => { throw new Error(`${path}: local.token: ${error.message}`); });
@@ -251,10 +253,10 @@ export async function loadServerConfig(path: string, processEnv: NodeJS.ProcessE
   const pools: Partial<Record<RoutedPhase, RoutePool>> = Object.fromEntries(ROUTED_PHASES.filter((phase) => !steps.includes(phase))
     .map((phase) => [phase, (single ? named?.verifier : named?.[phase]) ?? fallback]));
   for (const step of [...VERIFIER_STEPS, LEARN_AGENT]) pools[step] = named?.[step] ?? pools.verifier;
-  // the steps' default is the harness's small model, as at each review; a harness without one needs them routed
-  const small = stepDefault(runtime.harness);
+  // The runner uses the same default when no lens step pool is configured.
+  const small = stepDefault(fallback, effective);
   for (const step of LENS_STEPS) {
-    const pool = named?.[step] ?? (small && onePool(small));
+    const pool = named?.[step] ?? small;
     if (pool) pools[step] = pool;
   }
   const unrouted = LENS_STEPS.filter((step) => !pools[step]);
@@ -262,6 +264,19 @@ export async function loadServerConfig(path: string, processEnv: NodeJS.ProcessE
     throw new Error(`${path}: lenses/v1 needs review.routes for ${unrouted.join(" and ")}: ${runtime.harness} has no small model Leveret knows for them`);
   }
   const active = discoveryAgents(runtime.discoveryMode);
+  for (const phase of new Set([...active, LEARN_AGENT, ...Object.keys(named ?? {})])) {
+    for (const member of pools[phase]?.routes ?? []) {
+      if (member.harness !== "codex") continue;
+      const where = `${path}: review.routes.${phase}`;
+      if (customCodex && !member.model) throw new Error(`${where}: LEVERET_CODEX_BASE_URL requires an explicit Codex model`);
+      if (member.account) {
+        const issue = codexAccountIssue(member.account, accounts[member.account]!, customCodex);
+        if (issue) throw new Error(`${where}: ${issue}`);
+        if (customCodex) codexProviderUrl(processEnv, true);
+      }
+    }
+  }
+  await checkAccounts(path, accounts, processEnv);
   let routing: LoadedConfig["routing"] = null;
   if (named) {
     const used = [...new Set(Object.values(named).flatMap((pool) => pool!.routes.flatMap((member) => member.account ?? [])))].sort();

@@ -142,6 +142,21 @@ describe("egress proxy", () => {
     expect(log).toContain("deny CONNECT localhost:80");
   });
 
+  it("forwards plain HTTP to an allowlisted IPv6 address", async () => {
+    const upstream = createServer((_req, res) => res.end("upstream"));
+    await new Promise<void>((resolve, reject) => upstream.listen(0, "::1", resolve).once("error", reject));
+    const authority = `[::1]:${(upstream.address() as AddressInfo).port}`;
+    const proxy = await startEgressProxy({ port: 0, allow: [authority] });
+    try {
+      const reply = await raw(`GET http://${authority}/v1 HTTP/1.1\r\nHost: ${authority}\r\nConnection: close\r\n\r\n`, undefined, (proxy.address() as AddressInfo).port);
+      expect(reply).toMatch(/^HTTP\/1\.1 200 /);
+      expect(reply).toContain("upstream");
+    } finally {
+      proxy.close();
+      upstream.close();
+    }
+  });
+
   it("forwards a plain HTTP request to an allowlisted host and port, and refuses others", async () => {
     const get = (url: string) => new Promise<{ status: number; body: string }>((resolve, reject) => {
       request({ host: "127.0.0.1", port: proxyPort, method: "GET", path: url, headers: { host: "proxy", "proxy-authorization": "Basic c2VjcmV0" } }, (res) => {
