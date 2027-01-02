@@ -357,7 +357,7 @@ export class AcpHarness implements Harness {
           protocolVersion: 1,
           // Leveret serves no files or terminals: the agent uses its own tools inside the sandbox.
           clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
-          clientInfo: { name: "leveret", version: "0.9.1" },
+          clientInfo: { name: "leveret", version: "0.10.0" },
         });
         if (flavor.authMethod) await connection.request("authenticate", { methodId: flavor.authMethod(env) });
         const params = {

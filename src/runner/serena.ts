@@ -223,7 +223,7 @@ export async function openSerena(repo: string, project: SerenaProject, launch: S
       stderr: "ignore",
       maxBufferSize: 16 * 1024 * 1024,
     });
-    const client = new Client({ name: "leveret-runner", version: "0.9.1" });
+    const client = new Client({ name: "leveret-runner", version: "0.10.0" });
     await Promise.race([
       client.connect(transport),
       new Promise<never>((_, reject) => {
