@@ -2173,10 +2173,11 @@ export async function runReview(options: ReviewOptions): Promise<void> {
     // The tools volume's toolchains every harness container of the review gets; none when it is missing.
     const toolchains = await (options.container?.toolchains ?? availableToolchains)(containerRuntime);
     const codexEndpoint = harnesses.includes("codex") ? codexProviderUrl(env) : undefined;
+    const codexProviderIdentity = codexEndpoint ? { codex_endpoint_sha256: sha256(codexEndpoint.href) } : {};
     const sandboxIdentity = {
       level: "container", runtime: containerRuntime, image: LEVERET_IMAGE, harnesses: clis, limits, toolchains,
       ...(egressAllowlist ? { egress_allowlist: egressAllowlist } : {}),
-      ...(codexEndpoint ? { codex_endpoint_sha256: createHash("sha256").update(codexEndpoint.href).digest("hex") } : {}),
+      ...codexProviderIdentity,
     };
     const docNames = Object.keys(runtime.docs).sort();
     await audit?.writeCapabilities({
@@ -2271,6 +2272,7 @@ export async function runReview(options: ReviewOptions): Promise<void> {
         toolchains,
         web: Object.fromEntries(recorded.map((agent) => [agent, web[agent]!.web])),
         egress_allowlist: egressAllowlist ?? null,
+        ...codexProviderIdentity,
         docs: docNames,
         profile_config_sha256: evidencePack.provenance.profileConfigSha256,
         profile_source_sha256: evidencePack.provenance.profileSourceSha256,
