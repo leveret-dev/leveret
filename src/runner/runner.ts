@@ -728,8 +728,11 @@ export class HarnessPool {
     const account = this.options.accounts?.[member.account];
     if (!account) throw new Error(`account ${member.account} is not defined`);
     if (member.harness === "codex") {
-      const issue = codexAccountIssue(member.account, account, Boolean(codexProviderUrl(this.options.env ?? process.env)));
+      const env = this.options.env ?? process.env;
+      const customProvider = Boolean(codexProviderUrl(env));
+      const issue = codexAccountIssue(member.account, account, customProvider);
       if (issue) throw new Error(issue);
+      if (customProvider) codexProviderUrl(env, true);
     }
     const runtime = await this.get(member.harness, web, "login" in account ? member.account : false, scope);
     const variables = await accountVariables(member.account, account, this.options.env ?? process.env);

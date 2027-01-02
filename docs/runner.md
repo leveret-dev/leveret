@@ -254,7 +254,8 @@ reuse the default Codex route instead of requesting a built-in OpenAI model.
 
 Use `LEVERET_CODEX_API_KEY` for bearer authentication, or omit it for an unauthenticated
 endpoint. For named accounts, set `variable: LEVERET_CODEX_API_KEY` and supply the key
-through the account's `env` or `file`. With `--web off`, the egress proxy allows only
+through the account's `env` or `file`. Bearer authentication requires an HTTPS
+endpoint. With `--web off`, the egress proxy allows only
 the configured provider host and port for Codex. Use a DNS name in HTTPS URLs so the
 proxy can verify the TLS server name. Codex disables built-in web search for custom
 providers.

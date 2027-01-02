@@ -40,6 +40,7 @@ accounts:
     await expect(load(config(""), env)).rejects.toThrow("requires an explicit Codex model");
     await expect(load(config(", model: vendor/model, account: named", "OPENAI_API_KEY"), env)).rejects.toThrow("requires variable: LEVERET_CODEX_API_KEY");
     await expect(load(config(", model: vendor/model, account: named"), { GATEWAY_KEY: "test-key" })).rejects.toThrow("requires LEVERET_CODEX_BASE_URL");
+    await expect(load(config(", model: vendor/model, account: named"), { ...env, LEVERET_CODEX_BASE_URL: "http://gateway.example/v1" })).rejects.toThrow("requires an HTTPS endpoint");
     expect((await load(config(", model: vendor/model, account: named"), env)).routing).not.toBeNull();
   });
 

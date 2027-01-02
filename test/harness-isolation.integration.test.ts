@@ -108,13 +108,15 @@ function listening(mock: ReturnType<ProcessLauncher["spawn"]>, timeoutMs = 30_00
  * One turn of `harness` in its container: `plant` runs first as the harness user (as an earlier phase's shell
  * could), then the turn, with the mock as its provider. Returns the provider requests and the hooks that ran.
  */
-async function turn(harness: "claude" | "codex" | "grok", project: string, options: { plant?: string; steps?: unknown[]; web?: "on" | "off"; submitted?: boolean; change?: { base: string; head: string } } = {}): Promise<{ requests: MockRequest[]; ran: string[]; terminal?: HarnessEvent; proxyLog: string }> {
+async function turn(harness: "claude" | "codex" | "grok", project: string, options: { plant?: string; steps?: unknown[]; web?: "on" | "off"; stockCodex?: boolean; submitted?: boolean; change?: { base: string; head: string } } = {}): Promise<{ requests: MockRequest[]; ran: string[]; terminal?: HarnessEvent; proxyLog: string }> {
   const web = options.web ?? "on";
   const run = await prepareRun({ harness, checkout: project, web, change: options.change });
   // Without web access the mock sits at a loopback address the proxy settings do not exempt, so the harness
   // reaches it only through the egress proxy, which allowlists it for the test.
   const mockHost = web === "off" ? "127.0.0.2" : "127.0.0.1";
-  const codexEnv = harness === "codex" ? { LEVERET_CODEX_BASE_URL: `http://${mockHost}:8787/v1` } : {};
+  const mockUrl = `http://${mockHost}:8787/v1`;
+  const customCodex = harness === "codex" && !options.stockCodex;
+  const codexEnv = customCodex ? { LEVERET_CODEX_BASE_URL: mockUrl } : {};
   let container: Container | undefined;
   let mcp: LeveretMcp | undefined;
   try {
@@ -123,7 +125,7 @@ async function turn(harness: "claude" | "codex" | "grok", project: string, optio
       const model = `[model.mock]\nmodel = "mock"\nbase_url = "http://${mockHost}:8787/v1"\napi_backend = "messages"\napi_key = "dummy"\n`;
       await writeFile(join(run.dir, "pinned", ".grok", "config.toml"), `${grokConfig(CONTAINER_MCP_COMMAND)}\n${model}`);
     }
-    container = await startContainer({ runtime: runtime!, harness, run, web, cli: harness === "grok" ? grokCli! : clis![harness]!, ...(harness === "codex" ? { providerHosts: providerHosts(harness, codexEnv) } : web === "off" ? { allow: [`${mockHost}:8787`] } : {}) });
+    container = await startContainer({ runtime: runtime!, harness, run, web, cli: harness === "grok" ? grokCli! : clis![harness]!, ...(customCodex ? { providerHosts: providerHosts(harness, codexEnv) } : web === "off" ? { allow: [`${mockHost}:8787`] } : {}) });
     mcp = await startLeveretMcp({ tools: [], socketPath: run.socketPath, ...(container.owner ? { owner: container.owner } : {}) });
     const mock = container.launcher.spawn("node", ["-e", MOCK_PROVIDER_SCRIPT], { cwd: "/", env: { MOCK_STEPS: JSON.stringify(options.steps ?? []), MOCK_HOST: mockHost, ...(options.submitted === undefined ? {} : { MOCK_RESPONSES: "1" }) } });
     // Killed below once the turn is over, so its exit status is not checked.
@@ -133,7 +135,14 @@ async function turn(harness: "claude" | "codex" | "grok", project: string, optio
     // As the runner writes it on an accepted submission: on the host, after the container started.
     if (options.submitted) await writeFile(join(run.mcpDir, "p.submitted"), "");
     if (options.plant) await output(container.launcher.spawn("sh", ["-c", options.plant], { cwd: run.harness.cwd, env: { HOME: CONTAINER_HOME } }));
-    const adapter: Harness = harness === "claude" ? new ClaudeHarness("claude", 2_000, container.launcher) : harness === "grok" ? new GrokHarness("grok", 2_000, container.launcher) : new CodexHarness("codex", 2_000, container.launcher);
+    // The stock Codex web tests redirect inference without using Leveret's provider-specific web setting.
+    const launcher: ProcessLauncher = options.stockCodex ? {
+      spawn: (command, args, spawnOptions) => container!.launcher.spawn(command, [
+        ...args.slice(0, -1), "-c", 'model_provider="mock"',
+        "-c", `model_providers.mock={ name = "mock", base_url = "${mockUrl}", wire_api = "responses" }`, "-",
+      ], spawnOptions),
+    } : container.launcher;
+    const adapter: Harness = harness === "claude" ? new ClaudeHarness("claude", 2_000, launcher) : harness === "grok" ? new GrokHarness("grok", 2_000, launcher) : new CodexHarness("codex", 2_000, launcher);
     const session = await adapter.open({
       cwd: run.harness.cwd,
       home: run.harness.home,
@@ -223,7 +232,7 @@ describe.skipIf(skip !== undefined)("harness web access against a mock provider"
   for (const harness of ["claude", "codex"] as const) {
     const modelRequests = (requests: MockRequest[]) => requests.filter((request) => request.url.startsWith(harness === "claude" ? "/v1/messages" : "/v1/responses"));
     it(`${harness} without web access reaches its provider only through the egress proxy, offering no web tool`, async () => {
-      const { requests, proxyLog } = await turn(harness, await checkout({ "README.md": "hello\n" }), { web: "off" });
+      const { requests, proxyLog } = await turn(harness, await checkout({ "README.md": "hello\n" }), { web: "off", stockCodex: harness === "codex" });
       const model = modelRequests(requests);
       expect(model.length).toBeGreaterThan(0);
       expect(proxyLog).toMatch(/^allow \S+ 127\.0\.0\.2:8787$/m);
@@ -233,8 +242,18 @@ describe.skipIf(skip !== undefined)("harness web access against a mock provider"
     });
 
     it(`${harness} with web access offers its web tool (the check above can fail)`, async () => {
-      const { requests } = await turn(harness, await checkout({ "README.md": "hello\n" }));
+      const { requests } = await turn(harness, await checkout({ "README.md": "hello\n" }), { stockCodex: harness === "codex" });
       expect(modelRequests(requests).some((request) => offersWeb(harness, request.body))).toBe(true);
+    });
+  }
+
+  for (const web of ["on", "off"] as const) {
+    it(`custom Codex reaches the provider without offering its web tool with web ${web}`, async () => {
+      const { requests, proxyLog } = await turn("codex", await checkout({ "README.md": "hello\n" }), { web });
+      const model = requests.filter((request) => request.url.startsWith("/v1/responses"));
+      expect(model.length).toBeGreaterThan(0);
+      for (const request of model) expect(offersWeb("codex", request.body)).toBe(false);
+      if (web === "off") expect(proxyLog).toMatch(/^allow \S+ 127\.0\.0\.2:8787$/m);
     });
   }
 });

@@ -272,6 +272,7 @@ export async function loadServerConfig(path: string, processEnv: NodeJS.ProcessE
       if (member.account) {
         const issue = codexAccountIssue(member.account, accounts[member.account]!, customCodex);
         if (issue) throw new Error(`${where}: ${issue}`);
+        if (customCodex) codexProviderUrl(processEnv, true);
       }
     }
   }

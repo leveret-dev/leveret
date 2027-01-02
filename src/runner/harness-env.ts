@@ -98,11 +98,14 @@ export const HARNESS_PROVIDER_HOSTS: Record<Harness["id"], readonly string[]> = 
 export const CODEX_PROVIDER_KEY = "LEVERET_CODEX_API_KEY";
 
 /** The operator's Responses API endpoint, kept separate from Codex's OpenAI login. */
-export function codexProviderUrl(env: NodeJS.ProcessEnv): URL | undefined {
+export function codexProviderUrl(env: NodeJS.ProcessEnv, namedKey = false): URL | undefined {
   if (!env.LEVERET_CODEX_BASE_URL) return undefined;
   const url = URL.parse(env.LEVERET_CODEX_BASE_URL);
   if (!url || !["http:", "https:"].includes(url.protocol) || url.username || url.password || /[?#]/.test(url.href)) {
     throw new Error("LEVERET_CODEX_BASE_URL must be an HTTP(S) base URL without credentials, a query, or a fragment");
+  }
+  if (url.protocol === "http:" && (namedKey || env[CODEX_PROVIDER_KEY])) {
+    throw new Error("Custom Codex bearer authentication requires an HTTPS endpoint");
   }
   return url;
 }

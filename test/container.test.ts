@@ -30,7 +30,8 @@ describe("harnessEnv", () => {
   });
 
   it("isolates custom Codex credentials and limits provider egress to the configured endpoint", () => {
-    const config = { ...host, LEVERET_CODEX_BASE_URL: "http://gateway.example:8080/v1", LEVERET_CODEX_API_KEY: "gateway-key" };
+    const config = { ...host, LEVERET_CODEX_BASE_URL: "https://gateway.example:8080/v1", LEVERET_CODEX_API_KEY: "gateway-key" };
+    expect(() => harnessEnv("codex", { ...config, LEVERET_CODEX_BASE_URL: "http://gateway.example/v1" })).toThrow("requires an HTTPS endpoint");
     expect(harnessEnv("codex", config)).toEqual({
       PATH: host.PATH, LANG: host.LANG, TZ: host.TZ,
       LEVERET_CODEX_BASE_URL: config.LEVERET_CODEX_BASE_URL, LEVERET_CODEX_API_KEY: "gateway-key",
