@@ -39,6 +39,14 @@ export const accountSchema = z.union([
   }
 });
 export type Account = z.infer<typeof accountSchema>;
+/** A Codex account declares which provider may receive its credential. */
+export function codexAccountIssue(name: string, account: Account, customProvider: boolean): string | undefined {
+  if (account.harness !== "codex") return undefined;
+  const customKey = "variable" in account && account.variable === CODEX_PROVIDER_KEY;
+  if (customProvider && !customKey) return `account ${name}: LEVERET_CODEX_BASE_URL requires variable: ${CODEX_PROVIDER_KEY}`;
+  if (!customProvider && customKey) return `account ${name}: ${CODEX_PROVIDER_KEY} requires LEVERET_CODEX_BASE_URL`;
+}
+
 /** A pool member: a route, run on an account (or, without one, on the host's default login for its harness). */
 export const poolMemberSchema = routeSchema.extend({ account: z.string().min(1).optional() }).strict();
 export type PoolMember = z.infer<typeof poolMemberSchema>;

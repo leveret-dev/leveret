@@ -45,6 +45,7 @@ import { readWorkItem, type WorkItem } from "../work-item.js";
 import { cacheRunSchema } from "../review-cache.js";
 import {
   discoveryScheduler,
+  codexAccountIssue,
   experimentVariableIdentity,
   loadModelRouting,
   LEARN_AGENT,
@@ -139,7 +140,7 @@ import {
   type SpecializedDiscoveryResult,
 } from "./discovery-legs.js";
 import { addUsage, BlockedError, FILTER, HARNESS_IDS, LIMITS, UNREPORTED_USAGE, ZERO_USAGE, type Counts, type Harness, type HarnessEvent, type ProcessLauncher, type Usage } from "./harness.js";
-import { CODEX_PROVIDER_KEY, codexProviderUrl, DEFAULT_HARNESS, EFFORT_LEVELS, type Effort, harnessEffort, modelLabel, HARNESS_LOGIN_VARS, HARNESS_SETTINGS_DIR, harnessEnv, harnessTelemetry, providerHosts } from "./harness-env.js";
+import { codexProviderUrl, DEFAULT_HARNESS, EFFORT_LEVELS, type Effort, harnessEffort, modelLabel, HARNESS_LOGIN_VARS, HARNESS_SETTINGS_DIR, harnessEnv, harnessTelemetry, providerHosts } from "./harness-env.js";
 import { ClaudeHarness } from "./harness-claude.js";
 import { ClaudeStreamHarness } from "./harness-claude-stream.js";
 import { CodexHarness, refreshCodexLogin } from "./harness-codex.js";
@@ -727,14 +728,8 @@ export class HarnessPool {
     const account = this.options.accounts?.[member.account];
     if (!account) throw new Error(`account ${member.account} is not defined`);
     if (member.harness === "codex") {
-      const customProvider = Boolean(codexProviderUrl(this.options.env ?? process.env));
-      const customKey = "variable" in account && account.variable === CODEX_PROVIDER_KEY;
-      if (customProvider && !customKey) {
-        throw new Error(`account ${member.account}: LEVERET_CODEX_BASE_URL requires variable: ${CODEX_PROVIDER_KEY}`);
-      }
-      if (!customProvider && customKey) {
-        throw new Error(`account ${member.account}: ${CODEX_PROVIDER_KEY} requires LEVERET_CODEX_BASE_URL`);
-      }
+      const issue = codexAccountIssue(member.account, account, Boolean(codexProviderUrl(this.options.env ?? process.env)));
+      if (issue) throw new Error(issue);
     }
     const runtime = await this.get(member.harness, web, "login" in account ? member.account : false, scope);
     const variables = await accountVariables(member.account, account, this.options.env ?? process.env);
