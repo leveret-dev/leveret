@@ -1,6 +1,6 @@
 {
   "name": "leveret",
-  "version": "0.9.1",
+  "version": "0.10.0",
   "description": "Self-hosted, bring-your-own-AI code reviews with Serena LSP navigation, adversarial verification, and a zero-knowledge GitHub App proxy.",
   "type": "module",
   "engines": {
