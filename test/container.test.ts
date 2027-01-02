@@ -717,7 +717,8 @@ esac
         LEVERET_CODEX_AUTH: "/missing/openai-login", ROUTE_KEY: "account-key",
       },
       accounts: {
-        api: { harness: "codex", variable: "OPENAI_API_KEY", env: "ROUTE_KEY" },
+        api: { harness: "codex", variable: "LEVERET_CODEX_API_KEY", env: "ROUTE_KEY" },
+        openai: { harness: "codex", variable: "OPENAI_API_KEY", env: "OPENAI_API_KEY" },
         subscription: { harness: "codex", login: "/missing/openai-login" },
       },
       factory: (id) => new ScriptedHarness(async () => {}, undefined, id),
@@ -732,7 +733,9 @@ esac
       const named = await pool.member({ ...route, account: "api" }, "off");
       expect(named.env.LEVERET_CODEX_API_KEY).toBe("account-key");
       expect(named.env.OPENAI_API_KEY).toBeUndefined();
-      await expect(pool.member({ ...route, account: "subscription" }, "off")).rejects.toThrow("requires an API key account");
+      for (const account of ["subscription", "openai"]) {
+        await expect(pool.member({ ...route, account }, "off")).rejects.toThrow("requires variable: LEVERET_CODEX_API_KEY");
+      }
     } finally { await pool.close(); }
   });
 

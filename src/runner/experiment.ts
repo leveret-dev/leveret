@@ -4,7 +4,7 @@ import { isAbsolute, resolve } from "node:path";
 import { z } from "zod";
 import { pathIsInside } from "../path.js";
 import { HARNESS_IDS } from "./harness.js";
-import { codexProviderUrl, EFFORT_LEVELS, HARNESS_LOGIN_VARS, SMALL_MODELS, type Effort } from "./harness-env.js";
+import { CODEX_PROVIDER_KEY, codexProviderUrl, EFFORT_LEVELS, HARNESS_LOGIN_VARS, SMALL_MODELS, type Effort } from "./harness-env.js";
 import { LENS_NAMES, MERGED_INTO } from "./lenses.js";
 
 export const DISCOVERY_SCHEDULERS = ["serial/v1", "bounded-concurrent/v1"] as const;
@@ -31,8 +31,11 @@ export const accountSchema = z.union([
   z.object({ harness: z.enum(HARNESS_IDS), variable: z.string().min(1), file: hostPath }).strict(),
   z.object({ harness: z.enum(HARNESS_IDS).exclude(["claude"]), login: hostPath }).strict(),
 ]).superRefine((account, ctx) => {
-  if ("variable" in account && !HARNESS_LOGIN_VARS[account.harness].includes(account.variable)) {
-    ctx.addIssue({ code: "custom", path: ["variable"], message: `${account.harness} reads ${HARNESS_LOGIN_VARS[account.harness].join(" or ")}, not ${account.variable}` });
+  if ("variable" in account) {
+    const allowed = account.harness === "codex" ? [...HARNESS_LOGIN_VARS.codex, CODEX_PROVIDER_KEY] : HARNESS_LOGIN_VARS[account.harness];
+    if (!allowed.includes(account.variable)) {
+      ctx.addIssue({ code: "custom", path: ["variable"], message: `${account.harness} reads ${allowed.join(" or ")}, not ${account.variable}` });
+    }
   }
 });
 export type Account = z.infer<typeof accountSchema>;

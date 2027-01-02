@@ -726,11 +726,18 @@ export class HarnessPool {
     }
     const account = this.options.accounts?.[member.account];
     if (!account) throw new Error(`account ${member.account} is not defined`);
+    if (member.harness === "codex") {
+      const customProvider = Boolean(codexProviderUrl(this.options.env ?? process.env));
+      const customKey = "variable" in account && account.variable === CODEX_PROVIDER_KEY;
+      if (customProvider && !customKey) {
+        throw new Error(`account ${member.account}: LEVERET_CODEX_BASE_URL requires variable: ${CODEX_PROVIDER_KEY}`);
+      }
+      if (!customProvider && customKey) {
+        throw new Error(`account ${member.account}: ${CODEX_PROVIDER_KEY} requires LEVERET_CODEX_BASE_URL`);
+      }
+    }
     const runtime = await this.get(member.harness, web, "login" in account ? member.account : false, scope);
     const variables = await accountVariables(member.account, account, this.options.env ?? process.env);
-    if (member.harness === "codex" && codexProviderUrl(runtime.env) && variables) {
-      return { runtime, env: { ...runtime.env, [CODEX_PROVIDER_KEY]: Object.values(variables)[0]! } };
-    }
     // the account runtime's environment holds none of the host's login variables (see `start`)
     return { runtime, env: { ...runtime.env, ...variables } };
   }
@@ -747,9 +754,6 @@ export class HarnessPool {
     const env = options.env ?? process.env;
     const named = account ? options.accounts?.[account] : undefined;
     const hosts = providerHosts(id, env);
-    if (id === "codex" && codexProviderUrl(env) && named && "login" in named) {
-      throw new Error(`account ${account}: LEVERET_CODEX_BASE_URL requires an API key account or an unauthenticated endpoint`);
-    }
     const run = await prepareRun({ harness: id, checkout: options.checkout, docs: options.docs, web, toolchains: options.toolchains, learnings: options.learnings, change: options.change });
     let container: Container | undefined;
     let openGate: (() => void) | undefined;
@@ -2168,7 +2172,12 @@ export async function runReview(options: ReviewOptions): Promise<void> {
     const limits = await (options.container?.limits ?? effectiveLimits)(containerRuntime, runtime.limits).catch(() => runtime.limits);
     // The tools volume's toolchains every harness container of the review gets; none when it is missing.
     const toolchains = await (options.container?.toolchains ?? availableToolchains)(containerRuntime);
-    const sandboxIdentity = { level: "container", runtime: containerRuntime, image: LEVERET_IMAGE, harnesses: clis, limits, toolchains, ...(egressAllowlist ? { egress_allowlist: egressAllowlist } : {}) };
+    const codexEndpoint = harnesses.includes("codex") ? codexProviderUrl(env) : undefined;
+    const sandboxIdentity = {
+      level: "container", runtime: containerRuntime, image: LEVERET_IMAGE, harnesses: clis, limits, toolchains,
+      ...(egressAllowlist ? { egress_allowlist: egressAllowlist } : {}),
+      ...(codexEndpoint ? { codex_endpoint_sha256: createHash("sha256").update(codexEndpoint.href).digest("hex") } : {}),
+    };
     const docNames = Object.keys(runtime.docs).sort();
     await audit?.writeCapabilities({
       provider_visibility: Object.fromEntries(harnesses.map((harness) => [harness, {
