@@ -731,6 +731,7 @@ esac
       expect(runtime.env.OPENAI_API_KEY).toBeUndefined();
       const route = { harness: "codex", model: "custom", effort: "medium" } as const;
       const named = await pool.member({ ...route, account: "api" }, "off");
+      expect(named.runtime.env.LEVERET_CODEX_API_KEY).toBeUndefined();
       expect(named.env.LEVERET_CODEX_API_KEY).toBe("account-key");
       expect(named.env.OPENAI_API_KEY).toBeUndefined();
       for (const account of ["subscription", "openai"]) {

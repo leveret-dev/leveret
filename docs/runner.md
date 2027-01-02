@@ -259,6 +259,10 @@ the configured provider host and port for Codex. Use a DNS name in HTTPS URLs so
 proxy can verify the TLS server name. Codex disables built-in web search for custom
 providers.
 
+External endpoints need an IPv4 address reachable from the review container. The
+container network policy blocks access to the runner host, private networks, and
+non-loopback IPv6.
+
 ## Logins
 
 API keys pass through from the server's environment:
