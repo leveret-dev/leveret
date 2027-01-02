@@ -139,7 +139,7 @@ import {
   type SpecializedDiscoveryResult,
 } from "./discovery-legs.js";
 import { addUsage, BlockedError, FILTER, HARNESS_IDS, LIMITS, UNREPORTED_USAGE, ZERO_USAGE, type Counts, type Harness, type HarnessEvent, type ProcessLauncher, type Usage } from "./harness.js";
-import { DEFAULT_HARNESS, EFFORT_LEVELS, type Effort, harnessEffort, modelLabel, HARNESS_LOGIN_VARS, HARNESS_PROVIDER_HOSTS, HARNESS_SETTINGS_DIR, harnessEnv, harnessTelemetry } from "./harness-env.js";
+import { CODEX_PROVIDER_KEY, codexProviderUrl, DEFAULT_HARNESS, EFFORT_LEVELS, type Effort, harnessEffort, modelLabel, HARNESS_LOGIN_VARS, HARNESS_SETTINGS_DIR, harnessEnv, harnessTelemetry, providerHosts } from "./harness-env.js";
 import { ClaudeHarness } from "./harness-claude.js";
 import { ClaudeStreamHarness } from "./harness-claude-stream.js";
 import { CodexHarness, refreshCodexLogin } from "./harness-codex.js";
@@ -486,7 +486,7 @@ function accountLogin(harness: HarnessId, account: string, path: string): LoginF
 export function loginFile(harness: HarnessId, env: Record<string, string | undefined>, home = homedir()): LoginFile | undefined {
   const spec = LOGIN_FILES[harness];
   // Any of the harness's login variables makes the file unnecessary.
-  if (!spec || HARNESS_LOGIN_VARS[harness].some((name) => env[name])) return undefined;
+  if (!spec || (harness === "codex" && codexProviderUrl(env)) || HARNESS_LOGIN_VARS[harness].some((name) => env[name])) return undefined;
   const named = env[spec.override];
   if (named && !existsSync(named)) throw new Error(`${spec.override} names a missing file: ${named}`);
   const source = named ? resolve(named) : spec.fallback(env, home);
@@ -728,6 +728,9 @@ export class HarnessPool {
     if (!account) throw new Error(`account ${member.account} is not defined`);
     const runtime = await this.get(member.harness, web, "login" in account ? member.account : false, scope);
     const variables = await accountVariables(member.account, account, this.options.env ?? process.env);
+    if (member.harness === "codex" && codexProviderUrl(runtime.env) && variables) {
+      return { runtime, env: { ...runtime.env, [CODEX_PROVIDER_KEY]: Object.values(variables)[0]! } };
+    }
     // the account runtime's environment holds none of the host's login variables (see `start`)
     return { runtime, env: { ...runtime.env, ...variables } };
   }
@@ -743,6 +746,10 @@ export class HarnessPool {
     const { options } = this;
     const env = options.env ?? process.env;
     const named = account ? options.accounts?.[account] : undefined;
+    const hosts = providerHosts(id, env);
+    if (id === "codex" && codexProviderUrl(env) && named && "login" in named) {
+      throw new Error(`account ${account}: LEVERET_CODEX_BASE_URL requires an API key account or an unauthenticated endpoint`);
+    }
     const run = await prepareRun({ harness: id, checkout: options.checkout, docs: options.docs, web, toolchains: options.toolchains, learnings: options.learnings, change: options.change });
     let container: Container | undefined;
     let openGate: (() => void) | undefined;
@@ -780,7 +787,7 @@ export class HarnessPool {
         const placed = run.files.find((file) => file.path === `~/${HARNESS_SETTINGS_DIR.grok}/config.toml`);
         if (placed) placed.text = text;
       }
-      container = await (options.startContainer ?? startContainer)({ runtime: options.runtime, harness: id, run, web, limits: options.limits, cli: options.clis?.[id] });
+      container = await (options.startContainer ?? startContainer)({ runtime: options.runtime, harness: id, run, web, providerHosts: hosts, limits: options.limits, cli: options.clis?.[id] });
       // a login might expire during the review: refresh it now, once, and only when it can be written back
       const harnessEnvironment = { ...(account === undefined ? harnessEnv(id, env) : withoutLogins(harnessEnv(id, env), id)), ...(container.egress ? EGRESS_PROXY_ENV : {}) };
       if (openGate && login) {
@@ -2020,6 +2027,7 @@ export async function runReview(options: ReviewOptions): Promise<void> {
     env.LEVERET_MODEL_ROUTING,
     env.LEVERET_MODEL_ROUTING_SHA256,
     { harness: runtime.harness, model: runtime.model, effort: runtime.effort },
+    env,
   );
   if (runtime.discoveryMode === "single" && routing.config.mode === "routed") throw new Error("per-phase model routing requires specialized/v1 or lenses/v1 discovery");
   const unrouted = runtime.discoveryMode === LENS_DISCOVERY.id ? LENS_STEPS.filter((step) => !routing.pools[step]) : [];
@@ -2153,7 +2161,7 @@ export async function runReview(options: ReviewOptions): Promise<void> {
     const clis = await (options.container?.clis ?? latestClis)(containerRuntime, harnessesOf(active));
     // What a container without web access may reach, per harness that runs one.
     const egressAllowlist = webOff
-      ? Object.fromEntries(harnessesOf(active.filter((agent) => web[agent].web === "off")).map((harness) => [harness, HARNESS_PROVIDER_HOSTS[harness]]))
+      ? Object.fromEntries(harnessesOf(active.filter((agent) => web[agent].web === "off")).map((harness) => [harness, providerHosts(harness, env)]))
       : undefined;
     // Resolved once, so the record shows the default CPUs the containers get. An unreachable daemon fails the
     // first container start instead, and records only the configured limits.
@@ -2878,7 +2886,7 @@ export async function runLearn(options: LearnOptions): Promise<void> {
   const { runtimeDir, env } = options;
   const { known, threads } = learnInputSchema.parse(JSON.parse(await readFile(env.LEVERET_LEARN_INPUT!, "utf8")));
   const runtime = runtimeConfig(cliParams(options.argv), env, options.cwd);
-  const routing = await loadModelRouting(await emptyCheckout(runtimeDir), env.LEVERET_MODEL_ROUTING, env.LEVERET_MODEL_ROUTING_SHA256, { harness: runtime.harness, model: runtime.model, effort: runtime.effort });
+  const routing = await loadModelRouting(await emptyCheckout(runtimeDir), env.LEVERET_MODEL_ROUTING, env.LEVERET_MODEL_ROUTING_SHA256, { harness: runtime.harness, model: runtime.model, effort: runtime.effort }, env);
   const { pools, accounts } = reviewPools(routing, env);
   const selector = new PoolSelector(env.LEVERET_POOL_STATE, Date.now, runtime.accountConcurrency);
   const maxEffort = effortCap(env.LEVERET_MAX_EFFORT);

@@ -8,6 +8,7 @@ import {
   discoveryScheduler,
   experimentManifestSchema,
   loadModelRouting,
+  LENS_STEPS,
   runScheduled,
 } from "../src/runner/experiment.js";
 
@@ -61,6 +62,12 @@ describe("experiment scheduler and routing", () => {
     })).rejects.toThrow("required leg failed");
     expect(started).toEqual(["a", "b"]);
     expect(signaled).toEqual(["b"]);
+  });
+
+  it("uses the selected Codex model for default lens steps on a custom provider", async () => {
+    const custom = { ...route, model: "vendor/custom-model" };
+    const routing = await loadModelRouting(process.cwd(), undefined, undefined, custom, { LEVERET_CODEX_BASE_URL: "https://gateway.example/v1" });
+    for (const step of LENS_STEPS) expect(routing.routes[step]).toEqual(custom);
   });
 
   it("loads only an outside-checkout hash-pinned host route naming a harness per route", async () => {

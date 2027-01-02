@@ -73,6 +73,20 @@ describe("CodexHarness", () => {
     expect(rec.argv.join(" ")).not.toContain('"t"');
   });
 
+  it("runs an explicit model on an unauthenticated custom Responses endpoint", async () => {
+    const fake = fakeCodex(`out({ type: "turn.completed", usage: ${JSON.stringify(usage)} });`);
+    const custom = { ...open, model: "vendor/custom-model", env: { LEVERET_CODEX_BASE_URL: "http://gateway.example:8000/v1" } };
+    const harness = new CodexHarness(fake.command);
+    const { codexArgs } = await import("../src/runner/harness-codex.js");
+    expect(() => codexArgs({ ...custom, model: undefined })).toThrow("requires an explicit Codex model");
+    const events = await collect((await harness.open(custom)).runTurn("review this", new AbortController().signal));
+    expect(events.at(-1)).toMatchObject({ status: "completed" });
+    expect(fake.record().argv).toEqual(expect.arrayContaining([
+      "-m", "vendor/custom-model", 'model_provider="leveret"',
+      'model_providers.leveret={ name = "Leveret endpoint", base_url = "http://gateway.example:8000/v1", wire_api = "responses" }',
+    ]));
+  });
+
   it("names the thread a rate limit stopped, and resumes it with the same arguments before the prompt", async () => {
     const limited = fakeCodex(`out({ type: "thread.started", thread_id: "th-1" }); out({ type: "turn.failed", error: { message: "Selected model is at capacity. Please try a different model." } });`);
     const events = await collect((await new CodexHarness(limited.command).open(open)).runTurn("x", new AbortController().signal));

@@ -7,7 +7,7 @@ import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vites
 import { availableToolchains, CONTAINER_UID, containerIdentity, containerLimits, containerLauncher, effectiveLimits, EGRESS_PROXY_ENV, egressProxyArgs, execArgs, harnessToolsEnvironment, LEVERET_IMAGE, LEVERET_PACKAGE_DIR, netLockArgs, PROXY_UID, resolveNodeModules, resolveSandbox, runArgs, TOOLS_VOLUME, SERENA_SETUP, shareWithContainer, startContainer, startSerenaContainer, type ContainerLimits, type ContainerSpec } from "../src/runner/container.js";
 import { HarnessPool } from "../src/runner/runner.js";
 import { ScriptedHarness } from "./scripted-harness.js";
-import { HARNESS_CLI_PATHS, HARNESS_PROVIDER_HOSTS, HARNESS_SETTINGS_DIR, harnessEnv } from "../src/runner/harness-env.js";
+import { HARNESS_CLI_PATHS, HARNESS_PROVIDER_HOSTS, HARNESS_SETTINGS_DIR, harnessEnv, providerHosts } from "../src/runner/harness-env.js";
 import { codexUserConfig } from "../src/runner/harness-codex.js";
 import { ANTIGRAVITY_TMPDIR } from "../src/runner/harness-antigravity.js";
 import { prepareRun, standingInstructions, type RunDir } from "../src/runner/run-dir.js";
@@ -27,6 +27,22 @@ describe("harnessEnv", () => {
     expect(harnessEnv("codex", host)).toEqual({ PATH: "/usr/bin", LANG: "C.UTF-8", TZ: "UTC", CODEX_API_KEY: "c", OPENAI_API_KEY: "x" });
     expect(harnessEnv("grok", host)).toEqual({ PATH: "/usr/bin", LANG: "C.UTF-8", TZ: "UTC", XAI_API_KEY: "g" });
     expect(harnessEnv("antigravity", host)).toEqual({ PATH: "/usr/bin", LANG: "C.UTF-8", TZ: "UTC", GEMINI_API_KEY: "m", LEVERET_ANTIGRAVITY_TELEMETRY: "on" });
+  });
+
+  it("isolates custom Codex credentials and limits provider egress to the configured endpoint", () => {
+    const config = { ...host, LEVERET_CODEX_BASE_URL: "http://gateway.example:8080/v1", LEVERET_CODEX_API_KEY: "gateway-key" };
+    expect(harnessEnv("codex", config)).toEqual({
+      PATH: host.PATH, LANG: host.LANG, TZ: host.TZ,
+      LEVERET_CODEX_BASE_URL: config.LEVERET_CODEX_BASE_URL, LEVERET_CODEX_API_KEY: "gateway-key",
+    });
+    expect(harnessEnv("claude", config)).toEqual(harnessEnv("claude", host));
+    expect(providerHosts("codex", config)).toEqual(["gateway.example:8080"]);
+    expect(providerHosts("codex", { LEVERET_CODEX_BASE_URL: "https://gateway.example/v1" })).toEqual(["gateway.example:443"]);
+    expect(providerHosts("codex", { LEVERET_CODEX_BASE_URL: "http://gateway.example/v1" })).toEqual(["gateway.example:80"]);
+    expect(providerHosts("claude", config)).toEqual(HARNESS_PROVIDER_HOSTS.claude);
+    for (const url of ["https://user:secret@gateway.example", "https://gateway.example?key=secret", "https://gateway.example#secret", "file:///tmp/provider", "bad-url"]) {
+      expect(() => harnessEnv("codex", { LEVERET_CODEX_BASE_URL: url })).toThrow(/without credentials, a query, or a fragment/);
+    }
   });
 
   it("passes only the first Claude account's token, and none of the spare ones", () => {
@@ -688,6 +704,36 @@ esac
     expect(off.env).toMatchObject(EGRESS_PROXY_ENV);
     expect(on.env).not.toHaveProperty("HTTPS_PROXY");
     await pool.close();
+  });
+
+  it.skipIf(!built)("uses only the custom Codex endpoint and selects its credential per route", async () => {
+    const checkout = await mkdtemp(join(tmpdir(), "leveret-checkout-"));
+    chmodSync(checkout, 0o755);
+    const pool = new HarnessPool({
+      checkout, docs: {}, runtime: "docker",
+      env: {
+        PATH: "/bin", LEVERET_CODEX_BASE_URL: "https://gateway.example:8443/v1",
+        LEVERET_CODEX_API_KEY: "gateway-key", OPENAI_API_KEY: "openai-key",
+        LEVERET_CODEX_AUTH: "/missing/openai-login", ROUTE_KEY: "account-key",
+      },
+      accounts: {
+        api: { harness: "codex", variable: "OPENAI_API_KEY", env: "ROUTE_KEY" },
+        subscription: { harness: "codex", login: "/missing/openai-login" },
+      },
+      factory: (id) => new ScriptedHarness(async () => {}, undefined, id),
+    });
+    try {
+      const runtime = await pool.get("codex", "off");
+      expect(runtime.container.egress).toEqual({ allow: ["gateway.example:8443"] });
+      expect(runtime.login).toBeUndefined();
+      expect(runtime.env.LEVERET_CODEX_API_KEY).toBe("gateway-key");
+      expect(runtime.env.OPENAI_API_KEY).toBeUndefined();
+      const route = { harness: "codex", model: "custom", effort: "medium" } as const;
+      const named = await pool.member({ ...route, account: "api" }, "off");
+      expect(named.env.LEVERET_CODEX_API_KEY).toBe("account-key");
+      expect(named.env.OPENAI_API_KEY).toBeUndefined();
+      await expect(pool.member({ ...route, account: "subscription" }, "off")).rejects.toThrow("requires an API key account");
+    } finally { await pool.close(); }
   });
 
   it.skipIf(!built)("gives every container of a harness the CLI version the review picked", async () => {

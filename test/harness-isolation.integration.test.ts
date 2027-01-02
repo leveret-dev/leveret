@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, posix } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { CONTAINER_MCP_COMMAND, EGRESS_PROXY_ENV, LEVERET_IMAGE, LEVERET_PACKAGE_DIR, resolveSandbox, startContainer, type Container, type ContainerRuntime } from "../src/runner/container.js";
-import { HARNESS_HOME_INSTRUCTIONS } from "../src/runner/harness-env.js";
+import { HARNESS_HOME_INSTRUCTIONS, providerHosts } from "../src/runner/harness-env.js";
 import { latestClis } from "../src/runner/harness-install.js";
 import type { Harness, HarnessEvent, ProcessLauncher } from "../src/runner/harness.js";
 import { ClaudeHarness } from "../src/runner/harness-claude.js";
@@ -114,6 +114,7 @@ async function turn(harness: "claude" | "codex" | "grok", project: string, optio
   // Without web access the mock sits at a loopback address the proxy settings do not exempt, so the harness
   // reaches it only through the egress proxy, which allowlists it for the test.
   const mockHost = web === "off" ? "127.0.0.2" : "127.0.0.1";
+  const codexEnv = harness === "codex" ? { LEVERET_CODEX_BASE_URL: `http://${mockHost}:8787/v1` } : {};
   let container: Container | undefined;
   let mcp: LeveretMcp | undefined;
   try {
@@ -122,7 +123,7 @@ async function turn(harness: "claude" | "codex" | "grok", project: string, optio
       const model = `[model.mock]\nmodel = "mock"\nbase_url = "http://${mockHost}:8787/v1"\napi_backend = "messages"\napi_key = "dummy"\n`;
       await writeFile(join(run.dir, "pinned", ".grok", "config.toml"), `${grokConfig(CONTAINER_MCP_COMMAND)}\n${model}`);
     }
-    container = await startContainer({ runtime: runtime!, harness, run, web, cli: harness === "grok" ? grokCli! : clis![harness]!, ...(web === "off" ? { allow: [`${mockHost}:8787`] } : {}) });
+    container = await startContainer({ runtime: runtime!, harness, run, web, cli: harness === "grok" ? grokCli! : clis![harness]!, ...(harness === "codex" ? { providerHosts: providerHosts(harness, codexEnv) } : web === "off" ? { allow: [`${mockHost}:8787`] } : {}) });
     mcp = await startLeveretMcp({ tools: [], socketPath: run.socketPath, ...(container.owner ? { owner: container.owner } : {}) });
     const mock = container.launcher.spawn("node", ["-e", MOCK_PROVIDER_SCRIPT], { cwd: "/", env: { MOCK_STEPS: JSON.stringify(options.steps ?? []), MOCK_HOST: mockHost, ...(options.submitted === undefined ? {} : { MOCK_RESPONSES: "1" }) } });
     // Killed below once the turn is over, so its exit status is not checked.
@@ -132,19 +133,14 @@ async function turn(harness: "claude" | "codex" | "grok", project: string, optio
     // As the runner writes it on an accepted submission: on the host, after the container started.
     if (options.submitted) await writeFile(join(run.mcpDir, "p.submitted"), "");
     if (options.plant) await output(container.launcher.spawn("sh", ["-c", options.plant], { cwd: run.harness.cwd, env: { HOME: CONTAINER_HOME } }));
-    // Codex reaches the mock through a provider of its own, given on the command line before the prompt's `-`.
-    const launcher: ProcessLauncher = {
-      spawn: (command, args, spawnOptions) => container!.launcher.spawn(command, command === "codex"
-        ? [...args.slice(0, -1), "-c", 'model_provider="mock"', "-c", `model_providers.mock={ name = "mock", base_url = "http://${mockHost}:8787/v1", wire_api = "responses" }`, "-"]
-        : args, spawnOptions),
-    };
-    const adapter: Harness = harness === "claude" ? new ClaudeHarness("claude", 2_000, launcher) : harness === "grok" ? new GrokHarness("grok", 2_000, launcher) : new CodexHarness("codex", 2_000, launcher);
+    const adapter: Harness = harness === "claude" ? new ClaudeHarness("claude", 2_000, container.launcher) : harness === "grok" ? new GrokHarness("grok", 2_000, container.launcher) : new CodexHarness("codex", 2_000, container.launcher);
     const session = await adapter.open({
       cwd: run.harness.cwd,
       home: run.harness.home,
       model: harness === "claude" ? "claude-sonnet-4-5" : harness === "grok" ? "mock" : "gpt-5",
       mcp: { ...CONTAINER_MCP_COMMAND, env: { LEVERET_MCP_SOCKET: run.harness.socketPath, LEVERET_MCP_TOKEN: mcp.token } },
       env: {
+        ...codexEnv,
         ...(harness === "claude" ? { ANTHROPIC_API_KEY: "sk-dummy", ANTHROPIC_BASE_URL: `http://${mockHost}:8787`, CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1" } : {}),
         // As HarnessPool sets it for a container with an egress proxy.
         ...(container.egress ? EGRESS_PROXY_ENV : {}),

@@ -4,7 +4,7 @@ import { isAbsolute, resolve } from "node:path";
 import { z } from "zod";
 import { pathIsInside } from "../path.js";
 import { HARNESS_IDS } from "./harness.js";
-import { EFFORT_LEVELS, HARNESS_LOGIN_VARS, SMALL_MODELS, type Effort } from "./harness-env.js";
+import { codexProviderUrl, EFFORT_LEVELS, HARNESS_LOGIN_VARS, SMALL_MODELS, type Effort } from "./harness-env.js";
 import { LENS_NAMES, MERGED_INTO } from "./lenses.js";
 
 export const DISCOVERY_SCHEDULERS = ["serial/v1", "bounded-concurrent/v1"] as const;
@@ -182,10 +182,12 @@ export function phaseRoutes(routing: Pick<LoadedRouting, "pools">, phase: Routed
   return routing.pools[phase]?.routes.map(routeOf) ?? [];
 }
 
-/** A step's route when none is given: its harness's small model at the effort it needs; none when Leveret knows no small model for the harness. */
-export function stepDefault(harness: ModelRoute["harness"]): ModelRoute | undefined {
+/** Unrouted lens steps use the harness's small model, or the configured pool for a custom Codex provider. */
+export function stepDefault(pool: RoutePool, env: NodeJS.ProcessEnv): RoutePool | undefined {
+  const harness = pool.routes[0]!.harness;
+  if (harness === "codex" && codexProviderUrl(env)) return pool;
   const small = SMALL_MODELS[harness];
-  return small ? { harness, ...small } : undefined;
+  return small ? onePool({ harness, ...small }) : undefined;
 }
 
 export async function loadModelRouting(
@@ -193,6 +195,7 @@ export async function loadModelRouting(
   path: string | undefined,
   expectedSha256: string | undefined,
   fallback: ModelRoute,
+  env: NodeJS.ProcessEnv = {},
 ): Promise<LoadedRouting> {
   if (Boolean(path) !== Boolean(expectedSha256)) throw new Error("model routing path and SHA-256 must be supplied together");
   let config: ModelRoutingConfig;
@@ -219,11 +222,10 @@ export async function loadModelRouting(
   const pools: Partial<Record<RoutedPhase, RoutePool>> = Object.fromEntries(ROUTED_PHASES.filter((phase) => !steps.includes(phase)).map((phase) => [phase,
     config.mode === "fixed" ? config.route : config.routes[phase] ?? onePool(fallback)]));
   for (const step of [...VERIFIER_STEPS, LEARN_AGENT]) pools[step] = (config.mode === "routed" ? config.routes[step] : undefined) ?? pools.verifier;
-  // Selection runs on its own pool, or else on the small model of the harness every other agent
-  // runs on by default (a fixed pool's first member's, or the runner's); never on a lens's pool.
-  const small = stepDefault(config.mode === "fixed" ? config.route.routes[0]!.harness : fallback.harness);
+  // Selection uses its own pool when configured, otherwise the default for the runner's primary route.
+  const small = stepDefault(config.mode === "fixed" ? config.route : onePool(fallback), env);
   for (const step of LENS_STEPS) {
-    const pool = (config.mode === "routed" ? config.routes[step] : undefined) ?? (small && onePool(small));
+    const pool = (config.mode === "routed" ? config.routes[step] : undefined) ?? small;
     if (pool) pools[step] = pool;
   }
   const routes = Object.fromEntries(Object.entries(pools).map(([phase, pool]) => [phase, routeOf(pool!.routes[0]!)])) as Record<RoutedPhase, ModelRoute>;

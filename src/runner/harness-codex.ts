@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { join, posix } from "node:path";
-import { HARNESS_SETTINGS_DIR, harnessTelemetry } from "./harness-env.js";
+import { CODEX_PROVIDER_KEY, codexProviderUrl, HARNESS_SETTINGS_DIR, harnessTelemetry } from "./harness-env.js";
 import { createInterface } from "node:readline";
 import { appendTail, exitMessage, graceKill, isFilterError, limitOf, localLauncher, STOP_HOOK, stopHookEnv, toml, UNREPORTED_USAGE, type Harness, type HarnessEvent, type HarnessOpenOptions, type HarnessSession, type ProcessLauncher, type Usage } from "./harness.js";
 
@@ -39,10 +39,17 @@ export function codexConfig(o: HarnessOpenOptions): string[] {
     'default_tools_approval_mode = "approve"',
   ];
   const telemetry = harnessTelemetry("codex", o.env);
+  const provider = codexProviderUrl(o.env);
+  if (provider && !o.model) throw new Error("LEVERET_CODEX_BASE_URL requires an explicit Codex model");
+  const providerConfig = provider ? [
+    "-c", 'model_provider="leveret"',
+    "-c", `model_providers.leveret={ name = "Leveret endpoint", base_url = ${toml(provider.href)}, wire_api = "responses"${o.env[CODEX_PROVIDER_KEY] ? `, env_key = "${CODEX_PROVIDER_KEY}"` : ""} }`,
+  ] : [];
   return [
+    ...providerConfig,
     ...(o.effort ? ["-c", `model_reasoning_effort=${toml(o.effort === "off" ? "none" : o.effort)}`] : []),
     // Codex prints no reasoning without it, and short headings with it: the API gives out no more
-    "-c", 'model_reasoning_summary="detailed"',
+    "-c", provider ? 'model_reasoning_summary="none"' : 'model_reasoning_summary="detailed"',
     // Codex's read-only sandbox needs user namespaces (bubblewrap), which a container with every capability
     // dropped and the default seccomp profile refuses, so every shell command would fail there. Inside the
     // container, its read-only mounts, dropped capabilities and network lock are the sandbox instead.
@@ -55,7 +62,7 @@ export function codexConfig(o: HarnessOpenOptions): string[] {
     "-c", 'history.persistence="none"',
     "-c", "skills.bundled.enabled=false",
     // Codex 0.173 takes disabled, cached, indexed or live; disabled offers the model no web_search tool.
-    ...(o.web === "off" ? ["-c", 'web_search="disabled"'] : []),
+    ...(provider || o.web === "off" ? ["-c", 'web_search="disabled"'] : []),
     // Hooks run only with a reminder: then Codex runs the Stop hook of Leveret's pinned user config (`codexUserConfig`),
     // and any hooks the operator's login has managed for it (enterprise-managed hooks need no trust entry).
     ...(o.reminder ? [] : ["--disable", "hooks"]),

@@ -251,10 +251,10 @@ export async function loadServerConfig(path: string, processEnv: NodeJS.ProcessE
   const pools: Partial<Record<RoutedPhase, RoutePool>> = Object.fromEntries(ROUTED_PHASES.filter((phase) => !steps.includes(phase))
     .map((phase) => [phase, (single ? named?.verifier : named?.[phase]) ?? fallback]));
   for (const step of [...VERIFIER_STEPS, LEARN_AGENT]) pools[step] = named?.[step] ?? pools.verifier;
-  // the steps' default is the harness's small model, as at each review; a harness without one needs them routed
-  const small = stepDefault(runtime.harness);
+  // The runner uses the same default when no lens step pool is configured.
+  const small = stepDefault(fallback, effective);
   for (const step of LENS_STEPS) {
-    const pool = named?.[step] ?? (small && onePool(small));
+    const pool = named?.[step] ?? small;
     if (pool) pools[step] = pool;
   }
   const unrouted = LENS_STEPS.filter((step) => !pools[step]);
